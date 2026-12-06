@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 i_overlay = "9.2.1"
+spade = "2.15.1"
 
 [profile.release]
 opt-level = 3

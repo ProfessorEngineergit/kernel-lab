@@ -5,9 +5,15 @@
 pub mod brep;
 pub mod cbrep;
 pub mod fxhash;
+pub mod gbrep;
+pub mod geom;
 pub mod geom2;
 pub mod lathe;
 pub mod poly;
 pub mod prism;
+pub mod step;
+pub mod stepin;
+pub mod stepout;
+pub mod tess;
 
 pub use poly::{Face, Solid};

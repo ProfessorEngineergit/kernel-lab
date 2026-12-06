@@ -1,0 +1,277 @@
+//! General B-rep: faces on any `Surface`, edges on any `Curve`, parameter curves per face.
+//! Written in OCCT's BREP text format so the shared checker reads it.
+
+use crate::geom::*;
+use std::fmt::Write;
+
+#[derive(Clone, Debug)]
+pub struct GVert {
+    pub p: P3,
+    pub tol: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct GEdge {
+    /// None for a degenerate edge (a pole or apex); it then has only parameter curves.
+    pub curve: Option<Curve>,
+    pub t0: f64,
+    pub t1: f64,
+    pub v0: usize,
+    pub v1: usize,
+    pub tol: f64,
+    /// Per face: the parameter curve, and for a seam the second one (the first is for the
+    /// forward use of the edge in the face's wire).
+    pub pcs: Vec<(usize, PCurve, Option<PCurve>)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GFace {
+    pub surf: Surface,
+    /// Face normal opposite to the surface normal.
+    pub rev: bool,
+    /// Edge uses (edge, forward), oriented relative to the surface normal (outer boundary
+    /// counter-clockwise in parameter space).
+    pub wires: Vec<Vec<(usize, bool)>>,
+    pub tol: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GBrep {
+    pub verts: Vec<GVert>,
+    pub edges: Vec<GEdge>,
+    pub faces: Vec<GFace>,
+    pub shells: Vec<Vec<usize>>,
+    /// Shell indices per solid.
+    pub solids: Vec<Vec<usize>>,
+}
+
+fn w_ax(s: &mut String, a: &Ax) {
+    let _ = write!(s, "{:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", a.o[0], a.o[1], a.o[2], a.z[0], a.z[1], a.z[2], a.x[0], a.x[1], a.x[2], a.y[0], a.y[1], a.y[2]);
+}
+
+pub fn write_curve(s: &mut String, c: &Curve) {
+    match c {
+        Curve::Line { p, d } => {
+            let _ = writeln!(s, "1 {:e} {:e} {:e} {:e} {:e} {:e}", p[0], p[1], p[2], d[0], d[1], d[2]);
+        }
+        Curve::Circle { ax, r } => {
+            s.push_str("2 ");
+            w_ax(s, ax);
+            let _ = writeln!(s, " {:e}", r);
+        }
+        Curve::Ellipse { ax, a, b } => {
+            s.push_str("3 ");
+            w_ax(s, ax);
+            let _ = writeln!(s, " {:e} {:e}", a, b);
+        }
+        Curve::Nurbs(n) => {
+            let (ks, ms) = n.kn.distinct();
+            let _ = write!(s, "7 {} 0 {} {} {}", n.rational as u8, n.kn.deg, n.pw.len(), ks.len());
+            for i in 0..n.pw.len() {
+                let (p, w) = n.pole(i);
+                let _ = write!(s, " {:e} {:e} {:e}", p[0], p[1], p[2]);
+                if n.rational {
+                    let _ = write!(s, " {:e}", w);
+                }
+            }
+            for (k, m) in ks.iter().zip(&ms) {
+                let _ = write!(s, " {:e} {}", k, m);
+            }
+            s.push('\n');
+        }
+    }
+}
+
+fn write_surface(s: &mut String, f: &Surface) {
+    match f {
+        Surface::Plane(a) => {
+            s.push_str("1 ");
+            w_ax(s, a);
+            s.push('\n');
+        }
+        Surface::Cyl(a, r) => {
+            s.push_str("2 ");
+            w_ax(s, a);
+            let _ = writeln!(s, " {:e}", r);
+        }
+        Surface::Cone(a, r, ang) => {
+            s.push_str("3 ");
+            w_ax(s, a);
+            let _ = writeln!(s, " {:e} {:e}", r, ang);
+        }
+        Surface::Sphere(a, r) => {
+            s.push_str("4 ");
+            w_ax(s, a);
+            let _ = writeln!(s, " {:e}", r);
+        }
+        Surface::Torus(a, rr, r) => {
+            s.push_str("5 ");
+            w_ax(s, a);
+            let _ = writeln!(s, " {:e} {:e}", rr, r);
+        }
+        Surface::Extrusion(c, d) => {
+            let _ = writeln!(s, "6 {:e} {:e} {:e}", d[0], d[1], d[2]);
+            write_curve(s, c);
+        }
+        Surface::Revolution(c, o, a) => {
+            let _ = writeln!(s, "7 {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], o[2], a[0], a[1], a[2]);
+            write_curve(s, c);
+        }
+        Surface::Nurbs(n) => {
+            let (uk, um) = n.ku.distinct();
+            let (vk, vm) = n.kv.distinct();
+            let (nu, nv) = (n.ku.n(), n.kv.n());
+            let r = n.rational as u8;
+            let _ = write!(s, "9 {} {} 0 0 {} {} {} {} {} {}", r, r, n.ku.deg, n.kv.deg, nu, nv, uk.len(), vk.len());
+            for q in &n.pw {
+                let w = q[3];
+                let _ = write!(s, " {:e} {:e} {:e}", q[0] / w, q[1] / w, q[2] / w);
+                if n.rational {
+                    let _ = write!(s, " {:e}", w);
+                }
+            }
+            for (k, m) in uk.iter().zip(&um) {
+                let _ = write!(s, " {:e} {}", k, m);
+            }
+            for (k, m) in vk.iter().zip(&vm) {
+                let _ = write!(s, " {:e} {}", k, m);
+            }
+            s.push('\n');
+        }
+    }
+}
+
+fn write_pcurve(s: &mut String, p: &PCurve) {
+    match p {
+        PCurve::Line { o, d } => {
+            let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            // OCCT keeps unit directions; scale the parameter through a B-spline otherwise.
+            if (l - 1.0).abs() < 1e-14 {
+                let _ = writeln!(s, "1 {:e} {:e} {:e} {:e}", o[0], o[1], d[0], d[1]);
+            } else {
+                // Degree-1 B-spline over a long parameter range: exact for an affine map.
+                let (a, b) = (-1e6, 1e6);
+                let _ = writeln!(s, "7 0 0 1 2 2 {:e} {:e} {:e} {:e} {:e} 2 {:e} 2", o[0] + d[0] * a, o[1] + d[1] * a, o[0] + d[0] * b, o[1] + d[1] * b, a, b);
+            }
+        }
+        PCurve::Spline { .. } => {
+            let (ks, ms, ps) = p.bspline().unwrap();
+            let _ = write!(s, "7 0 0 3 {} {}", ps.len(), ks.len());
+            for q in &ps {
+                let _ = write!(s, " {:e} {:e}", q[0], q[1]);
+            }
+            for (k, m) in ks.iter().zip(&ms) {
+                let _ = write!(s, " {:e} {}", k, m);
+            }
+            s.push('\n');
+        }
+    }
+}
+
+impl GBrep {
+    pub fn to_occt(&self) -> String {
+        let nv = self.verts.len();
+        let ne = self.edges.len();
+        let nw: usize = self.faces.iter().map(|f| f.wires.len()).sum();
+        let nf = self.faces.len();
+        let nsh = self.shells.len();
+        let nso = self.solids.len();
+        let total = nv + ne + nw + nf + nsh + nso + 1;
+        let vref = |i: usize| total - i;
+        let eref = |i: usize| total - (nv + i);
+        let wbase = nv + ne;
+        let fbase = wbase + nw;
+        let shbase = fbase + nf;
+        let sobase = shbase + nsh;
+        let mut c2d = String::new();
+        let mut n2d = 0;
+        let mut c3d = String::new();
+        let mut n3d = 0;
+        let mut et = String::new();
+        for e in &self.edges {
+            match &e.curve {
+                Some(c) => {
+                    write_curve(&mut c3d, c);
+                    n3d += 1;
+                    let _ = write!(et, "Ed\n {:e} 1 1 0\n1  {} 0 {:e} {:e}\n", e.tol, n3d, e.t0, e.t1);
+                }
+                None => {
+                    let _ = write!(et, "Ed\n {:e} 1 1 1\n", e.tol);
+                }
+            }
+            for (fi, p1, p2) in &e.pcs {
+                write_pcurve(&mut c2d, p1);
+                n2d += 1;
+                let i1 = n2d;
+                match p2 {
+                    None => {
+                        let _ = write!(et, "2  {} {} 0 {:e} {:e}\n", i1, fi + 1, e.t0, e.t1);
+                    }
+                    Some(p2) => {
+                        write_pcurve(&mut c2d, p2);
+                        n2d += 1;
+                        let _ = write!(et, "3  {} {} CN {} 0 {:e} {:e}\n", i1, n2d, fi + 1, e.t0, e.t1);
+                    }
+                }
+            }
+            let _ = write!(et, "0\n\n0101000\n+{} 0 -{} 0 *\n", vref(e.v0), vref(e.v1));
+        }
+        let mut s = String::with_capacity(c2d.len() + c3d.len() + et.len() + 64 * total);
+        s.push_str("CASCADE Topology V1, (c) Matra-Datavision\nLocations 0\n");
+        let _ = write!(s, "Curve2ds {}\n{}", n2d, c2d);
+        let _ = write!(s, "Curves {}\n{}", n3d, c3d);
+        s.push_str("Polygon3D 0\nPolygonOnTriangulations 0\n");
+        let _ = writeln!(s, "Surfaces {}", nf);
+        for f in &self.faces {
+            write_surface(&mut s, &f.surf);
+        }
+        s.push_str("Triangulations 0\n\n");
+        let _ = writeln!(s, "TShapes {}", total);
+        for v in &self.verts {
+            let _ = write!(s, "Ve\n{:e}\n{:e} {:e} {:e}\n0 0\n\n0101101\n*\n", v.tol, v.p[0], v.p[1], v.p[2]);
+        }
+        s.push_str(&et);
+        let mut wi = 0;
+        let mut wrefs: Vec<Vec<usize>> = Vec::with_capacity(nf);
+        for f in &self.faces {
+            let mut r = Vec::new();
+            for w in &f.wires {
+                s.push_str("Wi\n\n0101100\n");
+                for &(e, fw) in w {
+                    let _ = write!(s, "{}{} 0 ", if fw { '+' } else { '-' }, eref(e));
+                }
+                s.push_str("*\n");
+                r.push(total - (wbase + wi));
+                wi += 1;
+            }
+            wrefs.push(r);
+        }
+        for (fi, f) in self.faces.iter().enumerate() {
+            let _ = write!(s, "Fa\n0  {:e} {} 0\n\n0111000\n", f.tol, fi + 1);
+            for r in &wrefs[fi] {
+                let _ = write!(s, "+{} 0 ", r);
+            }
+            s.push_str("*\n");
+        }
+        for sh in &self.shells {
+            s.push_str("Sh\n\n0101100\n");
+            for &fi in sh {
+                let _ = write!(s, "{}{} 0 ", if self.faces[fi].rev { '-' } else { '+' }, total - (fbase + fi));
+            }
+            s.push_str("*\n");
+        }
+        for so in &self.solids {
+            s.push_str("So\n\n1100000\n");
+            for &si in so {
+                let _ = write!(s, "+{} 0 ", total - (shbase + si));
+            }
+            s.push_str("*\n");
+        }
+        s.push_str("Co\n\n1100000\n");
+        for i in 0..nso {
+            let _ = write!(s, "+{} 0 ", total - (sobase + i));
+        }
+        s.push_str("*\n\n+1 0\n");
+        s
+    }
+}

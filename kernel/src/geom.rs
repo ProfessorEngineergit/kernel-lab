@@ -1,0 +1,733 @@
+//! General curves and surfaces (the geometry of imported models), with the parametrisations of
+//! OCCT's elementary types so they can be written to BREP unchanged; NURBS evaluation; point
+//! inversion; parameter curves of edges on faces.
+
+use std::f64::consts::{PI, TAU};
+
+pub type P3 = [f64; 3];
+pub type P2 = [f64; 2];
+
+#[inline] pub fn add(a: P3, b: P3) -> P3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+#[inline] pub fn sub(a: P3, b: P3) -> P3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+#[inline] pub fn mul(a: P3, s: f64) -> P3 { [a[0] * s, a[1] * s, a[2] * s] }
+#[inline] pub fn dot(a: P3, b: P3) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+#[inline] pub fn cross(a: P3, b: P3) -> P3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+#[inline] pub fn len(a: P3) -> f64 { dot(a, a).sqrt() }
+#[inline] pub fn dist(a: P3, b: P3) -> f64 { len(sub(a, b)) }
+#[inline] pub fn unit(a: P3) -> P3 { mul(a, 1.0 / len(a)) }
+#[inline] fn madd(a: P3, b: P3, s: f64) -> P3 { [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s] }
+
+/// Right-handed frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Ax {
+    pub o: P3,
+    pub z: P3,
+    pub x: P3,
+    pub y: P3,
+}
+
+impl Ax {
+    pub fn new(o: P3, z: P3, xref: Option<P3>) -> Ax {
+        let z = unit(z);
+        let xr = xref.filter(|x| len(cross(*x, z)) > 1e-12).unwrap_or_else(|| if z[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+        let x = unit(sub(xr, mul(z, dot(xr, z))));
+        Ax { o, z, x, y: cross(z, x) }
+    }
+    fn local(&self, p: P3) -> P3 {
+        let q = sub(p, self.o);
+        [dot(q, self.x), dot(q, self.y), dot(q, self.z)]
+    }
+}
+
+/// Rotation of w about unit axis a by angle t.
+pub fn rotv(w: P3, a: P3, t: f64) -> P3 {
+    let (s, c) = t.sin_cos();
+    add(add(mul(w, c), mul(cross(a, w), s)), mul(a, dot(a, w) * (1.0 - c)))
+}
+
+/// NURBS curve or surface data in one parameter direction.
+#[derive(Clone, Debug)]
+pub struct Knots {
+    pub deg: usize,
+    /// Full (expanded) knot vector.
+    pub k: Vec<f64>,
+}
+
+impl Knots {
+    pub fn from_mults(deg: usize, knots: &[f64], mults: &[usize]) -> Knots {
+        let mut k = Vec::new();
+        for (x, &m) in knots.iter().zip(mults) {
+            for _ in 0..m {
+                k.push(*x);
+            }
+        }
+        Knots { deg, k }
+    }
+    /// Number of poles.
+    pub fn n(&self) -> usize { self.k.len() - self.deg - 1 }
+    pub fn domain(&self) -> (f64, f64) { (self.k[self.deg], self.k[self.n()]) }
+    pub fn distinct(&self) -> (Vec<f64>, Vec<usize>) {
+        let mut ks: Vec<f64> = Vec::new();
+        let mut ms: Vec<usize> = Vec::new();
+        for &x in &self.k {
+            if ks.last() == Some(&x) {
+                *ms.last_mut().unwrap() += 1;
+            } else {
+                ks.push(x);
+                ms.push(1);
+            }
+        }
+        (ks, ms)
+    }
+    fn span(&self, t: f64) -> usize {
+        let p = self.deg;
+        let n = self.n() - 1;
+        if t >= self.k[n + 1] {
+            let mut s = n;
+            while s > p && self.k[s] >= self.k[n + 1] {
+                s -= 1;
+            }
+            return s;
+        }
+        if t <= self.k[p] {
+            let mut s = p;
+            while self.k[s + 1] <= self.k[p] {
+                s += 1;
+            }
+            return s;
+        }
+        // Largest s with k[s] <= t < k[s+1].
+        let (mut lo, mut hi) = (p, n + 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if t < self.k[mid] { hi = mid } else { lo = mid }
+        }
+        lo
+    }
+    /// Basis functions and first derivatives at t: (span, values, derivatives), each deg+1 long.
+    fn basis(&self, t: f64, out: &mut [f64; 16], dout: &mut [f64; 16]) -> usize {
+        let p = self.deg;
+        let s = self.span(t);
+        let k = &self.k;
+        // Triangular table of degree-(p-1) functions, then degree p and derivatives.
+        let mut n = [0.0f64; 16];
+        let mut left = [0.0f64; 16];
+        let mut right = [0.0f64; 16];
+        n[0] = 1.0;
+        let mut prev = [0.0f64; 16];
+        for j in 1..=p {
+            left[j] = t - k[s + 1 - j];
+            right[j] = k[s + j] - t;
+            if j == p {
+                prev[..p].copy_from_slice(&n[..p]);
+            }
+            let mut saved = 0.0;
+            for r in 0..j {
+                let den = right[r + 1] + left[j - r];
+                let tmp = if den != 0.0 { n[r] / den } else { 0.0 };
+                n[r] = saved + right[r + 1] * tmp;
+                saved = left[j - r] * tmp;
+            }
+            n[j] = saved;
+        }
+        out[..=p].copy_from_slice(&n[..=p]);
+        if p == 0 {
+            dout[0] = 0.0;
+            return s;
+        }
+        // N'_{i,p} = p (N_{i,p-1}/(k[i+p]-k[i]) - N_{i+1,p-1}/(k[i+p+1]-k[i+1])), i = s-p+r.
+        for r in 0..=p {
+            let i = s - p + r;
+            let a = if r >= 1 { prev[r - 1] } else { 0.0 };
+            let b = if r < p { prev[r] } else { 0.0 };
+            let da = k[i + p] - k[i];
+            let db = k[i + p + 1] - k[i + 1];
+            dout[r] = p as f64 * ((if da != 0.0 { a / da } else { 0.0 }) - (if db != 0.0 { b / db } else { 0.0 }));
+        }
+        s
+    }
+}
+
+/// NURBS curve; poles stored homogeneous (w·x, w·y, w·z, w).
+#[derive(Clone, Debug)]
+pub struct Nurbs {
+    pub kn: Knots,
+    pub pw: Vec<[f64; 4]>,
+    pub rational: bool,
+}
+
+impl Nurbs {
+    pub fn new(deg: usize, poles: &[P3], weights: Option<&[f64]>, knots: &[f64], mults: &[usize]) -> Nurbs {
+        let pw = poles.iter().enumerate().map(|(i, p)| {
+            let w = weights.map(|w| w[i]).unwrap_or(1.0);
+            [p[0] * w, p[1] * w, p[2] * w, w]
+        });
+        Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: pw.collect(), rational: weights.map_or(false, |w| w.iter().any(|x| (x - w[0]).abs() > 1e-15)) }
+    }
+    pub fn d1(&self, t: f64) -> (P3, P3) {
+        let mut b = [0.0; 16];
+        let mut d = [0.0; 16];
+        let s = self.kn.basis(t, &mut b, &mut d);
+        let p = self.kn.deg;
+        let mut c = [0.0; 4];
+        let mut dc = [0.0; 4];
+        for r in 0..=p {
+            let q = self.pw[s - p + r];
+            for k in 0..4 {
+                c[k] += b[r] * q[k];
+                dc[k] += d[r] * q[k];
+            }
+        }
+        let w = c[3];
+        let pt = [c[0] / w, c[1] / w, c[2] / w];
+        let dv = [(dc[0] - dc[3] * pt[0]) / w, (dc[1] - dc[3] * pt[1]) / w, (dc[2] - dc[3] * pt[2]) / w];
+        (pt, dv)
+    }
+    pub fn pole(&self, i: usize) -> (P3, f64) {
+        let q = self.pw[i];
+        ([q[0] / q[3], q[1] / q[3], q[2] / q[3]], q[3])
+    }
+}
+
+/// NURBS surface; poles u-major (index i*nv + j).
+#[derive(Clone, Debug)]
+pub struct NurbsS {
+    pub ku: Knots,
+    pub kv: Knots,
+    pub pw: Vec<[f64; 4]>,
+    pub rational: bool,
+}
+
+impl NurbsS {
+    pub fn d1(&self, u: f64, v: f64) -> (P3, P3, P3) {
+        let (mut bu, mut du, mut bv, mut dv) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
+        let su = self.ku.basis(u, &mut bu, &mut du);
+        let sv = self.kv.basis(v, &mut bv, &mut dv);
+        let (pu, pv) = (self.ku.deg, self.kv.deg);
+        let nv = self.kv.n();
+        let mut s = [0.0; 4];
+        let mut su_ = [0.0; 4];
+        let mut sv_ = [0.0; 4];
+        for a in 0..=pu {
+            let i = su - pu + a;
+            for b in 0..=pv {
+                let j = sv - pv + b;
+                let q = self.pw[i * nv + j];
+                let (w0, wu, wv) = (bu[a] * bv[b], du[a] * bv[b], bu[a] * dv[b]);
+                for k in 0..4 {
+                    s[k] += w0 * q[k];
+                    su_[k] += wu * q[k];
+                    sv_[k] += wv * q[k];
+                }
+            }
+        }
+        let w = s[3];
+        let p = [s[0] / w, s[1] / w, s[2] / w];
+        let f = |d: [f64; 4]| [(d[0] - d[3] * p[0]) / w, (d[1] - d[3] * p[1]) / w, (d[2] - d[3] * p[2]) / w];
+        (p, f(su_), f(sv_))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Curve {
+    /// Unit direction; parameter is arc length from p.
+    Line { p: P3, d: P3 },
+    Circle { ax: Ax, r: f64 },
+    /// a ≥ b, a along ax.x.
+    Ellipse { ax: Ax, a: f64, b: f64 },
+    Nurbs(Box<Nurbs>),
+}
+
+impl Curve {
+    pub fn d1(&self, t: f64) -> (P3, P3) {
+        match self {
+            Curve::Line { p, d } => (madd(*p, *d, t), *d),
+            Curve::Circle { ax, r } => {
+                let (s, c) = t.sin_cos();
+                (add(ax.o, add(mul(ax.x, r * c), mul(ax.y, r * s))), add(mul(ax.x, -r * s), mul(ax.y, r * c)))
+            }
+            Curve::Ellipse { ax, a, b } => {
+                let (s, c) = t.sin_cos();
+                (add(ax.o, add(mul(ax.x, a * c), mul(ax.y, b * s))), add(mul(ax.x, -a * s), mul(ax.y, b * c)))
+            }
+            Curve::Nurbs(n) => n.d1(t),
+        }
+    }
+    pub fn at(&self, t: f64) -> P3 { self.d1(t).0 }
+    pub fn period(&self) -> Option<f64> {
+        match self {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TAU),
+            _ => None,
+        }
+    }
+    pub fn domain(&self) -> (f64, f64) {
+        match self {
+            Curve::Line { .. } => (f64::NEG_INFINITY, f64::INFINITY),
+            Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, TAU),
+            Curve::Nurbs(n) => n.kn.domain(),
+        }
+    }
+    /// Parameter of the point of the curve nearest p (near `hint` for periodic curves).
+    pub fn project(&self, p: P3, hint: Option<f64>) -> f64 {
+        let near = |t: f64| match hint {
+            Some(h) => t + TAU * ((h - t) / TAU).round(),
+            None => t.rem_euclid(TAU),
+        };
+        match self {
+            Curve::Line { p: o, d } => dot(sub(p, *o), *d),
+            Curve::Circle { ax, .. } => {
+                let q = ax.local(p);
+                near(q[1].atan2(q[0]))
+            }
+            Curve::Ellipse { ax, a, b } => {
+                let q = ax.local(p);
+                let t0 = (q[1] / b).atan2(q[0] / a);
+                near(self.newton(p, t0, None))
+            }
+            Curve::Nurbs(n) => {
+                let (a, b) = n.kn.domain();
+                let t0 = match hint {
+                    Some(h) => h,
+                    None => {
+                        let m = 8 * n.pw.len().max(4);
+                        let mut best = (f64::INFINITY, a);
+                        for i in 0..=m {
+                            let t = a + (b - a) * i as f64 / m as f64;
+                            let d = dist(self.at(t), p);
+                            if d < best.0 {
+                                best = (d, t);
+                            }
+                        }
+                        best.1
+                    }
+                };
+                self.newton(p, t0, Some((a, b)))
+            }
+        }
+    }
+    fn newton(&self, p: P3, mut t: f64, dom: Option<(f64, f64)>) -> f64 {
+        for _ in 0..30 {
+            let (c, d) = self.d1(t);
+            let dd = dot(d, d);
+            if dd == 0.0 {
+                break;
+            }
+            let step = dot(sub(p, c), d) / dd;
+            t += step;
+            if let Some((a, b)) = dom {
+                t = t.clamp(a, b);
+            }
+            if step.abs() < 1e-15 * (1.0 + t.abs()) {
+                break;
+            }
+        }
+        t
+    }
+    /// The curve under a rigid map given by a point map and a vector map.
+    pub fn mapped(&self, fp: &dyn Fn(P3) -> P3, fv: &dyn Fn(P3) -> P3) -> Curve {
+        let mx = |ax: &Ax| Ax { o: fp(ax.o), z: fv(ax.z), x: fv(ax.x), y: fv(ax.y) };
+        match self {
+            Curve::Line { p, d } => Curve::Line { p: fp(*p), d: fv(*d) },
+            Curve::Circle { ax, r } => Curve::Circle { ax: mx(ax), r: *r },
+            Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: mx(ax), a: *a, b: *b },
+            Curve::Nurbs(n) => {
+                let mut m = (**n).clone();
+                for q in m.pw.iter_mut() {
+                    let w = q[3];
+                    let p = fp([q[0] / w, q[1] / w, q[2] / w]);
+                    *q = [p[0] * w, p[1] * w, p[2] * w, w];
+                }
+                Curve::Nurbs(Box::new(m))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Surface {
+    Plane(Ax),
+    Cyl(Ax, f64),
+    /// Reference radius at the frame origin, semi-angle.
+    Cone(Ax, f64, f64),
+    Sphere(Ax, f64),
+    Torus(Ax, f64, f64),
+    Nurbs(Box<NurbsS>),
+    /// Basis curve (u) swept along unit direction (v).
+    Extrusion(Box<Curve>, P3),
+    /// Basis curve (v) turned about the axis through o along unit a (u).
+    Revolution(Box<Curve>, P3, P3),
+}
+
+impl Surface {
+    pub fn d1(&self, u: f64, v: f64) -> (P3, P3, P3) {
+        match self {
+            Surface::Plane(a) => (add(a.o, add(mul(a.x, u), mul(a.y, v))), a.x, a.y),
+            Surface::Cyl(a, r) => {
+                let (s, c) = u.sin_cos();
+                let e = add(mul(a.x, c), mul(a.y, s));
+                let de = add(mul(a.x, -s), mul(a.y, c));
+                (add(add(a.o, mul(e, *r)), mul(a.z, v)), mul(de, *r), a.z)
+            }
+            Surface::Cone(a, r, ang) => {
+                let (s, c) = u.sin_cos();
+                let e = add(mul(a.x, c), mul(a.y, s));
+                let de = add(mul(a.x, -s), mul(a.y, c));
+                let (sa, ca) = ang.sin_cos();
+                let rr = r + v * sa;
+                (add(add(a.o, mul(e, rr)), mul(a.z, v * ca)), mul(de, rr), add(mul(e, sa), mul(a.z, ca)))
+            }
+            Surface::Sphere(a, r) => {
+                let (s, c) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                let e = add(mul(a.x, c), mul(a.y, s));
+                let de = add(mul(a.x, -s), mul(a.y, c));
+                (add(a.o, mul(add(mul(e, cv), mul(a.z, sv)), *r)), mul(de, r * cv), mul(add(mul(e, -sv), mul(a.z, cv)), *r))
+            }
+            Surface::Torus(a, rr, r) => {
+                let (s, c) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                let e = add(mul(a.x, c), mul(a.y, s));
+                let de = add(mul(a.x, -s), mul(a.y, c));
+                let k = rr + r * cv;
+                (add(add(a.o, mul(e, k)), mul(a.z, r * sv)), mul(de, k), add(mul(e, -r * sv), mul(a.z, r * cv)))
+            }
+            Surface::Nurbs(n) => n.d1(u, v),
+            Surface::Extrusion(c, d) => {
+                let (p, dp) = c.d1(u);
+                (madd(p, *d, v), dp, *d)
+            }
+            Surface::Revolution(c, o, a) => {
+                let (p, dp) = c.d1(v);
+                let w = sub(p, *o);
+                let q = add(*o, rotv(w, *a, u));
+                (q, cross(*a, sub(q, *o)), rotv(dp, *a, u))
+            }
+        }
+    }
+    pub fn at(&self, u: f64, v: f64) -> P3 { self.d1(u, v).0 }
+    pub fn normal(&self, u: f64, v: f64) -> P3 {
+        let (_, a, b) = self.d1(u, v);
+        cross(a, b)
+    }
+    pub fn uperiod(&self) -> Option<f64> {
+        match self {
+            Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..) | Surface::Revolution(..) => Some(TAU),
+            Surface::Extrusion(c, _) => c.period(),
+            _ => None,
+        }
+    }
+    pub fn vperiod(&self) -> Option<f64> {
+        match self {
+            Surface::Torus(..) => Some(TAU),
+            Surface::Revolution(c, ..) => c.period(),
+            _ => None,
+        }
+    }
+    /// Parameter domain (infinite where unbounded).
+    pub fn domain(&self) -> ([f64; 2], [f64; 2]) {
+        let inf = [f64::NEG_INFINITY, f64::INFINITY];
+        match self {
+            Surface::Plane(_) => (inf, inf),
+            Surface::Cyl(..) | Surface::Cone(..) => ([0.0, TAU], inf),
+            Surface::Sphere(..) => ([0.0, TAU], [-PI / 2.0, PI / 2.0]),
+            Surface::Torus(..) => ([0.0, TAU], [0.0, TAU]),
+            Surface::Nurbs(n) => {
+                let (a, b) = n.ku.domain();
+                let (c, d) = n.kv.domain();
+                ([a, b], [c, d])
+            }
+            Surface::Extrusion(c, _) => {
+                let (a, b) = c.domain();
+                ([a, b], inf)
+            }
+            Surface::Revolution(c, ..) => {
+                let (a, b) = c.domain();
+                ([0.0, TAU], [a, b])
+            }
+        }
+    }
+    /// Parameters of the surface point nearest p, near `hint` where given (periodic parameters
+    /// are unwrapped toward it; at singular points the hint's u is kept).
+    pub fn invert(&self, p: P3, hint: Option<P2>) -> P2 {
+        let near = |x: f64, h: Option<f64>| match h {
+            Some(h) => x + TAU * ((h - x) / TAU).round(),
+            None => x.rem_euclid(TAU),
+        };
+        let hu = hint.map(|h| h[0]);
+        let hv = hint.map(|h| h[1]);
+        match self {
+            Surface::Plane(a) => {
+                let q = a.local(p);
+                [q[0], q[1]]
+            }
+            Surface::Cyl(a, _) => {
+                let q = a.local(p);
+                [near(q[1].atan2(q[0]), hu), q[2]]
+            }
+            Surface::Cone(a, r, ang) => {
+                let q = a.local(p);
+                let (sa, ca) = ang.sin_cos();
+                let rho = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                // Nearest point on the generator line in the half-plane of p.
+                let v = (rho - r) * sa + q[2] * ca;
+                let rr = r + v * sa;
+                // Within the modelling tolerance of the apex the angle is the hint's.
+                let u = if rho < 1e-7 || rr.abs() < 1e-7 { hu.unwrap_or(0.0) } else { near(q[1].atan2(q[0]), hu) };
+                [u, v]
+            }
+            Surface::Sphere(a, _) => {
+                let q = a.local(p);
+                let rho = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                let v = q[2].atan2(rho);
+                let u = if rho < 1e-7 { hu.unwrap_or(0.0) } else { near(q[1].atan2(q[0]), hu) };
+                [u, v]
+            }
+            Surface::Torus(a, rr, _) => {
+                let q = a.local(p);
+                let rho = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                [near(q[1].atan2(q[0]), hu), near(q[2].atan2(rho - rr), hv)]
+            }
+            _ => self.invert_numeric(p, hint),
+        }
+    }
+    fn invert_numeric(&self, p: P3, hint: Option<P2>) -> P2 {
+        let (du, dv) = self.domain();
+        let clampd = |x: f64, d: [f64; 2]| x.clamp(d[0], d[1]);
+        let finite = |d: [f64; 2], c: f64| if d[0].is_finite() { d } else { [c - 1.0, c + 1.0] };
+        let start = match hint {
+            Some(h) => h,
+            None => {
+                // Grid search over the domain (for infinite directions, around the projection).
+                let (du2, dv2) = match self {
+                    Surface::Extrusion(c, d) => {
+                        let (a, b) = c.domain();
+                        let du2 = if a.is_finite() { [a, b] } else { let t = c.project(p, None); [t - 1.0, t + 1.0] };
+                        let t = clampd(c.project(p, None), du2);
+                        let v = dot(sub(p, c.at(t)), *d);
+                        (du2, [v - 1.0, v + 1.0])
+                    }
+                    _ => (finite(du, 0.0), finite(dv, 0.0)),
+                };
+                let m = 24;
+                let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
+                for i in 0..=m {
+                    for j in 0..=m {
+                        let uv = [du2[0] + (du2[1] - du2[0]) * i as f64 / m as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / m as f64];
+                        let d = dist(self.at(uv[0], uv[1]), p);
+                        if d < best.0 {
+                            best = (d, uv);
+                        }
+                    }
+                }
+                best.1
+            }
+        };
+        let (up, vp) = (self.uperiod().is_some(), self.vperiod().is_some());
+        let mut uv = start;
+        for _ in 0..40 {
+            let (s, a, b) = self.d1(uv[0], uv[1]);
+            let r = sub(p, s);
+            let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+            let (ra, rb) = (dot(r, a), dot(r, b));
+            let det = aa * bb - ab * ab;
+            let (x, y) = if det.abs() > 1e-24 * aa.max(bb).max(1e-300).powi(2) {
+                ((ra * bb - rb * ab) / det, (aa * rb - ab * ra) / det)
+            } else if aa >= bb && aa > 0.0 {
+                (ra / aa, 0.0)
+            } else if bb > 0.0 {
+                (0.0, rb / bb)
+            } else {
+                (0.0, 0.0)
+            };
+            uv[0] += x;
+            uv[1] += y;
+            if !up && du[0].is_finite() {
+                uv[0] = clampd(uv[0], du);
+            }
+            if !vp && dv[0].is_finite() {
+                uv[1] = clampd(uv[1], dv);
+            }
+            if x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
+                break;
+            }
+        }
+        uv
+    }
+}
+
+/// A parameter curve of an edge on a face, in the edge's parameter.
+#[derive(Clone, Debug)]
+pub enum PCurve {
+    Line { o: P2, d: P2 },
+    /// Cubic C1 Hermite pieces in Bezier form: piece k spans [knots[k], knots[k+1]] with poles
+    /// 3k..=3k+3.
+    Spline { knots: Vec<f64>, poles: Vec<P2> },
+}
+
+impl PCurve {
+    pub fn at(&self, t: f64) -> P2 {
+        match self {
+            PCurve::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
+            PCurve::Spline { knots, poles, .. } => {
+                // Piece k covers [knots[k], knots[k+1]] with poles 2k+0..2k+3 as a Bezier segment.
+                let n = knots.len() - 1;
+                let k = match knots.binary_search_by(|x| x.partial_cmp(&t).unwrap()) {
+                    Ok(i) => i.min(n - 1),
+                    Err(i) => i.saturating_sub(1).min(n - 1),
+                };
+                let s = (t - knots[k]) / (knots[k + 1] - knots[k]);
+                let (b0, b1, b2, b3) = (poles[3 * k], poles[3 * k + 1], poles[3 * k + 2], poles[3 * k + 3]);
+                let q = 1.0 - s;
+                let f = |i: usize| q * q * q * b0[i] + 3.0 * q * q * s * b1[i] + 3.0 * q * s * s * b2[i] + s * s * s * b3[i];
+                [f(0), f(1)]
+            }
+        }
+    }
+    pub fn shifted(&self, du: f64, dv: f64) -> PCurve {
+        match self {
+            PCurve::Line { o, d } => PCurve::Line { o: [o[0] + du, o[1] + dv], d: *d },
+            PCurve::Spline { knots, poles } => PCurve::Spline { knots: knots.clone(), poles: poles.iter().map(|p| [p[0] + du, p[1] + dv]).collect() },
+        }
+    }
+}
+
+/// Parameter curve of curve c over [t0, t1] on surface s, and the largest distance found between
+/// the curve and the surface along it (the edge needs at least that tolerance). `tol` is the fit
+/// target; `start` an optional parameter hint at t0.
+pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<P2>) -> (PCurve, f64) {
+    // A first hint from a point just inside, so a singular end point (pole, apex) takes the u of
+    // its neighbourhood.
+    let inner = s.invert(c.at(t0 + 1e-3 * (t1 - t0)), start);
+    let uv_of = |t: f64, h: P2| s.invert(c.at(t), Some(h));
+    let mut ts: Vec<f64> = Vec::new();
+    let mut uvs: Vec<P2> = Vec::new();
+    let n0 = match c {
+        Curve::Line { .. } => 4,
+        _ => ((t1 - t0).abs() / (PI / 8.0)).ceil().max(4.0) as usize,
+    }
+    .max(match c {
+        Curve::Nurbs(n) => n.pw.len(),
+        _ => 0,
+    });
+    let mut h = inner;
+    for i in 0..=n0 {
+        let t = t0 + (t1 - t0) * i as f64 / n0 as f64;
+        let uv = uv_of(t, h);
+        ts.push(t);
+        uvs.push(uv);
+        h = uv;
+    }
+    let dev_at = |t: f64, uv: P2| dist(s.at(uv[0], uv[1]), c.at(t));
+    // Affine in t? Then the parameter curve is a line, exactly.
+    let (a, b) = (uvs[0], uvs[n0]);
+    let dt = t1 - t0;
+    let d = [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
+    let line = PCurve::Line { o: [a[0] - d[0] * t0, a[1] - d[1] * t0], d };
+    let mut affine = true;
+    let mut dev: f64 = 0.0;
+    for k in 0..=2 * n0 {
+        let t = t0 + dt * (k as f64 + 0.37) / (2 * n0 + 1) as f64;
+        let q = line.at(t);
+        let proj = uv_of(t, q);
+        let e = dist(s.at(q[0], q[1]), s.at(proj[0], proj[1]));
+        dev = dev.max(dev_at(t, q));
+        if e > tol * 1e-3 {
+            affine = false;
+            break;
+        }
+    }
+    if affine {
+        return (line, dev);
+    }
+    // Hermite pieces with derivatives from the surface Jacobian, refined until the midpoints fit.
+    let deriv = |t: f64, uv: P2| -> Option<P2> {
+        let (_, dc) = c.d1(t);
+        let (_, su, sv) = s.d1(uv[0], uv[1]);
+        let (aa, ab, bb) = (dot(su, su), dot(su, sv), dot(sv, sv));
+        let det = aa * bb - ab * ab;
+        if det <= 1e-12 * aa * bb || det == 0.0 {
+            return None;
+        }
+        let (ra, rb) = (dot(dc, su), dot(dc, sv));
+        Some([(ra * bb - rb * ab) / det, (aa * rb - ab * ra) / det])
+    };
+    let mut pts: Vec<(f64, P2)> = ts.into_iter().zip(uvs).collect();
+    let build = |pts: &[(f64, P2)]| -> PCurve {
+        let n = pts.len();
+        let mut m: Vec<P2> = Vec::with_capacity(n);
+        for i in 0..n {
+            let fd = || -> P2 {
+                let (i0, i1) = if i == 0 { (0, 1) } else if i == n - 1 { (n - 2, n - 1) } else { (i - 1, i + 1) };
+                let (ta, a) = pts[i0];
+                let (tb, b) = pts[i1];
+                [(b[0] - a[0]) / (tb - ta), (b[1] - a[1]) / (tb - ta)]
+            };
+            m.push(deriv(pts[i].0, pts[i].1).unwrap_or_else(fd));
+        }
+        // Bezier form: 3 poles per piece plus the last end point.
+        let mut bez = vec![pts[0].1];
+        for i in 0..n - 1 {
+            let (ta, a) = pts[i];
+            let (tb, b) = pts[i + 1];
+            let hh = (tb - ta) / 3.0;
+            bez.push([a[0] + m[i][0] * hh, a[1] + m[i][1] * hh]);
+            bez.push([b[0] - m[i + 1][0] * hh, b[1] - m[i + 1][1] * hh]);
+            bez.push(b);
+        }
+        PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: bez }
+    };
+    let mut pc = build(&pts);
+    for _round in 0..12 {
+        let mut add_at: Vec<usize> = Vec::new();
+        dev = 0.0;
+        for i in 0..pts.len() - 1 {
+            let (ta, _) = pts[i];
+            let (tb, _) = pts[i + 1];
+            let mut worst: f64 = 0.0;
+            for f in [0.25, 0.5, 0.75] {
+                let t = ta + (tb - ta) * f;
+                let q = pc.at(t);
+                // Fit error against the projection of the curve point (the curve itself may lie
+                // off the surface; that distance is the edge's tolerance, not a fit error).
+                let proj = uv_of(t, q);
+                worst = worst.max(dist(s.at(q[0], q[1]), s.at(proj[0], proj[1])));
+                dev = dev.max(dev_at(t, q));
+            }
+            if worst > tol {
+                add_at.push(i);
+            }
+        }
+        if add_at.is_empty() || pts.len() > 2048 {
+            break;
+        }
+        for &i in add_at.iter().rev() {
+            let (ta, a) = pts[i];
+            let (tb, _) = pts[i + 1];
+            let t = 0.5 * (ta + tb);
+            let uv = uv_of(t, a);
+            pts.insert(i + 1, (t, uv));
+        }
+        pc = build(&pts);
+    }
+    (pc, dev)
+}
+
+impl PCurve {
+    /// Knots, multiplicities and poles of the C1 cubic B-spline form (for writing).
+    pub fn bspline(&self) -> Option<(Vec<f64>, Vec<usize>, Vec<P2>)> {
+        match self {
+            PCurve::Line { .. } => None,
+            PCurve::Spline { knots, poles } => {
+                let n = knots.len() - 1;
+                let mut ps = vec![poles[0]];
+                for k in 0..n {
+                    ps.push(poles[3 * k + 1]);
+                    ps.push(poles[3 * k + 2]);
+                }
+                ps.push(poles[3 * n]);
+                let mults = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+                Some((knots.clone(), mults, ps))
+            }
+        }
+    }
+}

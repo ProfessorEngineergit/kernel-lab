@@ -102,23 +102,34 @@ enum Shape {
     Prism(Prism),
     Lathe(Lathe),
     Parts(Vec<Shape>),
+    /// A general B-rep (imported); only operations that keep it as it is are supported.
+    G(bzk::gbrep::GBrep),
+}
+
+static CORPUS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+thread_local! {
+    /// The display mesh of the last `tessellate` step, written to argv[3].
+    static MESH: std::cell::RefCell<Option<bzk::tess::Mesh>> = const { std::cell::RefCell::new(None) };
 }
 
 enum Out {
     P(Brep),
     C(CBrep),
+    G(bzk::gbrep::GBrep),
 }
 impl Out {
     fn to_occt(&self) -> String {
         match self {
             Out::P(b) => b.to_occt(),
             Out::C(b) => b.to_occt(),
+            Out::G(b) => b.to_occt(),
         }
     }
 }
 
 fn cfaces(s: &Shape, out: &mut Vec<CFace>) -> Result<(), String> {
     match s {
+        Shape::G(_) => return Err("general B-rep in a part list".into()),
         Shape::Prism(p) => out.extend(p.faces()?),
         Shape::Lathe(l) => out.extend(l.faces()?),
         Shape::Poly(p) => {
@@ -139,6 +150,7 @@ fn cfaces(s: &Shape, out: &mut Vec<CFace>) -> Result<(), String> {
 fn output(s: &Shape) -> Result<Out, String> {
     match s {
         Shape::Poly(p) => Ok(Out::P(assemble(&p.faces)?)),
+        Shape::G(g) => Ok(Out::G(g.clone())),
         _ => {
             let mut f = Vec::new();
             cfaces(s, &mut f)?;
@@ -228,6 +240,7 @@ fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Optio
         Shape::Prism(p) => Shape::Prism(g(p).ok_or_else(|| Fail::Unsupported("transform".into()))?),
         Shape::Lathe(l) => Shape::Lathe(h(l).ok_or_else(|| Fail::Unsupported("transform".into()))?),
         Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform(x, f, g, h)).collect::<Result<_, _>>()?),
+        Shape::G(_) => return Err(Fail::Unsupported("transform of a general B-rep".into())),
     })
 }
 
@@ -263,6 +276,31 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
     match op {
         "box" => Ok(Shape::Poly(Solid::boxed(t.p3()?, t.p3()?))),
+        "tessellate" => match s(t.int()?)? {
+            Shape::G(g) => {
+                let (lin, ang) = (t.num()?, t.num()?);
+                let m = bzk::tess::tessellate(g, lin, ang).map_err(Fail::Error)?;
+                MESH.with(|x| *x.borrow_mut() = Some(m));
+                Ok(Shape::G(g.clone()))
+            }
+            _ => Err(Fail::Unsupported("display mesh of this shape kind".into())),
+        },
+        "stepRoundtrip" => match s(t.int()?)? {
+            Shape::G(g) => {
+                let text = bzk::stepout::export(g);
+                if let Ok(p) = std::env::var("BZK_DUMP_STEP") {
+                    let _ = std::fs::write(p, &text);
+                }
+                Ok(Shape::G(bzk::stepin::import(text.as_bytes()).map_err(|e| Fail::Error(format!("re-import: {e}")))?))
+            }
+            _ => Err(Fail::Unsupported("STEP export of this shape kind".into())),
+        },
+        "import" => {
+            let f = t.word()?;
+            let path = format!("{}/{}", CORPUS.get().map(|s| s.as_str()).unwrap_or("."), f);
+            let bytes = std::fs::read(&path).map_err(|e| Fail::Error(format!("{path}: {e}")))?;
+            Ok(Shape::G(bzk::stepin::import(&bytes).map_err(Fail::Unsupported)?))
+        }
         "cylinder" => {
             let (base, axis, r, h) = (t.p3()?, unit(t.p3()?), t.num()?, t.num()?);
             let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
@@ -531,6 +569,7 @@ fn nearest<T: Clone>(mut c: Vec<(f64, T)>) -> Result<T, Fail> {
 /// circular edges of a solid of revolution.
 fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
     match a {
+        Shape::G(_) => Err(Fail::Unsupported("fillet of a general B-rep".into())),
         Shape::Poly(sol) => {
             let mut edges: Vec<(f64, (P3, P3))> = Vec::new();
             let mut dirs = Vec::new();
@@ -831,6 +870,7 @@ fn map_region(r: &Region, f: &dyn Fn([f64; 2]) -> [f64; 2], flip: bool) -> Regio
 }
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let _ = CORPUS.set(args.get(1).cloned().unwrap_or_else(|| ".".into()));
     let brep_path = args.get(2).cloned().unwrap_or_else(|| "/dev/null".into());
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).unwrap();
@@ -885,6 +925,20 @@ fn main() {
     match result {
         Ok((b, ms, reps)) => {
             std::fs::write(&brep_path, b.to_occt()).unwrap();
+            if let (Some(mp), Some(m)) = (args.get(3), MESH.with(|x| x.borrow_mut().take())) {
+                let mut buf: Vec<u8> = Vec::with_capacity(8 + 12 * m.pos.len() + 4 * m.idx.len());
+                buf.extend_from_slice(&((3 * m.pos.len()) as u32).to_le_bytes());
+                buf.extend_from_slice(&(m.idx.len() as u32).to_le_bytes());
+                for p in &m.pos {
+                    for c in p {
+                        buf.extend_from_slice(&(*c as f32).to_le_bytes());
+                    }
+                }
+                for i in &m.idx {
+                    buf.extend_from_slice(&i.to_le_bytes());
+                }
+                std::fs::write(mp, buf).unwrap();
+            }
             println!("ok {ms:.6} {reps}");
         }
         Err(Fail::Unsupported(m)) => println!("unsupported {m}"),
