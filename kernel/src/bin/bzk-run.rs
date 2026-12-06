@@ -6,6 +6,7 @@ use bzk::brep::{assemble, Brep};
 use bzk::cbrep::{self, CBrep, CEdge, CFace, Curve, Surf};
 use bzk::geom2::{self, Rule, Seg};
 use bzk::poly::{add, boolean, cross, dot, extrude, mul, sub, unit, Op, Solid, P3};
+use bzk::geom::Motion;
 use bzk::lathe::Lathe;
 use bzk::prism::{Prism, Slab};
 type Region = bzk::geom2::Region;
@@ -235,12 +236,19 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
 }
 
 fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>, h: &dyn Fn(&Lathe) -> Option<Lathe>) -> Result<Shape, Fail> {
+    transform_g(s, f, g, h, None)
+}
+
+fn transform_g(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>, h: &dyn Fn(&Lathe) -> Option<Lathe>, m: Option<&Motion>) -> Result<Shape, Fail> {
     Ok(match s {
         Shape::Poly(p) => Shape::Poly(f(p)),
         Shape::Prism(p) => Shape::Prism(g(p).ok_or_else(|| Fail::Unsupported("transform".into()))?),
         Shape::Lathe(l) => Shape::Lathe(h(l).ok_or_else(|| Fail::Unsupported("transform".into()))?),
-        Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform(x, f, g, h)).collect::<Result<_, _>>()?),
-        Shape::G(_) => return Err(Fail::Unsupported("transform of a general B-rep".into())),
+        Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform_g(x, f, g, h, m)).collect::<Result<_, _>>()?),
+        Shape::G(b) => match m {
+            Some(m) => Shape::G(b.moved(m)),
+            None => return Err(Fail::Unsupported("this transform of a general B-rep".into())),
+        },
     })
 }
 
@@ -364,16 +372,19 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "translate" => {
             let a = s(t.int()?)?;
             let v = t.p3()?;
-            transform(a, &|p| p.map(|q| add(q, v), false), &|p| Some(p.moved(|q| add(q, v), |d| d)), &|l| Some(l.moved(|q| add(q, v), |d| d)))
+            let m = Motion { pt: &|q| add(q, v), dir: &|d| d };
+            transform_g(a, &|p| p.map(|q| add(q, v), false), &|p| Some(p.moved(|q| add(q, v), |d| d)), &|l| Some(l.moved(|q| add(q, v), |d| d)), Some(&m))
         }
         "rotate" => {
             let a = s(t.int()?)?;
             let (o, ax, ang) = (t.p3()?, unit(t.p3()?), t.num()?);
-            transform(
+            let m = Motion { pt: &|q| rot(q, o, ax, ang), dir: &|d| rot(d, [0.0; 3], ax, ang) };
+            transform_g(
                 a,
                 &|p| p.map(|q| rot(q, o, ax, ang), false),
                 &|p| Some(p.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))),
                 &|l| Some(l.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))),
+                Some(&m),
             )
         }
         "mirror" => {

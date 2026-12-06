@@ -212,3 +212,45 @@ What it does not cover, and the plan:
    through bzk rather than through the OCCT fallback.
 
 Until (2) and (3) exist, the corpus runs on OCCT in the hybrid drivers, and speedups there are 1x.
+
+## Booleans on general B-reps: topology from a mesh, geometry exact (2026-12-06)
+
+OCCT's general fuse computes every interference (vertex/edge/face against vertex/edge/face) with
+tolerances, then splits and classifies. Most of its time and most of its failures sit in deciding
+*topology* with floating-point geometry: which curves meet where, which pieces connect. The plan
+here separates the two questions.
+
+1. **Topology from the display meshes, decided exactly.** Both solids are tessellated (watertight,
+   shared vertices along edges, every triangle tagged with its face, every mesh edge on a B-rep
+   edge tagged with that edge). Crossings of mesh edges of one solid with triangles of the other
+   are decided with exact orientation predicates (Shewchuk's adaptive orient3d, `robust` crate).
+   Every crossing point is shared by exactly two triangle pairs, so the crossings chain into
+   closed loops by construction: no gaps, no dangling ends, whatever the geometry does. An exact
+   zero (a mesh vertex exactly on the other mesh) is reported as unsupported rather than guessed.
+2. **Labels give the B-rep events.** A loop point where a mesh edge lying on B-rep edge e of A
+   crosses face g of B is an edge-face event: an exact vertex there (Newton on curve(t) = S(u,v)).
+   Between two events a loop runs on one face pair (f, g): an exact intersection edge. Its points
+   are the mesh points refined onto both surfaces (4x4 Newton: S_f = S_g plus a plane across the
+   tangent), joined by cubic Hermite pieces refined until the curve stays within tolerance of both
+   surfaces, with parameter curves on both faces.
+3. **Classification is local.** At an edge-face event the edge's direction against the face's
+   outward normal says which side of the event is inside; edges and faces without events take
+   the state of their neighbours, and only components without any event need a point-in-solid
+   test (ray parity on the other mesh).
+4. **Faces are rebuilt in their own parameter space.** Kept pieces of the old wires and the new
+   intersection edges, oriented by the kept side (direction ±(n_g × n_f)), chain at shared
+   vertices (matching parameter positions at seams); outer loops and holes are sorted by signed
+   area. Surfaces never change, so faces keep their exact geometry.
+
+Why it can be fast: the expensive, fragile part of a boolean (finding and connecting all
+intersection branches) becomes integer-exact work on triangles, which is cheap and cannot
+disagree with itself; floating-point geometry is only ever asked to refine something whose
+topology is already known.
+
+Risks, written down before trying: the mesh may miss an intersection smaller than its
+deflection (two surfaces that barely touch) or see one too many near tangency; coincident faces
+(same surface, overlapping) give exact zeros; edges of A and B that cross each other exactly
+need merged events. The kernel detects these (exact zero, Newton failing to converge, a refined
+curve leaving its mesh loop by more than the deflection, a non-manifold result) and answers
+"unsupported", so the hybrid driver hands the case to OCCT. Coincident faces and edge-edge
+events are the next step after the generic case works.

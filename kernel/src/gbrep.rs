@@ -45,6 +45,23 @@ pub struct GBrep {
     pub solids: Vec<Vec<usize>>,
 }
 
+impl GBrep {
+    /// The B-rep under a rigid motion; parameter curves are unchanged.
+    pub fn moved(&self, m: &Motion) -> GBrep {
+        let mut g = self.clone();
+        for v in &mut g.verts {
+            v.p = (m.pt)(v.p);
+        }
+        for e in &mut g.edges {
+            e.curve = e.curve.as_ref().map(|c| c.moved(m));
+        }
+        for f in &mut g.faces {
+            f.surf = f.surf.moved(m);
+        }
+        g
+    }
+}
+
 fn w_ax(s: &mut String, a: &Ax) {
     let _ = write!(s, "{:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", a.o[0], a.o[1], a.o[2], a.z[0], a.z[1], a.z[2], a.x[0], a.x[1], a.x[2], a.y[0], a.y[1], a.y[2]);
 }

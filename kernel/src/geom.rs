@@ -26,7 +26,25 @@ pub struct Ax {
     pub y: P3,
 }
 
+/// A rigid motion: points and directions (rotation then translation).
+pub struct Motion<'a> {
+    pub pt: &'a dyn Fn(P3) -> P3,
+    pub dir: &'a dyn Fn(P3) -> P3,
+}
+
+fn moved_pw(pw: &[[f64; 4]], m: &Motion) -> Vec<[f64; 4]> {
+    pw.iter()
+        .map(|q| {
+            let p = (m.pt)([q[0] / q[3], q[1] / q[3], q[2] / q[3]]);
+            [p[0] * q[3], p[1] * q[3], p[2] * q[3], q[3]]
+        })
+        .collect()
+}
+
 impl Ax {
+    pub fn moved(&self, m: &Motion) -> Ax {
+        Ax { o: (m.pt)(self.o), z: (m.dir)(self.z), x: (m.dir)(self.x), y: (m.dir)(self.y) }
+    }
     pub fn new(o: P3, z: P3, xref: Option<P3>) -> Ax {
         let z = unit(z);
         let xr = xref.filter(|x| len(cross(*x, z)) > 1e-12).unwrap_or_else(|| if z[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
@@ -239,6 +257,15 @@ pub enum Curve {
 }
 
 impl Curve {
+    /// The curve under a rigid motion (same parametrisation).
+    pub fn moved(&self, m: &Motion) -> Curve {
+        match self {
+            Curve::Line { p, d } => Curve::Line { p: (m.pt)(*p), d: (m.dir)(*d) },
+            Curve::Circle { ax, r } => Curve::Circle { ax: ax.moved(m), r: *r },
+            Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: ax.moved(m), a: *a, b: *b },
+            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational })),
+        }
+    }
     pub fn d1(&self, t: f64) -> (P3, P3) {
         match self {
             Curve::Line { p, d } => (madd(*p, *d, t), *d),
@@ -359,6 +386,19 @@ pub enum Surface {
 }
 
 impl Surface {
+    /// The surface under a rigid motion (same parametrisation).
+    pub fn moved(&self, m: &Motion) -> Surface {
+        match self {
+            Surface::Plane(a) => Surface::Plane(a.moved(m)),
+            Surface::Cyl(a, r) => Surface::Cyl(a.moved(m), *r),
+            Surface::Cone(a, r, g) => Surface::Cone(a.moved(m), *r, *g),
+            Surface::Sphere(a, r) => Surface::Sphere(a.moved(m), *r),
+            Surface::Torus(a, r1, r2) => Surface::Torus(a.moved(m), *r1, *r2),
+            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational })),
+            Surface::Extrusion(c, d) => Surface::Extrusion(Box::new(c.moved(m)), (m.dir)(*d)),
+            Surface::Revolution(c, o, a) => Surface::Revolution(Box::new(c.moved(m)), (m.pt)(*o), (m.dir)(*a)),
+        }
+    }
     pub fn d1(&self, u: f64, v: f64) -> (P3, P3, P3) {
         match self {
             Surface::Plane(a) => (add(a.o, add(mul(a.x, u), mul(a.y, v))), a.x, a.y),
