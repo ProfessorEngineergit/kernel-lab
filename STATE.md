@@ -29,8 +29,7 @@
   aim for >=10x over OCCT at equal or better reliability in every category.
 
 ## Next
-- Hybrid driver: bzk where it supports the case, native/wasm OCCT otherwise, so the whole corpus
-  runs at OCCT reliability or better (the useful-to-Bezier shape of the kernel).
+- Hybrid drivers exist (hybrid-native, hybrid-wasm): 67/69 and 65/69, 4.3x and 3.2x over OCCT.
 - Next curved classes: revolve (turned parts = stacks along the axis with cones/spheres/tori),
   booleans of prisms on different axes (cross holes), fillets/chamfers on prism edges.
 - Corpus: gen-corpus still running in background (bench/cases/gen.log); then OCCT baselines on it.

@@ -84,7 +84,7 @@ for (const c of cases) {
   else fail++;
   const row = {
     id: c.id, category: c.category, source: c.source, driver: driverName,
-    status: o.status, ms: o.ms ?? null, reps: o.reps ?? 0,
+    status: o.status, engine: o.engine ?? null, ms: o.ms ?? null, reps: o.reps ?? 0,
     pass: v.pass, unsupported: !!v.unsupported, reasons: v.reasons,
     solids: v.solids, valid: v.valid, volume: v.volume, area: v.area, faces: v.faces,
     mesh: v.mesh ? { closed: v.mesh.closed, manifold: v.mesh.manifold, oriented: v.mesh.oriented, genus: v.mesh.genus, selfIntersections: v.mesh.selfIntersections, triangles: v.mesh.triangles } : null,

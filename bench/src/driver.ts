@@ -20,6 +20,8 @@ export interface RunOutcome {
   brep?: string;
   /** For `tessellate`: the kernel's own mesh. */
   mesh?: MeshInput;
+  /** For combined drivers: which kernel produced the result. */
+  engine?: string;
 }
 
 export interface Driver {

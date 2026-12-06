@@ -90,7 +90,14 @@ medians of up to 5 repetitions of the operation alone.
 - Speed, geometric mean over cases both pass: wasm vs occt-wasm 11.8x (28 cases; boolean 15.1x,
   cut12 12.0x, extrude 9.6x, split 16.2x, transform 4.6x); native vs occt-native 22.6x (boolean
   46.8x). Ring of 12 overlapping holes: 2 ms vs OCCT 120 ms native.
-- Two profiling fixes on the way: cutMany as one boolean (8.5 → by itself 3x), and edge-index
+- Two profiling fixes on the way: cutMany as one boolean (12-hole plate 27.5 → 8.5 ms), and edge-index
   cells sized from the mean edge length instead of the model (8.5 → 1.5 ms for the 12-hole plate).
 - Limits: only prisms along one axis (cross cylinders, revolve, fillets, ... unsupported); the
   256-gon decides topology, so contacts closer than its sag (7.5e-5·r) can be misjudged.
+
+## 2026-12-06 — Hybrid driver: bzk first, OCCT for what bzk does not support
+- `hybrid-native` / `hybrid-wasm`: a case bzk reports unsupported goes to OCCT; every other bzk
+  outcome stands. Fallback time is OCCT's alone.
+- Constructed: hybrid-native 67/69 (occt-native 66/69), geometric-mean speedup 4.3x over all 65
+  cases both pass; hybrid-wasm 65/69 (occt-wasm 64/69), 3.2x over 63. The factor rises with every
+  class bzk covers itself (OCCT-handled cases count as 1x).
