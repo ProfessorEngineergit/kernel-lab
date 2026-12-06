@@ -12,7 +12,8 @@ export class LabDriver extends OcctNativeDriver {
       this.prefix = [resolve(import.meta.dirname, 'wasi-run.mjs'), resolve(import.meta.dirname, '../../../kernel/target/wasm32-wasip1/release/bzk-run.wasm')];
     } else {
       this.name = 'lab-native';
-      this.runner = resolve(import.meta.dirname, '../../../kernel/target/release/bzk-run');
+      // BZK_RUNNER: another build of the runner (development).
+      this.runner = process.env.BZK_RUNNER ?? resolve(import.meta.dirname, '../../../kernel/target/release/bzk-run');
     }
   }
 }

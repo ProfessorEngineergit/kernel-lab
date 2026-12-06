@@ -12,7 +12,7 @@ import { Checker } from './check.ts';
 import type { Case } from './program.ts';
 
 const CORPUS = resolve(import.meta.dirname, '../../corpus');
-const RUNNER = resolve(import.meta.dirname, '../../kernel/target/release/bzk-run');
+const RUNNER = process.env.BZK_RUNNER ?? resolve(import.meta.dirname, '../../kernel/target/release/bzk-run');
 const manifest = JSON.parse(readFileSync(resolve(CORPUS, 'manifest.json'), 'utf8')).models as { id: string; file: string }[];
 const re = process.argv[2] ? new RegExp(process.argv[2]) : null;
 const k = await OcctKernel.init();
@@ -25,8 +25,11 @@ for (const m of manifest) {
   const mark = k.checkpoint();
   let refVol = NaN;
   try {
+    // The solid's volume: some files also carry open construction surfaces (NIST ctc_02, 04, 05),
+    // which OCCT's import keeps beside the solid and which would count in the whole shape's volume.
     const s = k.importStep(readFileSync(resolve(CORPUS, m.file), 'utf8'));
-    refVol = k.getVolume(s);
+    const solids = k.getSubShapes(s, 'solid');
+    refVol = solids.length === 1 ? k.getVolume(solids[0]!) : NaN;
   } catch { /* reference missing */ }
   k.releaseSince(mark);
   const brepPath = `/dev/shm/try-import-${process.pid}.brep`;

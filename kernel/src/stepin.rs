@@ -23,6 +23,8 @@ struct Imp<'a> {
     edges: FxMap<u32, (usize, bool)>,
     /// Base parameter curves per (edge, face) and their deviation.
     pcs: FxMap<(usize, usize), (PCurve, f64)>,
+    /// Known parameters of vertices on faces: hints that spare a global search.
+    vuv: FxMap<(usize, usize), P2>,
     /// Vertices only a single closed edge uses (they may be moved along it).
     tol: f64,
 }
@@ -378,10 +380,16 @@ impl<'a> Imp<'a> {
         if !self.pcs.contains_key(&(e, f)) {
             let ed = &self.b.edges[e];
             let s = &self.b.faces[f].surf;
+            let hint = self.vuv.get(&(f, ed.v0)).copied();
             let r = match &ed.curve {
-                Some(c) => pcurve(c, ed.t0, ed.t1, s, self.tol, None),
+                Some(c) => pcurve(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
+            if r.1.is_finite() {
+                let (a, b) = (r.0.at(ed.t0), r.0.at(ed.t1));
+                self.vuv.entry((f, ed.v0)).or_insert(a);
+                self.vuv.entry((f, ed.v1)).or_insert(b);
+            }
             if std::env::var("BZK_DEBUG").is_ok() {
                 let kind = match &r.0 { PCurve::Line { .. } => "line".to_string(), PCurve::Spline { knots, .. } => format!("spline {}", knots.len()) };
                 eprintln!("pcurve e{} f{} {:?} {} dev {:e}", e, f, std::mem::discriminant(&self.b.faces[f].surf), kind, r.1);
@@ -436,6 +444,7 @@ impl<'a> Imp<'a> {
             Some(p) => p,
             None => return,
         };
+        let single = wires.len() == 1;
         for w in wires.iter_mut() {
             let n = w.len();
             let se: Vec<(P2, P2)> = w.iter().map(|&(e, fw)| {
@@ -458,33 +467,82 @@ impl<'a> Imp<'a> {
             // Start right after the last singular junction.
             let r = *js.last().unwrap();
             let order: Vec<usize> = (0..n).map(|k| (r + k) % n).collect();
-            let mut out: Vec<(usize, bool)> = Vec::with_capacity(n + js.len());
-            let mut pos: Option<P2> = None;
-            let start = se[order[0]].0;
-            for &i in &order {
-                let (a, b) = se[i];
-                let mut sh = 0.0;
-                if let Some(p) = pos {
-                    let g = a[0] - p[0];
-                    if js.contains(&i) {
-                        // Short way: the degenerate edge spans the reduced gap.
-                        let d = g - pu * (g / pu).round();
-                        sh = (p[0] + d) - a[0];
-                        self.degen(f, w[i], p, d, &mut out);
-                    } else {
-                        let _ = g;
-                        sh = pu * ((p[0] - a[0]) / pu).round();
+            // Plan: per use (in order), an optional degenerate edge before it (p, d); the
+            // closing one after the last use. `adj` turns the first intermediate jump around.
+            let plan = |adj: f64| -> (Vec<Option<(P2, f64)>>, (P2, f64)) {
+                let mut pos: Option<P2> = None;
+                let start = se[order[0]].0;
+                let mut before = Vec::with_capacity(n);
+                let mut first = true;
+                for &i in &order {
+                    let (a, b) = se[i];
+                    let mut sh = 0.0;
+                    let mut deg = None;
+                    if let Some(p) = pos {
+                        if js.contains(&i) {
+                            let g = a[0] - p[0];
+                            let mut d = g - pu * (g / pu).round();
+                            if first {
+                                d += adj;
+                                first = false;
+                            }
+                            sh = (p[0] + d) - a[0];
+                            deg = Some((p, d));
+                        } else {
+                            sh = pu * ((p[0] - a[0]) / pu).round();
+                        }
                     }
+                    before.push(deg);
+                    pos = Some([b[0] + sh, b[1]]);
                 }
-                out.push(w[i]);
-                pos = Some([b[0] + sh, b[1]]);
+                let p = pos.unwrap();
+                (before, (p, start[0] - p[0]))
+            };
+            let build = |me: &mut Self, (before, close): (Vec<Option<(P2, f64)>>, (P2, f64))| -> Vec<(usize, bool)> {
+                let mut out: Vec<(usize, bool)> = Vec::with_capacity(n + js.len());
+                for (k, &i) in order.iter().enumerate() {
+                    if let Some((p, d)) = before[k] {
+                        me.degen(f, w[i], p, d, &mut out);
+                    }
+                    out.push(w[i]);
+                }
+                me.degen(f, w[order[0]], close.0, close.1, &mut out);
+                out
+            };
+            let mut out = build(self, plan(0.0));
+            if single && js.len() >= 2 && self.wire_area(f, &out) < 0.0 {
+                // The other way round at the first pole.
+                let (before, _) = plan(0.0);
+                let d1 = before.iter().flatten().next().map(|x| x.1).unwrap_or(0.0);
+                let alt = build(self, plan(-d1.signum() * pu));
+                if self.wire_area(f, &alt) > 0.0 {
+                    out = alt;
+                }
             }
-            // Close: back to the start exactly.
-            let p = pos.unwrap();
-            let d = start[0] - p[0];
-            self.degen(f, w[order[0]], p, d, &mut out);
             *w = out;
         }
+    }
+
+    /// Signed area of a wire in parameter space (chained).
+    fn wire_area(&mut self, f: usize, w: &[(usize, bool)]) -> f64 {
+        let (sh, _, _) = self.chain(f, w);
+        let mut pts: Vec<P2> = Vec::new();
+        for (k, &(e, fw)) in w.iter().enumerate() {
+            let pc = self.base_pc(e, f).0.clone();
+            let ed = &self.b.edges[e];
+            for i in 0..8 {
+                let x = i as f64 / 8.0;
+                let t = if fw { ed.t0 + (ed.t1 - ed.t0) * x } else { ed.t1 - (ed.t1 - ed.t0) * x };
+                let p = pc.at(t);
+                pts.push([p[0] + sh[k][0], p[1] + sh[k][1]]);
+            }
+        }
+        let mut a = 0.0;
+        for i in 0..pts.len() {
+            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+            a += p[0] * q[1] - q[0] * p[1];
+        }
+        0.5 * a
     }
 
     /// A degenerate edge at the start vertex of `next`, from parameter point p along u by d.
@@ -541,23 +599,189 @@ impl<'a> Imp<'a> {
         e2
     }
 
+    /// The range a wire covers in parameter direction `dir`, chained.
+    fn wire_range(&mut self, f: usize, w: &[(usize, bool)], dir: usize) -> (f64, f64) {
+        let (sh, _, _) = self.chain(f, w);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (k, &(e, _)) in w.iter().enumerate() {
+            let pc = self.base_pc(e, f).0.clone();
+            let ed = &self.b.edges[e];
+            for i in 0..=8 {
+                let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / 8.0;
+                let x = pc.at(t)[dir] + sh[k][dir];
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// The index of the use of wire `wi` starting at parameter c (direction `dir`, modulo the
+    /// period), creating a vertex there (moving a ring's only vertex, or splitting an edge).
+    fn vertex_at(&mut self, f: usize, wires: &mut Vec<Vec<(usize, bool)>>, wi: usize, dir: usize, c: f64, per: f64) -> R<usize> {
+        let red = |x: f64| x - per * (x / per).round();
+        let w = wires[wi].clone();
+        for k in 0..w.len() {
+            let (e, fw) = w[k];
+            let pc = self.base_pc(e, f).0.clone();
+            let (st, _) = ends(&pc, &self.b.edges[e], fw);
+            if red(st[dir] - c).abs() < 1e-9 {
+                return Ok(k);
+            }
+        }
+        let mut hit = None;
+        for k in 0..w.len() {
+            let (e, _) = w[k];
+            let ed = self.b.edges[e].clone();
+            let pc = self.base_pc(e, f).0.clone();
+            let g = |t: f64| red(pc.at(t)[dir] - c);
+            let n = 64;
+            for i in 0..n {
+                let (ta, tb) = (ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64, ed.t0 + (ed.t1 - ed.t0) * (i + 1) as f64 / n as f64);
+                let (ga, gb) = (g(ta), g(tb));
+                if ga * gb <= 0.0 && (ga - gb).abs() < per / 2.0 {
+                    let (mut lo, mut hi) = (ta, tb);
+                    for _ in 0..80 {
+                        let m = 0.5 * (lo + hi);
+                        if (g(lo) <= 0.0) == (g(m) <= 0.0) { lo = m } else { hi = m }
+                    }
+                    hit = Some((k, 0.5 * (lo + hi)));
+                    break;
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        let (k, t) = hit.ok_or("seam: no crossing on the loop")?;
+        let (e, _) = w[k];
+        let ed = self.b.edges[e].clone();
+        let ring = w.len() == 1 && ed.v0 == ed.v1 && ed.curve.as_ref().and_then(|c| c.period()).is_some();
+        let shared = self.b.edges.iter().enumerate().any(|(i, x)| i != e && (x.v0 == ed.v0 || x.v1 == ed.v0));
+        if ring && !shared {
+            let pnew = ed.curve.as_ref().unwrap().at(t);
+            let ee = &mut self.b.edges[e];
+            ee.t0 = t;
+            ee.t1 = t + TAU;
+            self.b.verts[ed.v0].p = pnew;
+            self.pcs.retain(|q, _| q.0 != e);
+            return Ok(0);
+        }
+        self.split_edge(e, t, wires);
+        let vn = self.b.edges[e].v1;
+        let w = &wires[wi];
+        (0..w.len())
+            .find(|&j| {
+                let (x, xf) = w[j];
+                (if xf { self.b.edges[x].v0 } else { self.b.edges[x].v1 }) == vn
+            })
+            .ok_or_else(|| "seam: split lost".to_string())
+    }
+
     /// Joins two loops winding once around the surface (in direction `dir`) with a seam, or
-    /// closes one such loop at the singular point `pole` with a seam and a degenerate edge.
+    /// closes one such loop at the singular point `pole` with a seam and a degenerate edge. The
+    /// seam runs from the loop going around forwards toward the face (its left side), at a
+    /// parameter no hole of the face covers.
     fn seam_face(&mut self, f: usize, wires: &mut Vec<Vec<(usize, bool)>>, wind: &[[i64; 2]], dir: usize, pole: Option<(f64, Option<usize>)>) -> R<()> {
-        let idx: Vec<usize> = (0..wires.len()).filter(|&i| wind[i][dir] != 0).collect();
         let surf = self.b.faces[f].surf.clone();
         let o = 1 - dir;
-        // Anchor: the start vertex of the first winding loop.
-        let ia = idx[0];
-        let wa = wires[ia].clone();
+        let per = if dir == 0 { surf.uperiod() } else { surf.vperiod() }.ok_or("seam: not periodic")?;
+        let per_o = if o == 0 { surf.uperiod() } else { surf.vperiod() };
+        // Left of a forward traversal in u is +v; in v it is -u.
+        let sigma = if dir == 0 { 1.0 } else { -1.0 };
+        let fwd_loop = (0..wires.len()).find(|&i| wind[i][dir] > 0);
+        let back_loop = (0..wires.len()).find(|&i| wind[i][dir] < 0);
+        let band = fwd_loop.is_some() && back_loop.is_some();
+        let ia = match (band, fwd_loop, back_loop) {
+            (true, Some(a), _) => a,
+            (false, Some(a), None) | (false, None, Some(a)) => a,
+            _ => return Err("seam: loops".into()),
+        };
+        // Free seam parameter: off every hole's range.
+        let holes: Vec<usize> = (0..wires.len()).filter(|&i| wind[i][dir] == 0).collect();
+        let mut forbidden: Vec<(f64, f64)> = Vec::new();
+        for &h in &holes {
+            let w = wires[h].clone();
+            forbidden.push(self.wire_range(f, &w, dir));
+        }
+        let red = |x: f64| x - per * (x / per).round();
+        let free = |c: f64| forbidden.iter().all(|&(lo, hi)| {
+            let m = 0.5 * (lo + hi);
+            let half = 0.5 * (hi - lo) + 1e-6 * per;
+            red(c - m).abs() > half
+        });
+        // Blocked: vertices of the loops going around (except a ring's only vertex, which can
+        // move) and hole ranges. The seam goes through the middle of the widest free gap, away
+        // from vertices where an edge may leave tangentially along the seam.
+        let mut blocked: Vec<(f64, f64)> = forbidden.iter().map(|&(lo, hi)| (lo, hi)).collect();
+        let mut ring_u: Option<f64> = None;
+        for wi in [Some(ia), if band { back_loop } else { None }].into_iter().flatten() {
+            let w = wires[wi].clone();
+            let ring = w.len() == 1 && {
+                let ed = &self.b.edges[w[0].0];
+                ed.v0 == ed.v1 && !self.b.edges.iter().enumerate().any(|(i, x)| i != w[0].0 && (x.v0 == ed.v0 || x.v1 == ed.v0))
+            };
+            for &(e, fw) in &w {
+                let pc = self.base_pc(e, f).0.clone();
+                let u = ends(&pc, &self.b.edges[e], fw).0[dir];
+                if ring {
+                    ring_u.get_or_insert(u);
+                } else {
+                    blocked.push((u, u));
+                }
+            }
+        }
+        let c_s = if blocked.is_empty() {
+            ring_u.unwrap_or(0.0)
+        } else {
+            let mut iv: Vec<(f64, f64)> = blocked.iter().map(|&(lo, hi)| (lo.rem_euclid(per), lo.rem_euclid(per) + (hi - lo))).collect();
+            iv.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut best = (f64::NEG_INFINITY, 0.0);
+            let mut reach = iv[0].1;
+            for k in 0..iv.len() {
+                reach = reach.max(iv[k].1);
+                let next = if k + 1 < iv.len() { iv[k + 1].0 } else { iv[0].0 + per };
+                if next - reach > best.0 {
+                    best = (next - reach, 0.5 * (reach + next));
+                }
+            }
+            if best.0 <= 1e-9 * per {
+                return Err("seam: no free position".into());
+            }
+            best.1
+        };
+        let _ = free;
+        let ka = self.vertex_at(f, wires, ia, dir, c_s, per)?;
+        let mut wa = wires[ia].clone();
+        wa.rotate_left(ka);
         let (e0, fw0) = wa[0];
-        let pc0 = self.base_pc(e0, f).0.clone();
-        let (ua, _) = ends(&pc0, &self.b.edges[e0], fw0);
-        let c_s = ua[dir];
         let va = if fw0 { self.b.edges[e0].v0 } else { self.b.edges[e0].v1 };
-        let new_seam = |me: &mut Self, from: (usize, f64), to: (usize, f64)| -> R<usize> {
+        let start_of = |me: &mut Self, uses: &[(usize, bool)]| -> P2 {
+            let (e, fw) = uses[0];
+            let pc = me.base_pc(e, f).0.clone();
+            ends(&pc, &me.b.edges[e], fw).0
+        };
+        let sa = start_of(self, &wa);
+        let c_s = sa[dir];
+        let pa = sa[o];
+        // Target on the other side: toward the face.
+        // The face lies to the left of the anchor loop's direction of travel.
+        let sg = sigma * (wind[ia][dir] as f64).signum();
+        let toward = |pb: f64| -> R<f64> {
+            match per_o {
+                Some(p) => {
+                    let d = (sg * (pb - pa)).rem_euclid(p);
+                    Ok(pa + sg * d)
+                }
+                None => {
+                    if sg * (pb - pa) > 0.0 { Ok(pb) } else { Err("seam: face on the wrong side".to_string()) }
+                }
+            }
+        };
+        let new_seam = |me: &mut Self, from: (usize, f64), to: (usize, f64)| -> R<(usize, bool)> {
             let curve = iso(&surf, dir, c_s).ok_or("seam: no iso curve")?;
-            let ((v0, t0), (v1, t1)) = if from.1 <= to.1 { (from, to) } else { (to, from) };
+            let fwd = from.1 <= to.1;
+            let ((v0, t0), (v1, t1)) = if fwd { (from, to) } else { (to, from) };
             let mut d = [0.0; 2];
             d[o] = 1.0;
             let mut org = [0.0; 2];
@@ -566,101 +790,25 @@ impl<'a> Imp<'a> {
             me.b.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
             let ei = me.b.edges.len() - 1;
             me.pcs.insert((ei, f), (PCurve::Line { o: org, d }, 0.0));
-            Ok(ei)
+            Ok((ei, fwd))
         };
-        let par_o = |me: &mut Self, uses: &[(usize, bool)], k: usize| -> f64 {
-            let (e, fw) = uses[k];
-            let pc = me.base_pc(e, f).0.clone();
-            ends(&pc, &me.b.edges[e], fw).0[o]
-        };
-        let pa = par_o(self, &wa, 0);
-        if idx.len() == 2 {
-            let ib = idx[1];
-            if wind[ia][dir] != -wind[ib][dir] {
-                return Err("seam: loops wind the same way".into());
-            }
+        if band {
+            let ib = back_loop.unwrap();
+            let kb = self.vertex_at(f, wires, ib, dir, c_s, per)?;
+            // vertex_at may have split an edge of A as well (shared edge): refresh A.
+            let mut wa2 = wires[ia].clone();
+            let ka2 = (0..wa2.len()).find(|&j| {
+                let (x, xf) = wa2[j];
+                (if xf { self.b.edges[x].v0 } else { self.b.edges[x].v1 }) == va
+            }).ok_or("seam: anchor lost")?;
+            wa2.rotate_left(ka2);
             let mut wb = wires[ib].clone();
-            // A vertex of B at the anchor's parameter, else move B's vertex if B is a single
-            // closed edge on a periodic curve.
-            let per = if dir == 0 { surf.uperiod() } else { surf.vperiod() }.unwrap();
-            let mut found = None;
-            for k in 0..wb.len() {
-                let (e, fw) = wb[k];
-                let pc = self.base_pc(e, f).0.clone();
-                let (s, _) = ends(&pc, &self.b.edges[e], fw);
-                let dd = s[dir] - c_s;
-                if (dd - per * (dd / per).round()).abs() < 1e-9 {
-                    found = Some(k);
-                    break;
-                }
-            }
-            let k = match found {
-                Some(k) => k,
-                None => {
-                    // The use of B whose parameter curve crosses c_s: solve there.
-                    let mut hit = None;
-                    for k in 0..wb.len() {
-                        let (e, _) = wb[k];
-                        let ed = self.b.edges[e].clone();
-                        let pc = self.base_pc(e, f).0.clone();
-                        let g = |t: f64| {
-                            let x = pc.at(t)[dir] - c_s;
-                            x - per * (x / per).round()
-                        };
-                        let n = 64;
-                        for i in 0..n {
-                            let (ta, tb) = (ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64, ed.t0 + (ed.t1 - ed.t0) * (i + 1) as f64 / n as f64);
-                            let (ga, gb) = (g(ta), g(tb));
-                            // A sign change that is not the wrap of g itself.
-                            if ga * gb <= 0.0 && (ga - gb).abs() < per / 2.0 {
-                                let (mut lo, mut hi) = (ta, tb);
-                                for _ in 0..80 {
-                                    let m = 0.5 * (lo + hi);
-                                    if (g(lo) <= 0.0) == (g(m) <= 0.0) { lo = m } else { hi = m }
-                                }
-                                hit = Some((k, 0.5 * (lo + hi)));
-                                break;
-                            }
-                        }
-                        if hit.is_some() {
-                            break;
-                        }
-                    }
-                    let (k, t) = hit.ok_or("seam: no crossing on the other loop")?;
-                    let (e, fw) = wb[k];
-                    let ed = self.b.edges[e].clone();
-                    let ring = wb.len() == 1 && ed.v0 == ed.v1 && ed.curve.as_ref().and_then(|c| c.period()).is_some();
-                    let shared = self.b.edges.iter().enumerate().any(|(i, x)| i != e && (x.v0 == ed.v0 || x.v1 == ed.v0));
-                    if ring && !shared {
-                        // Move the ring's only vertex to the seam point.
-                        let pnew = ed.curve.as_ref().unwrap().at(t);
-                        let ee = &mut self.b.edges[e];
-                        ee.t0 = t;
-                        ee.t1 = t + TAU;
-                        self.b.verts[ed.v0].p = pnew;
-                        self.pcs.retain(|q, _| q.0 != e);
-                        0
-                    } else {
-                        let e2 = self.split_edge(e, t, wires);
-                        wb = wires[ib].clone();
-                        let _ = e2;
-                        // The use that now starts at the new vertex.
-                        let vn = self.b.edges[e].v1;
-                        let _ = fw;
-                        (0..wb.len()).find(|&j| {
-                            let (x, xf) = wb[j];
-                            (if xf { self.b.edges[x].v0 } else { self.b.edges[x].v1 }) == vn
-                        }).ok_or("seam: split lost")?
-                    }
-                }
-            };
-            wb.rotate_left(k);
+            wb.rotate_left(kb);
             let (eb, fwb) = wb[0];
             let vb = if fwb { self.b.edges[eb].v0 } else { self.b.edges[eb].v1 };
-            let pb = par_o(self, &wb, 0);
-            let s = new_seam(self, (va, pa), (vb, pb))?;
-            let fwd = pa <= pb;
-            let mut w = wa.clone();
+            let pb = toward(start_of(self, &wb)[o])?;
+            let (s, fwd) = new_seam(self, (va, pa), (vb, pb))?;
+            let mut w = wa2;
             w.push((s, fwd));
             w.extend(wb.iter().copied());
             w.push((s, !fwd));
@@ -672,6 +820,7 @@ impl<'a> Imp<'a> {
         }
         // One loop around a singular point.
         let (pp, pv) = pole.ok_or("seam: one loop around, no pole")?;
+        let pp = toward(pp)?;
         let vp = match pv {
             Some(v) => v,
             None => {
@@ -682,15 +831,14 @@ impl<'a> Imp<'a> {
                 self.b.verts.len() - 1
             }
         };
-        let s = new_seam(self, (va, pa), (vp, pp))?;
-        let fwd = pa <= pp;
+        let (s, fwd) = new_seam(self, (va, pa), (vp, pp))?;
         // Degenerate edge along the pole line, one period long.
         let mut org = [0.0; 2];
         org[o] = pp;
         org[dir] = c_s;
         let mut d = [0.0; 2];
         d[dir] = 1.0;
-        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: TAU, v0: vp, v1: vp, tol: 1e-7, pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: per, v0: vp, v1: vp, tol: 1e-7, pcs: Vec::new() });
         let de = self.b.edges.len() - 1;
         self.pcs.insert((de, f), (PCurve::Line { o: org, d }, 0.0));
         let mut w = wa.clone();
@@ -706,7 +854,7 @@ impl<'a> Imp<'a> {
 pub fn import(src: &[u8]) -> R<GBrep> {
     let file = step::parse(src)?;
     let (len, ang) = units(&file);
-    let mut im = Imp { f: &file, len, ang, b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), tol: 1e-7 };
+    let mut im = Imp { f: &file, len, ang, b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: 1e-7 };
     // Solids.
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
     for id in file.ids() {
@@ -770,6 +918,44 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         let si = im.b.shells.len() - 1;
         im.b.solids.push(vec![si]);
         all_faces.extend(face_ids);
+    }
+    // Edges through a pole or apex are split there: a parameter curve cannot cross it.
+    for fi in 0..im.b.faces.len() {
+        let poles: Vec<P3> = match &im.b.faces[fi].surf {
+            Surface::Sphere(a, r) => vec![add(a.o, mul(a.z, *r)), sub(a.o, mul(a.z, *r))],
+            Surface::Cone(_, r, ang) => {
+                let v = -r / ang.sin();
+                vec![im.b.faces[fi].surf.at(0.0, v)]
+            }
+            _ => continue,
+        };
+        let edges: Vec<usize> = im.b.faces[fi].wires.iter().flatten().map(|u| u.0).collect();
+        for e in edges {
+            for &p in &poles {
+                let ed = im.b.edges[e].clone();
+                let Some(c) = &ed.curve else { continue };
+                // Nearest point of the edge to the pole, by sampling and refinement.
+                let n = 32;
+                let mut best = (f64::INFINITY, ed.t0);
+                for i in 0..=n {
+                    let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64;
+                    let d = dist(c.at(t), p);
+                    if d < best.0 {
+                        best = (d, t);
+                    }
+                }
+                let t = match c {
+                    Curve::Line { .. } | Curve::Nurbs(_) => c.project(p, Some(best.1)),
+                    _ => c.project(p, Some(best.1)),
+                };
+                let span = ed.t1 - ed.t0;
+                if t > ed.t0 + 1e-6 * span && t < ed.t1 - 1e-6 * span && dist(c.at(t), p) < 1e-6 {
+                    let mut none: Vec<Vec<(usize, bool)>> = Vec::new();
+                    im.split_edge(e, t, &mut none);
+                    break;
+                }
+            }
+        }
     }
     for (fi, vloops) in all_faces {
         {
@@ -890,9 +1076,35 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         } else {
             None
         };
+        if !dev.is_finite() {
+            return Err("STEP: an edge has no parameter curve on its face (through a pole?)".into());
+        }
         let ed = &mut im.b.edges[e];
         ed.tol = ed.tol.max(dev * 1.5);
         ed.pcs.push((fi, p1, p2));
+    }
+    // Edges on planes have no stored parameter curve (the projection is used): their
+    // tolerance covers the distance to the plane.
+    for fi in 0..im.b.faces.len() {
+        let Surface::Plane(a) = im.b.faces[fi].surf else { continue };
+        for w in im.b.faces[fi].wires.clone() {
+            for (e, _) in w {
+                let ed = &im.b.edges[e];
+                let Some(c) = &ed.curve else { continue };
+                let n = match c {
+                    Curve::Line { .. } => 1,
+                    Curve::Circle { .. } | Curve::Ellipse { .. } => 16,
+                    Curve::Nurbs(n) => 4 * n.pw.len(),
+                };
+                let mut d: f64 = 0.0;
+                for i in 0..=n {
+                    let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64;
+                    d = d.max(dot(sub(c.at(t), a.o), a.z).abs());
+                }
+                let ed = &mut im.b.edges[e];
+                ed.tol = ed.tol.max(d * 1.5);
+            }
+        }
     }
     // Vertex tolerances cover their edges.
     for i in 0..im.b.edges.len() {

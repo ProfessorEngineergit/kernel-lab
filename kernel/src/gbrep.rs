@@ -141,7 +141,7 @@ fn write_surface(s: &mut String, f: &Surface) {
     }
 }
 
-fn write_pcurve(s: &mut String, p: &PCurve) {
+fn write_pcurve(s: &mut String, p: &PCurve, t0: f64, t1: f64) {
     match p {
         PCurve::Line { o, d } => {
             let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -149,8 +149,8 @@ fn write_pcurve(s: &mut String, p: &PCurve) {
             if (l - 1.0).abs() < 1e-14 {
                 let _ = writeln!(s, "1 {:e} {:e} {:e} {:e}", o[0], o[1], d[0], d[1]);
             } else {
-                // Degree-1 B-spline over a long parameter range: exact for an affine map.
-                let (a, b) = (-1e6, 1e6);
+                // Degree-1 B-spline over the edge's range: exact for an affine map.
+                let (a, b) = (t0, t1);
                 let _ = writeln!(s, "7 0 0 1 2 2 {:e} {:e} {:e} {:e} {:e} 2 {:e} 2", o[0] + d[0] * a, o[1] + d[1] * a, o[0] + d[0] * b, o[1] + d[1] * b, a, b);
             }
         }
@@ -200,7 +200,7 @@ impl GBrep {
                 }
             }
             for (fi, p1, p2) in &e.pcs {
-                write_pcurve(&mut c2d, p1);
+                write_pcurve(&mut c2d, p1, e.t0, e.t1);
                 n2d += 1;
                 let i1 = n2d;
                 match p2 {
@@ -208,7 +208,7 @@ impl GBrep {
                         let _ = write!(et, "2  {} {} 0 {:e} {:e}\n", i1, fi + 1, e.t0, e.t1);
                     }
                     Some(p2) => {
-                        write_pcurve(&mut c2d, p2);
+                        write_pcurve(&mut c2d, p2, e.t0, e.t1);
                         n2d += 1;
                         let _ = write!(et, "3  {} {} CN {} 0 {:e} {:e}\n", i1, n2d, fi + 1, e.t0, e.t1);
                     }

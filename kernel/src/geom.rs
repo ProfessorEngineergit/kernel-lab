@@ -547,7 +547,9 @@ impl Surface {
             if !vp && dv[0].is_finite() {
                 uv[1] = clampd(uv[1], dv);
             }
-            if x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
+            // Converged when the step moves the surface point by less than 1e-11 (mm).
+            let step3 = len(add(mul(a, x), mul(b, y)));
+            if step3 < 1e-11 || x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
                 break;
             }
         }
@@ -631,7 +633,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         let proj = uv_of(t, q);
         let e = dist(s.at(q[0], q[1]), s.at(proj[0], proj[1]));
         dev = dev.max(dev_at(t, q));
-        if e > tol * 1e-3 {
+        if e > tol {
             affine = false;
             break;
         }
@@ -640,9 +642,19 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         return (line, dev);
     }
     // Hermite pieces with derivatives from the surface Jacobian, refined until the midpoints fit.
+    let span = t1 - t0;
     let deriv = |t: f64, uv: P2| -> Option<P2> {
-        let (_, dc) = c.d1(t);
-        let (_, su, sv) = s.d1(uv[0], uv[1]);
+        let (pc, dc) = c.d1(t);
+        let (ps, su, sv) = s.d1(uv[0], uv[1]);
+        let (aa0, ab0, bb0) = (dot(su, su), dot(su, sv), dot(sv, sv));
+        if dist(pc, ps) > tol && aa0 * bb0 - ab0 * ab0 > 1e-12 * aa0 * bb0 {
+            // Clearly off the surface (and not at a singular point): the derivative of the
+            // projection, by central differences.
+            let h = 1e-6 * span;
+            let a = s.invert(c.at(t - h), Some(uv));
+            let b = s.invert(c.at(t + h), Some(uv));
+            return Some([(b[0] - a[0]) / (2.0 * h), (b[1] - a[1]) / (2.0 * h)]);
+        }
         let (aa, ab, bb) = (dot(su, su), dot(su, sv), dot(sv, sv));
         let det = aa * bb - ab * ab;
         if det <= 1e-12 * aa * bb || det == 0.0 {
@@ -677,13 +689,23 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: bez }
     };
     let mut pc = build(&pts);
+    let mut fit: f64 = 0.0;
+    // Per piece: checked already (its worst fit error and deviation), or to be checked.
+    let mut known: Vec<Option<(f64, f64)>> = vec![None; pts.len() - 1];
     for _round in 0..12 {
+        fit = 0.0;
         let mut add_at: Vec<usize> = Vec::new();
         dev = 0.0;
         for i in 0..pts.len() - 1 {
+            if let Some((w, d)) = known[i] {
+                fit = fit.max(w);
+                dev = dev.max(d);
+                continue;
+            }
             let (ta, _) = pts[i];
             let (tb, _) = pts[i + 1];
             let mut worst: f64 = 0.0;
+            let mut pdev: f64 = 0.0;
             for f in [0.25, 0.5, 0.75] {
                 let t = ta + (tb - ta) * f;
                 let q = pc.at(t);
@@ -691,8 +713,14 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 // off the surface; that distance is the edge's tolerance, not a fit error).
                 let proj = uv_of(t, q);
                 worst = worst.max(dist(s.at(q[0], q[1]), s.at(proj[0], proj[1])));
-                dev = dev.max(dev_at(t, q));
+                pdev = pdev.max(dev_at(t, q));
             }
+            dev = dev.max(pdev);
+            // A piece that fits stays as it is (its Hermite data do not change).
+            if worst <= tol {
+                known[i] = Some((worst, pdev));
+            }
+            fit = fit.max(worst);
             if worst > tol {
                 add_at.push(i);
             }
@@ -706,8 +734,22 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             let t = 0.5 * (ta + tb);
             let uv = uv_of(t, a);
             pts.insert(i + 1, (t, uv));
+            known[i] = None;
+            known.insert(i + 1, None);
+            // Neighbours may take differenced derivatives from the new point.
+            if i > 0 {
+                known[i - 1] = None;
+            }
+            if i + 2 < known.len() {
+                known[i + 2] = None;
+            }
         }
         pc = build(&pts);
+    }
+    // A curve that cannot be followed in parameter space (through a pole, across a seam of a
+    // closed non-periodic surface) has no usable parameter curve.
+    if fit > 1e-5 {
+        dev = f64::INFINITY;
     }
     (pc, dev)
 }
