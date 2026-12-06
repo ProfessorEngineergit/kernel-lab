@@ -647,3 +647,189 @@ pub fn round_corners(r: &Region, corners: &[(P2, bool, f64)], tol: f64) -> Resul
     // Keep the corner pieces as built (two rounds on one circle stay two faces).
     Ok(out)
 }
+
+/// Point in region (crossings of a ray towards +x; lines and arcs).
+pub fn inside(r: &Region, p: P2) -> bool {
+    let mut c = false;
+    for g in r.iter().flatten().flatten() {
+        match *g {
+            Seg::Line { a, b } => {
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                    c = !c;
+                }
+            }
+            Seg::Arc { c: k, r, a, b, ccw } => {
+                let dy = p[1] - k[1];
+                if dy.abs() >= r {
+                    continue;
+                }
+                let dx = (r * r - dy * dy).sqrt();
+                let sw = sweep(k, a, b, ccw);
+                for x in [k[0] - dx, k[0] + dx] {
+                    if x <= p[0] {
+                        continue;
+                    }
+                    let q = [x, p[1]];
+                    let rel = if ccw { ang(k, q) - ang(k, a) } else { ang(k, a) - ang(k, q) }.rem_euclid(TAU);
+                    // Half-open [a, b) along the arc; a full circle counts everywhere.
+                    if a == b || rel < sw {
+                        c = !c;
+                    }
+                }
+            }
+        }
+    }
+    c
+}
+
+fn unit2(a: P2) -> P2 {
+    let m = dot2(a, a).sqrt();
+    [a[0] / m, a[1] / m]
+}
+
+/// The region shrunk by t (erosion: points at least t inside), for loops of lines and arcs.
+/// Convex corners stay sharp, concave corners become arcs of radius t, arcs change radius by t
+/// (and vanish when it reaches zero). Fails when the result would overlap itself.
+pub fn erode(r: &Region, t: f64) -> Result<Region, String> {
+    // Offset piece of a segment: material is on the left, so inward is the left normal.
+    #[derive(Clone, Copy)]
+    enum Off {
+        Line(P2, P2),
+        Arc(P2, f64, bool),
+        Gone,
+    }
+    let mut out: Region = Vec::new();
+    for sh in r {
+        let mut new_sh = Vec::new();
+        for (li, l) in sh.iter().enumerate() {
+            let offs: Vec<Off> = l
+                .iter()
+                .map(|g| match *g {
+                    Seg::Line { a, b } => {
+                        let d = unit2(sub2(b, a));
+                        let nrm = [-d[1], d[0]];
+                        Off::Line([a[0] + nrm[0] * t, a[1] + nrm[1] * t], d)
+                    }
+                    Seg::Arc { c, r, ccw, .. } => {
+                        let nr = if ccw { r - t } else { r + t };
+                        if nr <= 1e-12 * r { Off::Gone } else { Off::Arc(c, nr, ccw) }
+                    }
+                })
+                .collect();
+            if offs.len() == 1 {
+                match offs[0] {
+                    Off::Arc(c, nr, ccw) => {
+                        let p = [c[0] + nr, c[1]];
+                        new_sh.push(vec![Seg::Arc { c, r: nr, a: p, b: p, ccw }]);
+                    }
+                    _ => {
+                        if li == 0 {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            let live: Vec<usize> = (0..l.len()).filter(|&i| !matches!(offs[i], Off::Gone)).collect();
+            if live.len() < 2 {
+                return Err("shell: loop vanishes".into());
+            }
+            // Joint between consecutive live pieces i -> j at original vertex v (end of i).
+            let mut pts: Vec<(P2, Option<Seg>)> = Vec::new(); // (start of piece j, joint arc)
+            for k in 0..live.len() {
+                let (i, j) = (live[k], live[(k + 1) % live.len()]);
+                let v = l[i].b();
+                // Tangent directions at v.
+                let dir_end = |g: &Seg| -> P2 {
+                    match *g {
+                        Seg::Line { a, b } => unit2(sub2(b, a)),
+                        Seg::Arc { c, b, ccw, .. } => {
+                            let rr = unit2(sub2(b, c));
+                            if ccw { [-rr[1], rr[0]] } else { [rr[1], -rr[0]] }
+                        }
+                    }
+                };
+                let dir_start = |g: &Seg| -> P2 {
+                    match *g {
+                        Seg::Line { a, b } => unit2(sub2(b, a)),
+                        Seg::Arc { c, a, ccw, .. } => {
+                            let rr = unit2(sub2(a, c));
+                            if ccw { [-rr[1], rr[0]] } else { [rr[1], -rr[0]] }
+                        }
+                    }
+                };
+                let (u1, u2) = (dir_end(&l[i]), dir_start(&l[j]));
+                let turn = cross2(u1, u2);
+                let adjacent = (i + 1) % l.len() == j;
+                if adjacent && turn.abs() < 1e-9 && dot2(u1, u2) > 0.0 {
+                    // Tangent joint: both offsets pass through v + t·(left normal).
+                    let nrm = [-u1[1], u1[0]];
+                    pts.push(([v[0] + nrm[0] * t, v[1] + nrm[1] * t], None));
+                } else if adjacent && turn < 0.0 {
+                    // Concave corner: an arc of radius t about v (clockwise, material outside).
+                    let n1 = [-u1[1], u1[0]];
+                    let n2 = [-u2[1], u2[0]];
+                    let s = [v[0] + n1[0] * t, v[1] + n1[1] * t];
+                    let e = [v[0] + n2[0] * t, v[1] + n2[1] * t];
+                    pts.push((e, Some(Seg::Arc { c: v, r: t, a: s, b: e, ccw: false })));
+                } else {
+                    // Convex (or a vanished arc between): intersect the two offset curves.
+                    let p = match (offs[i], offs[j]) {
+                        (Off::Line(p1, d1), Off::Line(p2, d2)) => {
+                            let den = cross2(d1, d2);
+                            if den.abs() < 1e-12 {
+                                return Err("shell: parallel offsets".into());
+                            }
+                            let s = cross2(sub2(p2, p1), d2) / den;
+                            [p1[0] + d1[0] * s, p1[1] + d1[1] * s]
+                        }
+                        (Off::Line(p1, d1), Off::Arc(c, rr, _)) | (Off::Arc(c, rr, _), Off::Line(p1, d1)) => {
+                            let cs = line_circle(p1, d1, c, rr);
+                            let near = [v[0], v[1]];
+                            cs.into_iter().min_by(|a, b| dist2(*a, near).total_cmp(&dist2(*b, near))).ok_or("shell: no joint")?
+                        }
+                        (Off::Arc(c1, r1, _), Off::Arc(c2, r2, _)) => {
+                            let cs = circle_circle(c1, r1, c2, r2);
+                            cs.into_iter().min_by(|a, b| dist2(*a, v).total_cmp(&dist2(*b, v))).ok_or("shell: no joint")?
+                        }
+                        _ => return Err("shell: joint".into()),
+                    };
+                    pts.push((p, None));
+                }
+            }
+            // Pieces: live[k] runs from the joint before it to the joint after it.
+            let mut nl = Vec::new();
+            for k in 0..live.len() {
+                let i = live[k];
+                let start = pts[(k + live.len() - 1) % live.len()].0;
+                let end = match pts[k].1 {
+                    Some(Seg::Arc { a, .. }) => a,
+                    _ => pts[k].0,
+                };
+                match offs[i] {
+                    Off::Line(..) => {
+                        if dist2(start, end) > 1e-12 {
+                            nl.push(Seg::Line { a: start, b: end });
+                        }
+                    }
+                    Off::Arc(c, rr, ccw) => nl.push(Seg::Arc { c, r: rr, a: start, b: end, ccw }),
+                    Off::Gone => {}
+                }
+                if let Some(arc) = pts[k].1 {
+                    nl.push(arc);
+                }
+            }
+            new_sh.push(nl);
+        }
+        if !new_sh.is_empty() {
+            out.push(new_sh);
+        }
+    }
+    let area: f64 = out.iter().flatten().map(loop_area).sum();
+    let norm = boolean(&out, &vec![], Rule::Subject)?;
+    let narea: f64 = norm.iter().flatten().map(loop_area).sum();
+    if (area - narea).abs() > 1e-9 * area.abs().max(1.0) || area <= 0.0 {
+        return Err("shell: offset overlaps itself".into());
+    }
+    Ok(out)
+}

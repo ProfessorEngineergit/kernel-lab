@@ -118,3 +118,23 @@ medians of up to 5 repetitions of the operation alone.
 - Speed (geometric mean over cases both pass): wasm vs occt-wasm 14.8x (37 cases); native vs
   occt-native 35.7x (37). Hybrid (bzk + OCCT fallback): native 67/69 vs 66/69 at 8.3x over all
   65 cases both pass; wasm 65/69 vs 64/69 at 5.1x over 63.
+
+## 2026-12-06 — Fillet, chamfer, shell, offset, remove as 2D edits (kept)
+- Idea: on a prism, an edge along the axis is a corner of the 2D region; on a solid of
+  revolution, a circular edge is a corner of the (r, h) profile. Fillet/chamfer = round/bevel that
+  corner (the setbacks must fit the segments, else the request is refused: fillet/too-big).
+  A box takes the picked edge's direction as its prism axis. Shell with an open cap = full slab of
+  thickness t plus (region − region eroded by t); erosion offsets lines, shrinks arcs (they vanish
+  at r ≤ t, giving sharp inner corners), rounds concave corners. Offset of a cap moves the slab
+  end; offset of a wall shifts a line (neighbours re-trimmed) or changes a circle's radius. Remove
+  of a hole drops its loop; remove of a round restores the corner.
+- Constructed: 52 pass, 0 fail, 17 unsupported (was 38). bzk passes fillet/eats-top-face,
+  shell/rounded-box-t4-r3 and split/cylinder-through-axis, which OCCT fails, and both offset cases,
+  which occt-wasm does not support.
+- Hybrid (bzk + OCCT fallback): 69/69 native and wasm (OCCT alone 66/69 and 64/69).
+  Speed over cases both pass: lab-wasm 14.4x over occt-wasm (46 cases), lab-native 40.2x (48);
+  hybrid-wasm 6.8x (63), hybrid-native 14.1x (65). Timings taken while the corpus generator ran in
+  the background (noisier, likely pessimistic for both sides).
+- Still unsupported: 3D blends (fillet/chamfer of edges in several directions, boss root, hole
+  edge), partial and helical revolve, smooth/ruled polygon lofts, sweep along a curve, cross
+  cylinders, sphere touching a box, draft, taper, spline profiles.

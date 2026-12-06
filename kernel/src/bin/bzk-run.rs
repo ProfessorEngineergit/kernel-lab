@@ -7,7 +7,7 @@ use bzk::cbrep::{self, CBrep, CEdge, CFace, Curve, Surf};
 use bzk::geom2::{self, Rule, Seg};
 use bzk::poly::{add, boolean, cross, dot, extrude, mul, sub, unit, Op, Solid, P3};
 use bzk::lathe::Lathe;
-use bzk::prism::Prism;
+use bzk::prism::{Prism, Slab};
 type Region = bzk::geom2::Region;
 use std::io::Read;
 use std::time::Instant;
@@ -369,6 +369,13 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
             corner_op(a, &picks, op == "fillet", size)
         }
+        "shell" | "offsetFaces" | "removeFaces" => {
+            let a = s(t.int()?)?;
+            let amount = if op == "removeFaces" { 0.0 } else { t.num()? };
+            let n = t.int()?;
+            let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            face_op(a, &picks, op, amount)
+        }
         "sphere" => {
             let (c, r) = (t.p3()?, t.num()?);
             Ok(Shape::Lathe(Lathe::sphere(c, r, [0.0, 0.0, 1.0])))
@@ -638,6 +645,154 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
         }
         Shape::Parts(_) => Err(Fail::Unsupported("fillet of several solids".into())),
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PFace {
+    Cap { slab: usize, top: bool },
+    Wall { slab: usize, sh: usize, lp: usize, sg: usize },
+}
+
+fn pick_prism_face(p: &Prism, q: P3) -> Result<PFace, Fail> {
+    let d = sub(q, p.o);
+    let (u, v, w) = (dot(d, p.x), dot(d, p.y), dot(d, p.z));
+    let mut cands: Vec<(f64, PFace)> = Vec::new();
+    for (si, sl) in p.slabs.iter().enumerate() {
+        let edge = sl.r.iter().flatten().flatten().map(|g| seg_dist2([u, v], g)).fold(f64::INFINITY, f64::min);
+        let inside = geom2::inside(&sl.r, [u, v]);
+        for (z, top) in [(sl.z0, false), (sl.z1, true)] {
+            let below_or_above = if top { si + 1 < p.slabs.len() && p.slabs[si + 1].z0 == sl.z1 } else { si > 0 && p.slabs[si - 1].z1 == sl.z0 };
+            if below_or_above {
+                continue; // a level inside the stack: not simply this cap
+            }
+            let dz = w - z;
+            let dd = if inside { dz.abs() } else { (edge * edge + dz * dz).sqrt() };
+            cands.push((dd, PFace::Cap { slab: si, top }));
+        }
+        let dz = if w < sl.z0 { sl.z0 - w } else if w > sl.z1 { w - sl.z1 } else { 0.0 };
+        for (shi, sh) in sl.r.iter().enumerate() {
+            for (li, l) in sh.iter().enumerate() {
+                for (gi, g) in l.iter().enumerate() {
+                    let e = seg_dist2([u, v], g);
+                    cands.push(((e * e + dz * dz).sqrt(), PFace::Wall { slab: si, sh: shi, lp: li, sg: gi }));
+                }
+            }
+        }
+    }
+    nearest(cands)
+}
+
+/// A planar solid as a prism along the normal of the face nearest to q.
+fn poly_prism_for_face(sol: &Solid, q: P3) -> Result<Option<Prism>, Fail> {
+    let mut cands: Vec<(f64, P3)> = Vec::new();
+    for f in &sol.faces {
+        cands.push(((dot(f.n, q) + f.d).abs(), f.n));
+    }
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = cands[0].1;
+    let frame = Prism { o: [0.0; 3], x: perp(n), y: cross(n, perp(n)), z: n, slabs: vec![] };
+    Ok(Prism::from_poly(sol, &frame)?)
+}
+
+/// Shell (open faces), offset faces, remove faces: as 2D edits of a prism.
+fn face_op(a: &Shape, picks: &[P3], op: &str, amount: f64) -> Result<Shape, Fail> {
+    let p = match a {
+        Shape::Prism(p) => p.clone(),
+        Shape::Poly(sol) => match poly_prism_for_face(sol, picks[0])? {
+            Some(p) => p,
+            None => return Err(Fail::Unsupported(op.to_string())),
+        },
+        _ => return Err(Fail::Unsupported(op.to_string())),
+    };
+    let tol = 1e-9 * (1.0 + dot(p.o, p.o).sqrt()) + 5e-8;
+    let faces: Vec<PFace> = picks.iter().map(|q| pick_prism_face(&p, *q)).collect::<Result<_, _>>()?;
+    let mut out = p.clone();
+    match (op, faces.as_slice()) {
+        ("shell", [PFace::Cap { slab, top }]) if p.slabs.len() == 1 && amount > 0.0 => {
+            let sl = &p.slabs[*slab];
+            let inner = geom2::erode(&sl.r, amount)?;
+            let wall = geom2::boolean(&sl.r, &inner, Rule::Difference)?;
+            if sl.z1 - sl.z0 <= amount {
+                return Err(Fail::Error("shell: thicker than the solid".into()));
+            }
+            out.slabs = if *top {
+                vec![Slab { z0: sl.z0, z1: sl.z0 + amount, r: sl.r.clone() }, Slab { z0: sl.z0 + amount, z1: sl.z1, r: wall }]
+            } else {
+                vec![Slab { z0: sl.z0, z1: sl.z1 - amount, r: wall }, Slab { z0: sl.z1 - amount, z1: sl.z1, r: sl.r.clone() }]
+            };
+        }
+        ("offsetFaces", [PFace::Cap { slab, top }]) if p.slabs.len() == 1 => {
+            let sl = &mut out.slabs[*slab];
+            if *top { sl.z1 += amount } else { sl.z0 -= amount }
+            if sl.z1 - sl.z0 <= tol {
+                return Err(Fail::Error("offset: solid vanishes".into()));
+            }
+        }
+        ("offsetFaces", [PFace::Wall { slab, sh, lp, sg }]) if p.slabs.len() == 1 => {
+            let l = &mut out.slabs[*slab].r[*sh][*lp];
+            match l[*sg] {
+                Seg::Arc { c, r, a, b, ccw } if a == b => {
+                    let nr = if ccw { r + amount } else { r - amount };
+                    if nr <= tol {
+                        return Err(Fail::Error("offset: circle vanishes".into()));
+                    }
+                    let q = [c[0] + nr, c[1]];
+                    l[*sg] = Seg::Arc { c, r: nr, a: q, b: q, ccw };
+                }
+                Seg::Line { a, b } => {
+                    let n = l.len();
+                    let (Seg::Line { a: pa, .. }, Seg::Line { b: nb, .. }) = (l[(*sg + n - 1) % n], l[(*sg + 1) % n]) else {
+                        return Err(Fail::Unsupported("offset of a wall next to a curve".into()));
+                    };
+                    let d = { let x = [b[0] - a[0], b[1] - a[1]]; let m = (x[0] * x[0] + x[1] * x[1]).sqrt(); [x[0] / m, x[1] / m] };
+                    let out_n = [d[1], -d[0]];
+                    let (a2, b2) = ([a[0] + out_n[0] * amount, a[1] + out_n[1] * amount], [b[0] + out_n[0] * amount, b[1] + out_n[1] * amount]);
+                    let meet = |p1: [f64; 2], q1: [f64; 2], p2: [f64; 2], q2: [f64; 2]| -> Option<[f64; 2]> {
+                        let (d1, d2) = ([q1[0] - p1[0], q1[1] - p1[1]], [q2[0] - p2[0], q2[1] - p2[1]]);
+                        let den = d1[0] * d2[1] - d1[1] * d2[0];
+                        if den.abs() < 1e-12 { return None; }
+                        let s = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den;
+                        Some([p1[0] + d1[0] * s, p1[1] + d1[1] * s])
+                    };
+                    let na = meet(pa, a, a2, b2).ok_or_else(|| Fail::Unsupported("offset".into()))?;
+                    let nb2 = meet(a2, b2, b, nb).ok_or_else(|| Fail::Unsupported("offset".into()))?;
+                    l[(*sg + n - 1) % n] = Seg::Line { a: pa, b: na };
+                    l[*sg] = Seg::Line { a: na, b: nb2 };
+                    l[(*sg + 1) % n] = Seg::Line { a: nb2, b: nb };
+                }
+                _ => return Err(Fail::Unsupported("offset of a partial arc".into())),
+            }
+        }
+        ("removeFaces", [PFace::Wall { slab, sh, lp, sg }]) => {
+            let l = p.slabs[*slab].r[*sh][*lp].clone();
+            let n = l.len();
+            if *lp > 0 {
+                // A hole: remove its loop wherever the same loop is.
+                for s2 in out.slabs.iter_mut() {
+                    for shape in s2.r.iter_mut() {
+                        shape.retain(|x| !(x.len() == l.len() && x.iter().zip(&l).all(|(g, h)| (g.a()[0] - h.a()[0]).abs() <= tol && (g.a()[1] - h.a()[1]).abs() <= tol)));
+                    }
+                }
+            } else if let (Seg::Arc { .. }, Seg::Line { a: pa, b: pb }, Seg::Line { a: qa, b: qb }) = (l[*sg], l[(*sg + n - 1) % n], l[(*sg + 1) % n]) {
+                // A round between two lines: extend the lines to their corner.
+                let (d1, d2) = ([pb[0] - pa[0], pb[1] - pa[1]], [qb[0] - qa[0], qb[1] - qa[1]]);
+                let den = d1[0] * d2[1] - d1[1] * d2[0];
+                if den.abs() < 1e-12 {
+                    return Err(Fail::Unsupported("remove".into()));
+                }
+                let s = ((qa[0] - pa[0]) * d2[1] - (qa[1] - pa[1]) * d2[0]) / den;
+                let c = [pa[0] + d1[0] * s, pa[1] + d1[1] * s];
+                let lref = &mut out.slabs[*slab].r[*sh][*lp];
+                lref[(*sg + n - 1) % n] = Seg::Line { a: pa, b: c };
+                lref[(*sg + 1) % n] = Seg::Line { a: c, b: qb };
+                lref.remove(*sg);
+            } else {
+                return Err(Fail::Unsupported("remove".into()));
+            }
+        }
+        _ => return Err(Fail::Unsupported(format!("{op} of these faces"))),
+    }
+    Ok(Shape::Prism(out))
 }
 
 fn run_split(a: &Shape, o: P3, n: P3) -> Result<Shape, Fail> {

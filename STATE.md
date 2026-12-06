@@ -24,15 +24,17 @@
   planes/cylinders, assembly, BREP text), brep.rs (planar B-rep). Runner picks prism path when
   axes are parallel, else planar path, else "unsupported".
 - lathe.rs: solids of revolution (region in (r, h)); faces with given parameter lines.
-- 38/69 constructed cases pass, 0 fail. Best: 14.8x over occt-wasm (wasm vs wasm, 37 cases),
-  35.7x native vs native. Timing includes B-rep assembly.
+- 52/69 constructed cases pass, 0 fail. Best: 14.4x over occt-wasm (wasm vs wasm, 46 cases),
+  40.2x native vs native. Timing includes B-rep assembly. Fillet/chamfer/shell/offset/remove are
+  2D edits of prism regions or revolution profiles (bzk-run.rs: corner_op, face_op).
 - Target (results.md, "What is published about Parasolid"): no public Parasolid timings exist;
   aim for >=10x over OCCT at equal or better reliability in every category.
 
 ## Next
-- Hybrid drivers (hybrid-native, hybrid-wasm): 67/69 and 65/69 vs OCCT 66 and 64; 8.3x and 5.1x
+- Hybrid drivers (hybrid-native, hybrid-wasm): 69/69 both (OCCT 66 and 64); 14.1x and 6.8x
   over OCCT across all cases both pass.
-- Next: fillets/chamfers on prism edges along the axis (2D corner rounds), partial revolve,
-  ruled lofts of polygons (planar), booleans across axes (cross holes: needs real 3D
-  surface intersection), corpus baselines.
+- Next: local turned features on prisms (countersink/chamfer of a hole edge, boss-root fillet:
+  prism outside a radius + revolution inside, glue coplanar faces), partial revolve, ruled
+  polygon lofts, booleans across axes (needs real 3D surface intersection), corpus baselines
+  (generation: `sh bench/gen-corpus.sh`, resumable).
 - Corpus: gen-corpus still running in background (bench/cases/gen.log); then OCCT baselines on it.
