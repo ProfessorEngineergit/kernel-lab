@@ -9,7 +9,7 @@
  *
  *   node src/gen-corpus.ts [--limit n] [--only id-regex]
  */
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { OcctKernel } from 'occt-wasm';
@@ -17,7 +17,13 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' } } });
+// Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
+// --max-new N stops after N models not yet done. The final files are written when all are done.
+const PARTS = resolve(import.meta.dirname, '../cases/corpus-parts');
+mkdirSync(PARTS, { recursive: true });
+const partFile = (id: string) => resolve(PARTS, id.replace(/[^A-Za-z0-9_-]/g, '_') + '.json');
+let fresh = 0;
 const CORPUS = resolve(import.meta.dirname, '../../corpus');
 const manifest = JSON.parse(readFileSync(resolve(CORPUS, 'manifest.json'), 'utf8')).models as { id: string; file: string }[];
 type H = number & { __brand: 'ShapeHandle' };
@@ -55,6 +61,18 @@ function moved(m: MeshInput, f: (p: V3) => V3): MeshInput {
 }
 
 for (const model of models) {
+  if (existsSync(partFile(model.id))) {
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    cases.push(...part.cases);
+    skipped.push(...part.skipped);
+    continue;
+  }
+  if (args['max-new'] && fresh >= Number(args['max-new'])) {
+    console.error('stopping: more models to do');
+    process.exit(3);
+  }
+  fresh++;
+  const nCases = cases.length, nSkipped = skipped.length;
   const mark = k.checkpoint();
   const t0 = performance.now();
   try {
@@ -181,6 +199,7 @@ for (const model of models) {
     skipped.push({ id: model.id, why: e instanceof Error ? e.message : String(e) });
   } finally {
     k.releaseSince(mark);
+    writeFileSync(partFile(model.id), JSON.stringify({ cases: cases.slice(nCases), skipped: skipped.slice(nSkipped) }));
   }
 }
 

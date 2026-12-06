@@ -362,6 +362,13 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             run_split(a, o, n)
         }
+        "fillet" | "chamfer" => {
+            let a = s(t.int()?)?;
+            let size = t.num()?;
+            let n = t.int()?;
+            let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            corner_op(a, &picks, op == "fillet", size)
+        }
         "sphere" => {
             let (c, r) = (t.p3()?, t.num()?);
             Ok(Shape::Lathe(Lathe::sphere(c, r, [0.0, 0.0, 1.0])))
@@ -471,6 +478,165 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             Ok(Shape::Prism(Prism::new(o, xd, n, region, 0.0, c.signum() * len)))
         }
         other => Err(Fail::Unsupported(other.to_string())),
+    }
+}
+
+fn perp(a: P3) -> P3 {
+    let helper = if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    unit(cross(helper, a))
+}
+
+fn seg_dist2(q: [f64; 2], g: &Seg) -> f64 {
+    let d = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+    match *g {
+        Seg::Line { a, b } => {
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+            let t = (((q[0] - a[0]) * ab[0] + (q[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0);
+            d(q, [a[0] + ab[0] * t, a[1] + ab[1] * t])
+        }
+        Seg::Arc { c, r, a, b, ccw } => {
+            let sw = geom2::sweep(c, a, b, ccw);
+            let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+            let rel = if ccw { ang(q) - ang(a) } else { ang(a) - ang(q) }.rem_euclid(std::f64::consts::TAU);
+            if rel <= sw { (d(q, c) - r).abs() } else { d(q, a).min(d(q, b)) }
+        }
+    }
+}
+
+/// Nearest and second-nearest of (distance, item); refuses ties like the OCCT drivers do.
+fn nearest<T: Clone>(mut c: Vec<(f64, T)>) -> Result<T, Fail> {
+    c.sort_by(|a, b| a.0.total_cmp(&b.0));
+    match c.as_slice() {
+        [] => Err(Fail::Error("nothing to pick".into())),
+        [x] => Ok(x.1.clone()),
+        [x, y, ..] => {
+            if (y.0 - x.0).abs() <= 1e-9 * (1.0 + x.0) {
+                Err(Fail::Error("ambiguous pick".into()))
+            } else {
+                Ok(x.1.clone())
+            }
+        }
+    }
+}
+
+/// Fillet or chamfer of edges that are corners of a 2D section: edges along a prism's axis, or
+/// circular edges of a solid of revolution.
+fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
+    match a {
+        Shape::Poly(sol) => {
+            let mut edges: Vec<(f64, (P3, P3))> = Vec::new();
+            let mut dirs = Vec::new();
+            for p in picks {
+                edges.clear();
+                for f in &sol.faces {
+                    for l in &f.loops {
+                        for i in 0..l.len() {
+                            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                            if a > b {
+                                continue; // each edge once (it is used forward by one face)
+                            }
+                            let ab = sub(b, a);
+                            let tt = (dot(sub(*p, a), ab) / dot(ab, ab)).clamp(0.0, 1.0);
+                            let q = add(a, mul(ab, tt));
+                            edges.push((dot(sub(*p, q), sub(*p, q)).sqrt(), (a, b)));
+                        }
+                    }
+                }
+                let (ea, eb) = nearest(edges.clone())?;
+                dirs.push(unit(sub(eb, ea)));
+            }
+            let d = dirs[0];
+            if dirs.iter().any(|e| dot(cross(*e, d), cross(*e, d)) > 1e-24) {
+                return Err(Fail::Unsupported("fillet of edges in several directions".into()));
+            }
+            let frame = Prism { o: [0.0; 3], x: perp(d), y: cross(d, perp(d)), z: d, slabs: vec![] };
+            match Prism::from_poly(sol, &frame)? {
+                Some(p) => corner_op(&Shape::Prism(p), picks, fillet, size),
+                None => Err(Fail::Unsupported("fillet".into())),
+            }
+        }
+        Shape::Prism(p) => {
+            let tol = 1e-9 * (1.0 + dot(p.o, p.o).sqrt()) + 5e-8;
+            let mut corners = Vec::new();
+            for q in picks {
+                let d = sub(*q, p.o);
+                let (u, v, w) = (dot(d, p.x), dot(d, p.y), dot(d, p.z));
+                let mut cands: Vec<(f64, Option<[f64; 2]>)> = Vec::new();
+                for sl in &p.slabs {
+                    let dz = if w < sl.z0 { sl.z0 - w } else if w > sl.z1 { w - sl.z1 } else { 0.0 };
+                    for g in sl.r.iter().flatten().flatten() {
+                        let vtx = g.a();
+                        let dd = ((u - vtx[0]).powi(2) + (v - vtx[1]).powi(2) + dz * dz).sqrt();
+                        if !g.is_arc() || vtx != g.b() {
+                            cands.push((dd, Some(vtx)));
+                        }
+                        for z in [sl.z0, sl.z1] {
+                            let e = seg_dist2([u, v], g);
+                            cands.push(((e * e + (w - z).powi(2)).sqrt(), None));
+                        }
+                    }
+                }
+                // Several slabs give the same vertical edge: keep distinct distances per item.
+                cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cands.dedup_by(|a, b| (a.0 - b.0).abs() <= tol && a.1.is_some() == b.1.is_some() && match (a.1, b.1) { (Some(x), Some(y)) => (x[0] - y[0]).abs() <= tol && (x[1] - y[1]).abs() <= tol, _ => true });
+                match nearest(cands)? {
+                    Some(vtx) => corners.push((vtx, fillet, size)),
+                    None => {
+                        // A cap edge: fine if the prism is also a solid of revolution.
+                        if let Some(l) = Lathe::from_prism(p)? {
+                            return corner_op(&Shape::Lathe(l), picks, fillet, size);
+                        }
+                        return Err(Fail::Unsupported("fillet of an edge across the prism axis".into()));
+                    }
+                }
+            }
+            let mut out = p.clone();
+            let mut done = vec![false; corners.len()];
+            for sl in out.slabs.iter_mut() {
+                let here: Vec<([f64; 2], bool, f64)> = corners
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| sl.r.iter().flatten().flatten().any(|g| (g.a()[0] - c.0[0]).abs() <= tol && (g.a()[1] - c.0[1]).abs() <= tol))
+                    .map(|(i, c)| {
+                        done[i] = true;
+                        *c
+                    })
+                    .collect();
+                if !here.is_empty() {
+                    sl.r = geom2::round_corners(&sl.r, &here, tol)?;
+                }
+            }
+            if done.iter().any(|d| !d) {
+                return Err(Fail::Error("fillet: edge not found".into()));
+            }
+            Ok(Shape::Prism(out))
+        }
+        Shape::Lathe(l) => {
+            let tol = 1e-9 * (1.0 + l.size()) + 5e-8;
+            let mut corners = Vec::new();
+            for q in picks {
+                let d = sub(*q, l.o);
+                let h = dot(d, l.a);
+                let rr = dot(sub(d, mul(l.a, h)), sub(d, mul(l.a, h))).sqrt();
+                let mut cands: Vec<(f64, Option<[f64; 2]>)> = Vec::new();
+                for g in l.r.iter().flatten().flatten() {
+                    let v = g.a();
+                    if v[0] > tol {
+                        cands.push((((rr - v[0]).powi(2) + (h - v[1]).powi(2)).sqrt(), Some(v)));
+                    }
+                }
+                match nearest(cands)? {
+                    Some(v) => corners.push((v, fillet, size)),
+                    None => unreachable!(),
+                }
+            }
+            let mut out = l.clone();
+            out.r = geom2::round_corners(&l.r, &corners, tol)?;
+            out.sphere = false;
+            Ok(Shape::Lathe(out))
+        }
+        Shape::Parts(_) => Err(Fail::Unsupported("fillet of several solids".into())),
     }
 }
 

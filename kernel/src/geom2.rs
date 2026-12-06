@@ -551,3 +551,99 @@ fn circles_only(a: &Region) -> Option<Region> {
     }
     Some(out)
 }
+
+/// Rounds (fillet) or bevels (chamfer, equal distances) the corners of a region at the given
+/// vertices, where two line segments meet. Fails when a corner is not between two lines or when
+/// neighbouring corners need more of a segment than it has (no valid result).
+pub fn round_corners(r: &Region, corners: &[(P2, bool, f64)], tol: f64) -> Result<Region, String> {
+    let mut used = vec![false; corners.len()];
+    let mut out: Region = Vec::new();
+    for sh in r {
+        let mut new_sh = Vec::new();
+        for l in sh {
+            let n = l.len();
+            // Per vertex i (start of segment i): the corner, its setback t, and the new pieces.
+            let mut t = vec![0.0; n];
+            let mut kind: Vec<Option<(bool, f64)>> = vec![None; n];
+            for i in 0..n {
+                let v = l[i].a();
+                if let Some(k) = corners.iter().position(|c| dist2(c.0, v) <= tol) {
+                    let (Seg::Line { a: p0, .. }, Seg::Line { b: p2, .. }) = (l[(i + n - 1) % n], l[i]) else {
+                        return Err("fillet: corner next to a curve".into());
+                    };
+                    let u1 = { let d = sub2(v, p0); let m = dot2(d, d).sqrt(); [d[0] / m, d[1] / m] };
+                    let u2 = { let d = sub2(p2, v); let m = dot2(d, d).sqrt(); [d[0] / m, d[1] / m] };
+                    let turn = cross2(u1, u2);
+                    if turn.abs() < 1e-12 {
+                        return Err("fillet: no corner".into());
+                    }
+                    let phi = (-dot2(u1, u2)).clamp(-1.0, 1.0).acos(); // interior angle
+                    let (fillet, size) = (corners[k].1, corners[k].2);
+                    t[i] = if fillet { size / (phi / 2.0).tan() } else { size };
+                    kind[i] = Some((fillet, size));
+                    used[k] = true;
+                }
+            }
+            if kind.iter().all(|k| k.is_none()) {
+                new_sh.push(l.clone());
+                continue;
+            }
+            let mut nl: Vec<Seg> = Vec::new();
+            for i in 0..n {
+                let Seg::Line { a, b } = l[i] else {
+                    nl.push(l[i]);
+                    continue;
+                };
+                let d = sub2(b, a);
+                let m = dot2(d, d).sqrt();
+                let u = [d[0] / m, d[1] / m];
+                let (t0, t1) = (t[i], t[(i + 1) % n]);
+                if t0 + t1 > m + tol {
+                    return Err("fillet: too big for the faces it joins".into());
+                }
+                let p = [a[0] + u[0] * t0, a[1] + u[1] * t0];
+                let q = [b[0] - u[0] * t1, b[1] - u[1] * t1];
+                // Corner piece at the start of this segment (end of the previous one).
+                if let Some((fillet, size)) = kind[i] {
+                    let Seg::Line { a: pa, b: pb } = l[(i + n - 1) % n] else { unreachable!() };
+                    let du = { let dd = sub2(pb, pa); let mm = dot2(dd, dd).sqrt(); [dd[0] / mm, dd[1] / mm] };
+                    let s = [a[0] - du[0] * t0, a[1] - du[1] * t0];
+                    if fillet {
+                        let bis = { let bb = sub2(u, du); let mm = dot2(bb, bb).sqrt(); [bb[0] / mm, bb[1] / mm] };
+                        let phi = (-dot2(du, u)).clamp(-1.0, 1.0).acos();
+                        let dc = size / (phi / 2.0).sin();
+                        let c = [a[0] + bis[0] * dc, a[1] + bis[1] * dc];
+                        nl.push(Seg::Arc { c, r: size, a: s, b: p, ccw: cross2(du, u) > 0.0 });
+                    } else {
+                        nl.push(Seg::Line { a: s, b: p });
+                    }
+                }
+                if t0 + t1 < m - tol {
+                    nl.push(Seg::Line { a: p, b: q });
+                }
+            }
+            // Snap consecutive ends together (setbacks meeting on a vanished segment).
+            for i in 0..nl.len() {
+                let j = (i + 1) % nl.len();
+                let e = nl[i].b();
+                match &mut nl[j] {
+                    Seg::Line { a, .. } | Seg::Arc { a, .. } => *a = e,
+                }
+            }
+            new_sh.push(nl);
+        }
+        out.push(new_sh);
+    }
+    if let Some(k) = used.iter().position(|u| !u) {
+        return Err(format!("fillet: no corner at {:?}", corners[k].0));
+    }
+    // A valid result keeps its area under even-odd normalisation (no overlaps).
+    let area: f64 = out.iter().flatten().map(loop_area).sum();
+    let norm = boolean(&out, &vec![], Rule::Subject)?;
+    let narea: f64 = norm.iter().flatten().map(loop_area).sum();
+    if (area - narea).abs() > 1e-9 * area.abs().max(1.0) || norm.len() != out.len() {
+        return Err("fillet: result overlaps itself".into());
+    }
+    // Keep the corner pieces as built (two rounds on one circle stay two faces).
+    Ok(out)
+}

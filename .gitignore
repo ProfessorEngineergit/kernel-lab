@@ -7,3 +7,4 @@ corpus/*/
 bench/results/*.jsonl
 kernel/target/
 bench/occt-native/runner
+bench/cases/corpus-parts/
