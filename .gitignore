@@ -4,3 +4,4 @@ build/
 corpus/*/
 *.step
 *.stp
+bench/results/*.jsonl

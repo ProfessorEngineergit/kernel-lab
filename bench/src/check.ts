@@ -1,0 +1,129 @@
+/**
+ * One checker for every kernel. A result arrives as OCCT BREP text; it is read into OCCT (the
+ * wasm build) only to measure it: solids, B-rep validity (BRepCheck), exact volume and area
+ * (GProp), and a fine tessellation that is checked without OCCT: closed, manifold, oriented,
+ * no self-intersections, genus, mesh volume close to the B-rep volume.
+ */
+import { OcctKernel } from 'occt-wasm';
+import type { Case } from './program.ts';
+import type { RunOutcome } from './driver.ts';
+import { analyseMesh, type MeshReport } from './mesh.ts';
+
+export interface Verdict {
+  pass: boolean;
+  /** Not counted either way: the driver does not offer the operation. */
+  unsupported?: boolean;
+  reasons: string[];
+  solids?: number;
+  valid?: boolean;
+  volume?: number;
+  area?: number;
+  faces?: number;
+  mesh?: Omit<MeshReport, 'triangles' | 'vertices'> & { triangles: number };
+}
+
+type H = number & { __brand: 'ShapeHandle' };
+
+export class Checker {
+  k!: OcctKernel;
+  async init(): Promise<void> {
+    this.k = await OcctKernel.init();
+  }
+
+  check(c: Case, out: RunOutcome): Verdict {
+    const e = c.expect;
+    if (out.status === 'unsupported') return { pass: false, unsupported: true, reasons: [out.error ?? 'unsupported'] };
+    if (e.fails) {
+      return out.status === 'error'
+        ? { pass: true, reasons: [] }
+        : { pass: false, reasons: [out.status === 'ok' ? 'returned a shape for an impossible request' : out.status] };
+    }
+    if (out.status !== 'ok' || !out.brep) return { pass: false, reasons: [`${out.status}: ${out.error ?? ''}`] };
+    const k = this.k;
+    const mark = k.checkpoint();
+    const reasons: string[] = [];
+    const v: Verdict = { pass: false, reasons };
+    try {
+      const shape = k.fromBREP(out.brep) as H;
+      const solids = k.getSubShapes(shape, 'solid') as H[];
+      v.solids = solids.length;
+      const wantSolids = e.solids ?? 1;
+      if (solids.length !== wantSolids) reasons.push(`solids ${solids.length} != ${wantSolids}`);
+      // Shells or faces outside any solid are not a valid solid result.
+      const inSolids = new Set(solids.flatMap((s) => k.subShapeHashes(s, 'face', 2147483647)));
+      const loose = k.subShapeHashes(shape, 'face', 2147483647).filter((h) => !inSolids.has(h)).length;
+      if (loose > 0) reasons.push(`${loose} faces outside solids`);
+      v.valid = k.isValid(shape);
+      if (!v.valid) reasons.push('BRepCheck: invalid');
+      v.volume = solids.reduce((s, h) => s + k.getVolume(h), 0);
+      v.area = k.getSurfaceArea(shape);
+      // Faces per solid, summed: a face two solids share (a split) counts for each.
+      v.faces = solids.reduce((n, s) => n + k.getSubShapes(s, 'face').length, 0);
+      for (const s of solids) if (!(k.getVolume(s) > 0)) reasons.push('a solid with non-positive volume');
+      if (e.volume !== undefined) {
+        const tol = (e.volumeTol ?? 1e-6) * Math.abs(e.volume);
+        if (!(Math.abs(v.volume - e.volume) <= tol)) reasons.push(`volume ${v.volume} != ${e.volume}`);
+      }
+      if (e.volumeRange && !(v.volume >= e.volumeRange[0] && v.volume <= e.volumeRange[1])) {
+        reasons.push(`volume ${v.volume} outside [${e.volumeRange.join(', ')}]`);
+      }
+      if (e.area !== undefined) {
+        const tol = (e.areaTol ?? 1e-6) * Math.abs(e.area);
+        if (!(Math.abs(v.area - e.area) <= tol)) reasons.push(`area ${v.area} != ${e.area}`);
+      }
+      if (e.faces !== undefined && v.faces !== e.faces) reasons.push(`faces ${v.faces} != ${e.faces}`);
+      // Mesh checks, independent of OCCT's own notion of validity.
+      const bb = k.getBoundingBox(shape);
+      const diag = Math.hypot(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin);
+      const defl = Math.max(1e-4, 5e-4 * diag);
+      // Each solid on its own: solids of one result may share faces, edges or points.
+      const reps = solids.map((s) => {
+        let r = this.meshReport(s, defl);
+        if (r.selfIntersections > 0) {
+          // Confirm at a finer tessellation before calling it a self-intersection.
+          const fine = this.meshReport(s, defl / 8);
+          if (fine.selfIntersections === 0) r = fine;
+        }
+        return r;
+      });
+      const rep = reps.reduce((a, r) => ({
+        triangles: a.triangles + r.triangles, vertices: a.vertices + r.vertices, degenerate: a.degenerate + r.degenerate,
+        closed: a.closed && r.closed, manifold: a.manifold && r.manifold, oriented: a.oriented && r.oriented,
+        components: a.components + r.components, genus: a.genus + r.genus, volume: a.volume + r.volume,
+        selfIntersections: a.selfIntersections + r.selfIntersections,
+      }), { triangles: 0, vertices: 0, degenerate: 0, closed: true, manifold: true, oriented: true, components: 0, genus: 0, volume: 0, selfIntersections: 0 });
+      v.mesh = rep;
+      if (!rep.closed) reasons.push('mesh not closed');
+      if (!rep.manifold) reasons.push('mesh not manifold');
+      if (!rep.oriented) reasons.push('mesh not consistently oriented');
+      if (rep.selfIntersections > 0) reasons.push(`self-intersections: ${rep.selfIntersections}`);
+      if (e.genus !== undefined && rep.genus !== e.genus) reasons.push(`genus ${rep.genus} != ${e.genus}`);
+      const meshTol = 2 * defl * v.area + 1e-9 * Math.abs(v.volume);
+      if (!(Math.abs(rep.volume - v.volume) <= meshTol)) reasons.push(`mesh volume ${rep.volume} far from B-rep volume ${v.volume}`);
+      // The kernel's own display mesh, for the tessellate operation.
+      if (out.mesh) {
+        const own = analyseMesh(out.mesh, true);
+        if (!own.closed) reasons.push('display mesh not closed');
+        if (!own.manifold) reasons.push('display mesh not manifold');
+        if (!own.oriented) reasons.push('display mesh not oriented');
+        if (own.selfIntersections > 0) reasons.push(`display mesh self-intersections: ${own.selfIntersections}`);
+        const step = c.steps[c.timed as number];
+        const d = step && step.op === 'tessellate' ? step.linearDeflection : defl;
+        if (!(Math.abs(own.volume - v.volume) <= 2 * d * v.area + 1e-9 * Math.abs(v.volume))) {
+          reasons.push(`display mesh volume ${own.volume} far from ${v.volume}`);
+        }
+      }
+    } catch (err) {
+      reasons.push(`checker: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      k.releaseSince(mark);
+    }
+    v.pass = reasons.length === 0;
+    return v;
+  }
+
+  meshReport(shape: H, defl: number): MeshReport {
+    const m = this.k.tessellate(shape, { linearDeflection: defl, angularDeflection: 0.2 });
+    return analyseMesh({ positions: m.positions, indices: m.indices }, true);
+  }
+}

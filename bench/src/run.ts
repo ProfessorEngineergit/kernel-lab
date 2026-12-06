@@ -1,0 +1,100 @@
+/**
+ * Runs every case on one driver, checks each result and appends one JSON line per case.
+ *
+ *   node src/run.ts --driver occt-wasm [--filter regex] [--source constructed|nist|abc]
+ *                   [--out results/x.jsonl] [--reps 5] [--budget 1000] [--timeout 60000]
+ */
+import { Worker } from 'node:worker_threads';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { Checker } from './check.ts';
+import { allCases } from './cases.ts';
+import type { Case } from './program.ts';
+import type { RunOutcome } from './driver.ts';
+
+const { values: args } = parseArgs({
+  options: {
+    driver: { type: 'string', default: 'occt-wasm' },
+    filter: { type: 'string' },
+    source: { type: 'string' },
+    category: { type: 'string' },
+    out: { type: 'string' },
+    reps: { type: 'string', default: '5' },
+    budget: { type: 'string', default: '1000' },
+    timeout: { type: 'string', default: '60000' },
+    quiet: { type: 'boolean', default: false },
+  },
+});
+
+const driverName = args.driver!;
+const out = resolve(args.out ?? `results/${driverName}.jsonl`);
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, '');
+
+let cases: Case[] = await allCases();
+if (args.filter) cases = cases.filter((c) => new RegExp(args.filter!).test(c.id));
+if (args.source) cases = cases.filter((c) => c.source === args.source);
+if (args.category) cases = cases.filter((c) => c.category === args.category);
+
+const checker = new Checker();
+await checker.init();
+
+let worker: Worker | null = null;
+async function startWorker(): Promise<Worker> {
+  const w = new Worker(new URL('./worker.ts', import.meta.url), { workerData: { driver: driverName } });
+  await new Promise<void>((res, rej) => {
+    w.once('message', () => res());
+    w.once('error', rej);
+  });
+  return w;
+}
+
+async function runOne(c: Case): Promise<RunOutcome> {
+  worker ??= await startWorker();
+  const w = worker;
+  return await new Promise<RunOutcome>((res) => {
+    const timer = setTimeout(() => {
+      w.removeAllListeners();
+      void w.terminate();
+      worker = null;
+      res({ status: 'timeout', error: `over ${args.timeout} ms` });
+    }, Number(args.timeout));
+    w.once('message', (m: RunOutcome) => {
+      clearTimeout(timer);
+      w.removeAllListeners('error');
+      res(m);
+    });
+    w.once('error', (e) => {
+      clearTimeout(timer);
+      w.removeAllListeners();
+      worker = null;
+      res({ status: 'crash', error: e.message.slice(0, 300) });
+    });
+    w.postMessage({ case: c, opts: { maxReps: Number(args.reps), budgetMs: Number(args.budget) } });
+  });
+}
+
+let pass = 0, fail = 0, unsupported = 0;
+for (const c of cases) {
+  const o = await runOne(c);
+  const v = checker.check(c, o);
+  if (v.unsupported) unsupported++;
+  else if (v.pass) pass++;
+  else fail++;
+  const row = {
+    id: c.id, category: c.category, source: c.source, driver: driverName,
+    status: o.status, ms: o.ms ?? null, reps: o.reps ?? 0,
+    pass: v.pass, unsupported: !!v.unsupported, reasons: v.reasons,
+    solids: v.solids, valid: v.valid, volume: v.volume, area: v.area, faces: v.faces,
+    mesh: v.mesh ? { closed: v.mesh.closed, manifold: v.mesh.manifold, oriented: v.mesh.oriented, genus: v.mesh.genus, selfIntersections: v.mesh.selfIntersections, triangles: v.mesh.triangles } : null,
+  };
+  appendFileSync(out, JSON.stringify(row) + '\n');
+  if (!args.quiet) {
+    const mark = v.unsupported ? '·' : v.pass ? '✓' : '✗';
+    console.log(`${mark} ${c.id.padEnd(48)} ${o.ms !== undefined ? o.ms.toFixed(3).padStart(10) + ' ms' : ''.padStart(13)}  ${v.reasons.join('; ').slice(0, 160)}`);
+  }
+}
+console.log(`\n${driverName}: ${pass} pass, ${fail} fail, ${unsupported} unsupported, of ${cases.length}; wrote ${out}`);
+await worker?.terminate();
+process.exit(0);
