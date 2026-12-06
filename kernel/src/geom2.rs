@@ -437,6 +437,11 @@ pub fn boolean(a: &Region, b: &Region, rule: Rule) -> Result<Region, String> {
         Rule::Difference if a.is_empty() => return Ok(vec![]),
         Rule::Difference if b.is_empty() => return Ok(a.clone()),
         Rule::Subject if a.is_empty() => return Ok(vec![]),
+        Rule::Subject => {
+            if let Some(r) = circles_only(a) {
+                return Ok(r);
+            }
+        }
         _ => {}
     }
     let size = bbox_size(&[a, b]).max(1e-9);
@@ -501,4 +506,48 @@ pub fn from_polygons(polys: &[Vec<P2>]) -> Result<Region, String> {
         .map(|p| (0..p.len()).map(|i| Seg::Line { a: p[i], b: p[(i + 1) % p.len()] }).filter(|s| s.a() != s.b()).collect())
         .collect();
     boolean(&vec![shape], &vec![], Rule::Subject)
+}
+
+/// Even-odd normalisation of loops that are all full circles, none crossing another: nesting by
+/// containment, no overlay.
+fn circles_only(a: &Region) -> Option<Region> {
+    let mut cs: Vec<(P2, f64)> = Vec::new();
+    for l in a.iter().flatten() {
+        let [Seg::Arc { c, r, a, b, .. }] = l.as_slice() else { return None };
+        if a != b {
+            return None;
+        }
+        cs.push((*c, *r));
+    }
+    for i in 0..cs.len() {
+        for j in 0..i {
+            let d = dist2(cs[i].0, cs[j].0);
+            let (ri, rj) = (cs[i].1, cs[j].1);
+            // Disjoint or strictly nested, with a clear margin; anything else needs the overlay.
+            let margin = 1e-6 * (ri + rj);
+            if !(d > ri + rj + margin || d + ri.min(rj) < ri.max(rj) - margin) {
+                return None;
+            }
+        }
+    }
+    let inside = |i: usize, j: usize| dist2(cs[i].0, cs[j].0) + cs[i].1 < cs[j].1;
+    let depth: Vec<usize> = (0..cs.len()).map(|i| (0..cs.len()).filter(|&j| j != i && inside(i, j)).count()).collect();
+    let circle = |(c, r): (P2, f64), ccw: bool| {
+        let p = [c[0] + r, c[1]];
+        vec![Seg::Arc { c, r, a: p, b: p, ccw }]
+    };
+    let mut out = Vec::new();
+    for i in 0..cs.len() {
+        if depth[i] % 2 == 1 {
+            continue;
+        }
+        let mut sh = vec![circle(cs[i], true)];
+        for j in 0..cs.len() {
+            if depth[j] == depth[i] + 1 && inside(j, i) {
+                sh.push(circle(cs[j], false));
+            }
+        }
+        out.push(sh);
+    }
+    Some(out)
 }

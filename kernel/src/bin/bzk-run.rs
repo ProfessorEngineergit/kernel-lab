@@ -6,6 +6,7 @@ use bzk::brep::{assemble, Brep};
 use bzk::cbrep::{self, CBrep, CEdge, CFace, Curve, Surf};
 use bzk::geom2::{self, Rule, Seg};
 use bzk::poly::{add, boolean, cross, dot, extrude, mul, sub, unit, Op, Solid, P3};
+use bzk::lathe::Lathe;
 use bzk::prism::Prism;
 type Region = bzk::geom2::Region;
 use std::io::Read;
@@ -31,6 +32,13 @@ impl From<String> for Fail {
 
 /// A sketch profile: its frame (origin, x, normal) and its region (lines, arcs, circles).
 fn profile(t: &mut Tok) -> Result<(P3, P3, P3, Region), Fail> {
+    let (o, xd, n, loops) = profile_raw(t)?;
+    let r = geom2::boolean(&vec![loops], &vec![], Rule::Subject)?;
+    Ok((o, xd, n, r))
+}
+
+/// A profile's frame and its loops as given (paths may be open).
+fn profile_raw(t: &mut Tok) -> Result<(P3, P3, P3, Vec<Vec<Seg>>), Fail> {
     if t.word()? != "P" {
         return Err(Fail::Error("profile".into()));
     }
@@ -85,14 +93,14 @@ fn profile(t: &mut Tok) -> Result<(P3, P3, P3, Region), Fail> {
     if let Some(u) = unsupported {
         return Err(Fail::Unsupported(u));
     }
-    let r = geom2::boolean(&vec![loops], &vec![], Rule::Subject)?;
-    Ok((o, xd, n, r))
+    Ok((o, xd, n, loops))
 }
 
 #[derive(Clone)]
 enum Shape {
     Poly(Solid),
     Prism(Prism),
+    Lathe(Lathe),
     Parts(Vec<Shape>),
 }
 
@@ -112,9 +120,10 @@ impl Out {
 fn cfaces(s: &Shape, out: &mut Vec<CFace>) -> Result<(), String> {
     match s {
         Shape::Prism(p) => out.extend(p.faces()?),
+        Shape::Lathe(l) => out.extend(l.faces()?),
         Shape::Poly(p) => {
             for f in &p.faces {
-                let loops = f.loops.iter().map(|l| (0..l.len()).map(|i| CEdge { a: l[i], b: l[(i + 1) % l.len()], curve: Curve::Line }).collect()).collect();
+                let loops = f.loops.iter().map(|l| (0..l.len()).map(|i| CEdge { a: l[i], b: l[(i + 1) % l.len()], curve: Curve::Line, uv: None }).collect()).collect();
                 out.push(CFace { surf: Surf::Plane { n: f.n, d: f.d }, loops });
             }
         }
@@ -169,17 +178,56 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
             return Ok(Shape::Prism(r));
         }
     }
+    // Solids of revolution on one axis line.
+    let lathe_of = |x: &Shape, frame: Option<&Lathe>, rmax: f64, first: bool| -> Result<Option<Lathe>, Fail> {
+        Ok(match x {
+            Shape::Lathe(l) => Some(l.clone()),
+            Shape::Prism(p) => Lathe::from_prism(p)?,
+            // A planar solid acts as discs within the other's radius when only its caps matter.
+            Shape::Poly(s) => match frame {
+                Some(f) if op == Op::Common || (op == Op::Cut && !first) => Lathe::from_poly_within(s, f, rmax)?,
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    if matches!(a, Shape::Lathe(_)) || matches!(b, Shape::Lathe(_)) {
+        let la = lathe_of(a, None, 0.0, true)?;
+        let lb = lathe_of(b, None, 0.0, false)?;
+        let (la, lb) = match (la, lb) {
+            (Some(x), None) => {
+                let lb = lathe_of(b, Some(&x), x.max_r(), false)?;
+                (Some(x), lb)
+            }
+            (None, Some(y)) => (lathe_of(a, Some(&y), y.max_r(), true)?, Some(y)),
+            p => p,
+        };
+        if let (Some(x), Some(y)) = (la, lb) {
+            if let Some(r) = x.boolean(&y, rule)? {
+                return Ok(Shape::Lathe(r));
+            }
+        }
+        // Turned solids with only cylinders and planes, as prisms.
+        let pa = match a { Shape::Lathe(l) => l.to_prism().map(Shape::Prism), _ => Some(a.clone()) };
+        let pb = match b { Shape::Lathe(l) => l.to_prism().map(Shape::Prism), _ => Some(b.clone()) };
+        if let (Some(x), Some(y)) = (pa, pb) {
+            if !matches!(x, Shape::Lathe(_)) && !matches!(y, Shape::Lathe(_)) {
+                return boolean_shapes(&x, &y, op);
+            }
+        }
+    }
     match (as_poly(a)?, as_poly(b)?) {
         (Some(x), Some(y)) => Ok(Shape::Poly(finish(boolean(&x, &y, op))?)),
         _ => Err(Fail::Unsupported("boolean of curved solids on different axes".into())),
     }
 }
 
-fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>) -> Result<Shape, Fail> {
+fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>, h: &dyn Fn(&Lathe) -> Option<Lathe>) -> Result<Shape, Fail> {
     Ok(match s {
         Shape::Poly(p) => Shape::Poly(f(p)),
         Shape::Prism(p) => Shape::Prism(g(p).ok_or_else(|| Fail::Unsupported("transform".into()))?),
-        Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform(x, f, g)).collect::<Result<_, _>>()?),
+        Shape::Lathe(l) => Shape::Lathe(h(l).ok_or_else(|| Fail::Unsupported("transform".into()))?),
+        Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform(x, f, g, h)).collect::<Result<_, _>>()?),
     })
 }
 
@@ -278,41 +326,188 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "translate" => {
             let a = s(t.int()?)?;
             let v = t.p3()?;
-            transform(a, &|p| p.map(|q| add(q, v), false), &|p| Some(p.moved(|q| add(q, v), |d| d)))
+            transform(a, &|p| p.map(|q| add(q, v), false), &|p| Some(p.moved(|q| add(q, v), |d| d)), &|l| Some(l.moved(|q| add(q, v), |d| d)))
         }
         "rotate" => {
             let a = s(t.int()?)?;
             let (o, ax, ang) = (t.p3()?, unit(t.p3()?), t.num()?);
-            transform(a, &|p| p.map(|q| rot(q, o, ax, ang), false), &|p| Some(p.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))))
+            transform(
+                a,
+                &|p| p.map(|q| rot(q, o, ax, ang), false),
+                &|p| Some(p.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))),
+                &|l| Some(l.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))),
+            )
         }
         "mirror" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
-            transform(a, &|p| p.map(|q| sub(q, mul(n, 2.0 * dot(sub(q, o), n))), true), &|p| Some(p.mirrored(o, n)))
+            transform(a, &|p| p.map(|q| sub(q, mul(n, 2.0 * dot(sub(q, o), n))), true), &|p| Some(p.mirrored(o, n)), &|l| Some(l.mirrored(o, n)))
         }
         "scale" => {
             let a = s(t.int()?)?;
             let (c, f) = (t.p3()?, t.num()?);
-            transform(a, &|p| p.map(|q| add(c, mul(sub(q, c), f)), f < 0.0), &|p| p.scaled(c, f))
+            transform(a, &|p| p.map(|q| add(c, mul(sub(q, c), f)), f < 0.0), &|p| p.scaled(c, f), &|l| l.scaled(c, f))
         }
         "split" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
-            if let Shape::Prism(p) = a {
-                if let Some((lo, hi)) = p.split(o, n)? {
-                    let parts = [lo, hi].into_iter().filter(|x| !x.slabs.is_empty()).map(Shape::Prism).collect();
+            if let Shape::Lathe(l) = a {
+                if let Some((lo, hi)) = l.split(o, n)? {
+                    let parts = [lo, hi].into_iter().filter(|x| !x.r.is_empty()).map(Shape::Lathe).collect();
                     return Ok(Shape::Parts(parts));
                 }
+                if let Some(p) = l.to_prism() {
+                    return run_split(&Shape::Prism(p), o, n);
+                }
             }
-            match as_poly(a)? {
-                Some(p) => Ok(Shape::Poly(split_poly(&p, o, n)?)),
-                None => Err(Fail::Unsupported("split of curved solid".into())),
+            run_split(a, o, n)
+        }
+        "sphere" => {
+            let (c, r) = (t.p3()?, t.num()?);
+            Ok(Shape::Lathe(Lathe::sphere(c, r, [0.0, 0.0, 1.0])))
+        }
+        "revolve" => {
+            let (o, xd, n, region) = profile(&mut t)?;
+            let (ao, ad, ang, pitch) = (t.p3()?, unit(t.p3()?), t.num()?, t.num()?);
+            if pitch != 0.0 {
+                return Err(Fail::Unsupported("helical revolve".into()));
             }
+            if ang.abs() < std::f64::consts::TAU * (1.0 - 1e-12) {
+                return Err(Fail::Unsupported("partial revolve".into()));
+            }
+            let x = unit(xd);
+            let y = cross(n, x);
+            if dot(n, ad).abs() > 1e-12 || dot(n, sub(ao, o)).abs() > 1e-9 * (1.0 + dot(o, o).sqrt()) {
+                return Err(Fail::Unsupported("revolve axis off the profile plane".into()));
+            }
+            let mut e = unit(cross(ad, n));
+            // r must be positive on the profile.
+            let rmax = region.iter().flatten().flatten().map(|g| { let q = g.a(); dot(sub(add(o, add(mul(x, q[0]), mul(y, q[1]))), ao), e) }).fold(0.0, |m: f64, v| if v.abs() > m.abs() { v } else { m });
+            if rmax < 0.0 {
+                e = mul(e, -1.0);
+            }
+            let (r0, h0) = (dot(sub(o, ao), e), dot(sub(o, ao), ad));
+            let (rx, ry, hx, hy) = (dot(x, e), dot(y, e), dot(x, ad), dot(y, ad));
+            let flip = rx * hy - ry * hx < 0.0;
+            let f = |q: [f64; 2]| [r0 + rx * q[0] + ry * q[1], h0 + hx * q[0] + hy * q[1]];
+            let r = map_region(&region, &f, flip);
+            let lo = r.iter().flatten().flatten().map(|g| g.a()[0].min(g.b()[0])).fold(f64::INFINITY, f64::min);
+            if lo < -1e-9 * (1.0 + rmax.abs()) {
+                return Err(Fail::Unsupported("profile crosses the axis".into()));
+            }
+            Ok(Shape::Lathe(Lathe::new(ao, ad, e, r)))
+        }
+        "loft" => {
+            let ruled = t.int()? == 1;
+            let n = t.int()?;
+            let mut secs = Vec::new();
+            for _ in 0..n {
+                secs.push(profile(&mut t)?);
+            }
+            // Coaxial circles in parallel planes: a solid of revolution (cones; or one cylinder).
+            let mut pts: Vec<(P3, f64)> = Vec::new();
+            for (o, xd, nn, region) in &secs {
+                let [sh] = region.as_slice() else { return Err(Fail::Unsupported("loft".into())) };
+                let [l] = sh.as_slice() else { return Err(Fail::Unsupported("loft".into())) };
+                let [Seg::Arc { c, r, a, b, .. }] = l.as_slice() else { return Err(Fail::Unsupported("loft".into())) };
+                if a != b {
+                    return Err(Fail::Unsupported("loft".into()));
+                }
+                let x = unit(*xd);
+                let y = cross(*nn, x);
+                pts.push((add(*o, add(mul(x, c[0]), mul(y, c[1]))), *r));
+            }
+            let ax = unit(sub(pts[n - 1].0, pts[0].0));
+            for (o, _, nn, _) in &secs {
+                if (dot(*nn, ax).abs() - 1.0).abs() > 1e-12 {
+                    return Err(Fail::Unsupported("loft".into()));
+                }
+                let _ = o;
+            }
+            for (p, _) in &pts {
+                let d = sub(*p, pts[0].0);
+                let off = sub(d, mul(ax, dot(d, ax)));
+                if dot(off, off) > 1e-18 * (1.0 + dot(d, d)) {
+                    return Err(Fail::Unsupported("loft".into()));
+                }
+            }
+            let hs: Vec<f64> = pts.iter().map(|(p, _)| dot(sub(*p, pts[0].0), ax)).collect();
+            let radii: Vec<f64> = pts.iter().map(|x| x.1).collect();
+            // A smooth loft through more than two sections is a straight cone only if the
+            // radius is linear in height.
+            if !ruled && n > 2 {
+                for i in 1..n - 1 {
+                    let lin = radii[0] + (radii[n - 1] - radii[0]) * (hs[i] - hs[0]) / (hs[n - 1] - hs[0]);
+                    if (lin - radii[i]).abs() > 1e-12 * (1.0 + radii[i]) {
+                        return Err(Fail::Unsupported("smooth loft".into()));
+                    }
+                }
+            }
+            let mut poly: Vec<[f64; 2]> = vec![[0.0, hs[0]]];
+            for i in 0..n {
+                poly.push([radii[i], hs[i]]);
+            }
+            poly.push([0.0, hs[n - 1]]);
+            let loops: Vec<Seg> = (0..poly.len()).map(|i| Seg::Line { a: poly[i], b: poly[(i + 1) % poly.len()] }).filter(|g| g.a() != g.b()).collect();
+            let region = geom2::boolean(&vec![vec![loops]], &vec![], Rule::Subject)?;
+            let helper = if ax[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            Ok(Shape::Lathe(Lathe::new(pts[0].0, ax, unit(cross(helper, ax)), region)))
+        }
+        "sweep" => {
+            let (o, xd, n, region) = profile(&mut t)?;
+            let (po, pxd, pn, path) = profile_raw(&mut t)?;
+            // A straight path along the profile normal is an extrusion.
+            let [l] = path.as_slice() else { return Err(Fail::Unsupported("sweep".into())) };
+            let [Seg::Line { a, b }] = l.as_slice() else { return Err(Fail::Unsupported("sweep along a curve".into())) };
+            let px = unit(pxd);
+            let py = cross(pn, px);
+            let w = |q: [f64; 2]| add(po, add(mul(px, q[0]), mul(py, q[1])));
+            let d = sub(w(*b), w(*a));
+            let len = dot(d, d).sqrt();
+            let c = dot(unit(d), n);
+            if (c.abs() - 1.0).abs() > 1e-12 {
+                return Err(Fail::Unsupported("sweep oblique to the profile".into()));
+            }
+            Ok(Shape::Prism(Prism::new(o, xd, n, region, 0.0, c.signum() * len)))
         }
         other => Err(Fail::Unsupported(other.to_string())),
     }
 }
 
+fn run_split(a: &Shape, o: P3, n: P3) -> Result<Shape, Fail> {
+    if let Shape::Prism(p) = a {
+        if let Some((lo, hi)) = p.split(o, n)? {
+            let parts = [lo, hi].into_iter().filter(|x| !x.slabs.is_empty()).map(Shape::Prism).collect();
+            return Ok(Shape::Parts(parts));
+        }
+    }
+    match as_poly(a)? {
+        Some(p) => Ok(Shape::Poly(split_poly(&p, o, n)?)),
+        None => Err(Fail::Unsupported("split of curved solid".into())),
+    }
+}
+
+fn map_region(r: &Region, f: &dyn Fn([f64; 2]) -> [f64; 2], flip: bool) -> Region {
+    r.iter()
+        .map(|sh| {
+            sh.iter()
+                .map(|l| {
+                    let m: Vec<Seg> = l
+                        .iter()
+                        .map(|g| match *g {
+                            Seg::Line { a, b } => Seg::Line { a: f(a), b: f(b) },
+                            Seg::Arc { c, r, a, b, ccw } => {
+                                let fa = f(a);
+                                Seg::Arc { c: f(c), r, a: fa, b: if a == b { fa } else { f(b) }, ccw: ccw != flip }
+                            }
+                        })
+                        .collect();
+                    if flip { m.iter().rev().map(|g| g.rev()).collect() } else { m }
+                })
+                .collect()
+        })
+        .collect()
+}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let brep_path = args.get(2).cloned().unwrap_or_else(|| "/dev/null".into());

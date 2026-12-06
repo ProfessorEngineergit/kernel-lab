@@ -6,6 +6,7 @@ pub mod brep;
 pub mod cbrep;
 pub mod fxhash;
 pub mod geom2;
+pub mod lathe;
 pub mod poly;
 pub mod prism;
 

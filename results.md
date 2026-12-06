@@ -101,3 +101,20 @@ medians of up to 5 repetitions of the operation alone.
 - Constructed: hybrid-native 67/69 (occt-native 66/69), geometric-mean speedup 4.3x over all 65
   cases both pass; hybrid-wasm 65/69 (occt-wasm 64/69), 3.2x over 63. The factor rises with every
   class bzk covers itself (OCCT-handled cases count as 1x).
+
+## 2026-12-06 — Solids of revolution (kept)
+- Idea: a full-turn solid is a region in the (r, h) half-plane; booleans of solids sharing an
+  axis line are 2D booleans of their regions (same exact-arc machinery as prisms). Each profile
+  segment turns into one face whose parameter domain is a rectangle, so the builder hands the
+  B-rep its parameter lines (u along circles, v along the seam) and its poles (degenerate edges):
+  planes (discs, rings), cylinders, cones, spheres, tori, written as OCCT elementary surfaces.
+- Also: spheres take any axis through their centre (two spheres use the line through both);
+  a box acts as a stack of discs within the other solid's radius for intersect/cut when its side
+  faces stay outside that radius (sphere ∩ slab); coaxial circle lofts are cones; a sweep along a
+  straight line across the profile is an extrusion; disc/ring prisms convert to revolutions and
+  plane/cylinder-only revolutions to prisms. Profiles of separate circles skip the overlay.
+- Constructed: 38 pass, 0 fail, 31 unsupported (was 29). New: revolve ring/on-axis/torus/cone tip,
+  loft cone-frustum/three-circles, sweep/line, sphere-slab, sphere-minus-sphere.
+- Speed (geometric mean over cases both pass): wasm vs occt-wasm 14.8x (37 cases); native vs
+  occt-native 35.7x (37). Hybrid (bzk + OCCT fallback): native 67/69 vs 66/69 at 8.3x over all
+  65 cases both pass; wasm 65/69 vs 64/69 at 5.1x over 63.

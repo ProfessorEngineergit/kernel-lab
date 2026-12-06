@@ -12,13 +12,22 @@ pub enum Curve {
     Line,
     /// Circle about c with unit normal n; the edge runs counter-clockwise about n from a to b.
     Circle { c: P3, n: P3, r: f64, full: bool },
+    /// A pole: a point where a face's boundary runs along a parameter line (needs `uv`).
+    Degenerate,
 }
+
+/// Parameter line of an edge use on its face: origin and direction (unit speed in the edge's
+/// own parameter, from a to b).
+pub type Uv = ([f64; 2], [f64; 2]);
 
 #[derive(Clone, Copy, Debug)]
 pub struct CEdge {
     pub a: P3,
     pub b: P3,
     pub curve: Curve,
+    /// Parameter line on the face's surface, given by builders that know it (surfaces of
+    /// revolution); computed otherwise.
+    pub uv: Option<Uv>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +37,49 @@ pub enum Surf {
     /// Axis through o along unit a, radius r. The face spans angles [0, span] counter-clockwise
     /// about a from xref. outward: the solid's outward normal points away from the axis.
     Cyl { o: P3, a: P3, r: f64, xref: P3, span: f64, outward: bool },
+    /// OCCT elementary surface with its frame (o, z, x, y): kind 2 cylinder (p0 = radius),
+    /// 3 cone (p0 = radius at o, p1 = semi-angle), 4 sphere (p0), 5 torus (p0 major, p1 minor).
+    /// Its edges carry their parameter lines.
+    Elem { kind: u8, o: P3, z: P3, x: P3, y: P3, p0: f64, p1: f64 },
+}
+
+impl Surf {
+    fn eval(&self, u: f64, v: f64) -> P3 {
+        let Surf::Elem { kind, o, z, x, y, p0, p1 } = *self else { unreachable!() };
+        let e = add(mul(x, u.cos()), mul(y, u.sin()));
+        match kind {
+            2 => add(o, add(mul(e, p0), mul(z, v))),
+            3 => add(o, add(mul(e, p0 + v * p1.sin()), mul(z, v * p1.cos()))),
+            4 => add(o, add(mul(e, p0 * v.cos()), mul(z, p0 * v.sin()))),
+            _ => add(o, add(mul(e, p0 + p1 * v.cos()), mul(z, p1 * v.sin()))),
+        }
+    }
+    /// Outward normal at p (the surface's own orientation: du × dv).
+    fn normal(&self, p: P3) -> P3 {
+        match *self {
+            Surf::Plane { n, .. } => n,
+            Surf::Cyl { o, a, outward, .. } => {
+                let q = sub(p, o);
+                let rd = unit(sub(q, mul(a, dot(q, a))));
+                if outward { rd } else { mul(rd, -1.0) }
+            }
+            Surf::Elem { kind, o, z, x, y, p0, p1 } => {
+                let q = sub(p, o);
+                let (h, rho) = (dot(q, z), len(sub(q, mul(z, dot(q, z)))));
+                let u = dot(q, y).atan2(dot(q, x));
+                let v = match kind {
+                    2 => h,
+                    3 => h / p1.cos(),
+                    4 => (h / p0).clamp(-1.0, 1.0).asin(),
+                    _ => h.atan2(rho - p0),
+                };
+                let d = 1e-6;
+                let du = sub(self.eval(u + d, v), self.eval(u - d, v));
+                let dv = sub(self.eval(u, v + d), self.eval(u, v - d));
+                unit(cross(du, dv))
+            }
+        }
+    }
 }
 
 /// A face: loops counter-clockwise about the outward normal, outer loop first.
@@ -51,6 +103,8 @@ pub struct CBrep {
     groups: Vec<Group>,
     pub faces: Vec<(Surf, Vec<Vec<(usize, bool)>>)>,
     pub shells: Vec<Vec<usize>>,
+    /// Given parameter lines per face, loop, use.
+    uvs: Vec<Vec<Vec<Option<Uv>>>>,
 }
 
 fn canon(n: P3) -> (P3, bool) {
@@ -75,6 +129,7 @@ struct HalfEdge {
     va: u32,
     vb: u32,
     curve: Curve,
+    uv: Option<Uv>,
 }
 
 fn circle_mid(verts: &[P3], h: &HalfEdge) -> (P3, f64) {
@@ -140,9 +195,10 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
                 let keep = match e.curve {
                     Curve::Line => va != vb,
                     Curve::Circle { full, .. } => full || va != vb,
+                    Curve::Degenerate => true,
                 };
                 if keep {
-                    hl.push(HalfEdge { va, vb, curve: e.curve });
+                    hl.push(HalfEdge { va, vb, curve: e.curve, uv: e.uv });
                 }
             }
             if !hl.is_empty() {
@@ -175,6 +231,7 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
                 let pa = verts[h.va as usize];
                 let pb = verts[h.vb as usize];
                 match h.curve {
+                    Curve::Degenerate => {}
                     Curve::Line => {
                         let ab = sub(pb, pa);
                         let len2 = dot(ab, ab);
@@ -221,7 +278,7 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
                     }
                 }
                 if hits.is_empty() {
-                    out.push(HalfEdge { va: h.va, vb: h.vb, curve: h.curve });
+                    out.push(HalfEdge { va: h.va, vb: h.vb, curve: h.curve, uv: h.uv });
                     continue;
                 }
                 hits.sort_by(|p, q| p.0.total_cmp(&q.0));
@@ -232,10 +289,10 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
                 };
                 let mut prev = h.va;
                 for &(_, v) in hits.iter() {
-                    out.push(HalfEdge { va: prev, vb: v, curve: sub_curve });
+                    out.push(HalfEdge { va: prev, vb: v, curve: sub_curve, uv: None });
                     prev = v;
                 }
-                out.push(HalfEdge { va: prev, vb: h.vb, curve: sub_curve });
+                out.push(HalfEdge { va: prev, vb: h.vb, curve: sub_curve, uv: None });
             }
             *l = out;
         }
@@ -245,12 +302,22 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
     let mut uses: Vec<Vec<(usize, bool)>> = Vec::new();
     let mut index: FxMap<(u32, u32, u8), Vec<usize>> = FxMap::default();
     let mut floops: Vec<Vec<Vec<(usize, bool)>>> = Vec::with_capacity(fl.len());
+    let mut fuvs: Vec<Vec<Vec<Option<Uv>>>> = Vec::with_capacity(fl.len());
     for (fi, (_, loops)) in fl.iter().enumerate() {
         let mut fls = Vec::new();
+        let mut fus = Vec::new();
         for l in loops {
             let mut out = Vec::with_capacity(l.len());
+            fus.push(l.iter().map(|h| h.uv).collect::<Vec<_>>());
             for h in l {
+                if let Curve::Degenerate = h.curve {
+                    groups.push(Group { s: h.va, e: h.vb, curve: Curve::Degenerate, mid: verts[h.va as usize] });
+                    uses.push(vec![(fi, true)]);
+                    out.push((groups.len() - 1, true));
+                    continue;
+                }
                 let (key, fwd, curve, mid) = match h.curve {
+                    Curve::Degenerate => unreachable!(),
                     Curve::Line => {
                         let (s, e) = if h.va < h.vb { (h.va, h.vb) } else { (h.vb, h.va) };
                         ((s, e, 0u8), h.va < h.vb, Curve::Line, mul(add(verts[h.va as usize], verts[h.vb as usize]), 0.5))
@@ -287,6 +354,7 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
             fls.push(out);
         }
         floops.push(fls);
+        fuvs.push(fus);
     }
     // Pair around each edge; union faces into shells.
     let mut parent: Vec<usize> = (0..fl.len()).collect();
@@ -299,6 +367,9 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
     }
     for (g, us) in uses.iter().enumerate() {
         let gr = groups[g];
+        if let Curve::Degenerate = gr.curve {
+            continue;
+        }
         let fwd = us.iter().filter(|u| u.1).count();
         if fwd * 2 != us.len() {
             return Err(format!("open edge {:?} -> {:?} ({} uses, {} forward)", verts[gr.s as usize], verts[gr.e as usize], us.len(), fwd));
@@ -310,22 +381,13 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
         }
         let m = gr.mid;
         let e = match gr.curve {
-            Curve::Line => unit(sub(verts[gr.e as usize], verts[gr.s as usize])),
+            Curve::Line | Curve::Degenerate => unit(sub(verts[gr.e as usize], verts[gr.s as usize])),
             Curve::Circle { c, n, .. } => unit(cross(n, sub(m, c))),
         };
         let helper = if e[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let x0 = unit(cross(helper, e));
         let y0 = cross(e, x0);
-        let normal_at = |s: &Surf| -> P3 {
-            match *s {
-                Surf::Plane { n, .. } => n,
-                Surf::Cyl { o, a, outward, .. } => {
-                    let q = sub(m, o);
-                    let rd = unit(sub(q, mul(a, dot(q, a))));
-                    if outward { rd } else { mul(rd, -1.0) }
-                }
-            }
-        };
+        let normal_at = |s: &Surf| -> P3 { s.normal(m) };
         let mut ang: Vec<(f64, usize, bool)> = us
             .iter()
             .map(|&(fi, f)| {
@@ -355,7 +417,7 @@ pub fn assemble(faces: &[CFace]) -> Result<CBrep, String> {
     let mut shells: Vec<Vec<usize>> = shells.into_values().collect();
     shells.sort();
     let faces = fl.into_iter().zip(floops).map(|((s, _), l)| (s, l)).collect();
-    Ok(CBrep { verts, groups, faces, shells })
+    Ok(CBrep { verts, groups, faces, shells, uvs: fuvs })
 }
 
 /// Frame of a cylindrical face: origin, Z (± axis, so that the surface normal is outward), X, Y.
@@ -379,6 +441,7 @@ impl CBrep {
                 let sw = if full { TAU } else { angle_about(c, n, x, self.verts[g.e as usize]) };
                 (s, x, sw)
             }
+            Curve::Degenerate => (s, [0.0; 3], TAU),
         }
     }
 
@@ -405,6 +468,7 @@ impl CBrep {
                 }
                 ([u, v], [0.0, dot(dir, z)])
             }
+            Curve::Degenerate => ([0.0, 0.0], [1.0, 0.0]),
             Curve::Circle { c, n, .. } => {
                 let du = if dot(n, a) > 0.0 { 1.0 } else { -1.0 };
                 let (mut u, _) = uv(st);
@@ -483,9 +547,23 @@ impl CBrep {
         let mut n2d = 0;
         let mut c3d = String::new();
         let mut edge_txt = String::new();
-        for (ei, (g, fs)) in edges.iter().enumerate() {
+        // Given parameter lines: per (face, group), the uses (forward flag, line in the use's
+        // direction).
+        let mut given: FxMap<(usize, usize), Vec<(bool, Uv)>> = FxMap::default();
+        for (fi, (_, loops)) in self.faces.iter().enumerate() {
+            for (li, l) in loops.iter().enumerate() {
+                for (k, &(g, f)) in l.iter().enumerate() {
+                    if let Some(uv) = self.uvs[fi][li].get(k).copied().flatten() {
+                        given.entry((fi, g)).or_default().push((f, uv));
+                    }
+                }
+            }
+        }
+        let mut n3d = 0;
+        for (g, fs) in edges.iter() {
             let gr = &self.groups[*g];
             let (st, dir, plen) = self.edge_param(gr);
+            let degenerate = matches!(gr.curve, Curve::Degenerate);
             match gr.curve {
                 Curve::Line => {
                     let _ = writeln!(c3d, "1 {:e} {:e} {:e} {:e} {:e} {:e}", st[0], st[1], st[2], dir[0], dir[1], dir[2]);
@@ -498,27 +576,56 @@ impl CBrep {
                         c[0], c[1], c[2], n[0], n[1], n[2], dir[0], dir[1], dir[2], y[0], y[1], y[2], r
                     );
                 }
+                Curve::Degenerate => {}
             }
-            let _ = write!(edge_txt, "Ed\n 1e-07 1 1 0\n1  {} 0 0 {:e}\n", ei + 1, plen);
+            if degenerate {
+                let _ = write!(edge_txt, "Ed\n 1e-07 1 1 1\n");
+            } else {
+                n3d += 1;
+                let _ = write!(edge_txt, "Ed\n 1e-07 1 1 0\n1  {} 0 0 {:e}\n", n3d, plen);
+            }
             for &fi in fs {
                 let surf = &self.faces[fi].0;
-                if !matches!(surf, Surf::Cyl { .. }) {
-                    continue;
-                }
                 let mut line2 = |o: [f64; 2], d: [f64; 2]| -> usize {
                     let _ = writeln!(c2d, "1 {:e} {:e} {:e} {:e}", o[0], o[1], d[0], d[1]);
                     n2d += 1;
                     n2d
                 };
-                if let (Some(&uf), Some(&ur)) = (seam_u.get(&(fi, *g, true)), seam_u.get(&(fi, *g, false))) {
-                    let (o1, d1) = self.pcurve(gr, surf, Some(uf));
-                    let (o2, d2) = self.pcurve(gr, surf, Some(ur));
-                    let (p1, p2) = (line2(o1, d1), line2(o2, d2));
-                    let _ = write!(edge_txt, "3  {} {} CN {} 0 0 {:e}\n", p1, p2, fi + 1, plen);
-                } else {
-                    let (o1, d1) = self.pcurve(gr, surf, None);
-                    let p1 = line2(o1, d1);
-                    let _ = write!(edge_txt, "2  {} {} 0 0 {:e}\n", p1, fi + 1, plen);
+                // In the canonical direction of the edge.
+                let canon_uv = |f: bool, (o, d): Uv| -> Uv { if f { (o, d) } else { ([o[0] + plen * d[0], o[1] + plen * d[1]], [-d[0], -d[1]]) } };
+                match surf {
+                    Surf::Plane { .. } => {}
+                    Surf::Elem { .. } => {
+                        let us = given.get(&(fi, *g)).cloned().unwrap_or_default();
+                        match us.len() {
+                            0 => {}
+                            1 => {
+                                let (o, d) = canon_uv(us[0].0, us[0].1);
+                                let p = line2(o, d);
+                                let _ = write!(edge_txt, "2  {} {} 0 0 {:e}\n", p, fi + 1, plen);
+                            }
+                            _ => {
+                                let fw = us.iter().find(|u| u.0).copied().unwrap_or(us[0]);
+                                let rv = us.iter().find(|u| !u.0).copied().unwrap_or(us[1]);
+                                let (o1, d1) = canon_uv(fw.0, fw.1);
+                                let (o2, d2) = canon_uv(rv.0, rv.1);
+                                let (p1, p2) = (line2(o1, d1), line2(o2, d2));
+                                let _ = write!(edge_txt, "3  {} {} CN {} 0 0 {:e}\n", p1, p2, fi + 1, plen);
+                            }
+                        }
+                    }
+                    Surf::Cyl { .. } => {
+                        if let (Some(&uf), Some(&ur)) = (seam_u.get(&(fi, *g, true)), seam_u.get(&(fi, *g, false))) {
+                            let (o1, d1) = self.pcurve(gr, surf, Some(uf));
+                            let (o2, d2) = self.pcurve(gr, surf, Some(ur));
+                            let (p1, p2) = (line2(o1, d1), line2(o2, d2));
+                            let _ = write!(edge_txt, "3  {} {} CN {} 0 0 {:e}\n", p1, p2, fi + 1, plen);
+                        } else {
+                            let (o1, d1) = self.pcurve(gr, surf, None);
+                            let p1 = line2(o1, d1);
+                            let _ = write!(edge_txt, "2  {} {} 0 0 {:e}\n", p1, fi + 1, plen);
+                        }
+                    }
                 }
             }
             let _ = write!(edge_txt, "0\n\n0101000\n+{} 0 -{} 0 *\n", vref(gr.s as usize), vref(gr.e as usize));
@@ -526,7 +633,7 @@ impl CBrep {
         let mut s = String::new();
         s.push_str("CASCADE Topology V1, (c) Matra-Datavision\nLocations 0\n");
         let _ = write!(s, "Curve2ds {}\n{}", n2d, c2d);
-        let _ = write!(s, "Curves {}\n{}", ne, c3d);
+        let _ = write!(s, "Curves {}\n{}", n3d, c3d);
         s.push_str("Polygon3D 0\nPolygonOnTriangulations 0\n");
         let _ = writeln!(s, "Surfaces {}", nf);
         for (surf, _) in &self.faces {
@@ -537,6 +644,13 @@ impl CBrep {
                     let x = unit(cross(helper, n));
                     let y = cross(n, x);
                     let _ = writeln!(s, "1 {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], o[2], n[0], n[1], n[2], x[0], x[1], x[2], y[0], y[1], y[2]);
+                }
+                Surf::Elem { kind, o, z, x, y, p0, p1 } => {
+                    let _ = write!(s, "{} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", kind, o[0], o[1], o[2], z[0], z[1], z[2], x[0], x[1], x[2], y[0], y[1], y[2], p0);
+                    if kind == 3 || kind == 5 {
+                        let _ = write!(s, " {:e}", p1);
+                    }
+                    s.push('\n');
                 }
                 Surf::Cyl { r, .. } => {
                     let (o, _, z, x, y) = cyl_frame(surf);

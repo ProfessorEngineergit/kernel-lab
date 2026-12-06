@@ -236,11 +236,12 @@ impl Prism {
 
     fn edge(&self, s: &Seg, w: f64) -> CEdge {
         match *s {
-            Seg::Line { a, b } => CEdge { a: self.p3(a, w), b: self.p3(b, w), curve: Curve::Line },
+            Seg::Line { a, b } => CEdge { a: self.p3(a, w), b: self.p3(b, w), curve: Curve::Line, uv: None },
             Seg::Arc { c, r, a, b, ccw } => CEdge {
                 a: self.p3(a, w),
                 b: self.p3(b, w),
                 curve: Curve::Circle { c: self.p3(c, w), n: if ccw { self.z } else { mul(self.z, -1.0) }, r, full: a == b },
+                uv: None,
             },
         }
     }
@@ -266,8 +267,8 @@ impl Prism {
     fn wall(&self, s: &Seg, z0: f64, z1: f64, out: &mut Vec<CFace>) {
         let bottom = self.edge(s, z0);
         let top = self.edge(&s.rev(), z1);
-        let up = CEdge { a: bottom.b, b: top.a, curve: Curve::Line };
-        let down = CEdge { a: top.b, b: bottom.a, curve: Curve::Line };
+        let up = CEdge { a: bottom.b, b: top.a, curve: Curve::Line, uv: None };
+        let down = CEdge { a: top.b, b: bottom.a, curve: Curve::Line, uv: None };
         let surf = match *s {
             Seg::Line { .. } => {
                 let n = unit(cross(sub(bottom.b, bottom.a), self.z));

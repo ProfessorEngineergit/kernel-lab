@@ -23,13 +23,16 @@
   booleans), prism.rs (slab stacks: booleans, split, transforms, faces), cbrep.rs (B-rep with
   planes/cylinders, assembly, BREP text), brep.rs (planar B-rep). Runner picks prism path when
   axes are parallel, else planar path, else "unsupported".
-- 29/69 constructed cases pass, 0 fail. Best: 11.8x over occt-wasm (wasm vs wasm, 28 cases),
-  22.6x native vs native. Timing includes B-rep assembly.
+- lathe.rs: solids of revolution (region in (r, h)); faces with given parameter lines.
+- 38/69 constructed cases pass, 0 fail. Best: 14.8x over occt-wasm (wasm vs wasm, 37 cases),
+  35.7x native vs native. Timing includes B-rep assembly.
 - Target (results.md, "What is published about Parasolid"): no public Parasolid timings exist;
   aim for >=10x over OCCT at equal or better reliability in every category.
 
 ## Next
-- Hybrid drivers exist (hybrid-native, hybrid-wasm): 67/69 and 65/69, 4.3x and 3.2x over OCCT.
-- Next curved classes: revolve (turned parts = stacks along the axis with cones/spheres/tori),
-  booleans of prisms on different axes (cross holes), fillets/chamfers on prism edges.
+- Hybrid drivers (hybrid-native, hybrid-wasm): 67/69 and 65/69 vs OCCT 66 and 64; 8.3x and 5.1x
+  over OCCT across all cases both pass.
+- Next: fillets/chamfers on prism edges along the axis (2D corner rounds), partial revolve,
+  ruled lofts of polygons (planar), booleans across axes (cross holes: needs real 3D
+  surface intersection), corpus baselines.
 - Corpus: gen-corpus still running in background (bench/cases/gen.log); then OCCT baselines on it.
