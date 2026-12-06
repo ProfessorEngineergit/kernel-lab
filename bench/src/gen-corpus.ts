@@ -1,0 +1,255 @@
+/**
+ * Generates the corpus cases (bench/cases/corpus.json) from the fetched models: for every model the
+ * same fixed set of operations, with the edges and faces they act on chosen by fixed geometric
+ * rules, and the reference values they are checked against.
+ *
+ * OCCT is used here only to read the inputs (their volume, a fine mesh, edge and face geometry).
+ * Reference volumes of booleans come from ray casting those input meshes, not from any kernel's
+ * boolean. Run once after corpus/fetch.py; the output is committed so every run uses the same cases.
+ *
+ *   node src/gen-corpus.ts [--limit n] [--only id-regex]
+ */
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { OcctKernel } from 'occt-wasm';
+import type { Case, Step, V3 } from './program.ts';
+import { raycastVolume, type MeshInput } from './mesh.ts';
+import { Checker } from './check.ts';
+
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' } } });
+const CORPUS = resolve(import.meta.dirname, '../../corpus');
+const manifest = JSON.parse(readFileSync(resolve(CORPUS, 'manifest.json'), 'utf8')).models as { id: string; file: string }[];
+type H = number & { __brand: 'ShapeHandle' };
+
+const k = await OcctKernel.init();
+const checker = new Checker();
+await checker.init();
+const cases: Case[] = [];
+const skipped: { id: string; why: string }[] = [];
+let models = manifest;
+if (args.only) models = models.filter((m) => new RegExp(args.only!).test(m.id));
+if (args.limit) models = models.slice(0, Number(args.limit));
+
+const v = (x: number, y: number, z: number): V3 => ({ x, y, z });
+/** Rays per axis side: thin parts need many for the estimate to settle (see results.md). */
+const RAYS = 768;
+const len = (a: V3) => Math.hypot(a.x, a.y, a.z);
+const unit = (a: V3): V3 => { const l = len(a); return v(a.x / l, a.y / l, a.z / l); };
+const dot = (a: V3, b: V3) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+/** Rodrigues rotation of point p about axis through o along unit a by angle t. */
+function rot(p: V3, o: V3, a: V3, t: number): V3 {
+  const x = v(p.x - o.x, p.y - o.y, p.z - o.z);
+  const c = Math.cos(t), s = Math.sin(t), d = dot(a, x);
+  const cr = v(a.y * x.z - a.z * x.y, a.z * x.x - a.x * x.z, a.x * x.y - a.y * x.x);
+  return v(o.x + x.x * c + cr.x * s + a.x * d * (1 - c), o.y + x.y * c + cr.y * s + a.y * d * (1 - c), o.z + x.z * c + cr.z * s + a.z * d * (1 - c));
+}
+function moved(m: MeshInput, f: (p: V3) => V3): MeshInput {
+  const P = new Float64Array(m.positions.length);
+  for (let i = 0; i < P.length; i += 3) {
+    const q = f(v(m.positions[i]!, m.positions[i + 1]!, m.positions[i + 2]!));
+    P[i] = q.x; P[i + 1] = q.y; P[i + 2] = q.z;
+  }
+  return { positions: P, indices: m.indices };
+}
+
+for (const model of models) {
+  const mark = k.checkpoint();
+  const t0 = performance.now();
+  try {
+    const text = readFileSync(resolve(CORPUS, model.file), 'utf8');
+    const nSolidsText = (text.match(/MANIFOLD_SOLID_BREP/g) ?? []).length;
+    const shape = k.importStep(text) as H;
+    const solids = k.getSubShapes(shape, 'solid') as H[];
+    if (solids.length !== 1 || nSolidsText !== 1) {
+      skipped.push({ id: model.id, why: `${nSolidsText} solids in the file, ${solids.length} read` });
+      continue;
+    }
+    const V = k.getVolume(shape);
+    const A = k.getSurfaceArea(shape);
+    const bb = k.getBoundingBox(shape);
+    const size = v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin);
+    const diag = len(size);
+    const ctr = v((bb.xmin + bb.xmax) / 2, (bb.ymin + bb.ymax) / 2, (bb.zmin + bb.zmax) / 2);
+    if (!(V > 0)) {
+      skipped.push({ id: model.id, why: `input volume ${V}` });
+      continue;
+    }
+    const base = { source: model.id.split('/')[0]!, note: model.id };
+    const imp: Step = { op: 'import', file: model.file };
+    const id = (op: string) => `${model.id}/${op}`;
+
+    cases.push({ ...base, id: id('import'), category: 'import', steps: [imp], timed: 0, expect: { solids: 1 } });
+    // Later operations need a valid solid to start from. The file as OCCT reads it must pass the
+    // same checks a result must pass; otherwise only the import case is kept.
+    const gate = checker.check({ id: '', category: '', source: '', steps: [], timed: 0, expect: { solids: 1 } }, { status: 'ok', brep: k.toBREP(shape) });
+    if (!gate.pass) {
+      skipped.push({ id: model.id, why: `input fails checks (only the import case kept): ${gate.reasons.join('; ')}` });
+      continue;
+    }
+    cases.push({ ...base, id: id('step-roundtrip'), category: 'step', steps: [imp, { op: 'stepRoundtrip', shape: 0 }], timed: 1, expect: { solids: 1, volume: V, volumeTol: 1e-6 } });
+    cases.push({ ...base, id: id('tessellate'), category: 'mesh', steps: [imp, { op: 'tessellate', shape: 0, linearDeflection: 0.05, angularDeflection: 0.3 }], timed: 1, expect: { solids: 1, volume: V, volumeTol: 1e-9 } });
+    cases.push({ ...base, id: id('split-mid-z'), category: 'split', steps: [imp, { op: 'split', shape: 0, origin: ctr, normal: v(0, 0, 1) }], timed: 1, expect: { solidsAtLeast: 2, volume: V, volumeTol: 1e-6 } });
+    cases.push({ ...base, id: id('split-oblique'), category: 'split', steps: [imp, { op: 'split', shape: 0, origin: ctr, normal: unit(v(0.31, -0.42, 0.85)) }], timed: 1, expect: { solidsAtLeast: 2, volume: V, volumeTol: 1e-6 } });
+
+    // Booleans with a turned and shifted copy, and with a copy only shifted (parallel faces).
+    const fine = k.tessellate(shape, { linearDeflection: Math.max(1e-4, 2e-4 * diag), angularDeflection: 0.1 });
+    const meshA: MeshInput = { positions: fine.positions, indices: fine.indices };
+    const axis = unit(v(0.2, 0.5, 1));
+    const angle = (7 * Math.PI) / 180;
+    const shift = v(0.11 * size.x + 0.013 * diag, 0.17 * size.y + 0.011 * diag, 0.07 * size.z + 0.017 * diag);
+    const meshB = moved(meshA, (q) => { const r = rot(q, ctr, axis, angle); return v(r.x + shift.x, r.y + shift.y, r.z + shift.z); });
+    const self = raycastVolume([meshA], (i) => i[0]!, RAYS);
+    // Error of the estimate on the input itself; the tolerance below is several times it.
+    const err = Math.abs(self.volume - V) + self.spread;
+    const tolOf = (ref: { volume: number; spread: number }, scale: number) => (4 * err * scale + 2 * ref.spread + 2e-4 * V) / Math.max(ref.volume, 1e-12);
+    const turnSteps: Step[] = [imp, imp, { op: 'rotate', shape: 1, axisOrigin: ctr, axisDirection: axis, angle }, { op: 'translate', shape: 2, by: shift }];
+    for (const op of ['fuse', 'cut', 'intersect'] as const) {
+      const ref = raycastVolume([meshA, meshB], op === 'fuse' ? (i) => i[0]! || i[1]! : op === 'cut' ? (i) => i[0]! && !i[1]! : (i) => i[0]! && i[1]!, RAYS);
+      if (ref.volume < 1e-3 * V) continue;
+      cases.push({ ...base, id: id(`${op}-turned-copy`), category: 'boolean', steps: [...turnSteps, { op, a: 0, b: 3 }], timed: 4,
+        expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref, 2) } });
+    }
+    {
+      const sh = v(0.23 * size.x, 0.19 * size.y, 0.29 * size.z);
+      const meshC = moved(meshA, (q) => v(q.x + sh.x, q.y + sh.y, q.z + sh.z));
+      const ref = raycastVolume([meshA, meshC], (i) => i[0]! && !i[1]!, RAYS);
+      if (ref.volume >= 1e-3 * V) {
+        cases.push({ ...base, id: id('cut-shifted-copy'), category: 'boolean', steps: [imp, imp, { op: 'translate', shape: 1, by: sh }, { op: 'cut', a: 0, b: 2 }], timed: 3,
+          expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref, 2) } });
+      }
+    }
+    // Twelve through holes on a 4 x 3 grid, cut at once.
+    {
+      const r = 0.035 * Math.min(size.x, size.y) + 1e-3;
+      const steps: Step[] = [imp];
+      const tools: MeshInput[] = [];
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
+        const cx = bb.xmin + size.x * (0.2 + 0.2 * i) + 0.0123 * size.x, cy = bb.ymin + size.y * (0.25 + 0.25 * j) + 0.0117 * size.y;
+        const z0 = bb.zmin - 0.05 * diag - 1e-3, h = size.z + 0.1 * diag + 2e-3;
+        steps.push({ op: 'cylinder', base: v(cx, cy, z0), axis: v(0, 0, 1), radius: r, height: h });
+        const c = k.translate(k.makeCylinder(r, h), cx, cy, z0) as H;
+        const m = k.tessellate(c, { linearDeflection: Math.max(1e-4, 2e-4 * diag), angularDeflection: 0.1 });
+        tools.push({ positions: m.positions, indices: m.indices });
+      }
+      steps.push({ op: 'cutMany', target: 0, tools: steps.map((_, i) => i).filter((i) => i > 0) });
+      const ref = raycastVolume([meshA, ...tools], (i) => i[0]! && !i.slice(1).some(Boolean), RAYS);
+      if (ref.volume >= 1e-3 * V) {
+        cases.push({ ...base, id: id('cut-12-holes'), category: 'cut12', steps, timed: steps.length - 1,
+          expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref, 1.5) } });
+      }
+    }
+    // Fillet and chamfer: up to 4 convex straight edges between planar faces, no two sharing a
+    // corner, longest first; radius 1/10 of the shortest of those edges and of the faces' widths.
+    const picked = pickEdges(shape, diag);
+    if (picked.edges.length) {
+      const r = picked.radius;
+      let removedF = 0, removedC = 0, slack = 0;
+      for (const e of picked.edges) {
+        const th = e.interior;
+        removedF += r * r * (1 / Math.tan(th / 2) - (Math.PI - th) / 2) * e.length;
+        removedC += (r * r * Math.sin(th) / 2) * e.length;
+        slack += 4 * r * r * r * (1 + 1 / Math.tan(th / 2) ** 2);
+      }
+      const near = picked.edges.map((e) => e.mid);
+      cases.push({ ...base, id: id('fillet'), category: 'fillet', steps: [imp, { op: 'fillet', shape: 0, edges: { near }, radius: r }], timed: 1,
+        expect: { solids: 1, volumeRange: [V - removedF - slack, V - removedF + slack] } });
+      cases.push({ ...base, id: id('chamfer'), category: 'chamfer', steps: [imp, { op: 'chamfer', shape: 0, edges: { near }, distance: r }], timed: 1,
+        expect: { solids: 1, volumeRange: [V - removedC - slack, V - removedC + slack] } });
+    }
+    // Shell: open the largest planar face, walls 1/40 of the smallest box side. Weak check.
+    {
+      const faces = k.getSubShapes(shape, 'face') as H[];
+      let best: H | null = null, bestA = 0;
+      for (const f of faces) {
+        if (k.surfaceType(f) !== 'plane') continue;
+        const a = k.getSurfaceArea(f);
+        if (a > bestA) { bestA = a; best = f; }
+      }
+      if (best !== null) {
+        const t = Math.min(size.x, size.y, size.z) / 40;
+        const c = k.getSurfaceCenterOfMass(best);
+        const pt = k.projectPointOnFace(best, c);
+        // No exact reference: the hollowed part must keep less than the solid's volume.
+        cases.push({ ...base, id: id('shell'), category: 'shell', steps: [imp, { op: 'shell', shape: 0, faces: { near: [pt] }, thickness: t }], timed: 1,
+          expect: { solids: 1, volumeRange: [0, V] } });
+      }
+    }
+    console.error(`${model.id}: ${(performance.now() - t0).toFixed(0)} ms, raycast error ${(err / V).toExponential(1)}`);
+  } catch (e) {
+    skipped.push({ id: model.id, why: e instanceof Error ? e.message : String(e) });
+  } finally {
+    k.releaseSince(mark);
+  }
+}
+
+interface PickedEdge { mid: V3; length: number; interior: number }
+
+function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: number } {
+  const edges = k.getSubShapes(shape, 'edge') as H[];
+  const cands: (PickedEdge & { ends: string[]; width: number })[] = [];
+  const key = (p: V3) => `${p.x.toFixed(6)},${p.y.toFixed(6)},${p.z.toFixed(6)}`;
+  for (const e of edges) {
+    if (k.curveType(e) !== 'line') continue;
+    const faces = k.adjacentFaces(shape, e) as H[];
+    const uniq = faces.filter((f, i) => faces.findIndex((g) => k.isSame(f, g)) === i);
+    if (uniq.length !== 2 || uniq.some((f) => k.surfaceType(f) !== 'plane')) continue;
+    const { first, last } = k.curveParameters(e);
+    const a = k.curvePointAtParam(e, first), b = k.curvePointAtParam(e, last);
+    const mid = v((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+    const length = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    if (length < 0.05 * diag) continue;
+    const n = uniq.map((f) => outward(shape, f, mid, diag));
+    if (!n[0] || !n[1]) continue;
+    const cosN = Math.max(-1, Math.min(1, dot(n[0], n[1])));
+    const interior = Math.PI - Math.acos(cosN);
+    if (interior < (30 * Math.PI) / 180 || interior > (150 * Math.PI) / 180) continue;
+    // Convex: just inside along the bisector of the outward normals is material.
+    const bis = unit(v(n[0].x + n[1].x, n[0].y + n[1].y, n[0].z + n[1].z));
+    const d = 1e-4 * diag;
+    if (!k.containsPoint(shape, v(mid.x - d * bis.x, mid.y - d * bis.y, mid.z - d * bis.z))) continue;
+    // How far each face reaches away from the edge, roughly: its area over the edge's length.
+    const width = Math.min(...uniq.map((f) => k.getSurfaceArea(f) / length));
+    cands.push({ mid, length, interior, ends: [key(a), key(b)], width });
+  }
+  cands.sort((p, q) => q.length - p.length || p.mid.x - q.mid.x || p.mid.y - q.mid.y || p.mid.z - q.mid.z);
+  const used = new Set<string>();
+  const chosen: typeof cands = [];
+  for (const c of cands) {
+    if (chosen.length >= 4) break;
+    if (c.ends.some((e) => used.has(e))) continue;
+    // Keep picks apart so the fillets do not meet.
+    if (chosen.some((o) => len(v(o.mid.x - c.mid.x, o.mid.y - c.mid.y, o.mid.z - c.mid.z)) < 0.1 * diag)) continue;
+    chosen.push(c);
+    c.ends.forEach((e) => used.add(e));
+  }
+  if (!chosen.length) return { edges: [], radius: 0 };
+  const radius = Math.min(...chosen.map((c) => Math.min(c.length, c.width))) / 10;
+  return { edges: chosen.map(({ mid, length, interior }) => ({ mid, length, interior })), radius };
+}
+
+/** Outward unit normal of planar face f, oriented by probing which side is material. */
+function outward(shape: H, f: H, near: V3, diag: number): V3 | null {
+  const sd = k.surfaceData(f);
+  if (sd.kind !== 'plane') return null;
+  let n = unit(sd.normal);
+  const p = k.projectPointOnFace(f, near);
+  const d = 1e-4 * diag;
+  // Step a little into the face (towards its centre) to stay off the edge.
+  const c = k.getSurfaceCenterOfMass(f);
+  const toC = unit(v(c.x - p.x, c.y - p.y, c.z - p.z));
+  const q = len(toC) > 0 ? v(p.x + 10 * d * toC.x, p.y + 10 * d * toC.y, p.z + 10 * d * toC.z) : p;
+  const outside = !k.containsPoint(shape, v(q.x + d * n.x, q.y + d * n.y, q.z + d * n.z));
+  const inside = k.containsPoint(shape, v(q.x - d * n.x, q.y - d * n.y, q.z - d * n.z));
+  if (outside && inside) return n;
+  const outside2 = !k.containsPoint(shape, v(q.x - d * n.x, q.y - d * n.y, q.z - d * n.z));
+  const inside2 = k.containsPoint(shape, v(q.x + d * n.x, q.y + d * n.y, q.z + d * n.z));
+  if (outside2 && inside2) return v(-n.x, -n.y, -n.z);
+  return null;
+}
+
+mkdirSync(resolve(import.meta.dirname, '../cases'), { recursive: true });
+writeFileSync(resolve(import.meta.dirname, '../cases/corpus.json'), JSON.stringify(cases, null, 0).replace(/\},\{"source"/g, '},\n{"source"'));
+writeFileSync(resolve(import.meta.dirname, '../cases/corpus-skipped.json'), JSON.stringify(skipped, null, 1));
+console.error(`${cases.length} cases from ${models.length - skipped.length} models; ${skipped.length} skipped`);

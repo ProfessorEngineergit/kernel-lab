@@ -6,6 +6,8 @@ export interface RunOptions {
   maxReps: number;
   /** Stop repeating once this much time was spent on the timed step. */
   budgetMs: number;
+  /** Per-case limit for drivers that run cases in their own process. */
+  timeoutMs?: number;
 }
 
 export interface RunOutcome {

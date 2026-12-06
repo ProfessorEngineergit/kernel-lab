@@ -68,6 +68,8 @@ export interface Expect {
   fails?: boolean;
   /** Number of solids in the result (default 1). */
   solids?: number;
+  /** Instead of an exact count: at least this many solids (splits and booleans on corpus models). */
+  solidsAtLeast?: number;
   /** Exact volume with relative tolerance (default 1e-6). */
   volume?: number;
   volumeTol?: number;

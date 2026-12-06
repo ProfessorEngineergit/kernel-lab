@@ -47,8 +47,12 @@ export class Checker {
       const shape = k.fromBREP(out.brep) as H;
       const solids = k.getSubShapes(shape, 'solid') as H[];
       v.solids = solids.length;
-      const wantSolids = e.solids ?? 1;
-      if (solids.length !== wantSolids) reasons.push(`solids ${solids.length} != ${wantSolids}`);
+      if (e.solidsAtLeast !== undefined) {
+        if (solids.length < e.solidsAtLeast) reasons.push(`solids ${solids.length} < ${e.solidsAtLeast}`);
+      } else {
+        const wantSolids = e.solids ?? 1;
+        if (solids.length !== wantSolids) reasons.push(`solids ${solids.length} != ${wantSolids}`);
+      }
       // Shells or faces outside any solid are not a valid solid result.
       const inSolids = new Set(solids.flatMap((s) => k.subShapeHashes(s, 'face', 2147483647)));
       const loose = k.subShapeHashes(shape, 'face', 2147483647).filter((h) => !inSolids.has(h)).length;
@@ -123,7 +127,9 @@ export class Checker {
   }
 
   meshReport(shape: H, defl: number): MeshReport {
-    const m = this.k.tessellate(shape, { linearDeflection: defl, angularDeflection: 0.2 });
+    // A copy carries no triangulation, so the mesh is always the checker's own, never one that
+    // came with the BREP text.
+    const m = this.k.tessellate(this.k.copy(shape), { linearDeflection: defl, angularDeflection: 0.2 });
     return analyseMesh({ positions: m.positions, indices: m.indices }, true);
   }
 }

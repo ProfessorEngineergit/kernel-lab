@@ -71,7 +71,7 @@ async function runOne(c: Case): Promise<RunOutcome> {
       worker = null;
       res({ status: 'crash', error: e.message.slice(0, 300) });
     });
-    w.postMessage({ case: c, opts: { maxReps: Number(args.reps), budgetMs: Number(args.budget) } });
+    w.postMessage({ case: c, opts: { maxReps: Number(args.reps), budgetMs: Number(args.budget), timeoutMs: Number(args.timeout) - 1000 } });
   });
 }
 

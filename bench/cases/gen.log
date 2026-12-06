@@ -1,0 +1,17 @@
+nist/nist_ctc_01_asme1_rd: 20825 ms, raycast error 1.8e-4
+nist/nist_ctc_03_asme1_rc: 29443 ms, raycast error 1.4e-3
+nist/nist_ftc_06_asme1_rd: 38220 ms, raycast error 1.4e-4
+nist/nist_ftc_07_asme1_rd: 98203 ms, raycast error 3.7e-4
+nist/nist_ftc_08_asme1_rc: 49711 ms, raycast error 4.4e-4
+nist/nist_ftc_09_asme1_rd: 36744 ms, raycast error 1.3e-4
+nist/nist_ftc_10_asme1_rb: 46135 ms, raycast error 5.0e-5
+nist/nist_ftc_11_asme1_rb: 16512 ms, raycast error 6.1e-4
+abc/00000002: 23463 ms, raycast error 5.6e-4
+abc/00000065: 20427 ms, raycast error 1.1e-4
+abc/00000123: 10101 ms, raycast error 3.9e-4
+abc/00000163: 16878 ms, raycast error 2.4e-4
+abc/00000220: 85634 ms, raycast error 4.1e-4
+abc/00000268: 16595 ms, raycast error 5.0e-5
+abc/00000307: 20016 ms, raycast error 2.3e-3
+abc/00000346: 21581 ms, raycast error 2.1e-4
+abc/00000386: 12065 ms, raycast error 5.6e-4

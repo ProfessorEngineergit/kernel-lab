@@ -1,0 +1,6 @@
+[
+ {
+  "id": "nist/nist_ctc_02_asme1_rc",
+  "why": "input fails checks (only the import case kept): 1 faces outside solids"
+ }
+]
