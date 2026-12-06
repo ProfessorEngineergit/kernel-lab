@@ -2,5 +2,25 @@
  {
   "id": "nist/nist_ctc_02_asme1_rc",
   "why": "input fails checks (only the import case kept): 1 faces outside solids"
+ },
+ {
+  "id": "nist/nist_ctc_04_asme1_rd",
+  "why": "input fails checks (only the import case kept): 1 faces outside solids"
+ },
+ {
+  "id": "nist/nist_ctc_05_asme1_rd",
+  "why": "input fails checks (only the import case kept): 1 faces outside solids"
+ },
+ {
+  "id": "abc/00001216",
+  "why": "input fails checks (only the import case kept): mesh not manifold; mesh not consistently oriented"
+ },
+ {
+  "id": "abc/00001920",
+  "why": "input fails checks (only the import case kept): mesh not manifold; mesh not consistently oriented"
+ },
+ {
+  "id": "abc/00004286",
+  "why": "input fails checks (only the import case kept): mesh not closed"
  }
 ]
