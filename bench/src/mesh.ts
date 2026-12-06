@@ -304,30 +304,57 @@ export function raycastVolume(meshes: MeshInput[], combine: Combine, n = 384, se
     const u = (axis + 1) % 3, w = (axis + 2) % 3;
     const u0 = lo[u]!, w0 = lo[w]!;
     const du = (hi[u]! - u0) / n || 1, dw = (hi[w]! - w0) / n || 1;
-    // Bucket triangles by their 2D box.
-    const buckets: number[][] = Array.from({ length: n * n }, () => []);
+    // Bucket triangles by the cells they meet: per row of cells (a strip in u), the triangle's
+    // w-range within that strip. (Not its whole 2D box: long thin triangles would fill rows of
+    // cells they never touch.) Compressed rows: cell c holds ids[start[c] .. start[c+1]].
     const tri: { m: number; a: number[]; b: number[]; c: number[] }[] = [];
     meshes.forEach((m, mi) => {
       const P = m.positions, I = m.indices;
       for (let t = 0; t < I.length; t += 3) {
         const q = [0, 1, 2].map((j) => [P[3 * I[t + j]!]!, P[3 * I[t + j]! + 1]!, P[3 * I[t + j]! + 2]!]);
-        const id = tri.length;
         tri.push({ m: mi, a: q[0]!, b: q[1]!, c: q[2]! });
-        const iu0 = Math.max(0, Math.floor((Math.min(q[0]![u]!, q[1]![u]!, q[2]![u]!) - u0) / du));
-        const iu1 = Math.min(n - 1, Math.floor((Math.max(q[0]![u]!, q[1]![u]!, q[2]![u]!) - u0) / du));
-        const iw0 = Math.max(0, Math.floor((Math.min(q[0]![w]!, q[1]![w]!, q[2]![w]!) - w0) / dw));
-        const iw1 = Math.min(n - 1, Math.floor((Math.max(q[0]![w]!, q[1]![w]!, q[2]![w]!) - w0) / dw));
-        for (let i = iu0; i <= iu1; i++) for (let j = iw0; j <= iw1; j++) buckets[i * n + j]!.push(id);
       }
     });
+    const cells = (t: { a: number[]; b: number[]; c: number[] }, f: (cell: number) => void) => {
+      const q = [t.a, t.b, t.c];
+      const iu0 = Math.max(0, Math.floor((Math.min(q[0]![u]!, q[1]![u]!, q[2]![u]!) - u0) / du));
+      const iu1 = Math.min(n - 1, Math.floor((Math.max(q[0]![u]!, q[1]![u]!, q[2]![u]!) - u0) / du));
+      const iwLo = Math.max(0, Math.floor((Math.min(q[0]![w]!, q[1]![w]!, q[2]![w]!) - w0) / dw));
+      const iwHi = Math.min(n - 1, Math.floor((Math.max(q[0]![w]!, q[1]![w]!, q[2]![w]!) - w0) / dw));
+      for (let i = iu0; i <= iu1; i++) {
+        // w-range of the triangle clipped to the strip [ua, ub] (padded by a sliver of a cell).
+        const ua = u0 + (i - 1e-6) * du, ub = u0 + (i + 1 + 1e-6) * du;
+        let wl = Infinity, wh = -Infinity;
+        for (let k = 0; k < 3; k++) {
+          const p = q[k]!, r = q[(k + 1) % 3]!;
+          if (p[u]! >= ua && p[u]! <= ub) { wl = Math.min(wl, p[w]!); wh = Math.max(wh, p[w]!); }
+          for (const x of [ua, ub]) {
+            if ((p[u]! - x) * (r[u]! - x) < 0) {
+              const y = p[w]! + ((x - p[u]!) / (r[u]! - p[u]!)) * (r[w]! - p[w]!);
+              wl = Math.min(wl, y); wh = Math.max(wh, y);
+            }
+          }
+        }
+        if (!(wl <= wh)) continue;
+        const iw0 = Math.max(iwLo, Math.floor((wl - w0) / dw - 1e-6));
+        const iw1 = Math.min(iwHi, Math.floor((wh - w0) / dw + 1e-6));
+        for (let j = iw0; j <= iw1; j++) f(i * n + j);
+      }
+    };
+    const start = new Uint32Array(n * n + 1);
+    for (const t of tri) cells(t, (c) => { start[c + 1]!++; });
+    for (let c = 0; c < n * n; c++) start[c + 1]! += start[c]!;
+    const ids = new Uint32Array(start[n * n]!);
+    const fill = start.slice(0, n * n);
+    tri.forEach((t, id) => cells(t, (c) => { ids[fill[c]!++] = id; }));
     let total = 0;
     const events: { z: number; m: number; s: number }[] = [];
     for (let i = 0; i < n; i++) {
       for (let j = 0; j < n; j++) {
         const pu = u0 + (i + rand()) * du, pw = w0 + (j + rand()) * dw;
         events.length = 0;
-        for (const id of buckets[i * n + j]!) {
-          const { a, b, c, m } = tri[id]!;
+        for (let q = start[i * n + j]!; q < start[i * n + j + 1]!; q++) {
+          const { a, b, c, m } = tri[ids[q]!]!;
           const d = (b[u]! - a[u]!) * (c[w]! - a[w]!) - (c[u]! - a[u]!) * (b[w]! - a[w]!);
           if (d === 0) continue;
           const l1 = ((b[u]! - pu) * (c[w]! - pw) - (c[u]! - pu) * (b[w]! - pw)) / d;
