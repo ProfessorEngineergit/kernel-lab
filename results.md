@@ -30,3 +30,15 @@ medians of up to 5 repetitions of the operation alone.
   scale made snapping depend on the size of the clip polygons (a huge split tool gave 1e-7 slivers);
   one fixed grid for the whole model fixed it. Weak spot: still tolerances (weld, grid), and no
   curves at all.
+
+## 2026-12-06 — Prototype 1 in WebAssembly (wasm32-wasip1 + simd128, Node/V8)
+- Same 15/15 pass in wasm. Against occt-wasm: booleans 2.9x, split 1.1x (wasm vs wasm). bzk in
+  wasm is ~6-10x slower than bzk native, a much bigger gap than OCCT's (~1.3x): the overlay
+  library's allocation and hashing, and i64/i128 arithmetic, are slow in wasm.
+- Tried: (a) skip faces whose box is clear of the other solid (keep/drop decided without overlay),
+  (b) a 32-bit overlay grid scaled per boolean (2^29/(3·extent)), (c) weld tolerance 4e-9·size.
+  Result 8/15: (b) snaps to ~1e-7 mm on a 20 mm part, coarser than the weld tolerance; vertices of
+  adjacent faces no longer meet (non-manifold/open edges) and a 1e-5 sliver loses 1e-6 of volume.
+  (b) and (c) dropped. (a) kept: 15/15, booleans 3.8x over occt-wasm, 15.4x native over native.
+- Learned: 32-bit integer coordinates are not enough for a 10 nm grid on real part sizes. The
+  remaining wasm cost has to go by cutting work (fewer overlays, less allocation), not precision.

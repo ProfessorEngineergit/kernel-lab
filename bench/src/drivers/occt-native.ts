@@ -62,6 +62,8 @@ function encodeStep(s: Step): string {
 export class OcctNativeDriver implements Driver {
   readonly name: string = 'occt-native';
   protected runner = RUNNER;
+  /** Arguments before the runner's own (a script, for runners that need an interpreter). */
+  protected prefix: string[] = [];
   async init(): Promise<void> {
     if (!existsSync(this.runner)) throw new Error(`build ${this.runner} first`);
   }
@@ -71,7 +73,7 @@ export class OcctNativeDriver implements Driver {
     const tag = `${process.pid}-${Math.random().toString(36).slice(2)}`;
     const brepPath = `/dev/shm/occt-native-${tag}.brep`, meshPath = `/dev/shm/occt-native-${tag}.mesh`;
     try {
-      const r = spawnSync(this.runner, [CORPUS, brepPath, meshPath], { input: text, encoding: 'utf8', timeout: opts.timeoutMs ?? 60000 });
+      const r = spawnSync(this.runner, [...this.prefix, CORPUS, brepPath, meshPath], { input: text, encoding: 'utf8', timeout: opts.timeoutMs ?? 60000 });
       if (r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { status: 'timeout', error: 'timeout' };
       const line = (r.stdout ?? '').trim().split('\n').pop() ?? '';
       if (r.status !== 0 || !line) return { status: 'crash', error: `exit ${r.status} ${r.signal ?? ''} ${(r.stderr ?? '').slice(0, 200)}` };

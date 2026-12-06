@@ -6,8 +6,13 @@ export class LabDriver extends OcctNativeDriver {
   override readonly name: string;
   constructor(kind: 'native' | 'wasm') {
     super();
-    if (kind === 'wasm') throw new Error('lab-wasm: not built yet');
-    this.name = 'lab-native';
-    this.runner = resolve(import.meta.dirname, '../../../kernel/target/release/bzk-run');
+    if (kind === 'wasm') {
+      this.name = 'lab-wasm';
+      this.runner = process.execPath;
+      this.prefix = [resolve(import.meta.dirname, 'wasi-run.mjs'), resolve(import.meta.dirname, '../../../kernel/target/wasm32-wasip1/release/bzk-run.wasm')];
+    } else {
+      this.name = 'lab-native';
+      this.runner = resolve(import.meta.dirname, '../../../kernel/target/release/bzk-run');
+    }
   }
 }

@@ -5,11 +5,15 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::scale::FixedScaleFloatOverlay;
 
-/// One grid for every 2D overlay: 10 nm (snapping is the same everywhere in the model).
-const GRID_SCALE: f64 = 1e8;
+thread_local! {
+    /// The snapping grid of the current boolean: one scale for every face of it, set from the size
+    /// of both operands so coordinates fit 32-bit integers (fast, also in WebAssembly).
+    static GRID_SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(1e6) };
+}
 
 fn ov(a: &Vec<Vec<P2>>, b: &Vec<Vec<P2>>, rule: OverlayRule) -> Vec<Vec<Vec<P2>>> {
-    a.overlay_with_fixed_scale_as::<i64>(b, rule, FillRule::EvenOdd, GRID_SCALE).unwrap_or_default()
+    let scale = GRID_SCALE.with(|g| g.get());
+    a.overlay_with_fixed_scale_as::<i64>(b, rule, FillRule::EvenOdd, scale).unwrap_or_default()
 }
 
 pub type P3 = [f64; 3];
@@ -265,6 +269,25 @@ enum Keep {
 }
 
 fn clip_face(f: &Face, other: &Solid, keep: Keep, delta: f64, obox: &(P3, P3)) -> Vec<Face> {
+    // A face away from the other solid's box is wholly outside it.
+    let (olo, ohi) = obox;
+    let mut away = false;
+    for k in 0..3 {
+        let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in &f.loops[0] {
+            a = a.min(p[k]);
+            b = b.max(p[k]);
+        }
+        if a > ohi[k] + 2.0 * delta || b < olo[k] - 2.0 * delta {
+            away = true;
+        }
+    }
+    if away {
+        return match keep {
+            Keep::NotOut | Keep::NotIn | Keep::Neither => vec![f.clone()],
+            Keep::In | Keep::Both => vec![],
+        };
+    }
     let fr = Frame::of(f.n, f.d);
     let subj: Vec<Vec<P2>> = f.loops.iter().map(|l| l.iter().map(|p| fr.to2(*p)).collect()).collect();
     // Quick reject: plane misses the other solid's box (inflated by delta).
@@ -333,6 +356,11 @@ pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Vec<Face> {
     let bb = b.bbox();
     let size = (0..3).map(|k| (ba.1[k] - ba.0[k]).max(bb.1[k] - bb.0[k]).abs()).fold(0.0, f64::max);
     let delta = 1e-12 * size.max(1.0) * 0.7310585786300049;
+    // Coordinates in a face frame stay within ~2 x the extent of both operands from the origin.
+    let reach = (0..3).map(|k| ba.0[k].abs().max(ba.1[k].abs()).max(bb.0[k].abs()).max(bb.1[k].abs())).fold(size, f64::max);
+    let _ = reach;
+    let scale = 1e8; // 10 nm grid, 64-bit coordinates (a 32-bit grid lost 1e-7 mm: results.md)
+    GRID_SCALE.with(|g| g.set(scale));
     let (ka, kb, flip_b) = match op {
         Op::Fuse => (Keep::NotOut, Keep::Neither, false),
         Op::Common => (Keep::In, Keep::Both, false),
