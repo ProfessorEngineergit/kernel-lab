@@ -23,6 +23,12 @@ type Cdt = ConstrainedDelaunayTriangulation<TV>;
 pub struct Mesh {
     pub pos: Vec<P3>,
     pub idx: Vec<u32>,
+    /// With labels only: the face of each triangle, its corners' parameters on that face, and
+    /// for each mesh segment on a B-rep edge (key: smaller index, larger index) the edge and the
+    /// edge parameters at both ends (u32::MAX when two edges claim the segment).
+    pub tri_face: Vec<u32>,
+    pub tri_uv: Vec<[P2; 3]>,
+    pub seg_edge: crate::fxhash::FxMap<(u32, u32), (u32, f64, f64)>,
 }
 
 fn arc_step(r: f64, defl: f64, ang: f64) -> f64 {
@@ -177,6 +183,15 @@ fn inside_faces(cdt: &Cdt) -> Vec<bool> {
 }
 
 pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
+    mesh(b, defl, ang, false)
+}
+
+/// The display mesh with face, parameter and edge labels (for booleans).
+pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
+    mesh(b, defl, ang, true)
+}
+
+fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
     // Edge samples: parameters and mesh indices.
@@ -203,6 +218,20 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
                     }
                     None => gi.push(e.v0 as u32),
                 }
+            }
+        }
+        if labels {
+            for k in 1..ts.len() {
+                let (a, c) = (gi[k - 1], gi[k]);
+                if a == c {
+                    continue;
+                }
+                let key = if a < c { (a, c, ts[k - 1], ts[k]) } else { (c, a, ts[k], ts[k - 1]) };
+                let ei = es.len() as u32;
+                m.seg_edge
+                    .entry((key.0, key.1))
+                    .and_modify(|v| if v.0 != ei { v.0 = u32::MAX })
+                    .or_insert((ei, key.2, key.3));
             }
         }
         es.push((ts, gi));
@@ -351,10 +380,20 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
             if a == b2 || b2 == c || a == c {
                 continue;
             }
+            let uv = |k: usize| [v[k].position().x / su, v[k].position().y / sv];
             if f.rev {
                 m.idx.extend_from_slice(&[a, c, b2]);
+                if labels {
+                    m.tri_uv.push([uv(0), uv(2), uv(1)]);
+                }
             } else {
                 m.idx.extend_from_slice(&[a, b2, c]);
+                if labels {
+                    m.tri_uv.push([uv(0), uv(1), uv(2)]);
+                }
+            }
+            if labels {
+                m.tri_face.push(fi as u32);
             }
         }
     }

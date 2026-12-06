@@ -51,7 +51,7 @@ impl Ax {
         let x = unit(sub(xr, mul(z, dot(xr, z))));
         Ax { o, z, x, y: cross(z, x) }
     }
-    fn local(&self, p: P3) -> P3 {
+    pub fn local(&self, p: P3) -> P3 {
         let q = sub(p, self.o);
         [dot(q, self.x), dot(q, self.y), dot(q, self.z)]
     }

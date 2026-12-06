@@ -5,6 +5,7 @@
 pub mod brep;
 pub mod cbrep;
 pub mod fxhash;
+pub mod gbool;
 pub mod gbrep;
 pub mod geom;
 pub mod geom2;

@@ -1,0 +1,1172 @@
+//! Booleans of general B-reps (DESIGN.md, "Booleans on general B-reps").
+//!
+//! Topology comes from the two display meshes: crossings of mesh edges with triangles of the
+//! other mesh are decided with exact orientation predicates, so they chain into closed loops.
+//! Geometry is then computed exactly from the surfaces: vertices where an edge of one solid
+//! pierces a face of the other, intersection edges between them (cubic Hermite in 3D with
+//! parameter curves on both faces), and faces rebuilt from kept pieces of their old wires and the
+//! new edges. Anything the mesh cannot decide (an exact zero, a coincident face, a Newton step
+//! that does not converge, a result that is not a closed manifold) is reported as unsupported.
+
+use crate::fxhash::FxMap;
+use crate::gbrep::*;
+use crate::geom::*;
+use crate::tess::{tessellate_labeled, Mesh};
+use robust::{orient3d, Coord3D};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoolOp {
+    Fuse,
+    Cut,
+    Common,
+}
+
+type R<T> = Result<T, String>;
+
+fn c3(p: P3) -> Coord3D<f64> {
+    Coord3D { x: p[0], y: p[1], z: p[2] }
+}
+fn o3(a: P3, b: P3, c: P3, d: P3) -> f64 {
+    orient3d(c3(a), c3(b), c3(c), c3(d))
+}
+
+/// A mesh with its edge-to-triangle adjacency.
+struct Side<'a> {
+    b: &'a GBrep,
+    m: Mesh,
+    edge_tris: FxMap<(u32, u32), [u32; 2]>,
+}
+
+fn side(b: &GBrep, defl: f64, ang: f64) -> R<Side<'_>> {
+    let m = tessellate_labeled(b, defl, ang)?;
+    let mut edge_tris: FxMap<(u32, u32), [u32; 2]> = FxMap::default();
+    let mut count: FxMap<(u32, u32), u32> = FxMap::default();
+    for t in 0..m.idx.len() / 3 {
+        for k in 0..3 {
+            let (a, c) = (m.idx[3 * t + k], m.idx[3 * t + (k + 1) % 3]);
+            let key = (a.min(c), a.max(c));
+            let n = count.entry(key).or_insert(0);
+            let e = edge_tris.entry(key).or_insert([u32::MAX; 2]);
+            if *n < 2 {
+                e[*n as usize] = t as u32;
+            }
+            *n += 1;
+        }
+    }
+    if count.values().any(|&n| n != 2) {
+        return Err("boolean: input mesh is not a closed manifold".into());
+    }
+    Ok(Side { b, m, edge_tris })
+}
+
+impl Side<'_> {
+    fn tri(&self, t: u32) -> [P3; 3] {
+        let i = 3 * t as usize;
+        [self.m.pos[self.m.idx[i] as usize], self.m.pos[self.m.idx[i + 1] as usize], self.m.pos[self.m.idx[i + 2] as usize]]
+    }
+    /// Parameters on the triangle's face of a point in (or on) the triangle.
+    fn uv_in(&self, t: u32, p: P3) -> P2 {
+        let [a, b, c] = self.tri(t);
+        let n = cross(sub(b, a), sub(c, a));
+        let nn = dot(n, n);
+        let l1 = dot(cross(sub(c, b), sub(p, b)), n) / nn;
+        let l2 = dot(cross(sub(a, c), sub(p, c)), n) / nn;
+        let l3 = 1.0 - l1 - l2;
+        let w = self.m.tri_uv[t as usize];
+        [l1 * w[0][0] + l2 * w[1][0] + l3 * w[2][0], l1 * w[0][1] + l2 * w[1][1] + l3 * w[2][1]]
+    }
+}
+
+/// Crossing of segment pq with triangle abc: None when they miss, the parameter along pq when
+/// they cross, an error when the exact predicates hit zero where it matters.
+fn seg_tri(p: P3, q: P3, a: P3, b: P3, c: P3) -> R<Option<f64>> {
+    let sp = o3(a, b, c, p);
+    let sq = o3(a, b, c, q);
+    if (sp > 0.0 && sq > 0.0) || (sp < 0.0 && sq < 0.0) {
+        return Ok(None);
+    }
+    let t1 = o3(p, q, a, b);
+    let t2 = o3(p, q, b, c);
+    let t3 = o3(p, q, c, a);
+    let pos = t1 > 0.0 || t2 > 0.0 || t3 > 0.0;
+    let neg = t1 < 0.0 || t2 < 0.0 || t3 < 0.0;
+    if pos && neg {
+        return Ok(None);
+    }
+    if sp != 0.0 && sq != 0.0 && t1 != 0.0 && t2 != 0.0 && t3 != 0.0 {
+        return Ok(Some(sp / (sp - sq)));
+    }
+    Err("boolean: degenerate mesh contact (touching or coincident geometry)".into())
+}
+
+/// A crossing point: which side's mesh edge (0: edge of A in a triangle of B, 1: the reverse),
+/// the mesh edge, the triangle.
+type Key = (u8, u32, u32, u32);
+
+struct Seg {
+    k: [usize; 2],
+    ta: u32,
+    tb: u32,
+}
+
+struct Pt {
+    key: Key,
+    p: P3,
+    links: Vec<usize>,
+}
+
+/// All crossing points and the segments joining them.
+fn intersect_meshes(a: &Side, b: &Side) -> R<(Vec<Pt>, Vec<Seg>)> {
+    let nta = a.m.idx.len() / 3;
+    let ntb = b.m.idx.len() / 3;
+    let bbox = |s: &Side, t: u32| {
+        let q = s.tri(t);
+        let mut lo = q[0];
+        let mut hi = q[0];
+        for p in &q[1..] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        (lo, hi)
+    };
+    let ba: Vec<(P3, P3)> = (0..nta as u32).map(|t| bbox(a, t)).collect();
+    let bb: Vec<(P3, P3)> = (0..ntb as u32).map(|t| bbox(b, t)).collect();
+    // Uniform grid over the overlap of the two boxes, cells about the mean triangle size.
+    let total = |v: &[(P3, P3)]| v.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), (l, h)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(h[0]), hi[1].max(h[1]), hi[2].max(h[2])]));
+    let (la, ha) = total(&ba);
+    let (lb, hb) = total(&bb);
+    let lo = [la[0].max(lb[0]), la[1].max(lb[1]), la[2].max(lb[2])];
+    let hi = [ha[0].min(hb[0]), ha[1].min(hb[1]), ha[2].min(hb[2])];
+    if (0..3).any(|k| lo[k] > hi[k]) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mean = ba.iter().chain(bb.iter()).map(|(l, h)| (h[0] - l[0]).max(h[1] - l[1]).max(h[2] - l[2])).sum::<f64>() / (nta + ntb) as f64;
+    let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let cell = mean.max(ext[0].max(ext[1]).max(ext[2]) / 256.0).max(1e-300);
+    let dims = [0, 1, 2].map(|k| ((ext[k] / cell).floor() as usize + 1).min(512));
+    let range = |l: P3, h: P3| -> Option<[[usize; 2]; 3]> {
+        let mut r = [[0usize; 2]; 3];
+        for k in 0..3 {
+            if h[k] < lo[k] || l[k] > hi[k] {
+                return None;
+            }
+            let i0 = (((l[k] - lo[k]) / cell).floor().max(0.0) as usize).min(dims[k] - 1);
+            let i1 = (((h[k] - lo[k]) / cell).floor().max(0.0) as usize).min(dims[k] - 1);
+            r[k] = [i0, i1];
+        }
+        Some(r)
+    };
+    let mut grid: FxMap<usize, Vec<u32>> = FxMap::default();
+    for (t, &(l, h)) in ba.iter().enumerate() {
+        if let Some(r) = range(l, h) {
+            for i in r[0][0]..=r[0][1] {
+                for j in r[1][0]..=r[1][1] {
+                    for k in r[2][0]..=r[2][1] {
+                        grid.entry((i * dims[1] + j) * dims[2] + k).or_default().push(t as u32);
+                    }
+                }
+            }
+        }
+    }
+    let mut pts: Vec<Pt> = Vec::new();
+    let mut ids: FxMap<Key, usize> = FxMap::default();
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut cand: Vec<u32> = Vec::new();
+    for tb in 0..ntb as u32 {
+        let (l, h) = bb[tb as usize];
+        let Some(r) = range(l, h) else { continue };
+        cand.clear();
+        for i in r[0][0]..=r[0][1] {
+            for j in r[1][0]..=r[1][1] {
+                for k in r[2][0]..=r[2][1] {
+                    if let Some(v) = grid.get(&((i * dims[1] + j) * dims[2] + k)) {
+                        cand.extend_from_slice(v);
+                    }
+                }
+            }
+        }
+        cand.sort_unstable();
+        cand.dedup();
+        let qb = b.tri(tb);
+        let ib = [b.m.idx[3 * tb as usize], b.m.idx[3 * tb as usize + 1], b.m.idx[3 * tb as usize + 2]];
+        for &ta in &cand {
+            let (la2, ha2) = ba[ta as usize];
+            if (0..3).any(|k| la2[k] > h[k] || ha2[k] < l[k]) {
+                continue;
+            }
+            let qa = a.tri(ta);
+            let ia = [a.m.idx[3 * ta as usize], a.m.idx[3 * ta as usize + 1], a.m.idx[3 * ta as usize + 2]];
+            let mut found: [usize; 2] = [usize::MAX; 2];
+            let mut nf = 0;
+            let mut add = |key: Key, p: P3, nf: &mut usize, found: &mut [usize; 2]| -> R<()> {
+                let id = *ids.entry(key).or_insert_with(|| {
+                    pts.push(Pt { key, p, links: Vec::new() });
+                    pts.len() - 1
+                });
+                if *nf >= 2 {
+                    return Err("boolean: more than two crossings in a triangle pair".into());
+                }
+                found[*nf] = id;
+                *nf += 1;
+                Ok(())
+            };
+            for k in 0..3 {
+                let (i0, i1) = (ia[k], ia[(k + 1) % 3]);
+                let (p, q) = if i0 < i1 { (qa[k], qa[(k + 1) % 3]) } else { (qa[(k + 1) % 3], qa[k]) };
+                if let Some(s) = seg_tri(p, q, qb[0], qb[1], qb[2])? {
+                    add((0, i0.min(i1), i0.max(i1), tb), add3(p, mul(sub(q, p), s)), &mut nf, &mut found)?;
+                }
+            }
+            for k in 0..3 {
+                let (i0, i1) = (ib[k], ib[(k + 1) % 3]);
+                let (p, q) = if i0 < i1 { (qb[k], qb[(k + 1) % 3]) } else { (qb[(k + 1) % 3], qb[k]) };
+                if let Some(s) = seg_tri(p, q, qa[0], qa[1], qa[2])? {
+                    add((1, i0.min(i1), i0.max(i1), ta), add3(p, mul(sub(q, p), s)), &mut nf, &mut found)?;
+                }
+            }
+            match nf {
+                0 => {}
+                2 => {
+                    let si = segs.len();
+                    segs.push(Seg { k: found, ta, tb });
+                    pts[found[0]].links.push(si);
+                    pts[found[1]].links.push(si);
+                }
+                _ => return Err("boolean: one crossing in a triangle pair".into()),
+            }
+        }
+    }
+    if pts.iter().any(|p| p.links.len() != 2) {
+        return Err("boolean: crossing loops do not close".into());
+    }
+    Ok((pts, segs))
+}
+
+fn add3(a: P3, b: P3) -> P3 {
+    add(a, b)
+}
+
+/// What a loop point is in B-rep terms.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ev {
+    /// Inside a face of A and a face of B.
+    None,
+    /// Edge of A through a face of B.
+    EdgeA(usize),
+    /// Edge of B through a face of A.
+    EdgeB(usize),
+}
+
+fn event(a: &Side, b: &Side, key: Key) -> R<Ev> {
+    let m = if key.0 == 0 { &a.m } else { &b.m };
+    match m.seg_edge.get(&(key.1, key.2)) {
+        None => Ok(Ev::None),
+        Some(&(e, _, _)) if e == u32::MAX => Err("boolean: mesh segment on two edges".into()),
+        Some(&(e, _, _)) => Ok(if key.0 == 0 { Ev::EdgeA(e as usize) } else { Ev::EdgeB(e as usize) }),
+    }
+}
+
+// ------------------------------------------------------------------ exact refinement
+
+fn solve3(m: [[f64; 3]; 3], r: P3) -> Option<P3> {
+    let det = dot(m[0], cross(m[1], m[2]));
+    // Columns given as rows of the transpose: m[i] is column i.
+    if det.abs() < 1e-300 {
+        return None;
+    }
+    let x = dot(r, cross(m[1], m[2])) / det;
+    let y = dot(m[0], cross(r, m[2])) / det;
+    let z = dot(m[0], cross(m[1], r)) / det;
+    Some([x, y, z])
+}
+
+fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+    for c in 0..4 {
+        let mut piv = c;
+        for r in c + 1..4 {
+            if a[r][c].abs() > a[piv][c].abs() {
+                piv = r;
+            }
+        }
+        if a[piv][c].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(c, piv);
+        b.swap(c, piv);
+        for r in c + 1..4 {
+            let f = a[r][c] / a[c][c];
+            for k in c..4 {
+                a[r][k] -= f * a[c][k];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = [0.0; 4];
+    for c in (0..4).rev() {
+        let mut s = b[c];
+        for k in c + 1..4 {
+            s -= a[c][k] * x[k];
+        }
+        x[c] = s / a[c][c];
+    }
+    Some(x)
+}
+
+/// Point where curve c meets surface s, near (t, uv): (t, uv, point).
+fn curve_surface(c: &Curve, s: &Surface, mut t: f64, mut uv: P2, scale: f64) -> Option<(f64, P2, P3)> {
+    for _ in 0..40 {
+        let (p, d) = c.d1(t);
+        let (q, su, sv) = s.d1(uv[0], uv[1]);
+        let r = sub(q, p);
+        // d·dt - su·du - sv·dv = q - p
+        let x = solve3([d, mul(su, -1.0), mul(sv, -1.0)], r)?;
+        t += x[0];
+        uv = [uv[0] + x[1], uv[1] + x[2]];
+        let step = len(mul(d, x[0]));
+        if step < 1e-13 * scale.max(1.0) {
+            let p = c.at(t);
+            let q = s.at(uv[0], uv[1]);
+            return if dist(p, q) < 1e-9 * scale.max(1.0) { Some((t, uv, p)) } else { None };
+        }
+    }
+    None
+}
+
+/// Intersection point of two surfaces on the plane through g across direction n.
+fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, scale: f64) -> Option<(P2, P2, P3)> {
+    for _ in 0..40 {
+        let (pa, au, av) = sa.d1(ua[0], ua[1]);
+        let (pb, bu, bv) = sb.d1(ub[0], ub[1]);
+        let r = sub(pb, pa);
+        let m = [
+            [au[0], av[0], -bu[0], -bv[0]],
+            [au[1], av[1], -bu[1], -bv[1]],
+            [au[2], av[2], -bu[2], -bv[2]],
+            [dot(au, n), dot(av, n), 0.0, 0.0],
+        ];
+        let x = solve4(m, [r[0], r[1], r[2], -dot(sub(pa, g), n)])?;
+        ua = [ua[0] + x[0], ua[1] + x[1]];
+        ub = [ub[0] + x[2], ub[1] + x[3]];
+        let step = len(add(mul(au, x[0]), mul(av, x[1]))) + len(add(mul(bu, x[2]), mul(bv, x[3])));
+        if step < 1e-13 * scale.max(1.0) {
+            let pa = sa.at(ua[0], ua[1]);
+            let pb = sb.at(ub[0], ub[1]);
+            return if dist(pa, pb) < 1e-9 * scale.max(1.0) { Some((ua, ub, mul(add(pa, pb), 0.5))) } else { None };
+        }
+    }
+    None
+}
+
+/// Unit normal of the material side (outward) of a face at uv.
+fn out_normal(f: &GFace, uv: P2) -> P3 {
+    let n = unit(f.surf.normal(uv[0], uv[1]));
+    if f.rev { mul(n, -1.0) } else { n }
+}
+
+/// Derivative of the parameters along a 3D direction d on surface s at uv (least squares).
+fn duv(s: &Surface, uv: P2, d: P3) -> P2 {
+    let (_, su, sv) = s.d1(uv[0], uv[1]);
+    let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
+    let (r1, r2) = (dot(su, d), dot(sv, d));
+    let det = a * c - b * b;
+    if det.abs() < 1e-300 {
+        return [0.0, 0.0];
+    }
+    [(r1 * c - r2 * b) / det, (a * r2 - b * r1) / det]
+}
+
+/// Exact sample on an intersection edge.
+#[derive(Clone, Copy, Debug)]
+struct XS {
+    p: P3,
+    ua: P2,
+    ub: P2,
+    /// Unit tangent along the edge's direction.
+    d: P3,
+}
+
+fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
+    let (s2, s3) = (s * s, s * s * s);
+    let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+    let h10 = s3 - 2.0 * s2 + s;
+    let h01 = -2.0 * s3 + 3.0 * s2;
+    let h11 = s3 - s2;
+    add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
+}
+
+fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
+    let a = hermite3([p0[0], p0[1], 0.0], [d0[0], d0[1], 0.0], [p1[0], p1[1], 0.0], [d1[0], d1[1], 0.0], h, s);
+    [a[0], a[1]]
+}
+
+struct XEdge {
+    curve: Curve,
+    t1: f64,
+    pa: PCurve,
+    pb: PCurve,
+    dev: f64,
+}
+
+/// The intersection edge through exact samples (first and last fixed), refined until the 3D
+/// curve and both parameter curves stay within `tol` of the true intersection.
+fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64) -> R<XEdge> {
+    let tangent = |ua: P2, ub: P2, dir: P3| -> P3 {
+        let n = cross(fa.normal(ua[0], ua[1]), fb.normal(ub[0], ub[1]));
+        let l = len(n);
+        if l < 1e-9 {
+            return dir;
+        }
+        let n = mul(n, 1.0 / l);
+        if dot(n, dir) < 0.0 { mul(n, -1.0) } else { n }
+    };
+    let params = |xs: &[XS]| -> Vec<f64> {
+        let mut t = vec![0.0];
+        for w in xs.windows(2) {
+            t.push(t.last().unwrap() + dist(w[0].p, w[1].p));
+        }
+        t
+    };
+    for _round in 0..12 {
+        let ts = params(&xs);
+        let mut ins: Vec<(usize, XS)> = Vec::new();
+        for i in 0..xs.len() - 1 {
+            let h = ts[i + 1] - ts[i];
+            let (a, b) = (&xs[i], &xs[i + 1]);
+            let g = hermite3(a.p, a.d, b.p, b.d, h, 0.5);
+            let ga = hermite2(a.ua, duv(fa, a.ua, a.d), b.ua, duv(fa, b.ua, b.d), h, 0.5);
+            let gb = hermite2(a.ub, duv(fb, a.ub, a.d), b.ub, duv(fb, b.ub, b.d), h, 0.5);
+            let dir = unit(sub(b.p, a.p));
+            let (ua, ub, p) = surf_surf(fa, fb, ga, gb, g, dir, scale).ok_or("boolean: intersection curve lost between samples")?;
+            let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
+            if err > tol {
+                if h < 1e-7 * scale.max(1.0) {
+                    return Err("boolean: intersection curve does not converge (tangent surfaces?)".into());
+                }
+                ins.push((i + 1, XS { p, ua, ub, d: tangent(ua, ub, dir) }));
+            }
+        }
+        if ins.is_empty() {
+            break;
+        }
+        if xs.len() + ins.len() > 20000 {
+            return Err("boolean: intersection curve needs too many pieces".into());
+        }
+        for (k, (i, x)) in ins.into_iter().enumerate() {
+            xs.insert(i + k, x);
+        }
+    }
+    let ts = params(&xs);
+    let n = xs.len() - 1;
+    // Bezier poles of the pieces, then the C1 B-spline with double interior knots.
+    let mut p3: Vec<P3> = vec![xs[0].p];
+    let mut pa: Vec<P2> = vec![xs[0].ua];
+    let mut pb: Vec<P2> = vec![xs[0].ub];
+    let mut dev: f64 = 0.0;
+    for i in 0..n {
+        let h = ts[i + 1] - ts[i];
+        let (a, b) = (&xs[i], &xs[i + 1]);
+        let (da, db) = (duv(fa, a.ua, a.d), duv(fa, b.ua, b.d));
+        let (ea, eb) = (duv(fb, a.ub, a.d), duv(fb, b.ub, b.d));
+        p3.push(add(a.p, mul(a.d, h / 3.0)));
+        p3.push(sub(b.p, mul(b.d, h / 3.0)));
+        p3.push(b.p);
+        pa.push([a.ua[0] + da[0] * h / 3.0, a.ua[1] + da[1] * h / 3.0]);
+        pa.push([b.ua[0] - db[0] * h / 3.0, b.ua[1] - db[1] * h / 3.0]);
+        pa.push(b.ua);
+        pb.push([a.ub[0] + ea[0] * h / 3.0, a.ub[1] + ea[1] * h / 3.0]);
+        pb.push([b.ub[0] - eb[0] * h / 3.0, b.ub[1] - eb[1] * h / 3.0]);
+        pb.push(b.ub);
+        // Deviation of the 3D curve from both surfaces' parameter curves at a few points.
+        for s in [0.25, 0.5, 0.75] {
+            let c = hermite3(a.p, a.d, b.p, b.d, h, s);
+            let qa = hermite2(a.ua, da, b.ua, db, h, s);
+            let qb = hermite2(a.ub, ea, b.ub, eb, h, s);
+            dev = dev.max(dist(c, fa.at(qa[0], qa[1]))).max(dist(c, fb.at(qb[0], qb[1])));
+        }
+    }
+    let mut bp: Vec<P3> = vec![p3[0]];
+    for k in 0..n {
+        bp.push(p3[3 * k + 1]);
+        bp.push(p3[3 * k + 2]);
+    }
+    bp.push(p3[3 * n]);
+    let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
+    Ok(XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev })
+}
+
+// ------------------------------------------------------------------ point in solid
+
+/// Ray parity of point p against a closed mesh (retries other directions near degeneracies).
+fn inside_mesh(s: &Side, p: P3) -> R<bool> {
+    let dirs = [[0.5773, 0.5774, 0.5776], [-0.31, 0.83, 0.46], [0.71, -0.12, -0.69], [0.09, -0.97, 0.21]];
+    'dir: for d in dirs {
+        let d = unit(d);
+        let mut n = 0;
+        for t in 0..s.m.idx.len() as u32 / 3 {
+            let [a, b, c] = s.tri(t);
+            let e1 = sub(b, a);
+            let e2 = sub(c, a);
+            let h = cross(d, e2);
+            let det = dot(e1, h);
+            let sc = len(e1) * len(e2);
+            if det.abs() < 1e-12 * sc {
+                continue;
+            }
+            let f = 1.0 / det;
+            let sv = sub(p, a);
+            let u = f * dot(sv, h);
+            let q = cross(sv, e1);
+            let v = f * dot(d, q);
+            let w = f * dot(e2, q);
+            let eps = 1e-9;
+            if w < -eps * sc.sqrt() || u < -eps || v < -eps || u + v > 1.0 + eps {
+                continue;
+            }
+            if u < eps || v < eps || u + v > 1.0 - eps || w.abs() < eps * sc.sqrt() {
+                continue 'dir;
+            }
+            n += 1;
+        }
+        return Ok(n % 2 == 1);
+    }
+    Err("boolean: point classification is ambiguous".into())
+}
+
+// ------------------------------------------------------------------ the operation
+
+/// One loop run between events, on one face pair.
+struct Run {
+    fa: usize,
+    fb: usize,
+    /// Loop points: (point index, uv hint on fa, uv hint on fb).
+    pts: Vec<(usize, P2, P2)>,
+    closed: bool,
+}
+
+/// An event vertex: in the result, and where it lies on its edge.
+struct EvV {
+    v: usize,
+    p: P3,
+    /// Solid of the edge (0: A, 1: B), edge, parameter, uv on the other solid's face, that face.
+    side: u8,
+    edge: usize,
+    t: f64,
+    face: usize,
+    uv: P2,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum St {
+    Unknown,
+    In,
+    Out,
+}
+
+pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
+    // Mesh resolution relative to the parts' size.
+    let bbox = |g: &GBrep| {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in &g.verts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.p[k]);
+                hi[k] = hi[k].max(v.p[k]);
+            }
+        }
+        dist(lo, hi)
+    };
+    let scale = bbox(a).max(bbox(b)).max(1e-9);
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        for (si, g) in [a, b].iter().enumerate() {
+            let mut n = vec![0; g.edges.len()];
+            for f in &g.faces {
+                for &(e, _) in f.wires.iter().flatten() {
+                    n[e] += 1;
+                }
+            }
+            for (e, k) in n.iter().enumerate() {
+                if *k != 2 && g.edges[e].curve.is_some() {
+                    eprintln!("input {si}: edge {e} used {k} times, v {} {} t {} {} curve {:?}", g.edges[e].v0, g.edges[e].v1, g.edges[e].t0, g.edges[e].t1, g.edges[e].curve);
+                    for (e2, ed) in g.edges.iter().enumerate() {
+                        if e2 != e && (ed.v0 == g.edges[e].v0 || ed.v1 == g.edges[e].v0) {
+                            let fs: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|x| x.0 == e2)).collect();
+                            eprintln!("   edge {e2} at that vertex: v {} {} t {} {} faces {fs:?} curve {:?}", ed.v0, ed.v1, ed.t0, ed.t1, ed.curve);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let defl = 1e-3 * scale;
+    let sa = side(a, defl, 0.25)?;
+    let sb = side(b, defl, 0.25)?;
+    let (pts, segs) = intersect_meshes(&sa, &sb)?;
+    if pts.is_empty() {
+        return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());
+    }
+    let evs: Vec<Ev> = pts.iter().map(|p| event(&sa, &sb, p.key)).collect::<R<_>>()?;
+    // Walk the loops into runs between events.
+    let mut seg_used = vec![false; segs.len()];
+    let mut runs: Vec<Run> = Vec::new();
+    let hints = |s: &Seg, pi: usize| -> (P2, P2) { (sa.uv_in(s.ta, pts[pi].p), sb.uv_in(s.tb, pts[pi].p)) };
+    for s0 in 0..segs.len() {
+        if seg_used[s0] {
+            continue;
+        }
+        // Collect the loop as (point, segment to next point).
+        let mut lp: Vec<(usize, usize)> = Vec::new();
+        let (mut cur, mut sg) = (segs[s0].k[0], s0);
+        loop {
+            seg_used[sg] = true;
+            lp.push((cur, sg));
+            let nxt = if segs[sg].k[0] == cur { segs[sg].k[1] } else { segs[sg].k[0] };
+            let ls = &pts[nxt].links;
+            let nsg = if ls[0] == sg { ls[1] } else { ls[0] };
+            cur = nxt;
+            if nsg == s0 && cur == segs[s0].k[0] {
+                break;
+            }
+            sg = nsg;
+            if seg_used[sg] {
+                return Err("boolean: loop walk revisits a segment".into());
+            }
+        }
+        // Rotate so the loop starts at an event, if it has one.
+        let first_ev = lp.iter().position(|&(p, _)| evs[p] != Ev::None);
+        let n = lp.len();
+        let start = first_ev.unwrap_or(0);
+        let mut run: Option<Run> = None;
+        for k in 0..=n {
+            let (p, sgi) = lp[(start + k) % n];
+            let at_end = k == n;
+            if let Some(r) = run.as_mut() {
+                // Close the current run at p (hints from the segment that led here).
+                let prev_seg = lp[(start + k + n - 1) % n].1;
+                let (ha, hb) = hints(&segs[prev_seg], p);
+                r.pts.push((p, ha, hb));
+                if evs[p] != Ev::None || at_end {
+                    if at_end && first_ev.is_none() {
+                        r.closed = true;
+                    }
+                    runs.push(run.take().unwrap());
+                }
+            }
+            if at_end {
+                break;
+            }
+            let s = &segs[sgi];
+            let (fa, fb) = (sa.m.tri_face[s.ta as usize] as usize, sb.m.tri_face[s.tb as usize] as usize);
+            match run.as_mut() {
+                None => {
+                    let (ha, hb) = hints(s, p);
+                    run = Some(Run { fa, fb, pts: vec![(p, ha, hb)], closed: false });
+                }
+                Some(r) => {
+                    if r.fa != fa || r.fb != fb {
+                        return Err("boolean: loop changes faces without crossing an edge".into());
+                    }
+                }
+            }
+        }
+    }
+
+    // Result under construction.
+    let mut out = GBrep::default();
+    let mut vmap: [Vec<Option<usize>>; 2] = [vec![None; a.verts.len()], vec![None; b.verts.len()]];
+    // Event vertices, keyed by loop point.
+    let mut evv: FxMap<usize, EvV> = FxMap::default();
+    let tol = 1e-7_f64.max(1e-10 * scale);
+    for (pi, pt) in pts.iter().enumerate() {
+        let (sd, e) = match evs[pi] {
+            Ev::None => continue,
+            Ev::EdgeA(e) => (0u8, e),
+            Ev::EdgeB(e) => (1u8, e),
+        };
+        let (own, other, tri) = if sd == 0 { (&sa, &sb, pt.key.3) } else { (&sb, &sa, pt.key.3) };
+        let ed = &own.b.edges[e];
+        let c = ed.curve.as_ref().ok_or("boolean: crossing at a degenerate edge")?;
+        let &(_, t0, t1) = own.m.seg_edge.get(&(pt.key.1, pt.key.2)).unwrap();
+        let (p0, p1) = (own.m.pos[pt.key.1 as usize], own.m.pos[pt.key.2 as usize]);
+        let s = dist(p0, pt.p) / dist(p0, p1).max(1e-300);
+        let tg = t0 + (t1 - t0) * s;
+        let face = other.m.tri_face[tri as usize] as usize;
+        let uvg = other.uv_in(tri, pt.p);
+        let (t, uv, p) = curve_surface(c, &other.b.faces[face].surf, tg, uvg, scale).ok_or("boolean: edge-face crossing does not converge")?;
+        if (t - tg).abs() > 2.0 * (t1 - t0).abs() + 1e-9 {
+            return Err("boolean: edge-face crossing moved away from its mesh estimate".into());
+        }
+        out.verts.push(GVert { p, tol });
+        evv.insert(pi, EvV { v: out.verts.len() - 1, p, side: sd, edge: e, t, face, uv });
+    }
+
+    // Exact intersection edges.
+    struct Arc {
+        e: usize,
+        fa: usize,
+        fb: usize,
+        pa: PCurve,
+        pb: PCurve,
+    }
+    let mut arcs: Vec<Arc> = Vec::new();
+    // Origins (solid, index) of result edges and faces, for diagnostics.
+    let mut eorig: Vec<(usize, usize)> = Vec::new();
+    let mut forig: Vec<(usize, usize)> = Vec::new();
+    for r in &runs {
+        let (fa, fb) = (&a.faces[r.fa], &b.faces[r.fb]);
+        let mut xs: Vec<XS> = Vec::with_capacity(r.pts.len());
+        let m = r.pts.len();
+        for (k, &(pi, ha, hb)) in r.pts.iter().enumerate() {
+            let dir = if k + 1 < m { sub(pts[r.pts[k + 1].0].p, pts[pi].p) } else { sub(pts[pi].p, pts[r.pts[k - 1].0].p) };
+            let dir = if len(dir) > 0.0 { unit(dir) } else { [1.0, 0.0, 0.0] };
+            let x = match evv.get(&pi) {
+                Some(ev) => {
+                    // Fixed point; uv on the edge's own face from its parameter curve.
+                    let (ua, ub) = if ev.side == 0 { (pc_uv(a, ev.edge, r.fa, ev.t, ha)?, near_uv(&fb.surf, ev.uv, hb)) } else { (near_uv(&fa.surf, ev.uv, ha), pc_uv(b, ev.edge, r.fb, ev.t, hb)?) };
+                    XS { p: ev.p, ua, ub, d: dir }
+                }
+                None => {
+                    let (ua, ub, p) = surf_surf(&fa.surf, &fb.surf, ha, hb, pts[pi].p, dir, scale).ok_or("boolean: intersection point does not converge")?;
+                    XS { p, ua, ub, d: dir }
+                }
+            };
+            xs.push(x);
+        }
+        // Drop samples closer than the tolerance to the previous one (keep both ends).
+        let mut ys: Vec<XS> = Vec::with_capacity(xs.len());
+        for (k, x) in xs.iter().enumerate() {
+            if k > 0 && k + 1 < xs.len() && dist(x.p, ys.last().unwrap().p) < 1e3 * tol {
+                continue;
+            }
+            if k + 1 == xs.len() && ys.len() > 1 && dist(x.p, ys.last().unwrap().p) < 1e3 * tol {
+                ys.pop();
+            }
+            ys.push(*x);
+        }
+        if r.closed {
+            // The loop returns to its first sample exactly.
+            let first = ys[0];
+            *ys.last_mut().unwrap() = first;
+        }
+        if ys.len() < 2 || (r.closed && ys.len() < 4) {
+            return Err("boolean: intersection edge too short".into());
+        }
+        // Exact tangents.
+        for k in 0..ys.len() {
+            let dir = if k + 1 < ys.len() { sub(ys[k + 1].p, ys[k].p) } else { sub(ys[k].p, ys[k - 1].p) };
+            let n = cross(fa.surf.normal(ys[k].ua[0], ys[k].ua[1]), fb.surf.normal(ys[k].ub[0], ys[k].ub[1]));
+            if len(n) < 1e-6 {
+                return Err("boolean: surfaces tangent along the intersection".into());
+            }
+            let n = unit(n);
+            ys[k].d = if dot(n, dir) < 0.0 { mul(n, -1.0) } else { n };
+        }
+        let xe = build_edge(&fa.surf, &fb.surf, ys, tol, scale)?;
+        let (v0, v1) = if r.closed {
+            out.verts.push(GVert { p: xe.curve.at(0.0), tol });
+            (out.verts.len() - 1, out.verts.len() - 1)
+        } else {
+            (evv[&r.pts[0].0].v, evv[&r.pts[m - 1].0].v)
+        };
+        out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new() });
+        eorig.push((9, 0));
+        arcs.push(Arc { e: out.edges.len() - 1, fa: r.fa, fb: r.fb, pa: xe.pa, pb: xe.pb });
+    }
+
+    // Edge pieces and their state against the other solid.
+    let keep_out = [op != BoolOp::Common, op == BoolOp::Fuse];
+    let solids = [a, b];
+    let sides = [&sa, &sb];
+    // Per solid, per edge: (t, vertex, state before, state after) sorted by t.
+    let mut cuts: [Vec<Vec<(f64, usize, St, St)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
+    for ev in evv.values() {
+        let s = ev.side as usize;
+        let own = solids[s];
+        let other = solids[1 - s];
+        let (_, d) = own.edges[ev.edge].curve.as_ref().unwrap().d1(ev.t);
+        let n = out_normal(&other.faces[ev.face], ev.uv);
+        let x = dot(unit(d), n);
+        if x.abs() < 1e-9 {
+            return Err("boolean: edge tangent to a face".into());
+        }
+        let (bf, af) = if x > 0.0 { (St::In, St::Out) } else { (St::Out, St::In) };
+        cuts[s][ev.edge].push((ev.t, ev.v, bf, af));
+    }
+    let mut vst: [Vec<St>; 2] = [vec![St::Unknown; a.verts.len()], vec![St::Unknown; b.verts.len()]];
+    for s in 0..2 {
+        for (e, c) in cuts[s].iter_mut().enumerate() {
+            if c.is_empty() {
+                continue;
+            }
+            c.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+            for w in c.windows(2) {
+                if w[0].3 != w[1].2 {
+                    return Err("boolean: edge crossings do not alternate".into());
+                }
+            }
+            let ed = &solids[s].edges[e];
+            let (first, last) = (c[0].2, c.last().unwrap().3);
+            for (v, st) in [(ed.v0, first), (ed.v1, last)] {
+                if vst[s][v] != St::Unknown && vst[s][v] != st {
+                    return Err("boolean: vertex state conflicts".into());
+                }
+                vst[s][v] = st;
+            }
+        }
+        // Edges without crossings carry their vertices' state; components without any crossing
+        // are classified by a ray against the other mesh.
+        loop {
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (e, ed) in solids[s].edges.iter().enumerate() {
+                    if !cuts[s][e].is_empty() {
+                        continue;
+                    }
+                    let (x, y) = (vst[s][ed.v0], vst[s][ed.v1]);
+                    if x != St::Unknown && y != St::Unknown && x != y {
+                        return Err("boolean: an uncut edge has ends on both sides".into());
+                    }
+                    if x == St::Unknown && y != St::Unknown {
+                        vst[s][ed.v0] = y;
+                        changed = true;
+                    } else if y == St::Unknown && x != St::Unknown {
+                        vst[s][ed.v1] = x;
+                        changed = true;
+                    }
+                }
+            }
+            match vst[s].iter().position(|&x| x == St::Unknown) {
+                None => break,
+                Some(v) => {
+                    let used = solids[s].edges.iter().any(|e| e.v0 == v || e.v1 == v);
+                    vst[s][v] = if !used { St::Out } else if inside_mesh(sides[1 - s], solids[s].verts[v].p)? { St::In } else { St::Out };
+                }
+            }
+        }
+    }
+    // Result edges for kept pieces: per solid, per edge, the pieces (t0, t1, result edge).
+    let mut pieces: [Vec<Vec<(f64, f64, Option<usize>)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
+    for s in 0..2 {
+        let want = if keep_out[s] { St::Out } else { St::In };
+        for (e, ed) in solids[s].edges.iter().enumerate() {
+            let c = &cuts[s][e];
+            let mut bounds: Vec<(f64, Option<usize>, St)> = Vec::new();
+            // (start parameter, start vertex or None for the edge's own, state of the piece)
+            bounds.push((ed.t0, None, if c.is_empty() { vst[s][ed.v0] } else { c[0].2 }));
+            for x in c {
+                bounds.push((x.0, Some(x.1), x.3));
+            }
+            for k in 0..bounds.len() {
+                let (t0, v0, st) = bounds[k];
+                let (t1, v1) = if k + 1 < bounds.len() { (bounds[k + 1].0, bounds[k + 1].1) } else { (ed.t1, None) };
+                let mut map_v = |v: Option<usize>, own: usize| -> usize {
+                    match v {
+                        Some(x) => x,
+                        None => *vmap[s][own].get_or_insert_with(|| {
+                            out.verts.push(solids[s].verts[own].clone());
+                            out.verts.len() - 1
+                        }),
+                    }
+                };
+                let id = if st == want {
+                    let (rv0, rv1) = (map_v(v0, ed.v0), map_v(v1, ed.v1));
+                    out.edges.push(GEdge { curve: ed.curve.clone(), t0, t1, v0: rv0, v1: rv1, tol: ed.tol, pcs: Vec::new() });
+                    eorig.push((s, e));
+                    Some(out.edges.len() - 1)
+                } else {
+                    None
+                };
+                pieces[s][e].push((t0, t1, id));
+            }
+        }
+    }
+
+    // Faces: kept pieces of the old wires plus the new edges, chained in parameter space.
+    struct Use {
+        e: usize,
+        fw: bool,
+        pc: PCurve,
+        pc2: Option<PCurve>,
+        v0: usize,
+        v1: usize,
+        uv0: P2,
+        uv1: P2,
+    }
+    let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
+    for s in 0..2 {
+        let g = solids[s];
+        let other = solids[1 - s];
+        let flip = s == 1 && op == BoolOp::Cut;
+        for (fi, f) in g.faces.iter().enumerate() {
+            let mut uses: Vec<Use> = Vec::new();
+            let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
+            for w in &f.wires {
+                for &(e, fw) in w {
+                    let ed = &g.edges[e];
+                    let (p1, p2) = match plane {
+                        Some(_) => (dummy.clone(), None),
+                        None => {
+                            let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("boolean: edge without parameter curve on its face")?.clone();
+                            (p1, p2)
+                        }
+                    };
+                    let pcu = if !fw && p2.is_some() { p2.clone().unwrap() } else { p1.clone() };
+                    for &(t0, t1, id) in &pieces[s][e] {
+                        let Some(id) = id else { continue };
+                        let re = &out.edges[id];
+                        let (a0, a1) = match plane {
+                            Some(ax) => {
+                                let c = re.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
+                                (local2(&ax, c.at(t0)), local2(&ax, c.at(t1)))
+                            }
+                            None => (pcu.at(t0), pcu.at(t1)),
+                        };
+                        let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+                        uses.push(Use { e: id, fw, pc: p1.clone(), pc2: p2.clone(), v0, v1, uv0, uv1 });
+                    }
+                }
+            }
+            for arc in arcs.iter().filter(|x| if s == 0 { x.fa == fi } else { x.fb == fi }) {
+                let re = &out.edges[arc.e];
+                let pc = if plane.is_some() { dummy.clone() } else if s == 0 { arc.pa.clone() } else { arc.pb.clone() };
+                let (fo, uo) = if s == 0 { (&other.faces[arc.fb], arc.pb.clone()) } else { (&other.faces[arc.fa], arc.pa.clone()) };
+                let tm = 0.5 * (re.t0 + re.t1);
+                let (_, d) = re.curve.as_ref().unwrap().d1(tm);
+                let uvm = if s == 0 { arc.pa.at(tm) } else { arc.pb.at(tm) };
+                let ns = unit(f.surf.normal(uvm[0], uvm[1]));
+                let no = out_normal(fo, uo.at(tm));
+                let dd = if keep_out[s] { cross(no, ns) } else { cross(ns, no) };
+                let x = dot(dd, unit(d));
+                if x.abs() < 1e-6 * len(dd).max(1e-300) {
+                    return Err("boolean: faces tangent at an intersection edge".into());
+                }
+                let fw = x > 0.0;
+                let (a0, a1) = match plane {
+                    Some(ax) => {
+                        let c = re.curve.as_ref().unwrap();
+                        (local2(&ax, c.at(re.t0)), local2(&ax, c.at(re.t1)))
+                    }
+                    None => (pc.at(re.t0), pc.at(re.t1)),
+                };
+                let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+                uses.push(Use { e: arc.e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+            }
+            if uses.is_empty() {
+                continue;
+            }
+            // Chain uses into closed wires: next use starts at the same vertex, nearest in uv.
+            let mut done = vec![false; uses.len()];
+            let mut wires: Vec<Vec<usize>> = Vec::new();
+            for s0 in 0..uses.len() {
+                if done[s0] {
+                    continue;
+                }
+                let mut w = vec![s0];
+                done[s0] = true;
+                let mut cur = s0;
+                loop {
+                    let (v, uv) = (uses[cur].v1, uses[cur].uv1);
+                    let mut best: Option<(f64, usize)> = None;
+                    for j in 0..uses.len() {
+                        if uses[j].v0 != v || (done[j] && j != s0) {
+                            continue;
+                        }
+                        let dj = d2(uses[j].uv0, uv);
+                        if best.map_or(true, |b| dj < b.0) {
+                            best = Some((dj, j));
+                        }
+                    }
+                    let (_, j) = best.ok_or("boolean: a face boundary does not close")?;
+                    if j == s0 {
+                        break;
+                    }
+                    done[j] = true;
+                    w.push(j);
+                    cur = j;
+                }
+                wires.push(w);
+            }
+            // Outer wires (counter-clockwise in uv) and holes.
+            let area_of = |w: &Vec<usize>| -> (f64, Vec<P2>) {
+                let mut poly: Vec<P2> = Vec::new();
+                for &u in w {
+                    let us = &uses[u];
+                    let re = &out.edges[us.e];
+                    let pc = if !us.fw && us.pc2.is_some() { us.pc2.as_ref().unwrap() } else { &us.pc };
+                    let n = 16;
+                    for k in 0..n {
+                        let s = k as f64 / n as f64;
+                        let t = if us.fw { re.t0 + (re.t1 - re.t0) * s } else { re.t1 - (re.t1 - re.t0) * s };
+                        poly.push(match plane {
+                            Some(ax) => local2(&ax, re.curve.as_ref().unwrap().at(t)),
+                            None => pc.at(t),
+                        });
+                    }
+                }
+                let mut ar = 0.0;
+                for k in 0..poly.len() {
+                    let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+                    ar += p[0] * q[1] - q[0] * p[1];
+                }
+                (0.5 * ar, poly)
+            };
+            let info: Vec<(f64, Vec<P2>)> = wires.iter().map(area_of).collect();
+            let outers: Vec<usize> = (0..wires.len()).filter(|&i| info[i].0 > 0.0).collect();
+            if outers.is_empty() {
+                return Err("boolean: a face has holes but no outer boundary".into());
+            }
+            let mut groups: Vec<Vec<usize>> = outers.iter().map(|&i| vec![i]).collect();
+            for i in 0..wires.len() {
+                if info[i].0 > 0.0 {
+                    continue;
+                }
+                let p = info[i].1[0];
+                let mut best: Option<(f64, usize)> = None;
+                for (gi, &o) in outers.iter().enumerate() {
+                    if point_in_poly(&info[o].1, p) && best.map_or(true, |b| info[o].0 < b.0) {
+                        best = Some((info[o].0, gi));
+                    }
+                }
+                let (_, gi) = best.ok_or("boolean: a hole lies in no outer boundary")?;
+                groups[gi].push(i);
+            }
+            for grp in groups {
+                let nf = out.faces.len();
+                let mut ws: Vec<Vec<(usize, bool)>> = Vec::new();
+                for &wi in &grp {
+                    let mut wv = Vec::new();
+                    for &u in &wires[wi] {
+                        let us = &uses[u];
+                        wv.push((us.e, us.fw));
+                        let re = &mut out.edges[us.e];
+                        if plane.is_none() && !re.pcs.iter().any(|x| x.0 == nf) {
+                            re.pcs.push((nf, us.pc.clone(), us.pc2.clone()));
+                        }
+                    }
+                    ws.push(wv);
+                }
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol });
+                forig.push((s, fi));
+            }
+        }
+    }
+
+    // Shells: faces connected through shared edges; every edge used exactly twice.
+    let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
+    for (fi, f) in out.faces.iter().enumerate() {
+        for w in &f.wires {
+            for &(e, _) in w {
+                uses_of[e].push(fi);
+            }
+        }
+    }
+    for (e, u) in uses_of.iter().enumerate() {
+        // Degenerate edges (poles, apexes) are used once, all others twice.
+        if u.len() != if out.edges[e].curve.is_none() { 1 } else { 2 } {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                let ed = &out.edges[e];
+                let arc = arcs.iter().find(|x| x.e == e);
+                eprintln!("edge {e} used by {u:?}: v {} {} t {} {} arc {:?} p0 {:?} p1 {:?}", ed.v0, ed.v1, ed.t0, ed.t1, arc.map(|x| (x.fa, x.fb)), out.verts[ed.v0].p, out.verts[ed.v1].p);
+                for (fi, f) in out.faces.iter().enumerate().filter(|x| u.contains(&x.0)) {
+                    eprintln!("  face {fi} from {:?} wires {:?}", forig[fi], f.wires);
+                }
+                let (so, eo) = eorig[e];
+                if so < 2 {
+                    let g = solids[so];
+                    for (fi, f) in g.faces.iter().enumerate() {
+                        if f.wires.iter().flatten().any(|x| x.0 == eo) {
+                            let outs: Vec<usize> = (0..forig.len()).filter(|&k| forig[k] == (so, fi)).collect();
+                            let na = arcs.iter().filter(|x| if so == 0 { x.fa == fi } else { x.fb == fi }).count();
+                            eprintln!("  original edge {eo} of solid {so} in face {fi} ({:?}): result faces {outs:?}, {na} arcs, cuts {:?}", std::mem::discriminant(&f.surf), cuts[so][eo]);
+                        }
+                    }
+                }
+            }
+            return Err(format!("boolean: result edge used {} times", u.len()));
+        }
+    }
+    let mut comp = vec![usize::MAX; out.faces.len()];
+    for f0 in 0..out.faces.len() {
+        if comp[f0] != usize::MAX {
+            continue;
+        }
+        let c = out.shells.len();
+        let mut stack = vec![f0];
+        comp[f0] = c;
+        let mut shell = Vec::new();
+        while let Some(f) = stack.pop() {
+            shell.push(f);
+            for w in &out.faces[f].wires {
+                for &(e, _) in w {
+                    for &g in &uses_of[e] {
+                        if comp[g] == usize::MAX {
+                            comp[g] = c;
+                            stack.push(g);
+                        }
+                    }
+                }
+            }
+        }
+        out.shells.push(shell);
+        out.solids.push(vec![c]);
+    }
+    if out.faces.is_empty() {
+        return Err("boolean: empty result".into());
+    }
+    out.fix_tolerances();
+    Ok(out)
+}
+
+fn local2(ax: &Ax, p: P3) -> P2 {
+    let q = ax.local(p);
+    [q[0], q[1]]
+}
+
+fn d2(a: P2, b: P2) -> f64 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+fn point_in_poly(poly: &[P2], p: P2) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// uv of an edge's parameter curve on a face at t (the seam's curve nearer the hint).
+fn pc_uv(g: &GBrep, e: usize, f: usize, t: f64, hint: P2) -> R<P2> {
+    if let Surface::Plane(ax) = &g.faces[f].surf {
+        return Ok(local2(ax, g.edges[e].curve.as_ref().ok_or("boolean: degenerate edge on a plane")?.at(t)));
+    }
+    let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == f).ok_or("boolean: edge has no parameter curve on the face")?;
+    let a = p1.at(t);
+    Ok(match p2 {
+        Some(p2) => {
+            let b = p2.at(t);
+            if d2(b, hint) < d2(a, hint) { b } else { a }
+        }
+        None => a,
+    })
+}
+
+/// Periodic parameters moved by whole periods toward the hint.
+fn near_uv(s: &Surface, uv: P2, hint: P2) -> P2 {
+    let mut r = uv;
+    if let Some(p) = s.uperiod() {
+        r[0] += p * ((hint[0] - r[0]) / p).round();
+    }
+    if let Some(p) = s.vperiod() {
+        r[1] += p * ((hint[1] - r[1]) / p).round();
+    }
+    r
+}

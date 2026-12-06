@@ -179,6 +179,10 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     if let (Shape::Poly(x), Shape::Poly(y)) = (a, b) {
         return Ok(Shape::Poly(finish(boolean(x, y, op))?));
     }
+    if let (Shape::G(x), Shape::G(y)) = (a, b) {
+        let o = match op { Op::Fuse => bzk::gbool::BoolOp::Fuse, Op::Cut => bzk::gbool::BoolOp::Cut, Op::Common => bzk::gbool::BoolOp::Common };
+        return bzk::gbool::boolean(x, y, o).map(Shape::G).map_err(Fail::Unsupported);
+    }
     // Prisms on a shared axis (planar solids converted when they fit).
     let pair = match (a, b) {
         (Shape::Prism(p), Shape::Prism(q)) => Some((p.clone(), q.clone())),

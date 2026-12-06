@@ -46,6 +46,30 @@ pub struct GBrep {
 }
 
 impl GBrep {
+    /// Vertex tolerances covering the edges' ends: their 3D curves and parameter curves.
+    pub fn fix_tolerances(&mut self) {
+        let mut vt: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();
+        for e in &self.edges {
+            for (v, t) in [(e.v0, e.t0), (e.v1, e.t1)] {
+                let p = self.verts[v].p;
+                let mut m = e.tol;
+                if let Some(c) = &e.curve {
+                    m = m.max(dist(p, c.at(t)));
+                }
+                for (f, p1, p2) in &e.pcs {
+                    let s = &self.faces[*f].surf;
+                    for pc in std::iter::once(p1).chain(p2.iter()) {
+                        let uv = pc.at(t);
+                        m = m.max(dist(p, s.at(uv[0], uv[1])));
+                    }
+                }
+                vt[v] = vt[v].max(1.01 * m);
+            }
+        }
+        for (v, t) in self.verts.iter_mut().zip(vt) {
+            v.tol = t;
+        }
+    }
     /// The B-rep under a rigid motion; parameter curves are unchanged.
     pub fn moved(&self, m: &Motion) -> GBrep {
         let mut g = self.clone();
