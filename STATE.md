@@ -30,6 +30,16 @@
 - Target (results.md, "What is published about Parasolid"): no public Parasolid timings exist;
   aim for >=10x over OCCT at equal or better reliability in every category.
 
+## General B-rep (gbrep.rs, stepin.rs, stepout.rs, tess.rs)
+- Steps `import`, `stepRoundtrip`, `tessellate` on STEP files work natively in bzk-run (shape kind G).
+- Check all corpus imports: `cd bench && BZK_BREPCHECK=<native brepcheck tool> node src/try-import.ts [re]`
+  (`BZK_RUNNER=` selects another bzk-run build). 97/111 valid, 2 volume differences that are OCCT's
+  inaccurate references (results.md), 12 unsupported.
+- Native OCCT diagnostics: small C++ tools built against /usr/include/opencascade (7.6):
+  BRepCheck status per subshape, per-face area/volume, edge curve-vs-surface deviation (not in repo;
+  build line `g++ -O1 -std=c++17 x.cpp -I/usr/include/opencascade -lTKBRep -lTKTopAlgo -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKGeomBase -lTKSTEP -lTKXSBase -lTKGeomAlgo -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209`).
+- Not yet: transforms and booleans on G shapes (corpus split/boolean/fillet cases go to OCCT in hybrid).
+
 ## Next
 - Hybrid drivers (hybrid-native, hybrid-wasm): 69/69 both (OCCT 66 and 64); 14.1x and 6.8x
   over OCCT across all cases both pass.

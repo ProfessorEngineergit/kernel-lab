@@ -138,3 +138,30 @@ medians of up to 5 repetitions of the operation alone.
 - Still unsupported: 3D blends (fillet/chamfer of edges in several directions, boss root, hole
   edge), partial and helical revolve, smooth/ruled polygon lofts, sweep along a curve, cross
   cylinders, sphere touching a box, draft, taper, spline profiles.
+
+## 2026-12-06 — General B-rep: STEP import, STEP export, tessellation (kept)
+- Idea: a general B-rep (gbrep.rs) with OCCT's parametrisations (plane, cylinder, cone, sphere,
+  torus, B-spline, extrusion, revolution surfaces; line, circle, ellipse, B-spline curves), read
+  straight from STEP Part 21 (step.rs, stepin.rs), written as OCCT BREP text, STEP AP214
+  (stepout.rs) and a watertight display mesh (tess.rs, constrained Delaunay in UV with spade 2.15,
+  MIT/Apache-2.0). Parameter curves: exact lines where the curve is affine in UV, else C1 cubic
+  Hermite pieces refined against the projection of the 3D curve.
+- Import check (bench/src/try-import.ts: native BRepCheck, then the shared checker, volume
+  against OCCT's import of the same file to 1e-6): 97 of 111 corpus models valid, 2 volume
+  differences, 12 refused as unsupported (6 parameter-space wire gaps, 4 closed non-periodic
+  B-spline faces crossed at their seam, 1 offset surface; none wrong silently).
+- The two volume differences are OCCT's: on NIST ctc_02 OCCT's own parameter curves lie up to
+  0.094 mm off its B-spline faces (its edge tolerance grows to 9.4e-2) where ours stay within
+  1.7e-5 mm, so OCCT's face areas differ by 1e-4 and its volume by 6e-6. (4058: 3e-6, not yet
+  traced.) NIST ctc_02, 04, 05 also carry open construction surfaces beside the solid, which
+  OCCT's import keeps (the corpus gate refuses those imports); the reference is now the solid's
+  volume.
+- Lessons: (1) many STEP B-spline edges lie up to 5e-3 mm off their faces; fitting the parameter
+  curve to the 3D curve itself never converges, fitting to its projection does (error measured
+  against the projection, derivatives by central differences of projections). (2) Poles and
+  apexes need degenerate edges in the right place and edges split at the pole; seams of closed
+  faces go through the widest free gap between the face's own vertices, toward the face.
+  (3) Plane edges need a tolerance covering their distance to the plane.
+- Speed, native, NIST ctc_01: import 7.4 ms vs OCCT 120 ms (16x), STEP roundtrip 6.0 ms vs 417 ms
+  (70x), tessellate 9.3 ms vs 21 ms (2.3x). ctc_02 import 124 ms vs 739 ms (6x; 80 % in parameter
+  curves, NURBS evaluation dominates).
