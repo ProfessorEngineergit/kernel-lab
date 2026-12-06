@@ -11,5 +11,12 @@
 - occt-wasm 5.25.1: 62/67 pass (2 unsupported: per-face offset).
 - occt-native 7.6.3: 64/69 pass.
 
+## Kernel (kernel/, Rust crate bzk)
+- `cargo build --release` → `target/release/bzk-run` (same text protocol as the native OCCT runner).
+- Bench: `node src/run.ts --driver lab-native --source constructed`, then
+  `node src/report.ts results/lab-native.jsonl results/occt-native.jsonl results/occt-wasm.jsonl`.
+- Prototype 1: planar only. 15/15 supported constructed cases pass; booleans 14.6x over native OCCT.
+
 ## Next
-- Small kernel prototype in Rust (planar booleans first), measure against OCCT, iterate.
+- wasm build of bzk and a lab-wasm driver (fair wasm-vs-wasm number).
+- Curves: circles/cylinders (holes) — the per-face 2D overlay needs arcs; decide how.

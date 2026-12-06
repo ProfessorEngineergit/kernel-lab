@@ -15,3 +15,14 @@ abc/00000268: 16595 ms, raycast error 5.0e-5
 abc/00000307: 20016 ms, raycast error 2.3e-3
 abc/00000346: 21581 ms, raycast error 2.1e-4
 abc/00000386: 12065 ms, raycast error 5.6e-4
+abc/00000444: 16750 ms, raycast error 7.5e-5
+abc/00000525: 10199 ms, raycast error 1.5e-4
+abc/00000590: 155924 ms, raycast error 1.8e-4
+abc/00000630: 15692 ms, raycast error 1.6e-7
+abc/00000694: 8747 ms, raycast error 0.0e+0
+abc/00000746: 30832 ms, raycast error 4.7e-4
+abc/00000785: 48226 ms, raycast error 1.5e-3
+abc/00000821: 78835 ms, raycast error 5.1e-4
+abc/00000858: 17949 ms, raycast error 3.9e-5
+abc/00000890: 11330 ms, raycast error 2.1e-4
+abc/00000953: 36471 ms, raycast error 2.6e-4

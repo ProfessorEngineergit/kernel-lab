@@ -5,3 +5,5 @@ corpus/*/
 *.step
 *.stp
 bench/results/*.jsonl
+kernel/target/
+bench/occt-native/runner

@@ -60,9 +60,10 @@ function encodeStep(s: Step): string {
 }
 
 export class OcctNativeDriver implements Driver {
-  readonly name = 'occt-native';
+  readonly name: string = 'occt-native';
+  protected runner = RUNNER;
   async init(): Promise<void> {
-    if (!existsSync(RUNNER)) throw new Error(`build ${RUNNER} first (bench/occt-native/build.sh)`);
+    if (!existsSync(this.runner)) throw new Error(`build ${this.runner} first`);
   }
   async run(c: Case, opts: RunOptions): Promise<RunOutcome> {
     const timed = c.timed === 'all' ? -1 : c.timed;
@@ -70,7 +71,7 @@ export class OcctNativeDriver implements Driver {
     const tag = `${process.pid}-${Math.random().toString(36).slice(2)}`;
     const brepPath = `/dev/shm/occt-native-${tag}.brep`, meshPath = `/dev/shm/occt-native-${tag}.mesh`;
     try {
-      const r = spawnSync(RUNNER, [CORPUS, brepPath, meshPath], { input: text, encoding: 'utf8', timeout: opts.timeoutMs ?? 60000 });
+      const r = spawnSync(this.runner, [CORPUS, brepPath, meshPath], { input: text, encoding: 'utf8', timeout: opts.timeoutMs ?? 60000 });
       if (r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { status: 'timeout', error: 'timeout' };
       const line = (r.stdout ?? '').trim().split('\n').pop() ?? '';
       if (r.status !== 0 || !line) return { status: 'crash', error: `exit ${r.status} ${r.signal ?? ''} ${(r.stderr ?? '').slice(0, 200)}` };
