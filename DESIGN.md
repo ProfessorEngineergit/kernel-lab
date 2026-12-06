@@ -177,3 +177,38 @@ category, only over cases both kernels get right.
    cylinder intersections. Holes and bosses: most of Bezier's booleans.
 4. Fillets and chamfers on plane/plane and plane/cylinder edges.
 5. Cones, spheres, tori, revolve; general SSI fallback; STEP import with healing.
+
+## What the first prototypes taught (2026-12-06)
+
+The measured path so far (results.md) favours **section-domain kernels**: represent a solid in a
+lower-dimensional domain where the operation is a 2D boolean, and build the exact B-rep from it.
+
+- *Prisms* (`prism.rs`): slabs × 2D regions of lines and arcs. Booleans on a shared axis, splits,
+  fillets/chamfers of axis edges, shells with an open cap, face offsets and removals are all 2D.
+- *Solids of revolution* (`lathe.rs`): a region in (r, h). Coaxial booleans and fillets of
+  circular edges are 2D; every face is a parameter rectangle, so parameter curves are exact.
+- *2D booleans with exact arcs* (`geom2.rs`): topology from a robust polygon overlay of fixed
+  N-gons, exact geometry rebuilt from the carriers (lines/circles) of each output edge. The
+  pattern generalises: any curve with exact evaluation can be a carrier, vertices are carrier
+  intersections refined from the overlay's approximate point.
+
+Why it is fast: no surface-surface intersection, no tolerance-driven face splitting, few
+allocations; the work is a handful of 2D overlays plus B-rep assembly. It covers much of what a
+parametric history of sketch-extrude-pocket-hole-fillet produces along one or two axes, which is
+where Bezier spends most rebuild time.
+
+What it does not cover, and the plan:
+
+1. *Local turned features on prisms* (countersinks, hole-edge chamfers, boss-root fillets): split
+   the solid at a cylinder of radius R around the feature axis; prism outside, revolution inside;
+   glue by dropping the shared interface faces and merging coplanar neighbours in the B-rep.
+2. *Booleans across axes and of general (imported) solids*: the per-face approach of prototype 1
+   lifted to curved faces. For each face of A, B's trace on A's surface is computed in A's
+   parameter space (plane–cylinder traces are lines/ellipses or sinusoids in (u, v); others are
+   marched curves), overlaid in 2D with carrier reconstruction, kept or dropped by the same
+   coplanar-shift rules, then assembled. Exact predicates decide containment and ordering;
+   carriers keep geometry exact where closed forms exist, B-spline fits elsewhere.
+3. *STEP import/export* into this B-rep (planes, quadrics, tori, B-splines), so the corpus runs
+   through bzk rather than through the OCCT fallback.
+
+Until (2) and (3) exist, the corpus runs on OCCT in the hybrid drivers, and speedups there are 1x.
