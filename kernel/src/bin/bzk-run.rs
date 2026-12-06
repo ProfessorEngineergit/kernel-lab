@@ -2,7 +2,7 @@
 //! (bench/src/drivers/occt-native.ts), runs it, times the timed step, writes OCCT BREP text.
 //! Prints "ok <median ms> <reps>", "error <msg>" or "unsupported <msg>".
 
-use bzk::brep::assemble;
+use bzk::brep::{assemble, Brep};
 use bzk::poly::{add, boolean, cross, dot, extrude, mul, sub, unit, Op, Solid, P3};
 use std::io::Read;
 use std::time::Instant;
@@ -202,7 +202,8 @@ fn main() {
         }
     };
     let steps: Vec<&str> = lines.take(n).collect();
-    let result = (|| -> Result<(Solid, f64, usize), Fail> {
+    // The timed work includes building the B-rep (topology), as OCCT's time does.
+    let result = (|| -> Result<(Brep, f64, usize), Fail> {
         let mut shapes: Vec<Solid> = Vec::new();
         let all = timed < 0;
         let last = if all { n - 1 } else { timed as usize };
@@ -214,7 +215,7 @@ fn main() {
         }
         let mut times = Vec::new();
         let mut spent = 0.0;
-        let mut result = Solid::default();
+        let mut result = None;
         for _ in 0..max_reps {
             let t0 = Instant::now();
             if all {
@@ -223,9 +224,10 @@ fn main() {
                     let s = run_step(steps[i], &shapes)?;
                     shapes.push(s);
                 }
-                result = shapes[last].clone();
+                result = Some(assemble(&shapes[last].faces).map_err(Fail::Error)?);
             } else {
-                result = run_step(steps[last], &shapes)?;
+                let s = run_step(steps[last], &shapes)?;
+                result = Some(assemble(&s.faces).map_err(Fail::Error)?);
             }
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             times.push(ms);
@@ -235,16 +237,13 @@ fn main() {
             }
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        Ok((result, times[times.len() / 2], times.len()))
+        Ok((result.unwrap(), times[times.len() / 2], times.len()))
     })();
     match result {
-        Ok((s, ms, reps)) => match assemble(&s.faces) {
-            Ok(b) => {
-                std::fs::write(&brep_path, b.to_occt()).unwrap();
-                println!("ok {ms:.6} {reps}");
-            }
-            Err(e) => println!("error {e}"),
-        },
+        Ok((b, ms, reps)) => {
+            std::fs::write(&brep_path, b.to_occt()).unwrap();
+            println!("ok {ms:.6} {reps}");
+        }
         Err(Fail::Unsupported(m)) => println!("unsupported {m}"),
         Err(Fail::Error(m)) => println!("error {m}"),
     }

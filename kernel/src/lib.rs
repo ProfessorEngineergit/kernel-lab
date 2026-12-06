@@ -3,6 +3,7 @@
 //! it falls short (see results.md).
 
 pub mod brep;
+pub mod fxhash;
 pub mod poly;
 
 pub use poly::{Face, Solid};

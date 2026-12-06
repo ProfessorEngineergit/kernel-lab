@@ -30,7 +30,7 @@ export function encodeProfile(pr: Profile): string {
   return `P ${p3(pr.origin)} ${p3(pr.normal)} ${p3(pr.xDirection)} ${pr.loops.length} ${loops.join(' ')}`;
 }
 
-function encodeStep(s: Step): string {
+export function encodeStep(s: Step): string {
   const pts = (ps: V3[]) => `${ps.length} ${ps.map(p3).join(' ')}`;
   switch (s.op) {
     case 'box': return `box ${p3(s.min)} ${p3(s.max)}`;

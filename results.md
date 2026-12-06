@@ -42,3 +42,29 @@ medians of up to 5 repetitions of the operation alone.
   (b) and (c) dropped. (a) kept: 15/15, booleans 3.8x over occt-wasm, 15.4x native over native.
 - Learned: 32-bit integer coordinates are not enough for a 10 nm grid on real part sizes. The
   remaining wasm cost has to go by cutting work (fewer overlays, less allocation), not precision.
+
+## 2026-12-06 — Honest timing, then the B-rep assembly hot spot (kept)
+- Timing fix: the timed work now includes building the final B-rep (it had been left out, which
+  flattered bzk; OCCT's time always included its topology).
+- Profile (callgrind, box union): 94% of the time in `assemble`, 6% in the boolean. The T-junction
+  search walked every grid cell (size/64) in an edge's box: a diagonal edge visited up to 66³
+  cells, each through SipHash. Replaced by vertices sorted along the axis in which the edge is
+  shortest (binary search for candidates) and a multiply-rotate hasher for integer keys.
+- Box union 0.52 → 0.047 ms, rotated-box octagon 0.90 → 0.046 ms (warm, 2000 reps).
+- 15/15 still pass in both builds. Booleans 25.5x over occt-wasm (wasm vs wasm), split 13.4x;
+  native vs native 77x and 30.6x. Planar cases only (8 boolean, 3 split): curved cases are all
+  still unsupported, so these factors say nothing yet about the corpus.
+- Learned: measure before optimising; the expensive part was bookkeeping, not geometry.
+
+## 2026-12-06 — What is published about Parasolid's speed (research, no measurement)
+- No controlled public timing comparison of Parasolid with OCCT or ACIS was found. Siemens'
+  release posts (v30.1–v39.0, blogs.sw.siemens.com/plm-components) describe speedups only
+  qualitatively (caching, multithreading, incremental faceting). Evidence on OCCT vs Parasolid is
+  anecdotal: an OCCT forum user called a 1-2 s flange boolean with fillets "not as fast as
+  Parasolid" (dev.opencascade.org); Hacker News reports (2016, OCCT 6.9/7.0) call OCCT booleans
+  slow and error-prone; OCCT's own profiling put 89% of boolean time in intersection
+  (opencascade.blogspot.com, 2008).
+- Consequence for this project: the only measurable target is a factor over OCCT. As a working
+  assumption, Parasolid is faster than OCCT by an unknown factor, plausibly small integers on
+  typical parts; so we aim for ≥10x over OCCT at equal or better reliability in every category,
+  which leaves margin for that unknown. This is a target, not a claim.

@@ -2,7 +2,7 @@
 //! half-edges, group into shells; and writes OCCT's BREP text so the bench can check it.
 
 use crate::poly::{dot, sub, Face, Solid, P3};
-use std::collections::HashMap;
+use crate::fxhash::FxMap as HashMap;
 use std::fmt::Write;
 
 pub struct Brep {
@@ -43,7 +43,7 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
     let tol = (1e-9 * size).max(5e-8);
     let cell = tol * 4.0;
     let ckey = |p: P3| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64, (p[2] / cell).floor() as i64);
-    let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+    let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::default();
     let mut verts: Vec<P3> = Vec::new();
     let mut weld = |p: P3, verts: &mut Vec<P3>| -> u32 {
         let (x, y, z) = ckey(p);
@@ -97,13 +97,16 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
             fl.push((f.n, f.d, wl));
         }
     }
-    // T-junctions: insert vertices lying on an edge's interior.
-    let vgrid_cell = size / 64.0;
-    let mut vg: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-    let gk = |p: P3| ((p[0] / vgrid_cell).floor() as i64, (p[1] / vgrid_cell).floor() as i64, (p[2] / vgrid_cell).floor() as i64);
-    for (i, p) in verts.iter().enumerate() {
-        vg.entry(gk(*p)).or_default().push(i as u32);
+    // T-junctions: insert vertices lying on an edge's interior. Candidates come from the vertices
+    // sorted along the axis in which the edge is shortest.
+    let mut by: [Vec<u32>; 3] = [(0..verts.len() as u32).collect(), Vec::new(), Vec::new()];
+    by[1] = by[0].clone();
+    by[2] = by[0].clone();
+    for k in 0..3 {
+        by[k].sort_by(|&i, &j| verts[i as usize][k].total_cmp(&verts[j as usize][k]));
     }
+    let keys: [Vec<f64>; 3] = std::array::from_fn(|k| by[k].iter().map(|&i| verts[i as usize][k]).collect());
+    let mut hits: Vec<(f64, u32)> = Vec::new();
     for (_, _, loops) in fl.iter_mut() {
         for l in loops.iter_mut() {
             let mut out = Vec::with_capacity(l.len());
@@ -115,40 +118,35 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
                 let pb = verts[b as usize];
                 let ab = sub(pb, pa);
                 let len2 = dot(ab, ab);
-                let (c0, c1) = (gk(pa), gk(pb));
-                let mut hits: Vec<(f64, u32)> = Vec::new();
-                for x in c0.0.min(c1.0) - 1..=c0.0.max(c1.0) + 1 {
-                    for y in c0.1.min(c1.1) - 1..=c0.1.max(c1.1) + 1 {
-                        for z in c0.2.min(c1.2) - 1..=c0.2.max(c1.2) + 1 {
-                            if let Some(vs) = vg.get(&(x, y, z)) {
-                                for &v in vs {
-                                    if v == a || v == b {
-                                        continue;
-                                    }
-                                    let ap = sub(verts[v as usize], pa);
-                                    let t = dot(ap, ab) / len2;
-                                    if t <= 0.0 || t >= 1.0 {
-                                        continue;
-                                    }
-                                    let perp = sub(ap, crate::poly::mul(ab, t));
-                                    if dot(perp, perp) <= tol * tol * 4.0 {
-                                        hits.push((t, v));
-                                    }
-                                }
-                            }
-                        }
+                let k = (0..3).min_by(|&i, &j| ab[i].abs().total_cmp(&ab[j].abs())).unwrap();
+                let (lo, hi) = (pa[k].min(pb[k]) - 2.0 * tol, pa[k].max(pb[k]) + 2.0 * tol);
+                let s0 = keys[k].partition_point(|&x| x < lo);
+                let s1 = keys[k].partition_point(|&x| x <= hi);
+                hits.clear();
+                for &v in &by[k][s0..s1] {
+                    if v == a || v == b {
+                        continue;
+                    }
+                    let ap = sub(verts[v as usize], pa);
+                    let t = dot(ap, ab) / len2;
+                    if t <= 0.0 || t >= 1.0 {
+                        continue;
+                    }
+                    let perp = sub(ap, crate::poly::mul(ab, t));
+                    if dot(perp, perp) <= tol * tol * 4.0 {
+                        hits.push((t, v));
                     }
                 }
                 hits.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap());
                 hits.dedup_by_key(|h| h.1);
-                out.extend(hits.into_iter().map(|h| h.1));
+                out.extend(hits.iter().map(|h| h.1));
             }
             *l = out;
         }
     }
     // Pair half-edges. Where more than two faces meet at an edge (solids touching along it), go
     // round the edge and pair each face with the next one across the material between them.
-    let mut he: HashMap<(u32, u32), Vec<(usize, bool)>> = HashMap::new();
+    let mut he: HashMap<(u32, u32), Vec<(usize, bool)>> = HashMap::default();
     for (fi, (_, _, loops)) in fl.iter().enumerate() {
         for l in loops {
             for i in 0..l.len() {
@@ -201,7 +199,7 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
             }
         }
     }
-    let mut shells: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut shells: HashMap<usize, Vec<usize>> = HashMap::default();
     for i in 0..fl.len() {
         let r = find(&mut parent, i);
         shells.entry(r).or_default().push(i);
@@ -237,7 +235,7 @@ impl Brep {
                 shell_of[f] = si;
             }
         }
-        let mut edge_id: HashMap<(u32, u32, usize), usize> = HashMap::new();
+        let mut edge_id: HashMap<(u32, u32, usize), usize> = HashMap::default();
         let mut edges: Vec<(u32, u32)> = Vec::new();
         for (fi, (_, _, loops)) in self.faces.iter().enumerate() {
             for l in loops {

@@ -216,7 +216,7 @@ fn section(s: &Solid, n: P3, d: f64, fr: &Frame) -> Vec<Vec<P2>> {
     }
     // Chain segments into loops by exact endpoint equality.
     let key = |p: P3| (p[0].to_bits(), p[1].to_bits(), p[2].to_bits());
-    let mut adj: std::collections::HashMap<(u64, u64, u64), Vec<usize>> = Default::default();
+    let mut adj: crate::fxhash::FxMap<(u64, u64, u64), Vec<usize>> = Default::default();
     for (i, (a, b)) in segs.iter().enumerate() {
         adj.entry(key(*a)).or_default().push(i);
         adj.entry(key(*b)).or_default().push(i);
