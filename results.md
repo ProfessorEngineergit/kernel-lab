@@ -68,3 +68,29 @@ medians of up to 5 repetitions of the operation alone.
   assumption, Parasolid is faster than OCCT by an unknown factor, plausibly small integers on
   typical parts; so we aim for ≥10x over OCCT at equal or better reliability in every category,
   which leaves margin for that unknown. This is a target, not a claim.
+
+## 2026-12-06 — Prototype 2: prisms with exact arcs (kept)
+- Idea: most sketch-and-extrude parts are prisms: a stack of slabs [z0, z1] × 2D region bounded by
+  lines and circular arcs, in a frame. Booleans of prisms with parallel axes (planar solids are
+  converted when all their faces are across or along the axis) are 2D booleans per slab; caps come
+  from differences of neighbouring slabs, walls are extruded segments (planes, cylinders).
+- 2D booleans with exact arcs: every circle becomes the same regular 256-gon at fixed angles of
+  the frame (coincident circles give identical chords, arc ends are projected onto the polygon);
+  i_overlay gives the topology; each output edge is traced back to its line or circle through a
+  grid over the input polygon edges; runs on one carrier become one segment; vertices between
+  carriers are input endpoints or exact line/circle intersections. Non-zero fill on oriented
+  regions makes "cut 12 tools" one boolean per slab.
+- New B-rep (cbrep): planes and cylinders, line and circle edges, weld + T-junctions along lines
+  and arcs + pairing (arcs keyed by canonical direction and midpoint) + OCCT BREP text with
+  parameter lines on cylinders and two-curve seams.
+- Constructed cases: 29 pass, 0 fail, 40 unsupported (was 15). New passes include holes, slots,
+  rounded rectangles, coaxial coincident cylinders, stepped shaft, 12 holes (separate and
+  overlapping), a cylinder tangent to a face, and split/cylinder-through-axis (both OCCT builds fail
+  that one).
+- Speed, geometric mean over cases both pass: wasm vs occt-wasm 11.8x (28 cases; boolean 15.1x,
+  cut12 12.0x, extrude 9.6x, split 16.2x, transform 4.6x); native vs occt-native 22.6x (boolean
+  46.8x). Ring of 12 overlapping holes: 2 ms vs OCCT 120 ms native.
+- Two profiling fixes on the way: cutMany as one boolean (8.5 → by itself 3x), and edge-index
+  cells sized from the mean edge length instead of the model (8.5 → 1.5 ms for the 12-hole plate).
+- Limits: only prisms along one axis (cross cylinders, revolve, fillets, ... unsupported); the
+  256-gon decides topology, so contacts closer than its sag (7.5e-5·r) can be misjudged.

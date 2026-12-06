@@ -381,3 +381,6 @@ pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Vec<Face> {
     }
     out
 }
+
+/// Cross-section of a solid by the plane n·x + d = 0, as 2D polygons in the frame (o, u, v).
+pub fn section_at(s: &Solid, n: P3, d: f64, o: P3, u: P3, v: P3) -> Vec<Vec<P2>> { section(s, n, d, &Frame { o, u, v }) }

@@ -19,14 +19,18 @@
   driver `lab-wasm` (runs the .wasm in Node through bench/src/drivers/wasi-run.mjs).
 - One case's program as text: `node bench/src/dump.ts boolean/box-union-generic 2000 | kernel/target/release/bzk-run x /dev/null`
   (for profiling: callgrind with `CARGO_PROFILE_RELEASE_DEBUG=true`).
-- Prototype 1: planar only. 15/15 supported constructed cases pass. Timing includes B-rep assembly.
-  Best: booleans 25.5x over occt-wasm (wasm vs wasm), 77x native vs native; split 13.4x / 30.6x.
-  54 of 69 constructed cases still unsupported (everything curved, fillets, shell, ...).
+- Modules: poly.rs (planar face lists, prototype 1), geom2.rs (2D regions with exact arcs,
+  booleans), prism.rs (slab stacks: booleans, split, transforms, faces), cbrep.rs (B-rep with
+  planes/cylinders, assembly, BREP text), brep.rs (planar B-rep). Runner picks prism path when
+  axes are parallel, else planar path, else "unsupported".
+- 29/69 constructed cases pass, 0 fail. Best: 11.8x over occt-wasm (wasm vs wasm, 28 cases),
+  22.6x native vs native. Timing includes B-rep assembly.
 - Target (results.md, "What is published about Parasolid"): no public Parasolid timings exist;
   aim for >=10x over OCCT at equal or better reliability in every category.
 
 ## Next
 - Hybrid driver: bzk where it supports the case, native/wasm OCCT otherwise, so the whole corpus
   runs at OCCT reliability or better (the useful-to-Bezier shape of the kernel).
-- Curves: circles/cylinders (holes) — the per-face 2D overlay needs arcs; decide how.
+- Next curved classes: revolve (turned parts = stacks along the axis with cones/spheres/tori),
+  booleans of prisms on different axes (cross holes), fillets/chamfers on prism edges.
 - Corpus: gen-corpus still running in background (bench/cases/gen.log); then OCCT baselines on it.

@@ -3,7 +3,11 @@
 //! Prints "ok <median ms> <reps>", "error <msg>" or "unsupported <msg>".
 
 use bzk::brep::{assemble, Brep};
+use bzk::cbrep::{self, CBrep, CEdge, CFace, Curve, Surf};
+use bzk::geom2::{self, Rule, Seg};
 use bzk::poly::{add, boolean, cross, dot, extrude, mul, sub, unit, Op, Solid, P3};
+use bzk::prism::Prism;
+type Region = bzk::geom2::Region;
 use std::io::Read;
 use std::time::Instant;
 
@@ -25,19 +29,16 @@ impl From<String> for Fail {
     fn from(s: String) -> Fail { Fail::Error(s) }
 }
 
-/// Profile with line segments only (anything else is not supported by this prototype).
-fn profile(t: &mut Tok) -> Result<(Vec<Vec<P3>>, P3), Fail> {
+/// A sketch profile: its frame (origin, x, normal) and its region (lines, arcs, circles).
+fn profile(t: &mut Tok) -> Result<(P3, P3, P3, Region), Fail> {
     if t.word()? != "P" {
         return Err(Fail::Error("profile".into()));
     }
     let o = t.p3()?;
     let n = unit(t.p3()?);
     let xd = t.p3()?;
-    let y = unit(cross(n, xd));
-    let x = cross(y, n);
-    let w = |u: f64, v: f64| add(o, add(mul(x, u), mul(y, v)));
     let nl = t.int()?;
-    let mut loops = Vec::new();
+    let mut loops: Vec<Vec<Seg>> = Vec::new();
     let mut unsupported = None;
     for _ in 0..nl {
         let ns = t.int()?;
@@ -45,12 +46,36 @@ fn profile(t: &mut Tok) -> Result<(Vec<Vec<P3>>, P3), Fail> {
         for _ in 0..ns {
             match t.word()? {
                 "l" => {
-                    let (a, b, _, _) = (t.num()?, t.num()?, t.num()?, t.num()?);
-                    l.push(w(a, b));
+                    let (a, b) = ([t.num()?, t.num()?], [t.num()?, t.num()?]);
+                    if a != b {
+                        l.push(Seg::Line { a, b });
+                    }
+                }
+                "a" => {
+                    let (a, m, b) = ([t.num()?, t.num()?], [t.num()?, t.num()?], [t.num()?, t.num()?]);
+                    // Circumcentre of a, m, b.
+                    let (bx, by) = (m[0] - a[0], m[1] - a[1]);
+                    let (cx, cy) = (b[0] - a[0], b[1] - a[1]);
+                    let d = 2.0 * (bx * cy - by * cx);
+                    if d == 0.0 {
+                        l.push(Seg::Line { a, b });
+                        continue;
+                    }
+                    let ux = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d;
+                    let uy = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d;
+                    let c = [a[0] + ux, a[1] + uy];
+                    let r = (ux * ux + uy * uy).sqrt();
+                    let ccw = (m[0] - a[0]) * (b[1] - m[1]) - (m[1] - a[1]) * (b[0] - m[0]) > 0.0;
+                    l.push(Seg::Arc { c, r, a, b, ccw });
+                }
+                "c" => {
+                    let (c, r) = ([t.num()?, t.num()?], t.num()?);
+                    let a = [c[0] + r, c[1]];
+                    l.push(Seg::Arc { c, r, a, b: a, ccw: true });
                 }
                 k => {
                     unsupported = Some(format!("segment {k}"));
-                    let skip = match k { "a" => 6, "c" => 3, "e" => 8, "s" => { let n = t.int()?; 2 * n } _ => 0 };
+                    let skip = match k { "e" => 8, "s" => { let n = t.int()?; 2 * n } _ => 0 };
                     for _ in 0..skip { t.num()?; }
                 }
             }
@@ -60,13 +85,102 @@ fn profile(t: &mut Tok) -> Result<(Vec<Vec<P3>>, P3), Fail> {
     if let Some(u) = unsupported {
         return Err(Fail::Unsupported(u));
     }
-    Ok((loops, n))
+    let r = geom2::boolean(&vec![loops], &vec![], Rule::Subject)?;
+    Ok((o, xd, n, r))
+}
+
+#[derive(Clone)]
+enum Shape {
+    Poly(Solid),
+    Prism(Prism),
+    Parts(Vec<Shape>),
+}
+
+enum Out {
+    P(Brep),
+    C(CBrep),
+}
+impl Out {
+    fn to_occt(&self) -> String {
+        match self {
+            Out::P(b) => b.to_occt(),
+            Out::C(b) => b.to_occt(),
+        }
+    }
+}
+
+fn cfaces(s: &Shape, out: &mut Vec<CFace>) -> Result<(), String> {
+    match s {
+        Shape::Prism(p) => out.extend(p.faces()?),
+        Shape::Poly(p) => {
+            for f in &p.faces {
+                let loops = f.loops.iter().map(|l| (0..l.len()).map(|i| CEdge { a: l[i], b: l[(i + 1) % l.len()], curve: Curve::Line }).collect()).collect();
+                out.push(CFace { surf: Surf::Plane { n: f.n, d: f.d }, loops });
+            }
+        }
+        Shape::Parts(v) => {
+            for x in v {
+                cfaces(x, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn output(s: &Shape) -> Result<Out, String> {
+    match s {
+        Shape::Poly(p) => Ok(Out::P(assemble(&p.faces)?)),
+        _ => {
+            let mut f = Vec::new();
+            cfaces(s, &mut f)?;
+            Ok(Out::C(cbrep::assemble(&f)?))
+        }
+    }
 }
 
 fn finish(faces: Vec<bzk::Face>) -> Result<Solid, Fail> {
     let b = assemble(&faces).map_err(Fail::Error)?;
     let faces = b.solids().into_iter().flat_map(|s| s.faces).collect();
     Ok(Solid { faces })
+}
+
+fn as_poly(s: &Shape) -> Result<Option<Solid>, Fail> {
+    match s {
+        Shape::Poly(p) => Ok(Some(p.clone())),
+        Shape::Prism(p) if !p.has_arcs() => Ok(Some(p.to_poly()?)),
+        _ => Ok(None),
+    }
+}
+
+fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
+    let rule = match op { Op::Fuse => Rule::Union, Op::Cut => Rule::Difference, Op::Common => Rule::Intersect };
+    if let (Shape::Poly(x), Shape::Poly(y)) = (a, b) {
+        return Ok(Shape::Poly(finish(boolean(x, y, op))?));
+    }
+    // Prisms on a shared axis (planar solids converted when they fit).
+    let pair = match (a, b) {
+        (Shape::Prism(p), Shape::Prism(q)) => Some((p.clone(), q.clone())),
+        (Shape::Prism(p), Shape::Poly(s)) => Prism::from_poly(s, p)?.map(|q| (p.clone(), q)),
+        (Shape::Poly(s), Shape::Prism(q)) => Prism::from_poly(s, q)?.map(|p| (p, q.clone())),
+        _ => None,
+    };
+    if let Some((p, q)) = pair {
+        if let Some(r) = p.boolean(&q, rule)? {
+            return Ok(Shape::Prism(r));
+        }
+    }
+    match (as_poly(a)?, as_poly(b)?) {
+        (Some(x), Some(y)) => Ok(Shape::Poly(finish(boolean(&x, &y, op))?)),
+        _ => Err(Fail::Unsupported("boolean of curved solids on different axes".into())),
+    }
+}
+
+fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>) -> Result<Shape, Fail> {
+    Ok(match s {
+        Shape::Poly(p) => Shape::Poly(f(p)),
+        Shape::Prism(p) => Shape::Prism(g(p).ok_or_else(|| Fail::Unsupported("transform".into()))?),
+        Shape::Parts(v) => Shape::Parts(v.iter().map(|x| transform(x, f, g)).collect::<Result<_, _>>()?),
+    })
 }
 
 fn rot(p: P3, o: P3, a: P3, t: f64) -> P3 {
@@ -76,114 +190,127 @@ fn rot(p: P3, o: P3, a: P3, t: f64) -> P3 {
     add(o, add(add(mul(x, c), mul(k, s)), mul(a, dot(a, x) * (1.0 - c))))
 }
 
-fn run_step(line: &str, shapes: &[Solid]) -> Result<Solid, Fail> {
+fn split_poly(a: &Solid, o: P3, n: P3) -> Result<Solid, Fail> {
+    let (lo, hi) = a.bbox();
+    let big = 4.0 * dot(sub(hi, lo), sub(hi, lo)).sqrt() + 10.0;
+    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = unit(cross(helper, n));
+    let v = cross(n, u);
+    let sq = vec![
+        add(o, add(mul(u, -big), mul(v, -big))),
+        add(o, add(mul(u, big), mul(v, -big))),
+        add(o, add(mul(u, big), mul(v, big))),
+        add(o, add(mul(u, -big), mul(v, big))),
+    ];
+    let up = extrude(&[sq.clone()], mul(n, big));
+    let down = extrude(&[sq], mul(n, -big));
+    let mut faces = finish(boolean(a, &up, Op::Common))?.faces;
+    faces.extend(finish(boolean(a, &down, Op::Common))?.faces);
+    Ok(Solid { faces })
+}
+
+fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let mut t = Tok { it: line.split_whitespace() };
     let op = t.word()?;
-    let s = |i: usize| -> Result<&Solid, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
+    let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
     match op {
-        "box" => Ok(Solid::boxed(t.p3()?, t.p3()?)),
+        "box" => Ok(Shape::Poly(Solid::boxed(t.p3()?, t.p3()?))),
+        "cylinder" => {
+            let (base, axis, r, h) = (t.p3()?, unit(t.p3()?), t.num()?, t.num()?);
+            let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let x = unit(cross(helper, axis));
+            let a = [r, 0.0];
+            let region = vec![vec![vec![Seg::Arc { c: [0.0, 0.0], r, a, b: a, ccw: true }]]];
+            Ok(Shape::Prism(Prism::new(base, x, axis, region, 0.0, h)))
+        }
         "extrude" => {
-            let (loops, n) = profile(&mut t)?;
+            let (o, xd, n, region) = profile(&mut t)?;
             let d = t.num()?;
             if t.num()? != 0.0 {
                 return Err(Fail::Unsupported("taper".into()));
             }
-            // Outer loops and holes: holes are the loops inside another (point test on first vertex).
-            let solids: Vec<Solid> = nest(&loops, n).into_iter().map(|ls| extrude(&ls, mul(n, d))).collect();
-            Ok(Solid { faces: solids.into_iter().flat_map(|s| s.faces).collect() })
+            Ok(Shape::Prism(Prism::new(o, xd, n, region, 0.0, d)))
         }
         "fuse" | "cut" | "intersect" => {
             let (a, b) = (t.int()?, t.int()?);
             let o = match op { "fuse" => Op::Fuse, "cut" => Op::Cut, _ => Op::Common };
-            finish(boolean(s(a)?, s(b)?, o))
+            boolean_shapes(s(a)?, s(b)?, o)
         }
         "cutMany" => {
-            let target = t.int()?;
+            let target = s(t.int()?)?;
             let n = t.int()?;
-            let mut cur = s(target)?.clone();
-            for _ in 0..n {
-                let tool = s(t.int()?)?;
-                cur = finish(boolean(&cur, tool, Op::Cut))?;
+            let tools: Vec<&Shape> = (0..n).map(|_| s(t.int()?)).collect::<Result<_, _>>()?;
+            // All tools at once when they are prisms on the target's axis.
+            let frame = match (target, tools.iter().find(|x| matches!(x, Shape::Prism(_)))) {
+                (Shape::Prism(p), _) => Some(p.clone()),
+                (Shape::Poly(_), Some(Shape::Prism(q))) => Some(q.clone()),
+                _ => None,
+            };
+            if let Some(fr) = frame {
+                let to_prism = |x: &Shape| -> Result<Option<Prism>, Fail> {
+                    Ok(match x {
+                        Shape::Prism(p) => Some(p.clone()),
+                        Shape::Poly(s) => Prism::from_poly(s, &fr)?,
+                        _ => None,
+                    })
+                };
+                if let Some(tp) = to_prism(target)? {
+                    let mut ps = Vec::new();
+                    for x in &tools {
+                        match to_prism(x)? {
+                            Some(p) => ps.push(p),
+                            None => break,
+                        }
+                    }
+                    if ps.len() == tools.len() {
+                        if let Some(r) = tp.boolean_many(&ps, Rule::Difference)? {
+                            return Ok(Shape::Prism(r));
+                        }
+                    }
+                }
+            }
+            let mut cur = target.clone();
+            for tool in tools {
+                cur = boolean_shapes(&cur, tool, Op::Cut)?;
             }
             Ok(cur)
         }
         "translate" => {
             let a = s(t.int()?)?;
             let v = t.p3()?;
-            Ok(a.map(|p| add(p, v), false))
+            transform(a, &|p| p.map(|q| add(q, v), false), &|p| Some(p.moved(|q| add(q, v), |d| d)))
         }
         "rotate" => {
             let a = s(t.int()?)?;
             let (o, ax, ang) = (t.p3()?, unit(t.p3()?), t.num()?);
-            Ok(a.map(|p| rot(p, o, ax, ang), false))
+            transform(a, &|p| p.map(|q| rot(q, o, ax, ang), false), &|p| Some(p.moved(|q| rot(q, o, ax, ang), |d| rot(d, [0.0; 3], ax, ang))))
         }
         "mirror" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
-            Ok(a.map(|p| sub(p, mul(n, 2.0 * dot(sub(p, o), n))), true))
+            transform(a, &|p| p.map(|q| sub(q, mul(n, 2.0 * dot(sub(q, o), n))), true), &|p| Some(p.mirrored(o, n)))
         }
         "scale" => {
             let a = s(t.int()?)?;
             let (c, f) = (t.p3()?, t.num()?);
-            Ok(a.map(|p| add(c, mul(sub(p, c), f)), f < 0.0))
+            transform(a, &|p| p.map(|q| add(c, mul(sub(q, c), f)), f < 0.0), &|p| p.scaled(c, f))
         }
         "split" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
-            let (lo, hi) = a.bbox();
-            let big = 4.0 * dot(sub(hi, lo), sub(hi, lo)).sqrt() + 10.0;
-            let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-            let u = unit(cross(helper, n));
-            let v = cross(n, u);
-            let sq = vec![
-                add(o, add(mul(u, -big), mul(v, -big))),
-                add(o, add(mul(u, big), mul(v, -big))),
-                add(o, add(mul(u, big), mul(v, big))),
-                add(o, add(mul(u, -big), mul(v, big))),
-            ];
-            let up = extrude(&[sq.clone()], mul(n, big));
-            let down = extrude(&[sq], mul(n, -big));
-            let mut faces = finish(boolean(a, &up, Op::Common))?.faces;
-            faces.extend(finish(boolean(a, &down, Op::Common))?.faces);
-            Ok(Solid { faces })
+            if let Shape::Prism(p) = a {
+                if let Some((lo, hi)) = p.split(o, n)? {
+                    let parts = [lo, hi].into_iter().filter(|x| !x.slabs.is_empty()).map(Shape::Prism).collect();
+                    return Ok(Shape::Parts(parts));
+                }
+            }
+            match as_poly(a)? {
+                Some(p) => Ok(Shape::Poly(split_poly(&p, o, n)?)),
+                None => Err(Fail::Unsupported("split of curved solid".into())),
+            }
         }
         other => Err(Fail::Unsupported(other.to_string())),
     }
-}
-
-/// Groups loops into (outer, holes...) by containment, using each loop's first vertex.
-fn nest(loops: &[Vec<P3>], n: P3) -> Vec<Vec<Vec<P3>>> {
-    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let u = unit(cross(helper, n));
-    let v = cross(n, u);
-    let flat: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.iter().map(|p| [dot(*p, u), dot(*p, v)]).collect()).collect();
-    let inside = |poly: &Vec<[f64; 2]>, q: [f64; 2]| {
-        let mut c = false;
-        let mut j = poly.len() - 1;
-        for i in 0..poly.len() {
-            let (a, b) = (poly[i], poly[j]);
-            if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] {
-                c = !c;
-            }
-            j = i;
-        }
-        c
-    };
-    let depth: Vec<usize> = (0..loops.len()).map(|i| (0..loops.len()).filter(|&j| j != i && inside(&flat[j], flat[i][0])).count()).collect();
-    let mut out = Vec::new();
-    for i in 0..loops.len() {
-        if depth[i] % 2 == 1 {
-            continue;
-        }
-        let mut group = vec![loops[i].clone()];
-        for j in 0..loops.len() {
-            if depth[j] == depth[i] + 1 && inside(&flat[i], flat[j][0]) {
-                group.push(loops[j].clone());
-            }
-        }
-        out.push(group);
-    }
-    out
 }
 
 fn main() {
@@ -203,8 +330,8 @@ fn main() {
     };
     let steps: Vec<&str> = lines.take(n).collect();
     // The timed work includes building the B-rep (topology), as OCCT's time does.
-    let result = (|| -> Result<(Brep, f64, usize), Fail> {
-        let mut shapes: Vec<Solid> = Vec::new();
+    let result = (|| -> Result<(Out, f64, usize), Fail> {
+        let mut shapes: Vec<Shape> = Vec::new();
         let all = timed < 0;
         let last = if all { n - 1 } else { timed as usize };
         if !all {
@@ -224,10 +351,10 @@ fn main() {
                     let s = run_step(steps[i], &shapes)?;
                     shapes.push(s);
                 }
-                result = Some(assemble(&shapes[last].faces).map_err(Fail::Error)?);
+                result = Some(output(&shapes[last]).map_err(Fail::Error)?);
             } else {
                 let s = run_step(steps[last], &shapes)?;
-                result = Some(assemble(&s.faces).map_err(Fail::Error)?);
+                result = Some(output(&s).map_err(Fail::Error)?);
             }
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             times.push(ms);
