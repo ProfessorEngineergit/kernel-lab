@@ -64,7 +64,7 @@
 The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
 more. OCCT stays only as the measure and, until then, as the hybrid fallback. A category drops
 the fallback when bzk alone is at least as reliable as occt-wasm on it (the stronger baseline).
-Gap per category (bzk alone vs occt-wasm, 2ddae34): boolean +(-46: 318 vs 364), cut12 -18,
+Gap per category (bzk alone vs occt-wasm, 2ddae34): boolean -46 (318 vs 364), cut12 -18,
 split -77, import -5, step -8, mesh -30 (24 of them the reference-volume question),
 fillet/chamfer/shell -106 (not implemented on general B-reps).
 Order of work:

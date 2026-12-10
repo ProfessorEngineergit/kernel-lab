@@ -219,3 +219,19 @@ medians of up to 5 repetitions of the operation alone.
   accurate integration (the same for all drivers), or keep the cases as they are.
 - abc/00001486 is different: bzk's import differs from OCCT 7.6's by 9e-7 (adaptive
   integration on both); a real import difference still to trace.
+
+## 2026-12-10 — Coarser cylinder meshes and a shifted grid for boolean meshes (not kept)
+- Idea: the labelled mesh costs ~92% of a boolean's time; cylinders were meshed with a length
+  cap of 3x the arc step along the axis. `BZK_CYL_ASPECT=12` cuts 1533's 12 holes from 640 ms
+  to 119 ms.
+- Measured on nist + abc/00000-01999 booleans, split and cut12 (335 cases, native):
+  aspect 3: 230 pass, 6 fail, 99 unsupported; aspect 12: 229 / 5 / 101; 1.40x faster on the 228
+  both pass. 65 and 386 cut-12 turned unsupported at 12: a row of mesh vertices fell exactly on
+  the model's plane z=0 (holes centred on it), an exact zero the mesh cannot decide.
+- Shifting the interior grid of boolean meshes by an irrational fraction of a step fixed those
+  two, but over the 335 cases it gave 226 / 9 / 100 at aspect 3 (1832 turned copies pass ->
+  BRepCheck invalid; 346, 1569 cut12, 1973 turned unsupported "branch point").
+- Not kept: default stays aspect 3 without shift. Lesson: the mesh-guided boolean's outcome
+  moves with mesh details in about 3% of cases both ways, and 1832 shows a wrong result can
+  hide behind a mesh that happens to work. Exact topology decisions (no mesh oracle) are the
+  way to reliability; first for splits by a plane (gsplit).
