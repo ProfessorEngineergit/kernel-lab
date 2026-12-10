@@ -192,6 +192,21 @@ impl Graph {
             }
         }
     }
+    /// Sign of dh/dv at u (where the graph is finite).
+    fn pside(&self, u: f64) -> R<f64> {
+        match self {
+            Graph::Cyl { a, .. } => Ok(a.signum()),
+            Graph::Ext { dn, .. } => Ok(dn.signum()),
+            Graph::Cone { sa, ca, a, bx, by, .. } => {
+                let m = sa.abs() * bx.hypot(*by) + (a * ca).abs();
+                let den = sa * (bx * u.cos() + by * u.sin()) + a * ca;
+                if den.abs() < 1e-6 * m {
+                    return Err("split: a cone's intersection runs off to infinity in the face".into());
+                }
+                Ok(den.signum())
+            }
+        }
+    }
     /// Sign of dh/dv over [u0, u1], if it is the same everywhere and far from zero.
     fn side(&self, u0: f64, u1: f64) -> Option<f64> {
         match self {
@@ -203,7 +218,7 @@ impl Graph {
                 for k in 0..=256 {
                     let u = u0 + (u1 - u0) * k as f64 / 256.0;
                     let den = sa * (bx * u.cos() + by * u.sin()) + a * ca;
-                    if den.abs() < 0.05 * m || (sg != 0.0 && den.signum() != sg) {
+                    if den.abs() < 1e-4 * m || (sg != 0.0 && den.signum() != sg) {
                         return None;
                     }
                     sg = den.signum();
@@ -275,10 +290,9 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
         Zero::Lines(v)
     };
     let graph = |g: Graph| -> Zero {
-        match g.side(ur.0, ur.1) {
-            Some(sd) => Zero::Lines(vec![Iso { o: [0.0, 0.0], d: [1.0, 0.0], p: [0.0, sd], kind: IsoKind::Graph(g) }]),
-            None => Zero::General,
-        }
+        // The side vector is taken along the graph where it is needed (p_at).
+        let sd = g.side(ur.0, ur.1).unwrap_or(0.0);
+        Zero::Lines(vec![Iso { o: [0.0, 0.0], d: [1.0, 0.0], p: [0.0, sd], kind: IsoKind::Graph(g) }])
     };
     Ok(match s {
         Surface::Plane(ax) => {
@@ -328,6 +342,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                     return Err("split: the plane passes through a cone's apex".into());
                 }
                 vlines(vec![(c, a * ca)])
+            } else if a.abs() * scale <= tau && h0.abs() <= tau {
+                // The plane holds the axis: two generators, where B(u) = 0.
+                let phi = by.atan2(bx);
+                ulines(vec![(phi + 0.5 * PI, -1.0), (phi - 0.5 * PI, 1.0)])
             } else {
                 let (sa, ca) = ang.sin_cos();
                 graph(Graph::Cone { h0, r: *r, sa, ca, a, bx, by })
@@ -402,6 +420,10 @@ fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
             let (p, _, sv) = s.d1(iso.o[0], 0.0);
             Curve::Line { p, d: sv }
         }
+        (Surface::Cone(..), &IsoKind::U) => {
+            let (p, _, sv) = s.d1(iso.o[0], 0.0);
+            Curve::Line { p, d: unit(sv) }
+        }
         (Surface::Cone(ax, r, ang), &IsoKind::V) => {
             let (sa, ca) = ang.sin_cos();
             let v = iso.o[1];
@@ -441,6 +463,9 @@ fn graph_edge(s: &Surface, g: &Graph, u0: f64, u1: f64, tol: f64) -> R<(Curve, P
         let (p, su, sv) = s.d1(u, v);
         (p, add(su, mul(sv, dv)), [u, v], [1.0, dv])
     };
+    if g.side(u0, u1).is_none() {
+        return Err("split: an intersection curve on a cone runs near infinity".into());
+    }
     let n0 = (((u1 - u0) / 0.2).ceil() as usize).max(2);
     let mut us: Vec<f64> = (0..=n0).map(|i| u0 + (u1 - u0) * i as f64 / n0 as f64).collect();
     let mut dev: f64 = 0.0;
@@ -701,7 +726,17 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
         let has = |s: i8| all.iter().any(|it| it.sign == s);
         let part_of = |s: i8| if s < 0 { 0 } else { 1 };
         let zero = zero_set(&f.surf, &pl, tau, scale, ur, vr)?;
-        // Events: where the boundary meets the plane.
+        // Events: where the boundary meets the plane, at the surface's parameters of the exact
+        // point (a parameter curve may drift along its edge).
+        let at = |v: usize, hint: P2| -> P2 {
+            match &f.surf {
+                Surface::Plane(ax) => local2(ax, vp[v].0),
+                s => {
+                    let q = s.invert(vp[v].0, Some(hint));
+                    if dist(s.at(q[0], q[1]), vp[v].0) <= dist(s.at(hint[0], hint[1]), vp[v].0) { q } else { hint }
+                }
+            }
+        };
         let mut events: Vec<Event> = Vec::new();
         for its in &wires {
             let m = its.len();
@@ -714,7 +749,7 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                     // A junction between two pieces off the plane, at a vertex on it.
                     let v = its[i].vb;
                     if v >= g.verts.len() || vcls[v] == 0 {
-                        events.push(Event { a: its[i].sign, b: its[j].sign, va: v, vb: v, uva: its[i].uvb, uvb: its[j].uva });
+                        events.push(Event { a: its[i].sign, b: its[j].sign, va: v, vb: v, uva: at(v, its[i].uvb), uvb: at(v, its[j].uva) });
                     }
                     k += 1;
                 } else {
@@ -724,7 +759,7 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                         l = (l + 1) % m;
                     }
                     let nx = (l + 1) % m;
-                    events.push(Event { a: its[i].sign, b: its[nx].sign, va: its[j].va, vb: its[l].vb, uva: its[j].uva, uvb: its[l].uvb });
+                    events.push(Event { a: its[i].sign, b: its[nx].sign, va: its[j].va, vb: its[l].vb, uva: at(its[j].va, its[j].uva), uvb: at(its[l].vb, its[l].uvb) });
                     let steps = (nx + m - i) % m;
                     k += if steps == 0 { m } else { steps };
                 }
@@ -784,23 +819,46 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
             Zero::Lines(lines) => {
                 let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
                 let utol = 1e-6 * ext;
-                let on_line = |l: &Iso, q: P2| match &l.kind {
+                let offset = |l: &Iso, q: P2| match &l.kind {
                     IsoKind::Graph(gr) => {
                         let (v, dv) = gr.f(q[0]);
-                        (q[1] - v).abs() <= utol * (1.0 + dv.abs())
+                        (q[1] - v).abs() / (1.0 + dv.abs())
                     }
-                    _ => (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs() <= utol,
+                    _ => (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs(),
+                };
+                let on_line = |l: &Iso, q: P2| offset(l, q) <= utol;
+                // The side of h > 0 next to a line, at s (a graph's can change along it).
+                let p_at = |l: &Iso, s: f64| -> R<P2> {
+                    match &l.kind {
+                        IsoKind::Graph(gr) => Ok([0.0, gr.pside(s)?]),
+                        _ => Ok(l.p),
+                    }
                 };
                 let s_of = |l: &Iso, q: P2| dot2([q[0] - l.o[0], q[1] - l.o[1]], l.d);
+                // Each event on its nearest line; it must lie on it within the parameter
+                // tolerance, or in 3D: the surface at its parameters as near the plane as the
+                // boundary there is near the surface (an edge within its tolerance of the face).
+                let fits = |q: P2, v: usize| {
+                    let sp = f.surf.at(q[0], q[1]);
+                    pl.h(sp).abs() <= tau + 2.0 * dist(sp, vp[v].0)
+                };
+                let mut owner: Vec<Option<usize>> = Vec::with_capacity(events.len());
+                for e in &events {
+                    let mut best: Option<(f64, usize)> = None;
+                    for (li, l) in lines.iter().enumerate() {
+                        let d = offset(l, e.uva).max(offset(l, e.uvb));
+                        if best.map_or(true, |b| d < b.0) {
+                            best = Some((d, li));
+                        }
+                    }
+                    owner.push(best.filter(|&(d, _)| d <= utol || (fits(e.uva, e.va) && fits(e.uvb, e.vb))).map(|b| b.1));
+                }
                 let mut used = vec![false; events.len()];
-                for l in &lines {
+                for (li, l) in lines.iter().enumerate() {
                     // Events on this line: (s_lo, s_hi, v_lo, v_hi, event index)
                     let mut evs: Vec<(f64, f64, usize, usize, usize)> = Vec::new();
                     for (ei, e) in events.iter().enumerate() {
-                        if on_line(l, e.uva) && on_line(l, e.uvb) {
-                            if used[ei] {
-                                return Err("split: a boundary event lies on two intersection lines".into());
-                            }
+                        if owner[ei] == Some(li) {
                             used[ei] = true;
                             let (sa, sb) = (s_of(l, e.uva), s_of(l, e.uvb));
                             evs.push(if sa <= sb { (sa, sb, e.va, e.vb, ei) } else { (sb, sa, e.vb, e.va, ei) });
@@ -816,9 +874,30 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                     for (k, &(_, shi, _, vhi, ei)) in evs.iter().enumerate() {
                         let e = &events[ei];
                         if e.a != e.b {
-                            let m = if e.b > 0 { l.p } else { [-l.p[0], -l.p[1]] };
+                            let lp = p_at(l, shi)?;
+                            let m = if e.b > 0 { lp } else { [-lp[0], -lp[1]] };
                             let after = dot2(rot(m), l.d) > 0.0;
                             if inside == after {
+                                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                                    eprintln!("face {fi} {:?}: events along line o {:?} d {:?} p {:?}:", std::mem::discriminant(&f.surf), l.o, l.d, l.p);
+                                    for e in &events {
+                                        let off = match &l.kind {
+                                            IsoKind::Graph(gr) => e.uva[1] - gr.f(e.uva[0]).0,
+                                            _ => dot2([e.uva[0] - l.o[0], e.uva[1] - l.o[1]], l.p),
+                                        };
+                                        eprintln!("  event v {} {} uv {:?} off {off:e} (utol {utol:e}) h {:e} surf dist {:e} tol {:e}", e.va, e.vb, e.uva, pl.h(vp[e.va].0), dist(f.surf.at(e.uva[0], e.uva[1]), vp[e.va].0), vp[e.va].1);
+                                    }
+                                    for &(slo, shi, vlo, vhi, ei) in &evs {
+                                        let e = &events[ei];
+                                        eprintln!("  s {slo} .. {shi} v {vlo} {vhi} a {} b {} uv {:?} {:?}", e.a, e.b, e.uva, e.uvb);
+                                    }
+                                    for its in &wires {
+                                        eprintln!("  wire:");
+                                        for it in its {
+                                            eprintln!("    e{} k{} fw {} sign {} v {}->{} uv {:?} -> {:?}", it.e, it.k, it.fw, it.sign, it.va, it.vb, it.uva, it.uvb);
+                                        }
+                                    }
+                                }
                                 return Err("split: crossings along an intersection line do not alternate".into());
                             }
                             inside = after;
@@ -831,7 +910,7 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                                 if nlo < shi {
                                     return Err("split: events along a line overlap".into());
                                 }
-                                let fw_above = dot2(rot(l.d), l.p) > 0.0;
+                                let fw_above = dot2(rot(l.d), p_at(l, 0.5 * (shi + nlo))?) > 0.0;
                                 let (cv, pc, dev) = match (&curve, &l.kind) {
                                     (Some(c), _) => (c.clone(), PCurve::Line { o: l.o, d: l.d }, 0.0),
                                     (None, IsoKind::Graph(gr)) => graph_edge(&f.surf, gr, shi, nlo, 0.1 * tau)?,
@@ -862,9 +941,16 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                             it.sign
                         } else {
                             let mid = [0.5 * (it.uva[0] + it.uvb[0]), 0.5 * (it.uva[1] + it.uvb[1])];
-                            let l = lines.iter().find(|l| on_line(l, it.uva) && on_line(l, it.uvb) && on_line(l, mid)).ok_or("split: a boundary piece on the plane lies on no intersection line")?;
+                            let l = lines
+                                .iter()
+                                .min_by(|a, b| offset(a, mid).partial_cmp(&offset(b, mid)).unwrap())
+                                .filter(|l| on_line(l, mid) || {
+                                    let sp = f.surf.at(mid[0], mid[1]);
+                                    pl.h(sp).abs() <= tau + 2.0 * g.edges[it.e].tol.max(tau)
+                                })
+                                .ok_or("split: a boundary piece on the plane lies on no intersection line")?;
                             let d = [it.uvb[0] - it.uva[0], it.uvb[1] - it.uva[1]];
-                            let x = dot2(rot(d), l.p);
+                            let x = dot2(rot(d), p_at(l, mid[0])?);
                             if x == 0.0 {
                                 return Err("split: a boundary piece on the plane has no direction".into());
                             }
