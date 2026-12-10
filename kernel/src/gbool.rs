@@ -407,7 +407,7 @@ struct Domain {
     pts: Vec<Vec<P3>>,
 }
 
-fn domain(g: &GBrep, f: usize) -> Domain {
+fn domain(g: &GBrep, f: usize, defl: f64) -> Domain {
     let face = &g.faces[f];
     let mut polys = Vec::new();
     let mut pts = Vec::new();
@@ -417,20 +417,44 @@ fn domain(g: &GBrep, f: usize) -> Domain {
         for &(e, fw) in w {
             let ed = &g.edges[e];
             let pc = ed.pcs.iter().find(|x| x.0 == f).map(|x| if !fw && x.2.is_some() { x.2.as_ref().unwrap() } else { &x.1 });
-            let n = 24;
-            for k in 0..n {
-                let s = k as f64 / n as f64;
+            let uv_at = |s: f64| -> Option<P2> {
                 let t = if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 - (ed.t1 - ed.t0) * s };
-                let uv = match (&face.surf, pc) {
-                    (Surface::Plane(ax), _) => match &ed.curve {
-                        Some(c) => local2(ax, c.at(t)),
-                        None => continue,
-                    },
-                    (_, Some(pc)) => pc.at(t),
-                    _ => continue,
-                };
-                poly.push(uv);
-                p3.push(face.surf.at(uv[0], uv[1]));
+                match (&face.surf, pc) {
+                    (Surface::Plane(ax), _) => ed.curve.as_ref().map(|c| local2(ax, c.at(t))),
+                    (_, Some(pc)) => Some(pc.at(t)),
+                    _ => None,
+                }
+            };
+            // Adaptive samples: the boundary polygon stays within defl/2 of the edge in 3D.
+            let n0 = 8;
+            let mut ss: Vec<(f64, P2, P3)> = Vec::new();
+            for k in 0..=n0 {
+                let s = k as f64 / n0 as f64;
+                if let Some(uv) = uv_at(s) {
+                    ss.push((s, uv, face.surf.at(uv[0], uv[1])));
+                }
+            }
+            if ss.len() == n0 + 1 {
+                let mut out = vec![ss[0]];
+                let mut stack: Vec<((f64, P2, P3), (f64, P2, P3), u32)> = ss.windows(2).rev().map(|w| (w[0], w[1], 0)).collect();
+                while let Some((a, b, d)) = stack.pop() {
+                    let sm = 0.5 * (a.0 + b.0);
+                    let um = uv_at(sm).unwrap();
+                    let pm = face.surf.at(um[0], um[1]);
+                    let mid = mul(add(a.2, b.2), 0.5);
+                    if d < 12 && dist(pm, mid) > 0.5 * defl {
+                        let m = (sm, um, pm);
+                        stack.push((m, b, d + 1));
+                        stack.push((a, m, d + 1));
+                    } else {
+                        out.push(b);
+                    }
+                }
+                out.pop();
+                for (_, uv, p) in out {
+                    poly.push(uv);
+                    p3.push(p);
+                }
             }
         }
         if poly.len() > 2 {
@@ -1007,10 +1031,23 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         if std::env::var_os("BZK_DEBUG3").is_some() {
             eprintln!("run faces {} {} closed {}: {} mesh points, {} traced", r.fa, r.fb, r.closed, m, ys.len());
         }
-        doms[0].entry(r.fa).or_insert_with(|| domain(a, r.fa));
-        doms[1].entry(r.fb).or_insert_with(|| domain(b, r.fb));
+        doms[0].entry(r.fa).or_insert_with(|| domain(a, r.fa, defl));
+        doms[1].entry(r.fb).or_insert_with(|| domain(b, r.fb, defl));
         let (da, db) = (&doms[0][&r.fa], &doms[1][&r.fb]);
         if !da.holds(&ys, true, 5.0 * defl) || !db.holds(&ys, false, 5.0 * defl) {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                for (dm, first, f) in [(da, true, r.fa), (db, false, r.fb)] {
+                    for y in &ys {
+                        if !dm.holds(std::slice::from_ref(y), first, 5.0 * defl) {
+                            let dmin = dm.pts.iter().flat_map(|w| w.iter()).map(|q| dist(*q, y.p)).fold(f64::INFINITY, f64::min);
+                            eprintln!("leaves face {f} (side {}) at {:?} uv {:?}; nearest boundary sample {dmin:e}; defl {defl:e}", if first { 0 } else { 1 }, y.p, if first { y.ua } else { y.ub });
+                            eprintln!("  run start {:?} end {:?} traced {} first {:?} last {:?}", ys[0].p, ys[ys.len() - 1].p, ys.len(), ys.get(1).map(|x| x.p), ys.get(ys.len().saturating_sub(2)).map(|x| x.p));
+                            eprintln!("  mesh pts {:?}", r.pts.iter().map(|x| pts[x.0].p).collect::<Vec<_>>());
+                            break;
+                        }
+                    }
+                }
+            }
             return Err("boolean: an intersection leaves its face (mesh and exact topology differ)".into());
         }
         check_corners(a, r.fa, &fb.surf, db, false, &ys, defl, scale)?;
