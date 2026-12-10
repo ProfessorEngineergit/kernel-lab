@@ -125,7 +125,12 @@ Order of work:
   default and tight integration, two shapes compared).
 - Mesh-volume references: OCCT's own default volume of 4058 moves by 4.2e-6 relative with a
   tight integration (1092.9368 -> 1092.9322), so a 1e-9 tolerance against the default value
-  does not measure accuracy for such parts (question to the owner still open).
+  does not measure accuracy for such parts (question to the owner still open). More evidence
+  (bench/tools/facevol, OCCT 7.6): 123 and 3292 integrate to exactly the same volume for
+  OCCT's own import and bzk's (135135.303771, 248780.811486), while the occt-wasm reference
+  differs from both by 7e-9 and 2e-9; 1255: default volumes differ by 7.5e-7, tight ones agree
+  to 5.5e-11. 25 of the 32 mesh fails are such 1e-9..1e-7 differences. Tighter parameter
+  curves (BZK_PCTOL=1e-9) change none of them. Nothing changed in the check.
 - Fillet: tangent chains (continue the blend round the rounded corner: cylinder/torus pieces),
   vertex blends where three blended edges meet, curved faces next to the edge.
 - Shell: vertices where two concave edges meet a convex one (crossing cylinders); a global
