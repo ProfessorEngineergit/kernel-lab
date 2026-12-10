@@ -79,7 +79,17 @@ Order of work:
 4. Remaining Kernel calls (loft, sweep, wrapTool, sectionDrawing, IGES, mesh import, STL).
 5. Speed: labelled-mesh cost (see below), threads, WASM corpus run.
 
+## Exact plane split (kernel/src/gsplit.rs)
+- `bzk::gsplit::split_plane(g, o, n)` -> (below, above); used first by bzk-run's split
+  (`BZK_NO_GSPLIT=1` disables, `BZK_DEBUG_SPLIT=1` prints its refusal). Split category: 183/214
+  pass (OCCT native 190/210), 7.0x faster than OCCT native. See results.md 2026-12-10.
+- Shared from gbool.rs: `faces_from_uses` (wires from edge uses, angle rule at touching
+  vertices) and `assemble` (shells, solids, voids).
+
 ## Next
+- gsplit: general intersection curves (sphere, torus, revolution, B-spline faces crossed
+  obliquely): trace h = 0 between the boundary events with the exact walk order.
+- STEP import: "wire not closed in parameter space" refuses 35 cases across categories.
 - Cylinder aspect (BZK_CYL_ASPECT): 12 is 1.40x faster on booleans than 3; two cut12 refusals at
   12 came from grid rows lying exactly on a symmetry plane, fixed by an irrational grid shift
   (labelled meshes only). Re-run of the 335-case comparison decides the default.

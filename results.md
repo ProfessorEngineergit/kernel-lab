@@ -235,3 +235,33 @@ medians of up to 5 repetitions of the operation alone.
   moves with mesh details in about 3% of cases both ways, and 1832 shows a wrong result can
   hide behind a mesh that happens to work. Exact topology decisions (no mesh oracle) are the
   way to reliability; first for splits by a plane (gsplit).
+
+## 2026-12-10 — Exact plane split (gsplit.rs, kept)
+- Idea: a split by a plane needs no mesh oracle. The sign of h(p) = (p - o).n decides every
+  vertex (below / on / above within one tolerance), edges are cut at analytic roots (line,
+  circle, ellipse; bisection on B-splines), and on a face the zero set of h is a set of
+  iso-parameter lines (plane/plane; cylinder, cone, sphere, torus, revolution with axis along
+  n; cylinder, cone and extrusion parallel to the plane; a plane holding a cone's axis) or a
+  graph v = f(u) (oblique cylinder, cone, extrusion; fitted as C1 cubic B-spline to 1e-7 with
+  its parameter curve). The face's boundary meets each line at events (crossing vertices,
+  vertices on the plane, runs of boundary on the plane); ordered along the line, each crossing
+  says from the boundary's direction whether the face lies before or after it, so the arcs
+  inside the face follow without parity or any mesh. Faces, edges and vertices on the plane are
+  exact: a face on the plane goes to the part its material is in; an edge on the plane bounds
+  the cut face exactly when the solid's wedge at the edge holds the plane's direction on that
+  side. The mesh-guided boolean stays as the fallback inside bzk where gsplit refuses.
+- Reliability, split category (214 cases incl. constructed; OCCT 7.6 native 190/210):
+  before 113 pass / 3 fail / 98 unsupported; gsplit v1 (iso-lines) 163 / 3 / 48; with graphs
+  177 / 3 / 34; with exact event parameters, nearest-line assignment and cone generators
+  183 / 4 / 27. No case went from pass to fail or unsupported at any step.
+- The one new fail (abc/00004106 split-oblique, volume +4.3e-6 relative, tolerance 1e-6) is a
+  case OCCT also fails the same way: same 3 solids, 29 faces and area 203.4738, OCCT volume
+  +2.3e-6.
+- Speed: split 7.0x faster than OCCT 7.6 native (geometric mean over the 177 cases both pass;
+  mid-z splits typically 0.1-2 ms vs OCCT 6 ms).
+- Left: 14 cases fail in STEP import (wire not closed in parameter space, offset surfaces,
+  poles); 6 need general intersection curves (sphere, torus, revolution, B-spline faces
+  crossed obliquely); a few tangencies (apex on the plane, edge touching the plane).
+- Lesson: exact topology from signs and analytic roots is both more reliable and much faster
+  than the mesh oracle; the same idea extends to booleans where one operand's faces are planes
+  (cut12's cylinders against planar faces, box tools).
