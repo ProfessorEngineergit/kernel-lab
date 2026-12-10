@@ -676,7 +676,26 @@ fn nearest<T: Clone>(mut c: Vec<(f64, T)>) -> Result<T, Fail> {
 /// circular edges of a solid of revolution.
 fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
     match a {
-        Shape::G(_) => Err(Fail::Unsupported("fillet of a general B-rep".into())),
+        Shape::G(g) => {
+            // Each pick: the nearest edge (by distance to sampled points of its curve).
+            let mut ids = Vec::new();
+            for p in picks {
+                let mut cands: Vec<(f64, usize)> = Vec::new();
+                for (i, e) in g.edges.iter().enumerate() {
+                    let Some(c) = &e.curve else { continue };
+                    let mut d = f64::INFINITY;
+                    for k in 0..=64 {
+                        let t = e.t0 + (e.t1 - e.t0) * k as f64 / 64.0;
+                        d = d.min(dot(sub(c.at(t), *p), sub(c.at(t), *p)).sqrt());
+                    }
+                    let t = c.project(*p, None).clamp(e.t0.min(e.t1), e.t0.max(e.t1));
+                    d = d.min(dot(sub(c.at(t), *p), sub(c.at(t), *p)).sqrt());
+                    cands.push((d, i));
+                }
+                ids.push(nearest(cands)?);
+            }
+            bzk::gfillet::blend(g, &ids, size, fillet).map(Shape::G).map_err(Fail::Unsupported)
+        }
         Shape::Poly(sol) => {
             let mut edges: Vec<(f64, (P3, P3))> = Vec::new();
             let mut dirs = Vec::new();
