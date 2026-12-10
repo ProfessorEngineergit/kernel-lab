@@ -178,7 +178,7 @@ impl<'a> Imp<'a> {
                 pw.push([p[0] * w, p[1] * w, p[2] * w, w]);
             }
         }
-        Ok(Surface::Nurbs(Box::new(NurbsS { ku, kv, pw, rational })))
+        Ok(Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, rational, 1e-7))))
     }
     fn vertex(&mut self, r: &Val) -> R<usize> {
         let id = r.r().ok_or("STEP: vertex ref")?;
@@ -384,6 +384,21 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
             Some(bc.mapped(&|p| add(o, rotv(sub(p, o), ax, c)), &|v| rotv(v, ax, c)))
         }
         (Surface::Extrusion(bc, d), 0) => Some(Curve::Line { p: bc.at(c), d: *d }),
+        (Surface::Nurbs(n), _) => {
+            // The boundary row of poles at the domain's start (a clamped end).
+            let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
+            let (a, b) = ka.domain();
+            if ((c - a) / (b - a) - ((c - a) / (b - a)).round()).abs() > 1e-9 {
+                return None;
+            }
+            let nv = n.kv.n();
+            let m = kb.n();
+            let q: Vec<[f64; 4]> = (0..m).map(|j| if dir == 0 { n.pw[j] } else { n.pw[j * nv] }).collect();
+            let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
+            let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
+            let (ks, ms) = kb.distinct();
+            Some(Curve::Nurbs(Box::new(Nurbs::new(kb.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
+        }
         _ => None,
     }
 }
@@ -744,7 +759,21 @@ impl<'a> Imp<'a> {
                 }
             }
         }
-        let c_s = if blocked.is_empty() {
+        // A closed B-spline surface is not periodic beyond its domain in OCCT: its seam is the
+        // domain's end.
+        let nurbs_end = match &surf {
+            Surface::Nurbs(n) => Some(if dir == 0 { n.ku.domain().0 } else { n.kv.domain().0 }),
+            _ => None,
+        };
+        let c_s = if let Some(c) = nurbs_end {
+            if blocked.iter().any(|&(lo, hi)| {
+                let m = 0.5 * (lo + hi);
+                red(c - m).abs() < 0.5 * (hi - lo) + 1e-9 * per && hi > lo
+            }) {
+                return Err("seam: a hole crosses the end of a closed B-spline surface".into());
+            }
+            c
+        } else if blocked.is_empty() {
             ring_u.unwrap_or(0.0)
         } else {
             let mut iv: Vec<(f64, f64)> = blocked.iter().map(|&(lo, hi)| (lo.rem_euclid(per), lo.rem_euclid(per) + (hi - lo))).collect();
@@ -1033,6 +1062,26 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                 return Err("STEP: wire still winds around".into());
             }
             if gap > 1e-4 {
+                if std::env::var_os("BZK_DEBUG_CHAIN").is_some() {
+                    eprintln!("face {fi} surf {:?}", im.b.faces[fi].surf);
+                    if let Surface::Nurbs(ns) = &im.b.faces[fi].surf {
+                        let ((u0, u1), (v0, v1)) = (ns.ku.domain(), ns.kv.domain());
+                        let mut du: f64 = 0.0;
+                        let mut dv: f64 = 0.0;
+                        for k in 0..=8 {
+                            let t = k as f64 / 8.0;
+                            du = du.max(dist(ns.d1(u0, v0 + (v1 - v0) * t).0, ns.d1(u1, v0 + (v1 - v0) * t).0));
+                            dv = dv.max(dist(ns.d1(u0 + (u1 - u0) * t, v0).0, ns.d1(u0 + (u1 - u0) * t, v1).0));
+                        }
+                        eprintln!("  closure gap in u {du:e}, in v {dv:e}");
+                    }
+                    for &(e, fw) in w {
+                        let pc = im.base_pc(e, fi).0.clone();
+                        let ed = &im.b.edges[e];
+                        let (a, b) = ends(&pc, ed, fw);
+                        eprintln!("  e{e} fw {fw} uv {a:?} -> {b:?} curve {:?} t {} {} p {:?} {:?}", ed.curve.as_ref().map(std::mem::discriminant), ed.t0, ed.t1, im.b.verts[ed.v0].p, im.b.verts[ed.v1].p);
+                    }
+                }
                 return Err(format!("STEP: wire not closed in parameter space ({gap:e})"));
             }
             // Bounding box in parameter space.
@@ -1101,6 +1150,58 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         let ed = &mut im.b.edges[e];
         ed.tol = ed.tol.max(dev * 1.5);
         ed.pcs.push((fi, p1, p2));
+    }
+    // On a closed B-spline surface every parameter curve must lie in the surface's domain (it is
+    // not periodic beyond it in OCCT): the face's curves move by whole periods into it.
+    for fi in 0..im.b.faces.len() {
+        let Surface::Nurbs(ns) = &im.b.faces[fi].surf else { continue };
+        let doms = [ns.ku.domain(), ns.kv.domain()];
+        let closed = [ns.uclosed, ns.vclosed];
+        if !closed[0] && !closed[1] {
+            continue;
+        }
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for ed in &im.b.edges {
+            for (f, p1, p2) in &ed.pcs {
+                if *f != fi {
+                    continue;
+                }
+                for pc in std::iter::once(p1).chain(p2.iter()) {
+                    for i in 0..=16 {
+                        let q = pc.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 16.0);
+                        for d in 0..2 {
+                            lo[d] = lo[d].min(q[d]);
+                            hi[d] = hi[d].max(q[d]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut sh = [0.0; 2];
+        for d in 0..2 {
+            let (a, b) = doms[d];
+            let per = b - a;
+            let eps = 1e-9 * per.max(1e-300);
+            if closed[d] {
+                sh[d] = per * ((a - eps - lo[d]) / per).ceil();
+            }
+            if lo[d] + sh[d] < a - eps || hi[d] + sh[d] > b + eps {
+                return Err("STEP: a face crosses the end of a closed B-spline surface".into());
+            }
+        }
+        if sh != [0.0, 0.0] {
+            for ed in &mut im.b.edges {
+                for (f, p1, p2) in &mut ed.pcs {
+                    if *f == fi {
+                        *p1 = p1.shifted(sh[0], sh[1]);
+                        if let Some(p) = p2.as_mut() {
+                            *p = p.shifted(sh[0], sh[1]);
+                        }
+                    }
+                }
+            }
+        }
     }
     // Edges on planes have no stored parameter curve (the projection is used): their
     // tolerance covers the distance to the plane.

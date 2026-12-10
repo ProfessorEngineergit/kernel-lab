@@ -214,10 +214,40 @@ pub struct NurbsS {
     pub kv: Knots,
     pub pw: Vec<[f64; 4]>,
     pub rational: bool,
+    /// Closed in u (v): the domain's two ends meet in space. Such a direction is treated as
+    /// periodic: parameters beyond the domain wrap around.
+    pub uclosed: bool,
+    pub vclosed: bool,
 }
 
 impl NurbsS {
+    /// A surface with its closed directions found (ends within tol of each other).
+    pub fn new(ku: Knots, kv: Knots, pw: Vec<[f64; 4]>, rational: bool, tol: f64) -> NurbsS {
+        let mut s = NurbsS { ku, kv, pw, rational, uclosed: false, vclosed: false };
+        let ((u0, u1), (v0, v1)) = (s.ku.domain(), s.kv.domain());
+        let (mut du, mut dv): (f64, f64) = (0.0, 0.0);
+        for k in 0..=32 {
+            let t = k as f64 / 32.0;
+            du = du.max(dist(s.d1(u0, v0 + (v1 - v0) * t).0, s.d1(u1, v0 + (v1 - v0) * t).0));
+            dv = dv.max(dist(s.d1(u0 + (u1 - u0) * t, v0).0, s.d1(u0 + (u1 - u0) * t, v1).0));
+        }
+        // A surface collapsed to a curve or point along a direction is not closed in it.
+        let span = |a: P2, b: P2| dist(s.d1(a[0], a[1]).0, s.d1(b[0], b[1]).0);
+        let uc = du <= tol && span([u0, 0.5 * (v0 + v1)], [0.5 * (u0 + u1), 0.5 * (v0 + v1)]) > 10.0 * tol;
+        let vc = dv <= tol && span([0.5 * (u0 + u1), v0], [0.5 * (u0 + u1), 0.5 * (v0 + v1)]) > 10.0 * tol;
+        s.uclosed = uc;
+        s.vclosed = vc;
+        s
+    }
+    fn wrap(&self, u: f64, v: f64) -> (f64, f64) {
+        let w = |x: f64, k: &Knots| {
+            let (a, b) = k.domain();
+            if x < a || x > b { a + (x - a).rem_euclid(b - a) } else { x }
+        };
+        (if self.uclosed { w(u, &self.ku) } else { u }, if self.vclosed { w(v, &self.kv) } else { v })
+    }
     pub fn d1(&self, u: f64, v: f64) -> (P3, P3, P3) {
+        let (u, v) = self.wrap(u, v);
         let (mut bu, mut du, mut bv, mut dv) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
         let su = self.ku.basis(u, &mut bu, &mut du);
         let sv = self.kv.basis(v, &mut bv, &mut dv);
@@ -394,7 +424,7 @@ impl Surface {
             Surface::Cone(a, r, g) => Surface::Cone(a.moved(m), *r, *g),
             Surface::Sphere(a, r) => Surface::Sphere(a.moved(m), *r),
             Surface::Torus(a, r1, r2) => Surface::Torus(a.moved(m), *r1, *r2),
-            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational })),
+            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed })),
             Surface::Extrusion(c, d) => Surface::Extrusion(Box::new(c.moved(m)), (m.dir)(*d)),
             Surface::Revolution(c, o, a) => Surface::Revolution(Box::new(c.moved(m)), (m.pt)(*o), (m.dir)(*a)),
         }
@@ -451,6 +481,10 @@ impl Surface {
     }
     pub fn uperiod(&self) -> Option<f64> {
         match self {
+            Surface::Nurbs(n) if n.uclosed => {
+                let (a, b) = n.ku.domain();
+                Some(b - a)
+            }
             Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..) | Surface::Revolution(..) => Some(TAU),
             Surface::Extrusion(c, _) => c.period(),
             _ => None,
@@ -458,6 +492,10 @@ impl Surface {
     }
     pub fn vperiod(&self) -> Option<f64> {
         match self {
+            Surface::Nurbs(n) if n.vclosed => {
+                let (a, b) = n.kv.domain();
+                Some(b - a)
+            }
             Surface::Torus(..) => Some(TAU),
             Surface::Revolution(c, ..) => c.period(),
             _ => None,
