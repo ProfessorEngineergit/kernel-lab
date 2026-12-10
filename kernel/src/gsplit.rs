@@ -142,7 +142,7 @@ struct Piece {
 }
 
 /// A line in a face's parameter space along which h = 0: points o + s * d; p points to h > 0.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Iso {
     o: P2,
     d: P2,
@@ -150,11 +150,68 @@ struct Iso {
     kind: IsoKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum IsoKind {
     PlaneLine,
     U,
     V,
+    /// v = f(u): the zero set as a graph over u (s = u).
+    Graph(Graph),
+}
+
+/// h = 0 solved for v as a function of u on a surface that h crosses obliquely.
+#[derive(Clone)]
+enum Graph {
+    /// Cylinder: h = h0 + r (bx cos u + by sin u) + a v.
+    Cyl { h0: f64, r: f64, bx: f64, by: f64, a: f64 },
+    /// Cone: h = h0 + (r + v sa) B(u) + a ca v, B = bx cos u + by sin u.
+    Cone { h0: f64, r: f64, sa: f64, ca: f64, a: f64, bx: f64, by: f64 },
+    /// Extrusion along d of a curve c: h = h(c(u)) + v dn.
+    Ext { c: Box<Curve>, o: P3, n: P3, dn: f64 },
+}
+
+impl Graph {
+    /// v and dv/du at u.
+    fn f(&self, u: f64) -> (f64, f64) {
+        match self {
+            Graph::Cyl { h0, r, bx, by, a } => {
+                let (s, c) = u.sin_cos();
+                let (b, db) = (bx * c + by * s, -bx * s + by * c);
+                (-(h0 + r * b) / a, -r * db / a)
+            }
+            Graph::Cone { h0, r, sa, ca, a, bx, by } => {
+                let (s, c) = u.sin_cos();
+                let (b, db) = (bx * c + by * s, -bx * s + by * c);
+                let num = h0 + r * b;
+                let den = sa * b + a * ca;
+                (-num / den, -(r * db * den - num * sa * db) / (den * den))
+            }
+            Graph::Ext { c, o, n, dn } => {
+                let (p, dp) = c.d1(u);
+                (-dot(sub(p, *o), *n) / dn, -dot(dp, *n) / dn)
+            }
+        }
+    }
+    /// Sign of dh/dv over [u0, u1], if it is the same everywhere and far from zero.
+    fn side(&self, u0: f64, u1: f64) -> Option<f64> {
+        match self {
+            Graph::Cyl { a, .. } => Some(a.signum()),
+            Graph::Ext { dn, .. } => Some(dn.signum()),
+            Graph::Cone { sa, ca, a, bx, by, .. } => {
+                let m = sa.abs() * bx.hypot(*by) + (a * ca).abs();
+                let mut sg = 0.0;
+                for k in 0..=256 {
+                    let u = u0 + (u1 - u0) * k as f64 / 256.0;
+                    let den = sa * (bx * u.cos() + by * u.sin()) + a * ca;
+                    if den.abs() < 0.05 * m || (sg != 0.0 && den.signum() != sg) {
+                        return None;
+                    }
+                    sg = den.signum();
+                }
+                Some(sg)
+            }
+        }
+    }
 }
 
 /// The zero set of h on a surface.
@@ -217,6 +274,12 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
         }
         Zero::Lines(v)
     };
+    let graph = |g: Graph| -> Zero {
+        match g.side(ur.0, ur.1) {
+            Some(sd) => Zero::Lines(vec![Iso { o: [0.0, 0.0], d: [1.0, 0.0], p: [0.0, sd], kind: IsoKind::Graph(g) }]),
+            None => Zero::General,
+        }
+    };
     Ok(match s {
         Surface::Plane(ax) => {
             let (gx, gy, h0) = (dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
@@ -253,7 +316,7 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                     ulines(vec![(phi + w, -1.0), (phi - w, 1.0)])
                 }
             } else {
-                Zero::General
+                graph(Graph::Cyl { h0, r: *r, bx, by, a })
             }
         }
         Surface::Cone(ax, r, ang) => {
@@ -266,7 +329,8 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                 }
                 vlines(vec![(c, a * ca)])
             } else {
-                Zero::General
+                let (sa, ca) = ang.sin_cos();
+                graph(Graph::Cone { h0, r: *r, sa, ca, a, bx, by })
             }
         }
         Surface::Sphere(ax, r) => {
@@ -320,6 +384,7 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                 }
             }
         },
+        Surface::Extrusion(c, d) if dot(*d, n).abs() > 1e-3 => graph(Graph::Ext { c: c.clone(), o: pl.o, n, dn: dot(*d, n) }),
         _ => Zero::General,
     })
 }
@@ -327,31 +392,31 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
 /// The 3D curve of an iso-line, with parameter s along it (o + s * d in the face's parameters).
 fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
     let bad = || -> R<Curve> { Err("split: no exact curve for this intersection".into()) };
-    Ok(match (s, iso.kind) {
-        (Surface::Plane(ax), IsoKind::PlaneLine) => {
+    Ok(match (s, &iso.kind) {
+        (Surface::Plane(ax), &IsoKind::PlaneLine) => {
             let p = add(ax.o, add(mul(ax.x, iso.o[0]), mul(ax.y, iso.o[1])));
             Curve::Line { p, d: unit(add(mul(ax.x, iso.d[0]), mul(ax.y, iso.d[1]))) }
         }
-        (Surface::Cyl(ax, r), IsoKind::V) => Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, iso.o[1])), ..*ax }, r: *r },
-        (Surface::Cyl(..), IsoKind::U) => {
+        (Surface::Cyl(ax, r), &IsoKind::V) => Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, iso.o[1])), ..*ax }, r: *r },
+        (Surface::Cyl(..), &IsoKind::U) => {
             let (p, _, sv) = s.d1(iso.o[0], 0.0);
             Curve::Line { p, d: sv }
         }
-        (Surface::Cone(ax, r, ang), IsoKind::V) => {
+        (Surface::Cone(ax, r, ang), &IsoKind::V) => {
             let (sa, ca) = ang.sin_cos();
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, v * ca)), ..*ax }, r: r + v * sa }
         }
-        (Surface::Sphere(ax, r), IsoKind::V) => {
+        (Surface::Sphere(ax, r), &IsoKind::V) => {
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: r * v.cos() }
         }
-        (Surface::Torus(ax, big, r), IsoKind::V) => {
+        (Surface::Torus(ax, big, r), &IsoKind::V) => {
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: big + r * v.cos() }
         }
-        (Surface::Extrusion(c, d), IsoKind::U) => Curve::Line { p: c.at(iso.o[0]), d: *d },
-        (Surface::Revolution(c, o, a), IsoKind::V) => {
+        (Surface::Extrusion(c, d), &IsoKind::U) => Curve::Line { p: c.at(iso.o[0]), d: *d },
+        (Surface::Revolution(c, o, a), &IsoKind::V) => {
             let p = c.at(iso.o[1]);
             let w = sub(p, *o);
             let ctr = add(*o, mul(*a, dot(w, *a)));
@@ -365,6 +430,89 @@ fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
         }
         _ => return bad(),
     })
+}
+
+/// The curve v = f(u) on a surface for u in [u0, u1]: a C1 cubic B-spline in 3D through exact
+/// points and tangents, with its parameter curve, in the parameter u; refined until both are
+/// within tol of the exact curve. (3D curve, parameter curve, deviation found.)
+fn graph_edge(s: &Surface, g: &Graph, u0: f64, u1: f64, tol: f64) -> R<(Curve, PCurve, f64)> {
+    let exact = |u: f64| -> (P3, P3, P2, P2) {
+        let (v, dv) = g.f(u);
+        let (p, su, sv) = s.d1(u, v);
+        (p, add(su, mul(sv, dv)), [u, v], [1.0, dv])
+    };
+    let n0 = (((u1 - u0) / 0.2).ceil() as usize).max(2);
+    let mut us: Vec<f64> = (0..=n0).map(|i| u0 + (u1 - u0) * i as f64 / n0 as f64).collect();
+    let mut dev: f64 = 0.0;
+    for _ in 0..30 {
+        let mut ins = Vec::new();
+        dev = 0.0;
+        for i in 0..us.len() - 1 {
+            let (a, b) = (us[i], us[i + 1]);
+            let h = b - a;
+            let (pa, da, qa, ea) = exact(a);
+            let (pb, db, qb, eb) = exact(b);
+            let mut err: f64 = 0.0;
+            for k in [0.25, 0.5, 0.75] {
+                let (pe, _, qe, _) = exact(a + h * k);
+                let c = hermite3(pa, da, pb, db, h, k);
+                let q = hermite2(qa, ea, qb, eb, h, k);
+                err = err.max(dist(c, pe)).max(dist(s.at(q[0], q[1]), pe)).max(dist(c, s.at(q[0], q[1])));
+                let _ = qe;
+            }
+            dev = dev.max(err);
+            if err > tol {
+                ins.push(i);
+            }
+        }
+        if ins.is_empty() {
+            break;
+        }
+        if us.len() + ins.len() > 20000 {
+            return Err("split: an intersection curve needs too many pieces".into());
+        }
+        for (k, i) in ins.into_iter().enumerate() {
+            let j = i + k;
+            us.insert(j + 1, 0.5 * (us[j] + us[j + 1]));
+        }
+    }
+    if dev > 100.0 * tol {
+        return Err("split: an intersection curve does not converge".into());
+    }
+    let n = us.len() - 1;
+    let mut bp: Vec<P3> = Vec::new();
+    let mut p2: Vec<P2> = Vec::new();
+    for i in 0..n {
+        let h = us[i + 1] - us[i];
+        let (pa, da, qa, ea) = exact(us[i]);
+        let (pb, db, qb, eb) = exact(us[i + 1]);
+        if i == 0 {
+            bp.push(pa);
+            p2.push(qa);
+        }
+        bp.push(add(pa, mul(da, h / 3.0)));
+        bp.push(sub(pb, mul(db, h / 3.0)));
+        p2.push([qa[0] + ea[0] * h / 3.0, qa[1] + ea[1] * h / 3.0]);
+        p2.push([qb[0] - eb[0] * h / 3.0, qb[1] - eb[1] * h / 3.0]);
+        p2.push(qb);
+        if i + 1 == n {
+            bp.push(pb);
+        }
+    }
+    let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &us, &mults)));
+    Ok((curve, PCurve::Spline { knots: us, poles: p2 }, dev))
+}
+
+fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
+    let (s2, s3) = (s * s, s * s * s);
+    let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
+    add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
+}
+
+fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
+    let q = hermite3([p0[0], p0[1], 0.0], [d0[0], d0[1], 0.0], [p1[0], p1[1], 0.0], [d1[0], d1[1], 0.0], h, s);
+    [q[0], q[1]]
 }
 
 /// One piece of an edge used in a face's wire, in wire order.
@@ -401,6 +549,8 @@ struct Arc {
     v0: usize,
     v1: usize,
     pc: PCurve,
+    /// Distance between the curve and the face along the parameter curve.
+    dev: f64,
     /// Use direction (forward or not) that keeps the face's part above the plane on the left.
     fw_above: bool,
 }
@@ -618,11 +768,29 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                 }
                 plan.whole = Some(whole_side(sd)?);
             }
-            Zero::General => return Err("split: the plane crosses a face along a general curve (not done yet)".into()),
+            Zero::General => {
+                let k = match &f.surf {
+                    Surface::Plane(_) => "plane",
+                    Surface::Cyl(..) => "cylinder",
+                    Surface::Cone(..) => "cone",
+                    Surface::Sphere(..) => "sphere",
+                    Surface::Torus(..) => "torus",
+                    Surface::Nurbs(_) => "nurbs",
+                    Surface::Extrusion(..) => "extrusion",
+                    Surface::Revolution(..) => "revolution",
+                };
+                return Err(format!("split: the plane crosses a {k} face along a general curve (not done yet)"));
+            }
             Zero::Lines(lines) => {
                 let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
                 let utol = 1e-6 * ext;
-                let on_line = |l: &Iso, q: P2| (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs() <= utol;
+                let on_line = |l: &Iso, q: P2| match &l.kind {
+                    IsoKind::Graph(gr) => {
+                        let (v, dv) = gr.f(q[0]);
+                        (q[1] - v).abs() <= utol * (1.0 + dv.abs())
+                    }
+                    _ => (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs() <= utol,
+                };
                 let s_of = |l: &Iso, q: P2| dot2([q[0] - l.o[0], q[1] - l.o[1]], l.d);
                 let mut used = vec![false; events.len()];
                 for l in &lines {
@@ -639,7 +807,10 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                         }
                     }
                     evs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
-                    let curve = iso_curve(&f.surf, l)?;
+                    let curve = match &l.kind {
+                        IsoKind::Graph(_) => None,
+                        _ => Some(iso_curve(&f.surf, l)?),
+                    };
                     // Walk along the line: inside the face or not.
                     let mut inside = false;
                     for (k, &(_, shi, _, vhi, ei)) in evs.iter().enumerate() {
@@ -661,7 +832,12 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                                     return Err("split: events along a line overlap".into());
                                 }
                                 let fw_above = dot2(rot(l.d), l.p) > 0.0;
-                                arcs.push(Arc { face: fi, curve: curve.clone(), t0: shi, t1: nlo, v0: vhi, v1: nvlo, pc: PCurve::Line { o: l.o, d: l.d }, fw_above });
+                                let (cv, pc, dev) = match (&curve, &l.kind) {
+                                    (Some(c), _) => (c.clone(), PCurve::Line { o: l.o, d: l.d }, 0.0),
+                                    (None, IsoKind::Graph(gr)) => graph_edge(&f.surf, gr, shi, nlo, 0.1 * tau)?,
+                                    _ => unreachable!(),
+                                };
+                                arcs.push(Arc { face: fi, curve: cv, t0: shi, t1: nlo, v0: vhi, v1: nvlo, pc, dev, fw_above });
                                 plan.arcs.push(arcs.len() - 1);
                             }
                         }
@@ -838,7 +1014,7 @@ fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)], tau: f64) -> 
         return x;
     }
     let (v0, v1) = (part.vert(a.v0, vp), part.vert(a.v1, vp));
-    let dev = dist(a.curve.at(a.t0), vp[a.v0].0).max(dist(a.curve.at(a.t1), vp[a.v1].0));
+    let dev = dist(a.curve.at(a.t0), vp[a.v0].0).max(dist(a.curve.at(a.t1), vp[a.v1].0)).max(a.dev);
     part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: (0.2 * tau).max(1.5 * dev), pcs: Vec::new() });
     let x = part.out.edges.len() - 1;
     part.amap.insert(ai, x);
