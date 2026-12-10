@@ -323,3 +323,33 @@ medians of up to 5 repetitions of the operation alone.
 - Learned: the face pick must follow the same rule as the baseline (distance between shapes);
   31 picks fall in holes and are ambiguous for both. Offsets must be checked at the surface
   point, not on the edge (STEP edges sit within tolerance of their faces).
+
+## 2026-12-10 — STEP import: B-spline faces with a pole, sloppy wire junctions (not kept)
+- Idea 1 (poles): four models (307, 1216, 1920, 4286) are refused because an edge reaching a
+  collapsed boundary line of a B-spline surface gets no parameter curve. At the pole the
+  Jacobian solve gives a derivative of 1e9..1e14 and the end point takes an arbitrary
+  parameter along the collapsed line. Tried: take the free parameter from the neighbouring
+  sample, difference instead of the Jacobian where one derivative vanishes, and a degenerate
+  edge along the collapsed line between the two uses meeting there (only when the whole line
+  collapses, not at a seam).
+- Result: 307 imports and round-trips correctly (also cut-shifted and 12 holes pass), but
+  bzk's own display mesh of 307 is not manifold at the pole (8 edges, each used four times
+  around the pole vertex), and 1920 imports to a B-rep that OCCT 7.6 meshes cleanly but
+  occt-wasm meshes with folds in the eight pole faces (the checker uses occt-wasm). Two new
+  wrong results against four new passes: reverted. The diff is kept outside the repository;
+  the next attempt must first make bzk's mesher handle a degenerate edge on a spline face
+  (the CDT fan from the boundary point next to the pole) and find what occt-wasm needs.
+- Also tried and reverted: counting only the fit error beyond the curve's own distance from
+  the surface (1216, 4286 then import to non-manifold meshes), and one-sided differences at a
+  clamped boundary (1920 the same). Loosening the fit check lets bad parameter curves through.
+- Idea 2 (sloppy junctions): 2326 and ctc_05 refuse "wire not closed" because their edge
+  curves end up to 5e-3 from their vertices (declared uncertainty 1e-17). Allowing a junction
+  gap up to twice the edges' own end gaps imports both, but 2326's round-trip, tessellate,
+  oblique split and intersect then fail on volume or manifoldness and ctc_05 is BRepCheck
+  invalid (OCCT itself fails ctc_05). Reverted: such files need real tolerance growth (vertex
+  and edge tolerances that every later operation respects), not a looser closure test.
+- Also reverted: splitting pinched vertices after a boolean (gbool assemble): no case changed
+  status (boolean category, 438 cases), so it does not explain 3435 or 346.
+- Tools kept: bench/tools/meshedges (OCCT 7.6 mesh edges not shared by two triangles, with
+  faces), bench/src/meshedges.ts (the same with occt-wasm, as the checker meshes),
+  bench/src/meshfile.ts (a runner's display mesh: report and bad edges).
