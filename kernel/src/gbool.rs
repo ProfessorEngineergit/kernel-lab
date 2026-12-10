@@ -503,7 +503,7 @@ fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, s
         ua = [ua[0] + x[0], ua[1] + x[1]];
         ub = [ub[0] + x[2], ub[1] + x[3]];
         let step = len(add(mul(au, x[0]), mul(av, x[1]))) + len(add(mul(bu, x[2]), mul(bv, x[3])));
-        if step < 1e-13 * scale.max(1.0) || (it > 8 && len(r) < 1e-11 * scale.max(1.0)) {
+        if step < 1e-13 * scale.max(1.0) || (it > 8 && len(r) < 1e-11 * scale.max(1.0) && dot(sub(pa, g), n).abs() < 1e-11 * scale.max(1.0)) {
             let pa = sa.at(ua[0], ua[1]);
             let pb = sb.at(ub[0], ub[1]);
             if dist(pa, pb) < 1e-9 * scale.max(1.0) {
@@ -846,7 +846,7 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
             let (ua, ub, p) = surf_surf(fa, fb, ga, gb, g, dir, scale).ok_or("boolean: intersection curve lost between samples")?;
             let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
             if err > tol {
-                if h < 1e-7 * scale.max(1.0) && !refit[i] {
+                if h < 1e-7 * scale.max(1.0) && !refit[i] && std::env::var_os("BZK_NOREFIT").is_none() {
                     // Near-tangent surfaces make the normals' cross product a poor tangent at
                     // a sample: take the tangents of this piece's ends from neighbouring samples
                     // (once), then keep refining.
@@ -1210,6 +1210,12 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         let far = r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 10.0 * defl).unwrap_or(pts[r.pts[1].0].p);
         let t0 = xtangent(&fa.surf, &fb.surf, start.ua, start.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
         start.d = if dot(t0, sub(far, start.p)) < 0.0 { mul(t0, -1.0) } else { t0 };
+        // The exact tangent must point roughly along the mesh's curve; else the start is a
+        // branch point (or a tangency) and marching would follow another branch.
+        let near_pt = r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 2.0 * defl).unwrap_or(far);
+        if dot(start.d, unit(sub(near_pt, start.p))) < 0.7 {
+            return Err("boolean: an intersection starts at a branch point".into());
+        }
         let poly: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
         let hmax = (0.02 * scale).min(0.25 * poly).max(10.0 * tol);
         let ys = match march(&fa.surf, &fb.surf, start, end, hmax, 3.0 * poly + 20.0 * defl, scale) {
