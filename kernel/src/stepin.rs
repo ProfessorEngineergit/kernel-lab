@@ -964,6 +964,12 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                 return Err("STEP: face without edge loops unsupported".into());
             }
             let periodic = im.b.faces[fi].surf.uperiod().is_some() || im.b.faces[fi].surf.vperiod().is_some();
+            if periodic {
+                wires = drop_seams(wires);
+                if wires.is_empty() {
+                    return Err("STEP: face bounded by its seam only".into());
+                }
+            }
             if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) {
                 im.fix_singular(fi, &mut wires);
             }
@@ -1120,4 +1126,37 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         b.tol = b.tol.max(tol).max(g1 * 1.01);
     }
     Ok(im.b)
+}
+
+/// A seam the file already has (an edge used forwards and backwards in one loop of a face on a
+/// periodic surface) is taken out: the loop splits into the loops on either side of it, and the
+/// seam logic puts it back with the parameter curves of both sides.
+fn drop_seams(wires: Vec<Vec<(usize, bool)>>) -> Vec<Vec<(usize, bool)>> {
+    let mut out = Vec::new();
+    let mut todo = wires;
+    while let Some(w) = todo.pop() {
+        let n = w.len();
+        let mut pair = None;
+        'find: for i in 0..n {
+            for j in i + 1..n {
+                if w[i].0 == w[j].0 && w[i].1 != w[j].1 {
+                    pair = Some((i, j));
+                    break 'find;
+                }
+            }
+        }
+        match pair {
+            None => out.push(w),
+            Some((i, j)) => {
+                let inner: Vec<(usize, bool)> = w[i + 1..j].to_vec();
+                let outer: Vec<(usize, bool)> = w[j + 1..].iter().chain(w[..i].iter()).copied().collect();
+                for part in [inner, outer] {
+                    if !part.is_empty() {
+                        todo.push(part);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
