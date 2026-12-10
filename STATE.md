@@ -116,6 +116,15 @@ Order of work:
   corpus, the kernel itself does not yet.
 
 ## Next
+- Booleans wrong where occt-wasm is right (4): 3435 intersect (two edges of one solid closer
+  than float32, the checker's welded mesh pinches there: a sliver bzk makes and OCCT does
+  not), 346 cut-turned (a curved face pokes 2e-3 through a slanted plane: the intersection
+  curve or its trim is off), 3331 cut12 (BRepCheck), ftc_11 intersect. Tools: bench/tools/topo
+  (edges per face count and direction per solid), bench/tools/facevol (volume per face,
+  default and tight integration, two shapes compared).
+- Mesh-volume references: OCCT's own default volume of 4058 moves by 4.2e-6 relative with a
+  tight integration (1092.9368 -> 1092.9322), so a 1e-9 tolerance against the default value
+  does not measure accuracy for such parts (question to the owner still open).
 - Fillet: tangent chains (continue the blend round the rounded corner: cylinder/torus pieces),
   vertex blends where three blended edges meet, curved faces next to the edge.
 - Shell: vertices where two concave edges meet a convex one (crossing cylinders); a global
