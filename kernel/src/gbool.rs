@@ -12,7 +12,7 @@ use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
 use crate::tess::{tessellate_labeled, Mesh};
-use robust::{orient3d, Coord3D};
+use robust::{orient2d, orient3d, Coord, Coord3D};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BoolOp {
@@ -26,6 +26,133 @@ type R<T> = Result<T, String>;
 fn c3(p: P3) -> Coord3D<f64> {
     Coord3D { x: p[0], y: p[1], z: p[2] }
 }
+fn o2(a: P2, b: P2, c: P2) -> f64 {
+    orient2d(Coord { x: a[0], y: a[1] }, Coord { x: b[0], y: b[1] }, Coord { x: c[0], y: c[1] })
+}
+
+/// Whether the closed polygons (a face's wires in UV) cross: two of their segments, other than
+/// neighbours sharing an end, intersect properly. A sweep over x.
+fn polys_cross(polys: &[&Vec<P2>]) -> bool {
+    let mut segs: Vec<(P2, P2)> = Vec::new();
+    for p in polys {
+        for k in 0..p.len() {
+            let (a, b) = (p[k], p[(k + 1) % p.len()]);
+            if a != b {
+                segs.push((a, b));
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..segs.len()).collect();
+    let lox = |s: &(P2, P2)| s.0[0].min(s.1[0]);
+    let hix = |s: &(P2, P2)| s.0[0].max(s.1[0]);
+    order.sort_by(|&i, &j| lox(&segs[i]).partial_cmp(&lox(&segs[j])).unwrap_or(std::cmp::Ordering::Equal));
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &order {
+        let s = segs[i];
+        let x = lox(&s);
+        active.retain(|&j| hix(&segs[j]) >= x);
+        let (ylo, yhi) = (s.0[1].min(s.1[1]), s.0[1].max(s.1[1]));
+        for &j in &active {
+            let t = segs[j];
+            if t.0[1].max(t.1[1]) < ylo || t.0[1].min(t.1[1]) > yhi {
+                continue;
+            }
+            if s.0 == t.0 || s.0 == t.1 || s.1 == t.0 || s.1 == t.1 {
+                continue;
+            }
+            let (d1, d2) = (o2(s.0, s.1, t.0), o2(s.0, s.1, t.1));
+            let (d3, d4) = (o2(t.0, t.1, s.0), o2(t.0, t.1, s.1));
+            if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+                return true;
+            }
+        }
+        active.push(i);
+    }
+    false
+}
+
+/// Whether two of a face's wires (given as their edges) come within their tolerances of each
+/// other: closest samples, then alternating projections onto the two edges' curves.
+fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
+    const N: usize = 32;
+    let samples: Vec<Vec<(usize, f64, P3)>> = wires
+        .iter()
+        .map(|w| {
+            let mut v = Vec::new();
+            for &e in w {
+                let ed = &g.edges[e];
+                if let Some(c) = &ed.curve {
+                    for k in 0..=N {
+                        let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / N as f64;
+                        v.push((e, t, c.at(t)));
+                    }
+                }
+            }
+            v
+        })
+        .collect();
+    let spacing = |v: &[(usize, f64, P3)]| v.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| dist(w[0].2, w[1].2)).fold(0.0, f64::max);
+    for i in 0..wires.len() {
+        for j in i + 1..wires.len() {
+            let (a, b) = (&samples[i], &samples[j]);
+            if a.is_empty() || b.is_empty() {
+                continue;
+            }
+            let reach = spacing(a).max(spacing(b));
+            let mut best = (f64::INFINITY, 0, 0);
+            for (ia, x) in a.iter().enumerate() {
+                for (ib, y) in b.iter().enumerate() {
+                    let d = dist(x.2, y.2);
+                    if d < best.0 {
+                        best = (d, ia, ib);
+                    }
+                }
+            }
+            if best.0 > reach {
+                continue;
+            }
+            let (ea, mut ta, _) = a[best.1];
+            let (eb, mut tb, _) = b[best.2];
+            let (ga, gb) = (&g.edges[ea], &g.edges[eb]);
+            let (ca, cb) = (ga.curve.as_ref().unwrap(), gb.curve.as_ref().unwrap());
+            let clamp = |t: f64, e: &GEdge| t.clamp(e.t0.min(e.t1), e.t0.max(e.t1));
+            // Distance from a point of edge a to edge b, minimised over a bracket of samples
+            // around the closest pair (ternary search: also converges where the curves touch
+            // tangentially, which alternating projections do only very slowly).
+            let to_b = |t: f64, hint: f64| -> (f64, f64) {
+                let p = ca.at(t);
+                let u = clamp(cb.project(p, Some(hint)), gb);
+                (dist(p, cb.at(u)), u)
+            };
+            let step = (ga.t1 - ga.t0).abs() / N as f64;
+            let (mut lo, mut hi) = (clamp(ta - 1.5 * step, ga), clamp(ta + 1.5 * step, ga));
+            for _ in 0..100 {
+                let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                let (d1, u1) = to_b(m1, tb);
+                let (d2, u2) = to_b(m2, tb);
+                if d1 < d2 {
+                    hi = m2;
+                    tb = u1;
+                } else {
+                    lo = m1;
+                    tb = u2;
+                }
+            }
+            ta = 0.5 * (lo + hi);
+            let (d, u) = to_b(ta, tb);
+            tb = u;
+            let _ = tb;
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("wires {i} {j}: sampled {:e} exact {d:e} at {:?}", best.0, ca.at(ta));
+            }
+            if d < 10.0 * (ga.tol + gb.tol) + 1e-9 * scale {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn o3(a: P3, b: P3, c: P3, d: P3) -> f64 {
     orient3d(c3(a), c3(b), c3(c), c3(d))
 }
@@ -79,7 +206,7 @@ impl Side<'_> {
 
 /// Crossing of segment pq with triangle abc: None when they miss, the parameter along pq when
 /// they cross, an error when the exact predicates hit zero where it matters.
-fn seg_tri(p: P3, q: P3, a: P3, b: P3, c: P3) -> R<Option<f64>> {
+fn seg_tri(p: P3, q: P3, a: P3, b: P3, c: P3, eps: f64) -> R<Option<f64>> {
     let sp = o3(a, b, c, p);
     let sq = o3(a, b, c, q);
     if (sp > 0.0 && sq > 0.0) || (sp < 0.0 && sq < 0.0) {
@@ -94,6 +221,12 @@ fn seg_tri(p: P3, q: P3, a: P3, b: P3, c: P3) -> R<Option<f64>> {
         return Ok(None);
     }
     if sp != 0.0 && sq != 0.0 && t1 != 0.0 && t2 != 0.0 && t3 != 0.0 {
+        // An end within eps of the triangle's plane: coincident in all but rounding (a face
+        // and a plane through it, say); the exact topology of such a contact is not the mesh's.
+        let n = len(cross(sub(b, a), sub(c, a)));
+        if sp.abs() < eps * n || sq.abs() < eps * n {
+            return Err("boolean: degenerate mesh contact (touching or coincident geometry)".into());
+        }
         return Ok(Some(sp / (sp - sq)));
     }
     Err("boolean: degenerate mesh contact (touching or coincident geometry)".into())
@@ -137,6 +270,8 @@ fn intersect_meshes(a: &Side, b: &Side) -> R<(Vec<Pt>, Vec<Seg>)> {
     let total = |v: &[(P3, P3)]| v.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), (l, h)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(h[0]), hi[1].max(h[1]), hi[2].max(h[2])]));
     let (la, ha) = total(&ba);
     let (lb, hb) = total(&bb);
+    let diag = len(sub(ha, la)).max(len(sub(hb, lb)));
+    let eps = 1e-9 * diag;
     let lo = [la[0].max(lb[0]), la[1].max(lb[1]), la[2].max(lb[2])];
     let hi = [ha[0].min(hb[0]), ha[1].min(hb[1]), ha[2].min(hb[2])];
     if (0..3).any(|k| lo[k] > hi[k]) {
@@ -215,14 +350,14 @@ fn intersect_meshes(a: &Side, b: &Side) -> R<(Vec<Pt>, Vec<Seg>)> {
             for k in 0..3 {
                 let (i0, i1) = (ia[k], ia[(k + 1) % 3]);
                 let (p, q) = if i0 < i1 { (qa[k], qa[(k + 1) % 3]) } else { (qa[(k + 1) % 3], qa[k]) };
-                if let Some(s) = seg_tri(p, q, qb[0], qb[1], qb[2])? {
+                if let Some(s) = seg_tri(p, q, qb[0], qb[1], qb[2], eps)? {
                     add((0, i0.min(i1), i0.max(i1), tb), add3(p, mul(sub(q, p), s)), &mut nf, &mut found)?;
                 }
             }
             for k in 0..3 {
                 let (i0, i1) = (ib[k], ib[(k + 1) % 3]);
                 let (p, q) = if i0 < i1 { (qb[k], qb[(k + 1) % 3]) } else { (qb[(k + 1) % 3], qb[k]) };
-                if let Some(s) = seg_tri(p, q, qa[0], qa[1], qa[2])? {
+                if let Some(s) = seg_tri(p, q, qa[0], qa[1], qa[2], eps)? {
                     add((1, i0.min(i1), i0.max(i1), ta), add3(p, mul(sub(q, p), s)), &mut nf, &mut found)?;
                 }
             }
@@ -878,7 +1013,7 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
             Ok(g) => return Ok(g),
             Err(e) => {
                 // Not a question of resolution: refuse at once.
-                if e.contains("degenerate mesh contact") || e.contains("not handled") || e.contains("no parameter curve") {
+                if e.contains("degenerate mesh contact") || e.contains("not handled") || e.contains("no parameter curve") || e.contains("boundaries of a rebuilt face touch") {
                     return Err(e);
                 }
                 if std::env::var_os("BZK_DEBUG").is_some() {
@@ -1395,6 +1530,13 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
                 groups[gi].push(i);
             }
             for grp in groups {
+                let polys: Vec<&Vec<P2>> = grp.iter().map(|&wi| &info[wi].1).collect();
+                if polys_cross(&polys) {
+                    return Err("boolean: a rebuilt face's boundary crosses itself".into());
+                }
+                if grp.len() > 1 && wires_touch(&out, &grp.iter().map(|&wi| wires[wi].iter().map(|&u| uses[u].e).collect()).collect::<Vec<Vec<usize>>>(), scale) {
+                    return Err("boolean: two boundaries of a rebuilt face touch".into());
+                }
                 let nf = out.faces.len();
                 let mut ws: Vec<Vec<(usize, bool)>> = Vec::new();
                 for &wi in &grp {
