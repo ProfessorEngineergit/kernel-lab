@@ -193,3 +193,20 @@ medians of up to 5 repetitions of the operation alone.
 - Lessons: the mesh is a good oracle for topology only where it resolves the geometry; every
   place it may not (corners, tangencies, sagging boundaries) needs an exact check that refuses,
   and refusal plus a finer retry is cheap compared to a wrong answer.
+
+## 2026-12-10 — Tessellate-case volumes: the reference is the inaccurate side (finding, no change)
+- 22 of the 25 `tessellate` fails are B-rep volume differences of 1e-9 to 1e-8 relative
+  (`volumeTol` 1e-9). abc/00000123 is a plain cylinder, r = 41.1521582 mm, h = 25.4 mm:
+  exact volume pi r^2 h = 135135.3037709806. bzk's B-rep, measured by the checker (occt-wasm):
+  135135.30377098054. Corpus reference (occt-wasm's volume of its own STEP import):
+  135135.3027947387, off by 7e-9. OCCT 7.6 native gives the exact value for both its own import
+  and bzk's. occt-wasm gives the reference value for OCCT 7.6's BREP of the same solid (a
+  RectangularTrimmedSurface cylinder), so its default volume integration depends on the
+  representation at this level.
+- Writing exact plane parameter curves into bzk's BREP (as OCCT does) changes none of these
+  volumes (kept: it is OCCT's usual form).
+- Not changed: the references and the tolerance stay as generated (rule: no baseline changes).
+  To decide with the owner: recompute every volume reference and every checked volume with an
+  accurate integration (the same for all drivers), or keep the cases as they are.
+- abc/00001486 is different: bzk's import differs from OCCT 7.6's by 9e-7 (adaptive
+  integration on both); a real import difference still to trace.

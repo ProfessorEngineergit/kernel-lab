@@ -182,6 +182,45 @@ fn write_surface(s: &mut String, f: &Surface) {
     }
 }
 
+/// The exact parameter curve of a 3D curve lying in a plane (an affine projection).
+fn write_plane_pcurve(s: &mut String, c: &Curve, ax: &Ax) {
+    let pt = |p: P3| -> [f64; 2] {
+        let q = [p[0] - ax.o[0], p[1] - ax.o[1], p[2] - ax.o[2]];
+        [q[0] * ax.x[0] + q[1] * ax.x[1] + q[2] * ax.x[2], q[0] * ax.y[0] + q[1] * ax.y[1] + q[2] * ax.y[2]]
+    };
+    let dir = |d: P3| -> [f64; 2] { [d[0] * ax.x[0] + d[1] * ax.x[1] + d[2] * ax.x[2], d[0] * ax.y[0] + d[1] * ax.y[1] + d[2] * ax.y[2]] };
+    match c {
+        Curve::Line { p, d } => {
+            let (o, v) = (pt(*p), dir(*d));
+            let _ = writeln!(s, "1 {:e} {:e} {:e} {:e}", o[0], o[1], v[0], v[1]);
+        }
+        Curve::Circle { ax: ca, r } => {
+            let (o, x, y) = (pt(ca.o), dir(ca.x), dir(ca.y));
+            let _ = writeln!(s, "2 {:e} {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], x[0], x[1], y[0], y[1], r);
+        }
+        Curve::Ellipse { ax: ca, a, b } => {
+            let (o, x, y) = (pt(ca.o), dir(ca.x), dir(ca.y));
+            let _ = writeln!(s, "3 {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], x[0], x[1], y[0], y[1], a, b);
+        }
+        Curve::Nurbs(n) => {
+            let (ks, ms) = n.kn.distinct();
+            let _ = write!(s, "7 {} 0 {} {} {}", n.rational as u8, n.kn.deg, n.pw.len(), ks.len());
+            for i in 0..n.pw.len() {
+                let (p, w) = n.pole(i);
+                let q = pt(p);
+                let _ = write!(s, " {:e} {:e}", q[0], q[1]);
+                if n.rational {
+                    let _ = write!(s, " {:e}", w);
+                }
+            }
+            for (k, m) in ks.iter().zip(&ms) {
+                let _ = write!(s, " {:e} {}", k, m);
+            }
+            s.push('\n');
+        }
+    }
+}
+
 fn write_pcurve(s: &mut String, p: &PCurve, t0: f64, t1: f64) {
     match p {
         PCurve::Line { o, d } => {
@@ -229,7 +268,21 @@ impl GBrep {
         let mut c3d = String::new();
         let mut n3d = 0;
         let mut et = String::new();
-        for e in &self.edges {
+        // Plane faces carry no stored parameter curves: write the exact projections, as OCCT
+        // itself keeps them (its tools then need not compute them).
+        let mut on_planes: Vec<Vec<usize>> = vec![Vec::new(); ne];
+        for (fi, f) in self.faces.iter().enumerate() {
+            if let Surface::Plane(_) = f.surf {
+                for w in &f.wires {
+                    for &(e, _) in w {
+                        if !on_planes[e].contains(&fi) {
+                            on_planes[e].push(fi);
+                        }
+                    }
+                }
+            }
+        }
+        for (ei, e) in self.edges.iter().enumerate() {
             match &e.curve {
                 Some(c) => {
                     write_curve(&mut c3d, c);
@@ -252,6 +305,18 @@ impl GBrep {
                         write_pcurve(&mut c2d, p2, e.t0, e.t1);
                         n2d += 1;
                         let _ = write!(et, "3  {} {} CN {} 0 {:e} {:e}\n", i1, n2d, fi + 1, e.t0, e.t1);
+                    }
+                }
+            }
+            if let Some(c) = &e.curve {
+                for &fi in &on_planes[ei] {
+                    if e.pcs.iter().any(|x| x.0 == fi) {
+                        continue;
+                    }
+                    if let Surface::Plane(ax) = &self.faces[fi].surf {
+                        write_plane_pcurve(&mut c2d, c, ax);
+                        n2d += 1;
+                        let _ = write!(et, "2  {} {} 0 {:e} {:e}\n", n2d, fi + 1, e.t0, e.t1);
                     }
                 }
             }
