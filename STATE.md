@@ -57,8 +57,8 @@
 | mesh | 105 | 73 | 103 | 103 | 2.6x (73) | 2.7x (73) |
 | fillet | 71 | 30 | 49 | 49 | 51.7x (30) | 64.6x (30) |
 | chamfer | 71 | 30 | 43 | 43 | 45.8x (30) | 69.1x (30) |
-| shell | 105 | 0 | 29 | 29 | - | - |
-| ALL | 1302 | 917 | 773 | 1088 | 7.9x (630) | 6.6x (896) |
+| shell | 105 | 20 | 29 | 29 | 47.9x (19) | 63.7x (19) |
+| ALL | 1302 | 937 | 773 | 1088 | | |
 - 1302 cases: the blend fix (results.md) dropped 8 fillet/chamfer cases of models with no convex
   edge left. bzk wrong where occt-wasm is right: 31 (25 mesh, mostly the 1e-9 reference-volume
   question; 3 boolean, 1 cut12, 1 split, 1 step).
@@ -100,11 +100,26 @@ Order of work:
   a real fillet continues along the tangent chain; OCCT fails 18 of these 26 against the
   single-edge reference), 6 blends past a side edge, 5 ends with more than three edges.
 
+## Exact shell (kernel/src/gshell.rs)
+- `bzk::gshell::shell(g, open_faces, t)`, `pick_faces(g, points)` (distance between shapes,
+  ties ambiguous as in the OCCT driver). Planes, cylinders, cones, spheres, tori move inward;
+  vertices solved on the moved faces (damped Gauss-Newton, isolation check), edges refitted as
+  lines or coaxial circles; concave lines get a rolling-ball cylinder, closed concave circles a
+  torus ring, three concave lines between planes a corner ball, like OCCT's default (arc) join.
+  Topology changes are refused. `BZK_DEBUG_SHELL=1` prints refusal details.
+- Shell 20/105 (OCCT 29/105), no wrong result, 47.9x over OCCT native.
+- Refused: 31 ambiguous picks (OCCT the same), 20 vertices where two concave edges meet with
+  a convex one (cylinders crossing: needs cylinder-cylinder cuts), 9 B-spline or other faces,
+  8 faces that vanish (OCCT fails all 8).
+- Risk: no global check that the inner offset stays clear of distant faces (a slot narrower
+  than 2t whose walls are not neighbours); the benchmark's self-intersection check covers the
+  corpus, the kernel itself does not yet.
+
 ## Next
 - Fillet: tangent chains (continue the blend round the rounded corner: cylinder/torus pieces),
   vertex blends where three blended edges meet, curved faces next to the edge.
-- Shell (0/105, OCCT 29/105): offset planar and elementary faces exactly, rebuild with the
-  plane-split machinery.
+- Shell: vertices where two concave edges meet a convex one (crossing cylinders); a global
+  clearance check of the inner offset; B-spline faces.
 - gsplit: general intersection curves (sphere, torus, revolution, B-spline faces crossed
   obliquely): trace h = 0 between the boundary events with the exact walk order.
 - STEP import: "wire not closed in parameter space" refuses 35 cases across categories.

@@ -303,3 +303,23 @@ medians of up to 5 repetitions of the operation alone.
 - Open: 26 cases whose edge runs tangentially into a rounded corner. A CAD fillet follows the
   tangent chain, the corpus reference assumes the single edge; OCCT fails 18 of the 26. The
   reference for these needs a decision (see STATE.md); bzk refuses them meanwhile.
+
+## 2026-12-10 — Exact shell by face offsets (gshell.rs, kept)
+- Idea: hollowing is an offset, and offsets of planes, cylinders, cones, spheres and tori are
+  the same kinds of surface. Move every kept face inward by t, keep the opened faces, solve the
+  vertices on the moved faces, refit the edges (lines, coaxial circles) and build the result
+  directly: the solid's faces, the inner offset turned inside out, the rim in each opened face.
+  No boolean, no mesh. Concave edges get the rolling ball OCCT's default join puts there:
+  a cylinder (straight edge), a torus ring (closed circle round a boss), a ball at a corner of
+  three concave edges.
+- Every change of topology the offset would need is refused: an edge that shrinks or turns,
+  wires of a face that meet, a rim that is not a ring, a face that vanishes.
+- Steps (shell category, abc + nist + constructed, 109 cases): 13 pass (convex and tangent
+  edges only) -> 15 (cylinders at concave edges) -> 18 (torus rings) -> 22 (outer wire found
+  by orientation) -> 23 (corner balls) -> 24 (vertices on tangent circles and coplanar
+  neighbours). No wrong result at any step.
+- Corpus (abc + nist): 20/105 vs OCCT 29/105 (OCCT native and occt-wasm); 47.9x faster than
+  OCCT native, 63.7x than occt-wasm, where both pass. bzk passes one OCCT fails.
+- Learned: the face pick must follow the same rule as the baseline (distance between shapes);
+  31 picks fall in holes and are ambiguous for both. Offsets must be checked at the surface
+  point, not on the edge (STEP edges sit within tolerance of their faces).
