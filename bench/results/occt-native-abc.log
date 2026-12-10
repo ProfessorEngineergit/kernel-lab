@@ -1177,3 +1177,31 @@
 ✗ abc/00004314/cut-shifted-copy                       546.892 ms  volume 33138.95309895648 != 29703.330386496116
 ✓ abc/00004314/cut-12-holes                           169.563 ms  
 ✓ abc/00004314/fillet                                 196.292 ms  
+✓ abc/00004314/chamfer                                128.984 ms  
+✗ abc/00004314/shell                                 5379.491 ms  BRepCheck: invalid; mesh not closed; self-intersections: 133; mesh volume 33677.3883515663 far from B-rep volume 36197.74394809144
+✓ abc/00004346/import                                  21.834 ms  
+✓ abc/00004346/step-roundtrip                          50.352 ms  
+✓ abc/00004346/tessellate                               1.847 ms  
+✓ abc/00004346/split-mid-z                              8.354 ms  
+✓ abc/00004346/split-oblique                           16.851 ms  
+✗ abc/00004346/fuse-turned-copy                       167.906 ms  volume 11841.315419640521 != 12057.97405905783
+✗ abc/00004346/cut-turned-copy                        170.065 ms  volume 4057.069355102113 != 4274.468585757641; mesh not manifold; mesh not consistently oriented; self-intersections: 41
+✗ abc/00004346/intersect-turned-copy                  164.246 ms  volume 3727.176344493081 != 3508.968885541368
+✗ abc/00004346/cut-shifted-copy                        93.823 ms  volume 5772.694810266019 != 5455.023844343977; mesh not manifold; mesh not consistently oriented; self-intersections: 58
+✓ abc/00004346/cut-12-holes                           215.398 ms  
+✓ abc/00004346/fillet                                  16.359 ms  
+✓ abc/00004346/chamfer                                 19.384 ms  
+✗ abc/00004346/shell                                  322.177 ms  BRepCheck: invalid; volume 7960.4565339229475 outside [0, 7784.245532081771]; mesh not closed
+✓ abc/00004375/import                                  14.874 ms  
+✓ abc/00004375/step-roundtrip                          31.076 ms  
+✓ abc/00004375/tessellate                               5.213 ms  
+✓ abc/00004375/split-mid-z                             16.542 ms  
+✓ abc/00004375/split-oblique                           27.504 ms  
+✗ abc/00004375/fuse-turned-copy                       605.915 ms  volume 719373.6852868348 != 711372.343680316
+✗ abc/00004375/cut-turned-copy                        619.593 ms  volume 234083.7864360172 != 226263.00943556498
+✗ abc/00004375/intersect-turned-copy                  624.103 ms  volume 251206.11251700213 != 258854.74731188035
+✓ abc/00004375/cut-shifted-copy                       175.162 ms  
+✓ abc/00004375/cut-12-holes                           507.317 ms  
+✓ abc/00004375/shell                                   38.283 ms  
+
+occt-native: 700 pass, 505 fail, 0 unsupported, of 1205; wrote /home/user/kernel-lab/bench/results/occt-native-abc.jsonl
