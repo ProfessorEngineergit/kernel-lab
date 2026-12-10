@@ -316,7 +316,16 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
             let c = re.curve.as_ref().unwrap();
             let pc = match &surf {
                 Surface::Plane(_) => PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] },
-                s => crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, None).0,
+                s => {
+                    let pc = crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, None).0;
+                    // The blend spans u in [0, pi]: keep its boundary there, off the seam's far side.
+                    let mid = pc.at(0.5 * (re.t0 + re.t1))[0];
+                    if mid > 1.5 * std::f64::consts::PI {
+                        pc.shifted(-std::f64::consts::TAU, 0.0)
+                    } else {
+                        pc
+                    }
+                }
             };
             let uvp = |t: f64| match &surf {
                 Surface::Plane(ax) => local2(ax, c.at(t)),
