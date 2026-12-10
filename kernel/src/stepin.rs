@@ -234,9 +234,22 @@ impl<'a> Imp<'a> {
                 if closed {
                     (a0, b0)
                 } else {
-                    let t0 = c.project(p0, None);
-                    let t1 = c.project(p1, None);
+                    let mut t0 = c.project(p0, None);
+                    let mut t1 = c.project(p1, None);
                     if t1 <= t0 {
+                        // On a closed curve a vertex at its start is also at its end.
+                        let closed_curve = dist(c.at(a0), c.at(b0)) < 1e-7_f64.max(1e-9 * len(sub(p1, p0)));
+                        let span = b0 - a0;
+                        if closed_curve && (b0 - t0).abs() < 1e-9 * span {
+                            t0 = a0;
+                        } else if closed_curve && (t1 - a0).abs() < 1e-9 * span {
+                            t1 = b0;
+                        }
+                    }
+                    if t1 <= t0 {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("B-spline edge #{id}: t0 {t0} t1 {t1} domain {a0} {b0} p0 {p0:?} p1 {p1:?} curve ends {:?} {:?}", c.at(a0), c.at(b0));
+                        }
                         return Err("STEP: B-spline edge against its curve".into());
                     }
                     (t0, t1)
