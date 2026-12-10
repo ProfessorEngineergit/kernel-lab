@@ -68,6 +68,15 @@ medians of up to 5 repetitions of the operation alone.
   assumption, Parasolid is faster than OCCT by an unknown factor, plausibly small integers on
   typical parts; so we aim for ≥10x over OCCT at equal or better reliability in every category,
   which leaves margin for that unknown. This is a target, not a claim.
+- Added 2026-12-10 (from the project owner, secondary summary, no primary measurements): the
+  Parasolid licence is said to forbid publishing head-to-head timings; industry lore puts
+  Parasolid at "2x to 10x+" faster than OCCT on complex B-rep work (booleans 3-10x, blends and
+  shelling much more) and more robust on near-tangent, coincident and sliver cases; default
+  linear tolerance 1e-8 vs OCCT's 1e-7; analytic/procedural intersection curves instead of dense
+  B-spline approximations; fine-grained multithreading. Unverified, so it only sharpens the
+  target: >=10x over OCCT stays the working goal, with reliability on tangent/coincident cases
+  as the place to beat OCCT. Ideas taken from it: exact analytic intersection curves where both
+  surfaces are elementary (plane/plane, plane/cylinder, coaxial cases), threads per face pair.
 
 ## 2026-12-06 — Prototype 2: prisms with exact arcs (kept)
 - Idea: most sketch-and-extrude parts are prisms: a stack of slabs [z0, z1] × 2D region bounded by
