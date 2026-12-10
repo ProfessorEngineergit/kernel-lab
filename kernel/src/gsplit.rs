@@ -1,0 +1,919 @@
+//! Split of a general B-rep by a plane, with every topological decision exact (DESIGN.md,
+//! "Exact plane split").
+//!
+//! The plane's equation h(p) = (p - o).n decides everything: vertices are below, on or above it
+//! (within the tolerance); edges are cut at the analytic roots of h along their curves; on a face
+//! the zero set of h is a set of iso-parameter lines for the cases handled here (a plane against
+//! a plane, a cylinder, cone, sphere, torus or surface of revolution whose axis is normal to the
+//! plane, a cylinder or extrusion parallel to it), so the pieces of every face follow from where
+//! the face's boundary meets those lines, ordered along each line. Faces, edges and vertices
+//! that lie on the plane are first-class: an edge on the plane joins the cut faces exactly when
+//! the solid's wedge at the edge holds both sides of the plane there. No mesh decides topology;
+//! anything else (a general intersection curve, a tangency) is refused.
+
+use crate::fxhash::FxMap;
+use crate::gbool::{assemble, faces_from_uses, local2, out_normal, Use};
+use crate::gbrep::*;
+use crate::geom::*;
+use crate::tess::tessellate_labeled;
+use std::f64::consts::{PI, TAU};
+
+type R<T> = Result<T, String>;
+
+#[derive(Clone, Copy)]
+struct Pl {
+    o: P3,
+    n: P3,
+}
+
+impl Pl {
+    fn h(&self, p: P3) -> f64 {
+        dot(sub(p, self.o), self.n)
+    }
+}
+
+fn sgn(x: f64, tau: f64) -> i8 {
+    if x > tau {
+        1
+    } else if x < -tau {
+        -1
+    } else {
+        0
+    }
+}
+
+enum Roots {
+    /// The whole curve lies on the plane.
+    On,
+    /// Parameters where the curve crosses the plane, inside (t0, t1), ascending.
+    At(Vec<f64>),
+}
+
+/// Crossings of a curve with the plane over [t0, t1], away from the ends.
+fn curve_roots(c: &Curve, t0: f64, t1: f64, pl: &Pl, tau: f64) -> R<Roots> {
+    let away = |t: f64| t > t0 && t < t1 && dist(c.at(t), c.at(t0)) > tau && dist(c.at(t), c.at(t1)) > tau;
+    let conic = |o: P3, bx: f64, by: f64| -> R<Roots> {
+        // h(t) = a + bx cos t + by sin t.
+        let a = pl.h(o);
+        let r = bx.hypot(by);
+        if r <= tau {
+            return Ok(if a.abs() <= tau { Roots::On } else { Roots::At(Vec::new()) });
+        }
+        let k = -a / r;
+        let phi = by.atan2(bx);
+        if k.abs() > 1.0 + tau / r {
+            return Ok(Roots::At(Vec::new()));
+        }
+        let into = |t: f64| t0 + (t - t0).rem_euclid(TAU);
+        if (k.abs() - 1.0).abs() <= tau / r {
+            let tt = into(if k > 0.0 { phi } else { phi + PI });
+            if away(tt) {
+                return Err("split: the plane touches an edge".into());
+            }
+            return Ok(Roots::At(Vec::new()));
+        }
+        let w = k.clamp(-1.0, 1.0).acos();
+        let mut v: Vec<f64> = [into(phi + w), into(phi - w)].into_iter().filter(|&t| away(t)).collect();
+        v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        Ok(Roots::At(v))
+    };
+    match c {
+        Curve::Line { p, d } => {
+            let (a, b) = (pl.h(*p), dot(*d, pl.n));
+            if b.abs() * (t1 - t0).abs() <= tau && pl.h(c.at(t0)).abs() <= tau {
+                return Ok(Roots::On);
+            }
+            if b == 0.0 {
+                return Ok(Roots::At(Vec::new()));
+            }
+            let t = -a / b;
+            Ok(Roots::At(if away(t) { vec![t] } else { Vec::new() }))
+        }
+        Curve::Circle { ax, r } => conic(ax.o, r * dot(ax.x, pl.n), r * dot(ax.y, pl.n)),
+        Curve::Ellipse { ax, a, b } => conic(ax.o, a * dot(ax.x, pl.n), b * dot(ax.y, pl.n)),
+        Curve::Nurbs(nb) => {
+            let n = (16 * nb.pw.len()).max(64);
+            let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+            let hs: Vec<f64> = ts.iter().map(|&t| pl.h(c.at(t))).collect();
+            if hs.iter().all(|x| x.abs() <= tau) {
+                return Ok(Roots::On);
+            }
+            let mut v = Vec::new();
+            for i in 1..n {
+                if hs[i].abs() <= tau {
+                    return Err("split: an edge touches the plane between its ends".into());
+                }
+            }
+            for i in 0..n {
+                let (a, b) = (hs[i], hs[i + 1]);
+                if (i == 0 && a.abs() <= tau) || (i + 1 == n && b.abs() <= tau) || a.signum() == b.signum() {
+                    continue;
+                }
+                let (mut lo, mut hi, mut hl) = (ts[i], ts[i + 1], a);
+                for _ in 0..80 {
+                    let m = 0.5 * (lo + hi);
+                    let hm = pl.h(c.at(m));
+                    if hm.signum() == hl.signum() {
+                        lo = m;
+                        hl = hm;
+                    } else {
+                        hi = m;
+                    }
+                }
+                let t = 0.5 * (lo + hi);
+                if away(t) {
+                    v.push(t);
+                }
+            }
+            Ok(Roots::At(v))
+        }
+    }
+}
+
+/// A piece of an edge between crossings: parameters, end vertices (ids: original vertices, then
+/// crossings), side of the plane (0: on it).
+#[derive(Clone, Copy)]
+struct Piece {
+    t0: f64,
+    t1: f64,
+    v0: usize,
+    v1: usize,
+    sign: i8,
+}
+
+/// A line in a face's parameter space along which h = 0: points o + s * d; p points to h > 0.
+#[derive(Clone, Copy)]
+struct Iso {
+    o: P2,
+    d: P2,
+    p: P2,
+    kind: IsoKind,
+}
+
+#[derive(Clone, Copy)]
+enum IsoKind {
+    PlaneLine,
+    U,
+    V,
+}
+
+/// The zero set of h on a surface.
+enum Zero {
+    /// The surface lies in the plane.
+    On,
+    /// h has this sign on the whole surface (no zero).
+    Side(i8),
+    Lines(Vec<Iso>),
+    General,
+}
+
+fn rot(d: P2) -> P2 {
+    [-d[1], d[0]]
+}
+
+fn dot2(a: P2, b: P2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// Copies c + k * period inside [lo, hi] (all k), or c alone without a period.
+fn copies(c: f64, period: Option<f64>, lo: f64, hi: f64, eps: f64) -> Vec<f64> {
+    match period {
+        None => vec![c],
+        Some(p) => {
+            let mut v = Vec::new();
+            let mut x = c + p * ((lo - c) / p).floor();
+            while x <= hi + eps {
+                if x >= lo - eps {
+                    v.push(x);
+                }
+                x += p;
+            }
+            v
+        }
+    }
+}
+
+/// Zero set of h on a face's surface; `ur`, `vr` are the face's parameter ranges (from its
+/// boundary) for placing periodic copies.
+fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64, f64)) -> R<Zero> {
+    let n = pl.n;
+    let eps = 1e-9;
+    let ulines = |cs: Vec<(f64, f64)>| -> Zero {
+        // (u, dh/du sign)
+        let mut v = Vec::new();
+        for (c, dh) in cs {
+            for u in copies(c, s.uperiod(), ur.0, ur.1, eps) {
+                v.push(Iso { o: [u, 0.0], d: [0.0, 1.0], p: [dh.signum(), 0.0], kind: IsoKind::U });
+            }
+        }
+        Zero::Lines(v)
+    };
+    let vlines = |cs: Vec<(f64, f64)>| -> Zero {
+        let mut v = Vec::new();
+        for (c, dh) in cs {
+            for vv in copies(c, s.vperiod(), vr.0, vr.1, eps) {
+                v.push(Iso { o: [0.0, vv], d: [1.0, 0.0], p: [0.0, dh.signum()], kind: IsoKind::V });
+            }
+        }
+        Zero::Lines(v)
+    };
+    Ok(match s {
+        Surface::Plane(ax) => {
+            let (gx, gy, h0) = (dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
+            let gl = gx.hypot(gy);
+            if gl * scale <= tau {
+                if h0.abs() <= tau { Zero::On } else { Zero::Side(sgn(h0, 0.0)) }
+            } else {
+                let p = [gx / gl, gy / gl];
+                Zero::Lines(vec![Iso { o: [-h0 * p[0] / gl, -h0 * p[1] / gl], d: rot(p), p, kind: IsoKind::PlaneLine }])
+            }
+        }
+        Surface::Cyl(ax, r) => {
+            let (a, bx, by, h0) = (dot(ax.z, n), dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
+            let bl = bx.hypot(by);
+            if bl * r <= tau {
+                vlines(vec![(-h0 / a, a)])
+            } else if a.abs() * scale <= tau {
+                // h = h0 + rr cos(u - phi)
+                let rr = r * bl;
+                let phi = by.atan2(bx);
+                let k = -h0 / rr;
+                if k.abs() > 1.0 + tau / rr {
+                    Zero::Side(sgn(h0, 0.0))
+                } else if (k.abs() - 1.0).abs() <= tau / rr {
+                    let ut = if k > 0.0 { phi } else { phi + PI };
+                    if copies(ut, Some(TAU), ur.0, ur.1, 1e-6).is_empty() {
+                        // The touching line is outside this face: no zero on it.
+                        Zero::Side(if k > 0.0 { -1 } else { 1 })
+                    } else {
+                        return Err("split: the plane touches a cylinder face along a line".into());
+                    }
+                } else {
+                    let w = k.clamp(-1.0, 1.0).acos();
+                    ulines(vec![(phi + w, -1.0), (phi - w, 1.0)])
+                }
+            } else {
+                Zero::General
+            }
+        }
+        Surface::Cone(ax, r, ang) => {
+            let (a, bx, by, h0) = (dot(ax.z, n), dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
+            if bx.hypot(by) * scale <= tau {
+                let (sa, ca) = ang.sin_cos();
+                let c = -h0 / (a * ca);
+                if (r + c * sa).abs() <= tau {
+                    return Err("split: the plane passes through a cone's apex".into());
+                }
+                vlines(vec![(c, a * ca)])
+            } else {
+                Zero::General
+            }
+        }
+        Surface::Sphere(ax, r) => {
+            let (a, bx, by, h0) = (dot(ax.z, n), dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
+            if bx.hypot(by) * r <= tau {
+                let k = -h0 / (a * r);
+                if k.abs() > 1.0 + tau / r {
+                    Zero::Side(sgn(h0, 0.0))
+                } else if (k.abs() - 1.0).abs() <= tau / r {
+                    return Err("split: the plane touches a sphere".into());
+                } else {
+                    vlines(vec![(k.clamp(-1.0, 1.0).asin(), a)])
+                }
+            } else {
+                Zero::General
+            }
+        }
+        Surface::Torus(ax, big, r) => {
+            let (a, bx, by, h0) = (dot(ax.z, n), dot(ax.x, n), dot(ax.y, n), pl.h(ax.o));
+            if bx.hypot(by) * (big + r) <= tau {
+                let k = -h0 / (a * r);
+                if k.abs() > 1.0 + tau / r {
+                    Zero::Side(sgn(h0, 0.0))
+                } else if (k.abs() - 1.0).abs() <= tau / r {
+                    return Err("split: the plane touches a torus".into());
+                } else {
+                    let v1 = k.clamp(-1.0, 1.0).asin();
+                    vlines(vec![(v1, a * v1.cos()), (PI - v1, a * (PI - v1).cos())])
+                }
+            } else {
+                Zero::General
+            }
+        }
+        Surface::Extrusion(c, d) if dot(*d, n).abs() * scale <= tau => match curve_roots(c, ur.0, ur.1, pl, tau)? {
+            Roots::On => return Err("split: a ruled face lies in the plane".into()),
+            Roots::At(ts) => {
+                if ts.is_empty() {
+                    Zero::Side(sgn(pl.h(c.at(0.5 * (ur.0 + ur.1))), 0.0))
+                } else {
+                    ulines(ts.iter().map(|&t| (t, dot(c.d1(t).1, n))).collect())
+                }
+            }
+        },
+        Surface::Revolution(c, _, a) if len(cross(*a, n)) * scale <= tau => match curve_roots(c, vr.0, vr.1, pl, tau)? {
+            Roots::On => return Err("split: a surface of revolution lies in the plane".into()),
+            Roots::At(ts) => {
+                if ts.is_empty() {
+                    Zero::Side(sgn(pl.h(c.at(0.5 * (vr.0 + vr.1))), 0.0))
+                } else {
+                    vlines(ts.iter().map(|&t| (t, dot(c.d1(t).1, n))).collect())
+                }
+            }
+        },
+        _ => Zero::General,
+    })
+}
+
+/// The 3D curve of an iso-line, with parameter s along it (o + s * d in the face's parameters).
+fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
+    let bad = || -> R<Curve> { Err("split: no exact curve for this intersection".into()) };
+    Ok(match (s, iso.kind) {
+        (Surface::Plane(ax), IsoKind::PlaneLine) => {
+            let p = add(ax.o, add(mul(ax.x, iso.o[0]), mul(ax.y, iso.o[1])));
+            Curve::Line { p, d: unit(add(mul(ax.x, iso.d[0]), mul(ax.y, iso.d[1]))) }
+        }
+        (Surface::Cyl(ax, r), IsoKind::V) => Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, iso.o[1])), ..*ax }, r: *r },
+        (Surface::Cyl(..), IsoKind::U) => {
+            let (p, _, sv) = s.d1(iso.o[0], 0.0);
+            Curve::Line { p, d: sv }
+        }
+        (Surface::Cone(ax, r, ang), IsoKind::V) => {
+            let (sa, ca) = ang.sin_cos();
+            let v = iso.o[1];
+            Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, v * ca)), ..*ax }, r: r + v * sa }
+        }
+        (Surface::Sphere(ax, r), IsoKind::V) => {
+            let v = iso.o[1];
+            Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: r * v.cos() }
+        }
+        (Surface::Torus(ax, big, r), IsoKind::V) => {
+            let v = iso.o[1];
+            Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: big + r * v.cos() }
+        }
+        (Surface::Extrusion(c, d), IsoKind::U) => Curve::Line { p: c.at(iso.o[0]), d: *d },
+        (Surface::Revolution(c, o, a), IsoKind::V) => {
+            let p = c.at(iso.o[1]);
+            let w = sub(p, *o);
+            let ctr = add(*o, mul(*a, dot(w, *a)));
+            let rad = sub(p, ctr);
+            let rr = len(rad);
+            if rr <= 1e-12 {
+                return bad();
+            }
+            let x = mul(rad, 1.0 / rr);
+            Curve::Circle { ax: Ax { o: ctr, z: *a, x, y: cross(*a, x) }, r: rr }
+        }
+        _ => return bad(),
+    })
+}
+
+/// One piece of an edge used in a face's wire, in wire order.
+#[derive(Clone)]
+struct Item {
+    e: usize,
+    k: usize,
+    fw: bool,
+    sign: i8,
+    /// Vertices and parameters at the start and end in wire order.
+    va: usize,
+    vb: usize,
+    uva: P2,
+    uvb: P2,
+}
+
+/// A place where a face's boundary meets the plane: a vertex on it, or a run of boundary on it.
+struct Event {
+    /// Side of the boundary before and after.
+    a: i8,
+    b: i8,
+    va: usize,
+    vb: usize,
+    uva: P2,
+    uvb: P2,
+}
+
+/// A new edge where a face crosses the plane.
+struct Arc {
+    face: usize,
+    curve: Curve,
+    t0: f64,
+    t1: f64,
+    v0: usize,
+    v1: usize,
+    pc: PCurve,
+    /// Use direction (forward or not) that keeps the face's part above the plane on the left.
+    fw_above: bool,
+}
+
+/// One result solid set being built: below (part 0) or above (part 1).
+struct Part {
+    out: GBrep,
+    vmap: FxMap<usize, usize>,
+    emap: FxMap<(usize, usize), usize>,
+    amap: FxMap<usize, usize>,
+}
+
+impl Part {
+    fn new() -> Part {
+        Part { out: GBrep::default(), vmap: FxMap::default(), emap: FxMap::default(), amap: FxMap::default() }
+    }
+    fn vert(&mut self, id: usize, vp: &[(P3, f64)]) -> usize {
+        let out = &mut self.out;
+        *self.vmap.entry(id).or_insert_with(|| {
+            out.verts.push(GVert { p: vp[id].0, tol: vp[id].1 });
+            out.verts.len() - 1
+        })
+    }
+}
+
+/// Splits `g` by the plane through `o` with normal `n`: (the part below, the part above); a part
+/// may be empty.
+pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
+    let pl = Pl { o, n: unit(n) };
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &g.verts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v.p[k]);
+            hi[k] = hi[k].max(v.p[k]);
+        }
+    }
+    let scale = dist(lo, hi).max(1e-9);
+    // One tolerance for "on the plane", for vertices, edges and faces alike (a vertex just off
+    // the plane with an edge crossing it right there is on it).
+    let tau = 10.0 * (1e-9 * scale).max(1e-7);
+    // Vertices: original ones, then crossings on edges. (position, tolerance)
+    let vcls: Vec<i8> = g.verts.iter().map(|v| sgn(pl.h(v.p), tau.max(v.tol.min(1e-6 * scale)))).collect();
+    // A vertex taken as on the plane covers its distance to it (it bounds the cap there).
+    let mut vp: Vec<(P3, f64)> = g.verts.iter().zip(&vcls).map(|(v, &c)| (v.p, if c == 0 { v.tol.max(1.5 * pl.h(v.p).abs()) } else { v.tol })).collect();
+    // Edges: pieces between crossings.
+    let mut pieces: Vec<Vec<Piece>> = Vec::with_capacity(g.edges.len());
+    for ed in &g.edges {
+        let Some(c) = &ed.curve else {
+            let s = vcls[ed.v0];
+            if s == 0 {
+                return Err("split: a degenerate edge (pole, apex) lies on the plane".into());
+            }
+            pieces.push(vec![Piece { t0: ed.t0, t1: ed.t1, v0: ed.v0, v1: ed.v1, sign: s }]);
+            continue;
+        };
+        if ed.t1 <= ed.t0 {
+            return Err("split: an edge with decreasing parameter".into());
+        }
+        match curve_roots(c, ed.t0, ed.t1, &pl, tau)? {
+            Roots::On => {
+                if vcls[ed.v0] != 0 || vcls[ed.v1] != 0 {
+                    return Err("split: an edge on the plane with an end off it".into());
+                }
+                pieces.push(vec![Piece { t0: ed.t0, t1: ed.t1, v0: ed.v0, v1: ed.v1, sign: 0 }]);
+            }
+            Roots::At(ts) => {
+                let mut ps = Vec::new();
+                let mut bounds: Vec<(f64, usize)> = vec![(ed.t0, ed.v0)];
+                for &t in &ts {
+                    vp.push((c.at(t), 0.1 * tau));
+                    bounds.push((t, vp.len() - 1));
+                }
+                bounds.push((ed.t1, ed.v1));
+                for w in bounds.windows(2) {
+                    let hm = pl.h(c.at(0.5 * (w[0].0 + w[1].0)));
+                    let s = sgn(hm, tau);
+                    if s == 0 {
+                        return Err("split: an edge runs along the plane without lying on it".into());
+                    }
+                    ps.push(Piece { t0: w[0].0, t1: w[1].0, v0: w[0].1, v1: w[1].1, sign: s });
+                }
+                // The ends must agree with their vertices.
+                if (vcls[ed.v0] != 0 && vcls[ed.v0] != ps[0].sign) || (vcls[ed.v1] != 0 && vcls[ed.v1] != ps.last().unwrap().sign) {
+                    return Err("split: an edge's end and its vertex are on different sides".into());
+                }
+                pieces.push(ps);
+            }
+        }
+    }
+    // Edge uses: (face, forward) per edge.
+    let mut edge_uses: Vec<Vec<(usize, bool)>> = vec![Vec::new(); g.edges.len()];
+    for (fi, f) in g.faces.iter().enumerate() {
+        for &(e, fw) in f.wires.iter().flatten() {
+            edge_uses[e].push((fi, fw));
+        }
+    }
+
+    let mut parts = [Part::new(), Part::new()];
+    let mut arcs: Vec<Arc> = Vec::new();
+    // Per face: which part each item goes to; filled below, faces built after the arcs.
+    struct FacePlan {
+        items: Vec<(Item, usize)>,
+        arcs: Vec<usize>,
+        whole: Option<usize>,
+    }
+    let mut plans: Vec<FacePlan> = Vec::with_capacity(g.faces.len());
+    let mut mesh_sign: Option<Vec<(f64, f64)>> = None;
+    for (fi, f) in g.faces.iter().enumerate() {
+        let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
+        // Items per wire, in wire order.
+        let mut wires: Vec<Vec<Item>> = Vec::new();
+        for w in &f.wires {
+            let mut its = Vec::new();
+            for &(e, fw) in w {
+                let ed = &g.edges[e];
+                let pcu = match plane {
+                    Some(_) => None,
+                    None => {
+                        let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                        Some(if !fw && p2.is_some() { p2.clone().unwrap() } else { p1.clone() })
+                    }
+                };
+                let uv = |t: f64| -> P2 {
+                    match (&plane, &pcu) {
+                        (Some(ax), _) => local2(ax, ed.curve.as_ref().unwrap().at(t)),
+                        (None, Some(pc)) => pc.at(t),
+                        _ => unreachable!(),
+                    }
+                };
+                let ps = &pieces[e];
+                let order: Vec<usize> = if fw { (0..ps.len()).collect() } else { (0..ps.len()).rev().collect() };
+                for k in order {
+                    let p = ps[k];
+                    let (va, vb, ta, tb) = if fw { (p.v0, p.v1, p.t0, p.t1) } else { (p.v1, p.v0, p.t1, p.t0) };
+                    its.push(Item { e, k, fw, sign: p.sign, va, vb, uva: uv(ta), uvb: uv(tb) });
+                }
+            }
+            wires.push(its);
+        }
+        let all: Vec<&Item> = wires.iter().flatten().collect();
+        let (mut ur, mut vr) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+        for it in &all {
+            for q in [it.uva, it.uvb] {
+                ur = (ur.0.min(q[0]), ur.1.max(q[0]));
+                vr = (vr.0.min(q[1]), vr.1.max(q[1]));
+            }
+        }
+        let has = |s: i8| all.iter().any(|it| it.sign == s);
+        let part_of = |s: i8| if s < 0 { 0 } else { 1 };
+        let zero = zero_set(&f.surf, &pl, tau, scale, ur, vr)?;
+        // Events: where the boundary meets the plane.
+        let mut events: Vec<Event> = Vec::new();
+        for its in &wires {
+            let m = its.len();
+            let Some(first) = its.iter().position(|it| it.sign != 0) else { continue };
+            let mut k = 0;
+            while k < m {
+                let i = (first + k) % m;
+                let j = (i + 1) % m;
+                if its[j].sign != 0 {
+                    // A junction between two pieces off the plane, at a vertex on it.
+                    let v = its[i].vb;
+                    if v >= g.verts.len() || vcls[v] == 0 {
+                        events.push(Event { a: its[i].sign, b: its[j].sign, va: v, vb: v, uva: its[i].uvb, uvb: its[j].uva });
+                    }
+                    k += 1;
+                } else {
+                    // A run on the plane from j to the next piece off it.
+                    let mut l = j;
+                    while its[(l + 1) % m].sign == 0 {
+                        l = (l + 1) % m;
+                    }
+                    let nx = (l + 1) % m;
+                    events.push(Event { a: its[i].sign, b: its[nx].sign, va: its[j].va, vb: its[l].vb, uva: its[j].uva, uvb: its[l].uvb });
+                    let steps = (nx + m - i) % m;
+                    k += if steps == 0 { m } else { steps };
+                }
+            }
+        }
+        let mut plan = FacePlan { items: Vec::new(), arcs: Vec::new(), whole: None };
+        let crossing = events.iter().any(|e| e.a != e.b);
+        let whole_side = |sd: i8| -> R<usize> {
+            if has(-sd) {
+                return Err("split: a face's boundary is on both sides but the face does not cross".into());
+            }
+            Ok(part_of(sd))
+        };
+        match zero {
+            Zero::On => {
+                if has(1) || has(-1) {
+                    return Err("split: a face on the plane has boundary off it".into());
+                }
+                // The face belongs to the part its material is in: below when it faces up.
+                let ax = if let Surface::Plane(ax) = &f.surf { *ax } else { unreachable!() };
+                let up = dot(ax.z, pl.n) > 0.0;
+                plan.whole = Some(if up != f.rev { 0 } else { 1 });
+            }
+            Zero::Side(sd) => plan.whole = Some(whole_side(sd)?),
+            Zero::General | Zero::Lines(_) if !crossing => {
+                // No crossing on the boundary: the face is on one side (its boundary's, or its
+                // interior's when the boundary lies on the plane).
+                let sd = if has(1) {
+                    1
+                } else if has(-1) {
+                    -1
+                } else {
+                    0
+                };
+                let ms = mesh_sign.get_or_insert_with(|| face_ranges(g, &pl, scale));
+                let (mn, mx) = ms[fi];
+                let defl = 2e-3 * scale;
+                let sd = if sd != 0 { sd } else if mn > 2.0 * defl { 1 } else if mx < -2.0 * defl { -1 } else { 0 };
+                if sd == 0 || (sd > 0 && mn < -2.0 * defl) || (sd < 0 && mx > 2.0 * defl) {
+                    return Err("split: a face crosses the plane away from its boundary".into());
+                }
+                plan.whole = Some(whole_side(sd)?);
+            }
+            Zero::General => return Err("split: the plane crosses a face along a general curve (not done yet)".into()),
+            Zero::Lines(lines) => {
+                let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
+                let utol = 1e-6 * ext;
+                let on_line = |l: &Iso, q: P2| (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs() <= utol;
+                let s_of = |l: &Iso, q: P2| dot2([q[0] - l.o[0], q[1] - l.o[1]], l.d);
+                let mut used = vec![false; events.len()];
+                for l in &lines {
+                    // Events on this line: (s_lo, s_hi, v_lo, v_hi, event index)
+                    let mut evs: Vec<(f64, f64, usize, usize, usize)> = Vec::new();
+                    for (ei, e) in events.iter().enumerate() {
+                        if on_line(l, e.uva) && on_line(l, e.uvb) {
+                            if used[ei] {
+                                return Err("split: a boundary event lies on two intersection lines".into());
+                            }
+                            used[ei] = true;
+                            let (sa, sb) = (s_of(l, e.uva), s_of(l, e.uvb));
+                            evs.push(if sa <= sb { (sa, sb, e.va, e.vb, ei) } else { (sb, sa, e.vb, e.va, ei) });
+                        }
+                    }
+                    evs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+                    let curve = iso_curve(&f.surf, l)?;
+                    // Walk along the line: inside the face or not.
+                    let mut inside = false;
+                    for (k, &(_, shi, _, vhi, ei)) in evs.iter().enumerate() {
+                        let e = &events[ei];
+                        if e.a != e.b {
+                            let m = if e.b > 0 { l.p } else { [-l.p[0], -l.p[1]] };
+                            let after = dot2(rot(m), l.d) > 0.0;
+                            if inside == after {
+                                return Err("split: crossings along an intersection line do not alternate".into());
+                            }
+                            inside = after;
+                        }
+                        if inside {
+                            let Some(&(nlo, _, nvlo, _, _)) = evs.get(k + 1) else {
+                                return Err("split: an intersection line leaves its face".into());
+                            };
+                            if nlo - shi > utol {
+                                if nlo < shi {
+                                    return Err("split: events along a line overlap".into());
+                                }
+                                let fw_above = dot2(rot(l.d), l.p) > 0.0;
+                                arcs.push(Arc { face: fi, curve: curve.clone(), t0: shi, t1: nlo, v0: vhi, v1: nvlo, pc: PCurve::Line { o: l.o, d: l.d }, fw_above });
+                                plan.arcs.push(arcs.len() - 1);
+                            }
+                        }
+                    }
+                    if inside {
+                        return Err("split: an intersection line leaves its face".into());
+                    }
+                }
+                if events.iter().zip(&used).any(|(e, u)| !u && e.a != e.b) {
+                    return Err("split: a boundary crossing lies on no intersection line".into());
+                }
+                if events.iter().zip(&used).any(|(_, u)| !u) {
+                    return Err("split: a boundary touches the plane off the intersection lines".into());
+                }
+                if plan.arcs.is_empty() && !lines.is_empty() && crossing {
+                    return Err("split: a face crosses without an intersection edge".into());
+                }
+                // Items: off the plane by their sign; on it, by the side of the face next to it.
+                for its in &wires {
+                    for it in its {
+                        let sd = if it.sign != 0 {
+                            it.sign
+                        } else {
+                            let mid = [0.5 * (it.uva[0] + it.uvb[0]), 0.5 * (it.uva[1] + it.uvb[1])];
+                            let l = lines.iter().find(|l| on_line(l, it.uva) && on_line(l, it.uvb) && on_line(l, mid)).ok_or("split: a boundary piece on the plane lies on no intersection line")?;
+                            let d = [it.uvb[0] - it.uva[0], it.uvb[1] - it.uva[1]];
+                            let x = dot2(rot(d), l.p);
+                            if x == 0.0 {
+                                return Err("split: a boundary piece on the plane has no direction".into());
+                            }
+                            if x > 0.0 { 1 } else { -1 }
+                        };
+                        plan.items.push((it.clone(), part_of(sd)));
+                    }
+                }
+            }
+        }
+        if let Some(p) = plan.whole {
+            for its in &wires {
+                for it in its {
+                    plan.items.push((it.clone(), p));
+                }
+            }
+        }
+        plans.push(plan);
+    }
+
+    // Faces of both parts.
+    let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
+    for (fi, f) in g.faces.iter().enumerate() {
+        let plane = matches!(f.surf, Surface::Plane(_));
+        for p in 0..2 {
+            let part = &mut parts[p];
+            let mut uses: Vec<Use> = Vec::new();
+            for (it, ip) in &plans[fi].items {
+                if *ip != p {
+                    continue;
+                }
+                let ed = &g.edges[it.e];
+                let pc = &pieces[it.e][it.k];
+                let id = match part.emap.get(&(it.e, it.k)) {
+                    Some(&x) => x,
+                    None => {
+                        let (v0, v1) = (part.vert(pc.v0, &vp), part.vert(pc.v1, &vp));
+                        part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new() });
+                        let x = part.out.edges.len() - 1;
+                        part.emap.insert((it.e, it.k), x);
+                        x
+                    }
+                };
+                let (p1, p2) = if plane {
+                    (dummy.clone(), None)
+                } else {
+                    let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).unwrap().clone();
+                    (p1, p2)
+                };
+                let re = &part.out.edges[id];
+                let (v0, v1) = if it.fw { (re.v0, re.v1) } else { (re.v1, re.v0) };
+                uses.push(Use { e: id, fw: it.fw, pc: p1, pc2: p2, v0, v1, uv0: it.uva, uv1: it.uvb });
+            }
+            for &ai in &plans[fi].arcs {
+                let a = &arcs[ai];
+                let id = arc_edge(part, ai, a, &vp, tau);
+                let fw = a.fw_above == (p == 1);
+                let (uv0, uv1) = (a.pc.at(a.t0), a.pc.at(a.t1));
+                let re = &part.out.edges[id];
+                let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, uv0, uv1) } else { (re.v1, re.v0, uv1, uv0) };
+                uses.push(Use { e: id, fw, pc: if plane { dummy.clone() } else { a.pc.clone() }, pc2: None, v0, v1, uv0, uv1 });
+            }
+            if uses.is_empty() {
+                continue;
+            }
+            faces_from_uses(&mut part.out, &f.surf, f.rev, f.tol, &uses, scale)?;
+        }
+    }
+
+    // Caps: the section of the solid, bounded by the new edges and by edges on the plane whose
+    // wedge holds both sides of the plane on one side of them.
+    let cap = Ax::new(pl.o, pl.n, None);
+    // (arc or edge piece, forward) with the section on the left (seen from above).
+    enum CapUse {
+        Arc(usize, bool),
+        Piece(usize, usize, bool),
+    }
+    let mut cap_uses: Vec<CapUse> = Vec::new();
+    for (ai, a) in arcs.iter().enumerate() {
+        let tm = 0.5 * (a.t0 + a.t1);
+        let (_, t) = a.curve.d1(tm);
+        let nout = out_normal(&g.faces[a.face], a.pc.at(tm));
+        let x = dot(cross(pl.n, unit(t)), nout);
+        if x.abs() < 1e-9 {
+            return Err("split: a face meets the plane tangentially along a new edge".into());
+        }
+        cap_uses.push(CapUse::Arc(ai, x < 0.0));
+    }
+    for (e, ps) in pieces.iter().enumerate() {
+        for (k, p) in ps.iter().enumerate() {
+            if p.sign != 0 || g.edges[e].curve.is_none() {
+                continue;
+            }
+            if let Some(fw) = section_side(g, e, p, &edge_uses[e], &pl)? {
+                cap_uses.push(CapUse::Piece(e, k, fw));
+            }
+        }
+    }
+    if !cap_uses.is_empty() {
+        for p in 0..2 {
+            let part = &mut parts[p];
+            let mut uses: Vec<Use> = Vec::new();
+            for cu in &cap_uses {
+                let (id, fw) = match *cu {
+                    CapUse::Arc(ai, fw) => (arc_edge(part, ai, &arcs[ai], &vp, tau), fw),
+                    CapUse::Piece(e, k, fw) => {
+                        let pc = &pieces[e][k];
+                        let id = match part.emap.get(&(e, k)) {
+                            Some(&x) => x,
+                            None => {
+                                let ed = &g.edges[e];
+                                let (v0, v1) = (part.vert(pc.v0, &vp), part.vert(pc.v1, &vp));
+                                part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new() });
+                                let x = part.out.edges.len() - 1;
+                                part.emap.insert((e, k), x);
+                                x
+                            }
+                        };
+                        (id, fw)
+                    }
+                };
+                let re = &part.out.edges[id];
+                let c = re.curve.as_ref().unwrap();
+                let (a0, a1) = (local2(&cap, c.at(re.t0)), local2(&cap, c.at(re.t1)));
+                let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+                uses.push(Use { e: id, fw, pc: dummy.clone(), pc2: None, v0, v1, uv0, uv1 });
+            }
+            // Below: the cap faces up (the surface normal); above: down.
+            faces_from_uses(&mut part.out, &Surface::Plane(cap), p == 1, 0.1 * tau, &uses, scale)?;
+        }
+    }
+    let mut res = Vec::new();
+    for mut part in parts {
+        if !part.out.faces.is_empty() {
+            assemble(&mut part.out, 2e-3 * scale)?;
+            part.out.fix_tolerances();
+        }
+        res.push(part.out);
+    }
+    let above = res.pop().unwrap();
+    let below = res.pop().unwrap();
+    Ok((below, above))
+}
+
+fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)], tau: f64) -> usize {
+    if let Some(&x) = part.amap.get(&ai) {
+        return x;
+    }
+    let (v0, v1) = (part.vert(a.v0, vp), part.vert(a.v1, vp));
+    let dev = dist(a.curve.at(a.t0), vp[a.v0].0).max(dist(a.curve.at(a.t1), vp[a.v1].0));
+    part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: (0.2 * tau).max(1.5 * dev), pcs: Vec::new() });
+    let x = part.out.edges.len() - 1;
+    part.amap.insert(ai, x);
+    x
+}
+
+/// For a piece of an edge on the plane: whether the section of the solid lies beside it, and on
+/// which side (Some(true): on the left of the edge's direction seen from above).
+fn section_side(g: &GBrep, e: usize, p: &Piece, uses: &[(usize, bool)], pl: &Pl) -> R<Option<bool>> {
+    if uses.len() != 2 {
+        return Err("split: an edge on the plane is not used by exactly two faces".into());
+    }
+    let ed = &g.edges[e];
+    let c = ed.curve.as_ref().unwrap();
+    let tm = 0.5 * (p.t0 + p.t1);
+    let (pm, dt) = c.d1(tm);
+    let t = unit(dt);
+    let w = unit(cross(pl.n, t));
+    // Per use: inward direction in the face and outward normal.
+    let mut dirs = Vec::new();
+    for &(fi, fw) in uses {
+        let f = &g.faces[fi];
+        let uv = match &f.surf {
+            Surface::Plane(ax) => local2(ax, pm),
+            _ => {
+                let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                if !fw && p2.is_some() { p2.as_ref().unwrap().at(tm) } else { p1.at(tm) }
+            }
+        };
+        let ns = unit(f.surf.normal(uv[0], uv[1]));
+        let tu = if fw { t } else { mul(t, -1.0) };
+        let d = unit(cross(ns, tu));
+        let nout = if f.rev { mul(ns, -1.0) } else { ns };
+        let on = matches!(f.surf, Surface::Plane(ax) if len(cross(ax.z, pl.n)) < 1e-9);
+        dirs.push((d, nout, on));
+    }
+    let ang = |d: P3| dot(d, pl.n).atan2(dot(d, w));
+    let (d1, n1, on1) = dirs[0];
+    let (d2v, _, on2) = dirs[1];
+    let s = if dot(mul(n1, -1.0), cross(t, d1)) > 0.0 { 1.0 } else { -1.0 };
+    let (th1, th2) = (ang(d1), ang(d2v));
+    let span = (s * (th2 - th1)).rem_euclid(TAU);
+    let mut res = None;
+    for (phi, left) in [(0.0, true), (PI, false)] {
+        let dl = (s * (phi - th1)).rem_euclid(TAU);
+        let eps = 1e-9;
+        let at1 = dl < eps || dl > TAU - eps;
+        let at2 = (dl - span).abs() < eps;
+        if at1 || at2 {
+            if (at1 && !on1) || (at2 && !on2) {
+                return Err("split: a curved face is tangent to the plane at an edge on it".into());
+            }
+            continue;
+        }
+        if dl < span {
+            if res.is_some() {
+                return Err("split: the section lies on both sides of an edge on the plane".into());
+            }
+            res = Some(left);
+        }
+    }
+    Ok(res)
+}
+
+/// Per face: the range of h over its display mesh.
+fn face_ranges(g: &GBrep, pl: &Pl, scale: f64) -> Vec<(f64, f64)> {
+    let mut r = vec![(f64::INFINITY, f64::NEG_INFINITY); g.faces.len()];
+    if let Ok(m) = tessellate_labeled(g, 2e-3 * scale, 0.5, f64::INFINITY, None) {
+        for t in 0..m.idx.len() / 3 {
+            let f = m.tri_face[t] as usize;
+            for k in 0..3 {
+                let h = pl.h(m.pos[m.idx[3 * t + k] as usize]);
+                r[f] = (r[f].0.min(h), r[f].1.max(h));
+            }
+        }
+    }
+    r
+}

@@ -239,9 +239,15 @@ fn seg_tri(p: P3, q: P3, a: P3, b: P3, c: P3, eps: f64) -> R<Option<f64>> {
         // and a plane through it, say); the exact topology of such a contact is not the mesh's.
         let n = len(cross(sub(b, a), sub(c, a)));
         if sp.abs() < eps * n || sq.abs() < eps * n {
+            if std::env::var("BZK_DEBUG_DEG").is_ok() {
+                eprintln!("deg near: p {:?} q {:?} tri {:?} {:?} {:?} sp/n {:e} sq/n {:e}", p, q, a, b, c, sp / n, sq / n);
+            }
             return Err("boolean: degenerate mesh contact (touching or coincident geometry)".into());
         }
         return Ok(Some(sp / (sp - sq)));
+    }
+    if std::env::var("BZK_DEBUG_DEG").is_ok() {
+        eprintln!("deg exact: p {:?} q {:?} tri {:?} {:?} {:?} sp {:e} sq {:e} t {:e} {:e} {:e}", p, q, a, b, c, sp, sq, t1, t2, t3);
     }
     Err("boolean: degenerate mesh contact (touching or coincident geometry)".into())
 }
@@ -532,7 +538,7 @@ fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, s
 }
 
 /// Unit normal of the material side (outward) of a face at uv.
-fn out_normal(f: &GFace, uv: P2) -> P3 {
+pub(crate) fn out_normal(f: &GFace, uv: P2) -> P3 {
     let n = unit(f.surf.normal(uv[0], uv[1]));
     if f.rev { mul(n, -1.0) } else { n }
 }
@@ -1396,16 +1402,6 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
     }
 
     // Faces: kept pieces of the old wires plus the new edges, chained in parameter space.
-    struct Use {
-        e: usize,
-        fw: bool,
-        pc: PCurve,
-        pc2: Option<PCurve>,
-        v0: usize,
-        v1: usize,
-        uv0: P2,
-        uv1: P2,
-    }
     let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
     for s in 0..2 {
         let g = solids[s];
@@ -1468,137 +1464,24 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
             if uses.is_empty() {
                 continue;
             }
-            // Chain uses into closed wires: next use starts at the same vertex, nearest in uv.
-            let mut done = vec![false; uses.len()];
-            let mut wires: Vec<Vec<usize>> = Vec::new();
-            for s0 in 0..uses.len() {
-                if done[s0] {
-                    continue;
-                }
-                let mut w = vec![s0];
-                done[s0] = true;
-                let mut cur = s0;
-                loop {
-                    let (v, uv) = (uses[cur].v1, uses[cur].uv1);
-                    let mut best: Option<(f64, usize)> = None;
-                    for j in 0..uses.len() {
-                        if uses[j].v0 != v || (done[j] && j != s0) {
-                            continue;
-                        }
-                        let dj = d2(uses[j].uv0, uv);
-                        if best.map_or(true, |b| dj < b.0) {
-                            best = Some((dj, j));
-                        }
-                    }
-                    let (_, j) = best.ok_or("boolean: a face boundary does not close")?;
-                    if j == s0 {
-                        break;
-                    }
-                    done[j] = true;
-                    w.push(j);
-                    cur = j;
-                }
-                wires.push(w);
-            }
-            // Outer wires (counter-clockwise in uv) and holes.
-            let area_of = |w: &Vec<usize>| -> (f64, Vec<P2>) {
-                let mut poly: Vec<P2> = Vec::new();
-                for &u in w {
-                    let us = &uses[u];
-                    let re = &out.edges[us.e];
-                    let pc = if !us.fw && us.pc2.is_some() { us.pc2.as_ref().unwrap() } else { &us.pc };
-                    let n = 16;
-                    for k in 0..n {
-                        let s = k as f64 / n as f64;
-                        let t = if us.fw { re.t0 + (re.t1 - re.t0) * s } else { re.t1 - (re.t1 - re.t0) * s };
-                        poly.push(match plane {
-                            Some(ax) => local2(&ax, re.curve.as_ref().unwrap().at(t)),
-                            None => pc.at(t),
-                        });
-                    }
-                }
-                let mut ar = 0.0;
-                for k in 0..poly.len() {
-                    let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
-                    ar += p[0] * q[1] - q[0] * p[1];
-                }
-                (0.5 * ar, poly)
-            };
-            let info: Vec<(f64, Vec<P2>)> = wires.iter().map(area_of).collect();
-            if std::env::var_os("BZK_DEBUG2").is_some() {
-                eprintln!("solid {s} face {fi} {:?}: {} wires", std::mem::discriminant(&f.surf), wires.len());
-                for (wi, w) in wires.iter().enumerate() {
-                    eprintln!("  wire {wi} area {:.6e}", info[wi].0);
-                    for &u in w {
-                        let us = &uses[u];
-                        let arc = arcs.iter().any(|x| x.e == us.e);
-                        eprintln!("    e{} {} fw {} v {}->{} uv {:?} -> {:?}", us.e, if arc { "arc" } else { "piece" }, us.fw, us.v0, us.v1, us.uv0, us.uv1);
-                    }
-                }
-            }
-            let outers: Vec<usize> = (0..wires.len()).filter(|&i| info[i].0 > 0.0).collect();
-            if outers.is_empty() {
-                return Err("boolean: a face has holes but no outer boundary".into());
-            }
-            let mut groups: Vec<Vec<usize>> = outers.iter().map(|&i| vec![i]).collect();
-            for i in 0..wires.len() {
-                if info[i].0 > 0.0 {
-                    continue;
-                }
-                let p = info[i].1[0];
-                let mut best: Option<(f64, usize)> = None;
-                for (gi, &o) in outers.iter().enumerate() {
-                    if point_in_poly(&info[o].1, p) && best.map_or(true, |b| info[o].0 < b.0) {
-                        best = Some((info[o].0, gi));
-                    }
-                }
-                let (_, gi) = best.ok_or("boolean: a hole lies in no outer boundary")?;
-                groups[gi].push(i);
-            }
-            for grp in groups {
-                let polys: Vec<&Vec<P2>> = grp.iter().map(|&wi| &info[wi].1).collect();
-                if polys_cross(&polys) {
-                    return Err("boolean: a rebuilt face's boundary crosses itself".into());
-                }
-                if grp.len() > 1 && wires_touch(&out, &grp.iter().map(|&wi| wires[wi].iter().map(|&u| uses[u].e).collect()).collect::<Vec<Vec<usize>>>(), scale) {
-                    return Err("boolean: two boundaries of a rebuilt face touch".into());
-                }
-                let nf = out.faces.len();
-                let mut ws: Vec<Vec<(usize, bool)>> = Vec::new();
-                for &wi in &grp {
-                    let mut wv = Vec::new();
-                    for &u in &wires[wi] {
-                        let us = &uses[u];
-                        wv.push((us.e, us.fw));
-                        let re = &mut out.edges[us.e];
-                        if plane.is_none() && !re.pcs.iter().any(|x| x.0 == nf) {
-                            re.pcs.push((nf, us.pc.clone(), us.pc2.clone()));
-                        }
-                    }
-                    ws.push(wv);
-                }
-                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol });
-                forig.push((s, fi));
+            for nf in faces_from_uses(&mut out, &f.surf, f.rev ^ flip, f.tol, &uses, scale)? {
                 if std::env::var_os("BZK_DEBUG2").is_some() {
-                    eprintln!("  -> result face {nf}: wires {grp:?}");
+                    eprintln!("solid {s} face {fi} -> result face {nf}");
                 }
+                forig.push((s, fi));
             }
         }
     }
 
-    // Shells: faces connected through shared edges; every edge used exactly twice.
-    let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
-    for (fi, f) in out.faces.iter().enumerate() {
-        for w in &f.wires {
-            for &(e, _) in w {
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
+        for (fi, f) in out.faces.iter().enumerate() {
+            for &(e, _) in f.wires.iter().flatten() {
                 uses_of[e].push(fi);
             }
         }
-    }
-    for (e, u) in uses_of.iter().enumerate() {
-        // Degenerate edges (poles, apexes) are used once, all others twice.
-        if u.len() != if out.edges[e].curve.is_none() { 1 } else { 2 } {
-            if std::env::var_os("BZK_DEBUG").is_some() {
+        for (e, u) in uses_of.iter().enumerate() {
+            if u.len() != if out.edges[e].curve.is_none() { 1 } else { 2 } {
                 let ed = &out.edges[e];
                 let arc = arcs.iter().find(|x| x.e == e);
                 eprintln!("edge {e} used by {u:?}: v {} {} t {} {} arc {:?} p0 {:?} p1 {:?}", ed.v0, ed.v1, ed.t0, ed.t1, arc.map(|x| (x.fa, x.fb)), out.verts[ed.v0].p, out.verts[ed.v1].p);
@@ -1617,105 +1500,19 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
                     }
                 }
             }
-            return Err(format!("boolean: result edge used {} times", u.len()));
         }
     }
-    let mut comp = vec![usize::MAX; out.faces.len()];
-    for f0 in 0..out.faces.len() {
-        if comp[f0] != usize::MAX {
-            continue;
-        }
-        let c = out.shells.len();
-        let mut stack = vec![f0];
-        comp[f0] = c;
-        let mut shell = Vec::new();
-        while let Some(f) = stack.pop() {
-            shell.push(f);
-            for w in &out.faces[f].wires {
-                for &(e, _) in w {
-                    for &g in &uses_of[e] {
-                        if comp[g] == usize::MAX {
-                            comp[g] = c;
-                            stack.push(g);
-                        }
-                    }
-                }
-            }
-        }
-        out.shells.push(shell);
-    }
-    if out.faces.is_empty() {
-        return Err("boolean: empty result".into());
-    }
-    if std::env::var_os("BZK_DEBUG").is_some() {
-        let mut vs: Vec<Vec<usize>> = vec![Vec::new(); out.verts.len()];
-        for (fi, f) in out.faces.iter().enumerate() {
-            for &(e, _) in f.wires.iter().flatten() {
-                for v in [out.edges[e].v0, out.edges[e].v1] {
-                    if !vs[v].contains(&comp[fi]) {
-                        vs[v].push(comp[fi]);
-                    }
-                }
-            }
-        }
-        for (v, s) in vs.iter().enumerate() {
-            if s.len() > 1 {
-                eprintln!("vertex {v} at {:?} in shells {s:?}", out.verts[v].p);
-            }
-        }
-    }
-    // Solids: shells of positive volume, each with the shells of negative volume (voids) that
-    // lie inside it.
-    if out.shells.len() == 1 {
-        out.solids.push(vec![0]);
-    } else {
-        let m = tessellate_labeled(&out, defl, 0.5, f64::INFINITY, None)?;
-        let ns = out.shells.len();
-        let mut vol = vec![0.0; ns];
-        let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
-        for t in 0..m.idx.len() / 3 {
-            let c = comp[m.tri_face[t] as usize];
-            let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
-            vol[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
-            tris[c].push(q);
-        }
-        let mut solid_of = vec![usize::MAX; ns];
-        for c in 0..ns {
-            if vol[c] > 0.0 {
-                solid_of[c] = out.solids.len();
-                out.solids.push(vec![c]);
-            }
-        }
-        for c in 0..ns {
-            if vol[c] > 0.0 {
-                continue;
-            }
-            // A point of the void: a vertex of its first face's first edge.
-            let f = out.shells[c][0];
-            let p = out.verts[out.edges[out.faces[f].wires[0][0].0].v0].p;
-            let mut host: Option<(f64, usize)> = None;
-            for d in 0..ns {
-                if vol[d] > 0.0 && inside_tris(&tris[d], p)? && host.map_or(true, |h| vol[d] < h.0) {
-                    host = Some((vol[d], d));
-                }
-            }
-            let (_, d) = host.ok_or("boolean: a void shell lies in no solid")?;
-            out.solids[solid_of[d]].push(c);
-        }
-        if out.solids.is_empty() {
-            return Err("boolean: no shell of positive volume".into());
-        }
-    }
+    assemble(&mut out, defl)?;
     out.fix_tolerances();
     Ok(out)
 }
 
-fn local2(ax: &Ax, p: P3) -> P2 {
+pub(crate) fn local2(ax: &Ax, p: P3) -> P2 {
     let q = ax.local(p);
     [q[0], q[1]]
 }
 
-fn d2(a: P2, b: P2) -> f64 {
+pub(crate) fn d2(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
@@ -1759,4 +1556,255 @@ fn near_uv(s: &Surface, uv: P2, hint: P2) -> P2 {
         r[1] += p * ((hint[1] - r[1]) / p).round();
     }
     r
+}
+
+// ------------------------------------------------------------------ shared assembly
+
+/// One use of a result edge in a face being built: the edge, its direction, its parameter
+/// curves on the face (dummies on planes), its vertices and parameters in use order.
+pub(crate) struct Use {
+    pub e: usize,
+    pub fw: bool,
+    pub pc: PCurve,
+    pub pc2: Option<PCurve>,
+    pub v0: usize,
+    pub v1: usize,
+    pub uv0: P2,
+    pub uv1: P2,
+}
+
+/// uv of a use at fraction s of the way along it.
+fn use_at(out: &GBrep, us: &Use, plane: Option<Ax>, s: f64) -> P2 {
+    let re = &out.edges[us.e];
+    let t = if us.fw { re.t0 + (re.t1 - re.t0) * s } else { re.t1 - (re.t1 - re.t0) * s };
+    match plane {
+        Some(ax) => local2(&ax, re.curve.as_ref().unwrap().at(t)),
+        None => {
+            let pc = if !us.fw && us.pc2.is_some() { us.pc2.as_ref().unwrap() } else { &us.pc };
+            pc.at(t)
+        }
+    }
+}
+
+/// Chains the uses of one face into closed wires (each next use starts at the vertex the last
+/// one ended at, nearest in uv; where several start at the same place, the one turning most to
+/// the right, so regions that touch at a vertex stay separate faces), then makes one face per
+/// outer wire (counter-clockwise in uv) with the holes inside it. Returns the new faces.
+pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: f64, uses: &[Use], scale: f64) -> R<Vec<usize>> {
+    let plane = if let Surface::Plane(ax) = surf { Some(*ax) } else { None };
+    let mut done = vec![false; uses.len()];
+    let mut wires: Vec<Vec<usize>> = Vec::new();
+    for s0 in 0..uses.len() {
+        if done[s0] {
+            continue;
+        }
+        let mut w = vec![s0];
+        done[s0] = true;
+        let mut cur = s0;
+        loop {
+            let (v, uv) = (uses[cur].v1, uses[cur].uv1);
+            let mut cands: Vec<(f64, usize)> = Vec::new();
+            for j in 0..uses.len() {
+                if uses[j].v0 != v || (done[j] && j != s0) {
+                    continue;
+                }
+                cands.push((d2(uses[j].uv0, uv), j));
+            }
+            if cands.is_empty() {
+                return Err("boolean: a face boundary does not close".into());
+            }
+            cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut j = cands[0].1;
+            let near: Vec<usize> = cands.iter().filter(|c| c.0 <= 4.0 * cands[0].0 + 1e-24).map(|c| c.1).collect();
+            if near.len() > 1 {
+                // Clockwise angle from the way back along the current use to each candidate.
+                let back = {
+                    let q = use_at(out, &uses[cur], plane, 0.999);
+                    [q[0] - uv[0], q[1] - uv[1]]
+                };
+                let mut best = (f64::INFINITY, j);
+                for &k in &near {
+                    let q = use_at(out, &uses[k], plane, 0.001);
+                    let d = [q[0] - uses[k].uv0[0], q[1] - uses[k].uv0[1]];
+                    let cw = (-(back[0] * d[1] - back[1] * d[0])).atan2(back[0] * d[0] + back[1] * d[1]);
+                    let cw = if cw <= 0.0 { cw + std::f64::consts::TAU } else { cw };
+                    if cw < best.0 {
+                        best = (cw, k);
+                    }
+                }
+                j = best.1;
+            }
+            if j == s0 {
+                break;
+            }
+            if done[j] {
+                return Err("boolean: a face boundary does not close".into());
+            }
+            done[j] = true;
+            w.push(j);
+            cur = j;
+        }
+        wires.push(w);
+    }
+    // Outer wires (counter-clockwise in uv) and holes.
+    let area_of = |w: &Vec<usize>| -> (f64, Vec<P2>) {
+        let mut poly: Vec<P2> = Vec::new();
+        for &u in w {
+            for k in 0..16 {
+                poly.push(use_at(out, &uses[u], plane, k as f64 / 16.0));
+            }
+        }
+        let mut ar = 0.0;
+        for k in 0..poly.len() {
+            let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+            ar += p[0] * q[1] - q[0] * p[1];
+        }
+        (0.5 * ar, poly)
+    };
+    let info: Vec<(f64, Vec<P2>)> = wires.iter().map(area_of).collect();
+    if std::env::var_os("BZK_DEBUG2").is_some() {
+        eprintln!("face {:?}: {} wires", std::mem::discriminant(surf), wires.len());
+        for (wi, w) in wires.iter().enumerate() {
+            eprintln!("  wire {wi} area {:.6e}", info[wi].0);
+            for &u in w {
+                let us = &uses[u];
+                eprintln!("    e{} fw {} v {}->{} uv {:?} -> {:?}", us.e, us.fw, us.v0, us.v1, us.uv0, us.uv1);
+            }
+        }
+    }
+    let outers: Vec<usize> = (0..wires.len()).filter(|&i| info[i].0 > 0.0).collect();
+    if outers.is_empty() {
+        return Err("boolean: a face has holes but no outer boundary".into());
+    }
+    let mut groups: Vec<Vec<usize>> = outers.iter().map(|&i| vec![i]).collect();
+    for i in 0..wires.len() {
+        if info[i].0 > 0.0 {
+            continue;
+        }
+        let p = info[i].1[0];
+        let mut best: Option<(f64, usize)> = None;
+        for (gi, &o) in outers.iter().enumerate() {
+            if point_in_poly(&info[o].1, p) && best.map_or(true, |b| info[o].0 < b.0) {
+                best = Some((info[o].0, gi));
+            }
+        }
+        let (_, gi) = best.ok_or("boolean: a hole lies in no outer boundary")?;
+        groups[gi].push(i);
+    }
+    let mut made = Vec::new();
+    for grp in groups {
+        let polys: Vec<&Vec<P2>> = grp.iter().map(|&wi| &info[wi].1).collect();
+        if polys_cross(&polys) {
+            return Err("boolean: a rebuilt face's boundary crosses itself".into());
+        }
+        if grp.len() > 1 && wires_touch(out, &grp.iter().map(|&wi| wires[wi].iter().map(|&u| uses[u].e).collect()).collect::<Vec<Vec<usize>>>(), scale) {
+            return Err("boolean: two boundaries of a rebuilt face touch".into());
+        }
+        let nf = out.faces.len();
+        let mut ws: Vec<Vec<(usize, bool)>> = Vec::new();
+        for &wi in &grp {
+            let mut wv = Vec::new();
+            for &u in &wires[wi] {
+                let us = &uses[u];
+                wv.push((us.e, us.fw));
+                let re = &mut out.edges[us.e];
+                if plane.is_none() && !re.pcs.iter().any(|x| x.0 == nf) {
+                    re.pcs.push((nf, us.pc.clone(), us.pc2.clone()));
+                }
+            }
+            ws.push(wv);
+        }
+        out.faces.push(GFace { surf: surf.clone(), rev, wires: ws, tol: ftol });
+        made.push(nf);
+    }
+    Ok(made)
+}
+
+/// Shells (faces connected through shared edges, every edge used exactly twice) and solids
+/// (shells of positive volume, each with the shells of negative volume inside it).
+pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
+    let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
+    for (fi, f) in out.faces.iter().enumerate() {
+        for w in &f.wires {
+            for &(e, _) in w {
+                uses_of[e].push(fi);
+            }
+        }
+    }
+    for (e, u) in uses_of.iter().enumerate() {
+        // Degenerate edges (poles, apexes) are used once, all others twice.
+        if u.len() != if out.edges[e].curve.is_none() { 1 } else { 2 } {
+            return Err(format!("boolean: result edge used {} times", u.len()));
+        }
+    }
+    out.shells.clear();
+    out.solids.clear();
+    let mut comp = vec![usize::MAX; out.faces.len()];
+    for f0 in 0..out.faces.len() {
+        if comp[f0] != usize::MAX {
+            continue;
+        }
+        let c = out.shells.len();
+        let mut stack = vec![f0];
+        comp[f0] = c;
+        let mut shell = Vec::new();
+        while let Some(f) = stack.pop() {
+            shell.push(f);
+            for w in &out.faces[f].wires {
+                for &(e, _) in w {
+                    for &g in &uses_of[e] {
+                        if comp[g] == usize::MAX {
+                            comp[g] = c;
+                            stack.push(g);
+                        }
+                    }
+                }
+            }
+        }
+        out.shells.push(shell);
+    }
+    if out.faces.is_empty() {
+        return Err("boolean: empty result".into());
+    }
+    if out.shells.len() == 1 {
+        out.solids.push(vec![0]);
+        return Ok(());
+    }
+    let m = tessellate_labeled(out, defl, 0.5, f64::INFINITY, None)?;
+    let ns = out.shells.len();
+    let mut vol = vec![0.0; ns];
+    let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
+    for t in 0..m.idx.len() / 3 {
+        let c = comp[m.tri_face[t] as usize];
+        let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
+        vol[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
+        tris[c].push(q);
+    }
+    let mut solid_of = vec![usize::MAX; ns];
+    for c in 0..ns {
+        if vol[c] > 0.0 {
+            solid_of[c] = out.solids.len();
+            out.solids.push(vec![c]);
+        }
+    }
+    for c in 0..ns {
+        if vol[c] > 0.0 {
+            continue;
+        }
+        // A point of the void: a vertex of its first face's first edge.
+        let f = out.shells[c][0];
+        let p = out.verts[out.edges[out.faces[f].wires[0][0].0].v0].p;
+        let mut host: Option<(f64, usize)> = None;
+        for d in 0..ns {
+            if vol[d] > 0.0 && inside_tris(&tris[d], p)? && host.map_or(true, |h| vol[d] < h.0) {
+                host = Some((vol[d], d));
+            }
+        }
+        let (_, d) = host.ok_or("boolean: a void shell lies in no solid")?;
+        out.solids[solid_of[d]].push(c);
+    }
+    if out.solids.is_empty() {
+        return Err("boolean: no shell of positive volume".into());
+    }
+    Ok(())
 }

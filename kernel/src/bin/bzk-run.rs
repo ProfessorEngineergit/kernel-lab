@@ -242,6 +242,24 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
 /// Split of a general B-rep by a plane: its parts on either side (common and difference with a
 /// half-space box), as one shape of several solids.
 fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
+    // Exact split first; the mesh-guided boolean with a half-space box where it refuses.
+    if std::env::var_os("BZK_NO_GSPLIT").is_none() {
+        match bzk::gsplit::split_plane(g, o, n) {
+            Ok((below, above)) => {
+                let r = match (below.faces.is_empty(), above.faces.is_empty()) {
+                    (true, _) => above,
+                    (_, true) => below,
+                    _ => bzk::gprim::merge(&below, &above),
+                };
+                return Ok(Shape::G(r));
+            }
+            Err(e) => {
+                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    eprintln!("gsplit: {e}");
+                }
+            }
+        }
+    }
     use bzk::gbool::{boolean, BoolOp};
     let m = bzk::tess::tessellate(g, 1e9, 1.0).map_err(Fail::Unsupported)?;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
