@@ -17,7 +17,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const PARTS = resolve(import.meta.dirname, '../cases/corpus-parts');
@@ -61,6 +61,33 @@ function moved(m: MeshInput, f: (p: V3) => V3): MeshInput {
 }
 
 for (const model of models) {
+  if (existsSync(partFile(model.id)) && args.blends) {
+    // Rebuild only the fillet and chamfer cases of a model, keeping its other cases as they are.
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    const old = part.cases as Case[];
+    const at = old.findIndex((c) => c.category === 'fillet' || c.category === 'chamfer');
+    const rest = old.filter((c) => c.category !== 'fillet' && c.category !== 'chamfer');
+    const ins = at < 0 ? rest.findIndex((c) => c.category === 'shell') : at;
+    let blends: Case[] = [];
+    if (rest.length > 1) {
+      const mark = k.checkpoint();
+      try {
+        const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
+        const V = k.getVolume(shape);
+        const bb = k.getBoundingBox(shape);
+        const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
+        blends = blendCases(shape, V, diag, { source: model.id.split('/')[0]!, note: model.id }, { op: 'import', file: model.file }, (op: string) => `${model.id}/${op}`);
+      } finally {
+        k.releaseSince(mark);
+      }
+    }
+    const next = ins < 0 ? [...rest, ...blends] : [...rest.slice(0, ins), ...blends, ...rest.slice(ins)];
+    part.cases = next;
+    writeFileSync(partFile(model.id), JSON.stringify(part));
+    cases.push(...next);
+    skipped.push(...part.skipped);
+    continue;
+  }
   if (existsSync(partFile(model.id))) {
     const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
     cases.push(...part.cases);
@@ -158,24 +185,7 @@ for (const model of models) {
           expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref, 1.5) } });
       }
     }
-    // Fillet and chamfer: up to 4 convex straight edges between planar faces, no two sharing a
-    // corner, longest first; radius 1/10 of the shortest of those edges and of the faces' widths.
-    const picked = pickEdges(shape, diag);
-    if (picked.edges.length) {
-      const r = picked.radius;
-      let removedF = 0, removedC = 0, slack = 0;
-      for (const e of picked.edges) {
-        const th = e.interior;
-        removedF += r * r * (1 / Math.tan(th / 2) - (Math.PI - th) / 2) * e.length;
-        removedC += (r * r * Math.sin(th) / 2) * e.length;
-        slack += 4 * r * r * r * (1 + 1 / Math.tan(th / 2) ** 2);
-      }
-      const near = picked.edges.map((e) => e.mid);
-      cases.push({ ...base, id: id('fillet'), category: 'fillet', steps: [imp, { op: 'fillet', shape: 0, edges: { near }, radius: r }], timed: 1,
-        expect: { solids: 1, volumeRange: [V - removedF - slack, V - removedF + slack] } });
-      cases.push({ ...base, id: id('chamfer'), category: 'chamfer', steps: [imp, { op: 'chamfer', shape: 0, edges: { near }, distance: r }], timed: 1,
-        expect: { solids: 1, volumeRange: [V - removedC - slack, V - removedC + slack] } });
-    }
+    cases.push(...blendCases(shape, V, diag, base, imp, id));
     // Shell: open the largest planar face, walls 1/40 of the smallest box side. Weak check.
     {
       const faces = k.getSubShapes(shape, 'face') as H[];
@@ -203,6 +213,31 @@ for (const model of models) {
   }
 }
 
+
+/** Fillet and chamfer cases of a model. */
+function blendCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {
+  const out: Case[] = [];
+    // Fillet and chamfer: up to 4 convex straight edges between planar faces, no two sharing a
+    // corner, longest first; radius 1/10 of the shortest of those edges and of the faces' widths.
+    const picked = pickEdges(shape, diag);
+    if (picked.edges.length) {
+      const r = picked.radius;
+      let removedF = 0, removedC = 0, slack = 0;
+      for (const e of picked.edges) {
+        const th = e.interior;
+        removedF += r * r * (1 / Math.tan(th / 2) - (Math.PI - th) / 2) * e.length;
+        removedC += (r * r * Math.sin(th) / 2) * e.length;
+        slack += 4 * r * r * r * (1 + 1 / Math.tan(th / 2) ** 2);
+      }
+      const near = picked.edges.map((e) => e.mid);
+      out.push({ ...base, id: id('fillet'), category: 'fillet', steps: [imp, { op: 'fillet', shape: 0, edges: { near }, radius: r }], timed: 1,
+        expect: { solids: 1, volumeRange: [V - removedF - slack, V - removedF + slack] } });
+      out.push({ ...base, id: id('chamfer'), category: 'chamfer', steps: [imp, { op: 'chamfer', shape: 0, edges: { near }, distance: r }], timed: 1,
+        expect: { solids: 1, volumeRange: [V - removedC - slack, V - removedC + slack] } });
+    }
+  return out;
+}
+
 interface PickedEdge { mid: V3; length: number; interior: number }
 
 function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: number } {
@@ -224,10 +259,14 @@ function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: numbe
     const cosN = Math.max(-1, Math.min(1, dot(n[0], n[1])));
     const interior = Math.PI - Math.acos(cosN);
     if (interior < (30 * Math.PI) / 180 || interior > (150 * Math.PI) / 180) continue;
-    // Convex: just inside along the bisector of the outward normals is material.
+    // Convex: just inside along the bisector of the outward normals is material, and the two
+    // points beyond each face's plane but behind the other's are not (at a concave edge they are:
+    // the bisector test alone holds for both).
     const bis = unit(v(n[0].x + n[1].x, n[0].y + n[1].y, n[0].z + n[1].z));
     const d = 1e-4 * diag;
     if (!k.containsPoint(shape, v(mid.x - d * bis.x, mid.y - d * bis.y, mid.z - d * bis.z))) continue;
+    const across = (s: number) => v(mid.x + s * d * (n[0].x - n[1].x), mid.y + s * d * (n[0].y - n[1].y), mid.z + s * d * (n[0].z - n[1].z));
+    if (k.containsPoint(shape, across(1)) || k.containsPoint(shape, across(-1))) continue;
     // How far each face reaches away from the edge, roughly: its area over the edge's length.
     const width = Math.min(...uniq.map((f) => k.getSurfaceArea(f) / length));
     cands.push({ mid, length, interior, ends: [key(a), key(b)], width });
