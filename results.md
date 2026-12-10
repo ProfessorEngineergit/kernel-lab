@@ -265,3 +265,41 @@ medians of up to 5 repetitions of the operation alone.
 - Lesson: exact topology from signs and analytic roots is both more reliable and much faster
   than the mesh oracle; the same idea extends to booleans where one operand's faces are planes
   (cut12's cylinders against planar faces, box tools).
+
+## 2026-12-10 — Closed B-spline surfaces as periodic in STEP import (kept)
+- Idea: B-spline surfaces closed in u or v (lofted tubes, revolved splines) are evaluated with
+  wrap-around; a face's seam sits at the domain start and its pcurves move into the domain by
+  whole periods, or the face is refused when it straddles the closure.
+- Full corpus (abc + nist): 74 cases from unsupported to pass, 3 to fail, none from pass to fail.
+  Two of the new fails fail in OCCT the same way (split-oblique 4106 and 4211); the third is
+  4211 tessellate, volume 5.8e-8 relative off the OCCT reference at a 1e-9 tolerance (the open
+  reference-volume question).
+
+## 2026-12-10 — Corpus fix: fillet and chamfer picks took concave edges
+- The generator's convexity probe (a point just inside along the bisector of the outward normals
+  must be material) holds at concave edges too. 16 of 75 models had a concave edge among the
+  picks with an expected volume for a convex blend: no correct kernel could pass them.
+- Fix: also require the two points beyond one face's plane and behind the other's to be outside.
+  Only fillet and chamfer cases were rebuilt (`gen-corpus --blends`); the other 1160 cases are
+  byte-identical. 4 models lost their blend cases (no convex edge left), 12 got new picks.
+- Both OCCT baselines rerun on the new cases: fillet 56/79 (was 41/75), chamfer 46/74 (was 36/75).
+
+## 2026-12-10 — Exact fillet and chamfer of straight edges between planes (gfillet.rs, kept)
+- Idea: most picked edges are straight convex edges between two planes with planar end faces.
+  There the blend is exact: a cylinder of radius r (or a chamfer plane) tangent to both faces,
+  the side edges trimmed where the tangent lines meet them, circle or ellipse cuts in the end
+  faces. No mesh, no tracing.
+- Bugs found on the way: the blend face's edge uses must be opposite to the neighbour's as seen
+  from the oriented faces (a reversed neighbour flips the stored flag); the fillet cylinder's
+  frame must turn from the first tangent line to the second; the ellipse frame must be
+  right-handed (the curve is written out with z and x only, OCCT derives y); pcurves must stay
+  on the near side of the cylinder seam.
+- Safety: a blend that removes part of a face holding another edge (a hole close to the edge)
+  or overlaps another blend in a face is refused; this turned the last wrong result
+  (2820 chamfer through a hole) into a refusal.
+- Corpus (abc + nist): fillet 30/71, chamfer 30/71, no wrong result; OCCT 49/71 and 43/71.
+  Speed where both pass: fillet 51.7x over OCCT native, 64.6x over occt-wasm; chamfer 45.8x
+  and 69.1x (typically 0.1-2 ms vs 10-100 ms).
+- Open: 26 cases whose edge runs tangentially into a rounded corner. A CAD fillet follows the
+  tangent chain, the corpus reference assumes the single edge; OCCT fails 18 of the 26. The
+  reference for these needs a decision (see STATE.md); bzk refuses them meanwhile.

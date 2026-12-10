@@ -147,7 +147,13 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
                     .find(|&&x| x != b.e && edge_uses(g, x).iter().any(|u| u.0 == b.f[i]))
                     .ok_or("blend: no side edge at an end")?;
                 let ad = &g.edges[a];
-                let Some(Curve::Line { p: ap, d: adir }) = &ad.curve else { return Err("blend: a side edge is not straight".into()) };
+                let Some(Curve::Line { p: ap, d: adir }) = &ad.curve else {
+                    if std::env::var("BZK_DEBUG_BLEND").is_ok() {
+                        let kinds: Vec<String> = edge_uses(g, a).iter().map(|u| format!("{:?}", std::mem::discriminant(&g.faces[u.0].surf))).collect();
+                        eprintln!("side edge {a} {:?} faces {kinds:?}", ad.curve.as_ref().map(|c| std::mem::discriminant(c)));
+                    }
+                    return Err("blend: a side edge is not straight".into());
+                };
                 let lp = add(b.p[k], mul(b.d[i], b.t));
                 let (_, s) = line_line(lp, b.dir, *ap, *adir).ok_or("blend: a side edge is parallel to the edge")?;
                 // The trimmed point must lie inside the side edge, away from its far end.

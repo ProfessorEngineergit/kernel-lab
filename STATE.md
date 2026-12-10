@@ -46,19 +46,24 @@
 - OCCT diagnostics now in bench/tools (build.sh): brepcheck, badface, shells, shellcontact.
 - Fillet/chamfer/shell on G shapes: not yet (go to OCCT).
 
-## Corpus status (2026-12-10, build 2ddae34, native, 1310 cases)
-| category | n | bzk alone | OCCT 7.6 native | occt-wasm | hybrid (bzk, else occt-wasm) | speedup vs OCCT native (n) |
+## Corpus status (2026-12-10, build after 472b64e, native, 1302 cases)
+| category | n | bzk alone | OCCT 7.6 native | occt-wasm | speedup vs OCCT native (n) | vs occt-wasm (n) |
 |---|---|---|---|---|---|---|
-| boolean | 419 | 318 | 50 | 364 | 378 | 2.0x (40) |
-| cut12 | 105 | 82 | 100 | 100 | 99 | 0.7x (82) |
-| split | 210 | 113 | 190 | 190 | 191 | 1.2x (111) |
-| import | 111 | 100 | 105 | 105 | 107 | 24.9x (98) |
-| step | 105 | 97 | 104 | 105 | 104 | 31.4x (96) |
-| mesh | 105 | 73 | 103 | 103 | 79 | 2.5x (73) |
-| fillet/chamfer/shell | 255 | 0 | 106 | 106 | 106 | - |
-| ALL | 1310 | 783 | 758 | 1073 | 1064 | 4.3x (500) |
-- 24 of the mesh fails are reference-volume differences of 1e-9..1e-8 (results.md 2026-12-10).
-- Timings before the tessellation speedups of 24ba12f/4092d73 and with background load.
+| boolean | 419 | 322 | 50 | 364 | 2.4x (40) | 3.5x (305) |
+| cut12 | 105 | 83 | 100 | 100 | 0.9x (83) | 1.0x (83) |
+| split | 210 | 180 | 190 | 190 | 6.5x (178) | 7.4x (178) |
+| import | 111 | 101 | 105 | 105 | 23.2x (99) | 21.7x (99) |
+| step | 105 | 98 | 104 | 105 | 30.0x (97) | 25.5x (98) |
+| mesh | 105 | 73 | 103 | 103 | 2.6x (73) | 2.7x (73) |
+| fillet | 71 | 30 | 49 | 49 | 51.7x (30) | 64.6x (30) |
+| chamfer | 71 | 30 | 43 | 43 | 45.8x (30) | 69.1x (30) |
+| shell | 105 | 0 | 29 | 29 | - | - |
+| ALL | 1302 | 917 | 773 | 1088 | 7.9x (630) | 6.6x (896) |
+- 1302 cases: the blend fix (results.md) dropped 8 fillet/chamfer cases of models with no convex
+  edge left. bzk wrong where occt-wasm is right: 31 (25 mesh, mostly the 1e-9 reference-volume
+  question; 3 boolean, 1 cut12, 1 split, 1 step).
+- Run with `BZK_RUNNER=<binary> node src/run.ts --driver lab-native --source abc|nist`, then
+  `node src/report.ts lab.jsonl occt-native.jsonl occt-wasm.jsonl`.
 
 ## Goal now: a standalone kernel (no OCCT fallback)
 The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
@@ -86,7 +91,20 @@ Order of work:
 - Shared from gbool.rs: `faces_from_uses` (wires from edge uses, angle rule at touching
   vertices) and `assemble` (shells, solids, voids).
 
+## Exact fillet and chamfer (kernel/src/gfillet.rs)
+- `bzk::gfillet::blend(g, edges, size, fillet)`: straight convex edges between two planes, ends
+  meeting exactly three edges, straight side edges, planar end faces (circle, ellipse or line
+  cut). Removed parts of faces must hold no other edge and must not overlap, else refused.
+  bzk-run maps picks to the nearest edge. `BZK_DEBUG_BLEND=1` prints edges and ends.
+- Refused today: 26 side edges that are arcs (the edge runs into a rounded corner tangentially:
+  a real fillet continues along the tangent chain; OCCT fails 18 of these 26 against the
+  single-edge reference), 6 blends past a side edge, 5 ends with more than three edges.
+
 ## Next
+- Fillet: tangent chains (continue the blend round the rounded corner: cylinder/torus pieces),
+  vertex blends where three blended edges meet, curved faces next to the edge.
+- Shell (0/105, OCCT 29/105): offset planar and elementary faces exactly, rebuild with the
+  plane-split machinery.
 - gsplit: general intersection curves (sphere, torus, revolution, B-spline faces crossed
   obliquely): trace h = 0 between the boundary events with the exact walk order.
 - STEP import: "wire not closed in parameter space" refuses 35 cases across categories.
