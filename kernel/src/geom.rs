@@ -15,7 +15,7 @@ pub type P2 = [f64; 2];
 #[inline] pub fn len(a: P3) -> f64 { dot(a, a).sqrt() }
 #[inline] pub fn dist(a: P3, b: P3) -> f64 { len(sub(a, b)) }
 #[inline] pub fn unit(a: P3) -> P3 { mul(a, 1.0 / len(a)) }
-#[inline] fn madd(a: P3, b: P3, s: f64) -> P3 { [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s] }
+#[inline] pub fn madd(a: P3, b: P3, s: f64) -> P3 { [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s] }
 
 /// Right-handed frame.
 #[derive(Clone, Copy, Debug)]

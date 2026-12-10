@@ -7,6 +7,7 @@ pub mod cbrep;
 pub mod fxhash;
 pub mod gbool;
 pub mod gfillet;
+pub mod gshell;
 pub mod gsplit;
 pub mod gbrep;
 pub mod gprim;

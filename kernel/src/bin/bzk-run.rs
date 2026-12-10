@@ -861,6 +861,10 @@ fn poly_prism_for_face(sol: &Solid, q: P3) -> Result<Option<Prism>, Fail> {
 
 /// Shell (open faces), offset faces, remove faces: as 2D edits of a prism.
 fn face_op(a: &Shape, picks: &[P3], op: &str, amount: f64) -> Result<Shape, Fail> {
+    if let (Shape::G(g), "shell") = (a, op) {
+        let faces = bzk::gshell::pick_faces(g, picks).map_err(|e| if e.contains("ambiguous") { Fail::Error("ambiguous pick".into()) } else { Fail::Unsupported(e) })?;
+        return bzk::gshell::shell(g, &faces, amount).map(Shape::G).map_err(Fail::Unsupported);
+    }
     let p = match a {
         Shape::Prism(p) => p.clone(),
         Shape::Poly(sol) => match poly_prism_for_face(sol, picks[0])? {

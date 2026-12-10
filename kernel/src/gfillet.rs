@@ -370,7 +370,7 @@ fn blends_face_hint(g: &GBrep, uses: &[Use]) -> usize {
 
 /// The curve where the cylinder (axis frame ax, radius r) meets the plane through p0, p1 with
 /// frame gax: a circle when the plane is normal to the axis, else an ellipse.
-fn cyl_plane(ax: &Ax, r: f64, gax: &Ax, p0: P3, p1: P3) -> R<Curve> {
+pub(crate) fn cyl_plane(ax: &Ax, r: f64, gax: &Ax, p0: P3, p1: P3) -> R<Curve> {
     let n = gax.z;
     let c = dot(ax.z, n);
     if c.abs() < 1e-9 {
@@ -489,7 +489,7 @@ fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)], tol: f64) 
 }
 
 /// Drops vertices and edges no face uses, renumbering the rest.
-fn compact(g: &mut GBrep) {
+pub(crate) fn compact(g: &mut GBrep) {
     let mut used_e = vec![false; g.edges.len()];
     for f in &g.faces {
         for &(e, _) in f.wires.iter().flatten() {
