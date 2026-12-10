@@ -639,6 +639,20 @@ fn march(fa: &Surface, fb: &Surface, start: XS, end: Option<XS>, hmax: f64, max_
         });
         match ok {
             Some((y, cl, turn)) => {
+                // A step that passes its target (longer than planned, or the target slightly
+                // off the tangent) arrives there instead of overshooting.
+                if let Some(e) = target {
+                    let c = sub(y.p, x.p);
+                    let s = dot(sub(e.p, x.p), c) / dot(c, c).max(1e-300);
+                    let q = add(x.p, mul(c, s.clamp(0.0, 1.0)));
+                    if s > 0.0 && s <= 1.0 && dist(q, e.p) < 0.25 * cl {
+                        let mut e = e;
+                        let t = xtangent(fa, fb, e.ua, e.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
+                        e.d = if dot(t, x.d) < 0.0 { mul(t, -1.0) } else { t };
+                        out.push(e);
+                        return Ok(out);
+                    }
+                }
                 out.push(y);
                 travelled += cl;
                 if turn < 0.05 {
