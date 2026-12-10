@@ -286,7 +286,9 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool) -> Result<Mesh, String> {
             bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
         }
         let (su, sv) = if plane.is_some() { (1.0, 1.0) } else { scales(surf, bb) };
-        let sc = |p: P2| Point2::new(p[0] * su, p[1] * sv);
+        // spade refuses coordinates below about 1e-43 in magnitude (other than zero).
+        let flush = |x: f64| if x.abs() < 1e-30 { 0.0 } else { x };
+        let sc = |p: P2| Point2::new(flush(p[0] * su), flush(p[1] * sv));
         let mut cdt = Cdt::new();
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
         for poly in &polys {
