@@ -353,3 +353,25 @@ medians of up to 5 repetitions of the operation alone.
 - Tools kept: bench/tools/meshedges (OCCT 7.6 mesh edges not shared by two triangles, with
   faces), bench/src/meshedges.ts (the same with occt-wasm, as the checker meshes),
   bench/src/meshfile.ts (a runner's display mesh: report and bad edges).
+
+## 2026-12-10 — Boolean meshes: no aspect cap on cylinders and cones (kept)
+- Profile of 1533 cut-12-holes (590 ms): ~90% in the labelled tessellation, of which the 12
+  tool cylinders took ~43 ms each (9975 points apiece): rows along the axis were capped at
+  3x the arc step. A cylinder or cone is ruled, so a triangle along the rulings is exact at
+  any length; only the general cap (50 x deflection) should limit it.
+- Aspect 3 -> 12 -> 30 -> unlimited on cut12: 1.25x, 1.19x, 1.11x faster at each step, more
+  cases passing each time. Over booleans, 12 holes and splits (583 cases where both pass):
+  unlimited is 1.32x faster than 3; same-case passes boolean 322 -> 324, cut12 83 -> 87,
+  split 180 -> 180 (8 gained, 2 refused now: 65 and 2185 cut12), no new wrong result.
+  1533 cut-12-holes: 590 ms -> 26 ms (OCCT native 18.6 ms, occt-wasm 17.1 ms).
+- Speedup where both pass (abc + nist): boolean 2.6x over OCCT native (41 cases) / 3.9x over
+  occt-wasm (307); cut12 2.2x / 2.3x (was 0.9x / 1.0x); split 8.4x / 9.7x (was 6.5x / 7.4x).
+- Retry on degenerate mesh contact: once, at resolution x 0.8173 (no shared sample
+  positions). For many-tool cuts it gains 3 cases (386, 2259, 2634 at aspect 12). For the
+  split fallback it turned 4058 split-mid-z from a refusal into a wrong result (a section face
+  with a wrong trim at that resolution: a latent boolean bug, kept as a repro in STATE.md), so
+  the retry is used only for many-tool cuts, where every tool is meshed at that resolution.
+  The split's half-space box keeps its two triangles per face whatever the resolution.
+- Also: the fine-mesh region is now the union of the other solid's face boxes rather than one
+  box round it all; no measurable change on 1533 (the holes run through large faces), kept as
+  the tighter rule.

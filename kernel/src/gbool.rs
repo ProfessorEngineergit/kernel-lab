@@ -164,21 +164,7 @@ struct Side<'a> {
     edge_tris: FxMap<(u32, u32), [u32; 2]>,
 }
 
-/// A box holding the whole solid (faces' boxes, curved faces grown by their radii).
-fn solid_box(g: &GBrep) -> (P3, P3) {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for fi in 0..g.faces.len() {
-        let (l, h) = face_box(g, fi);
-        for k in 0..3 {
-            lo[k] = lo[k].min(l[k]);
-            hi[k] = hi[k].max(h[k]);
-        }
-    }
-    (lo, hi)
-}
-
-fn side(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<(P3, P3)>) -> R<Side<'_>> {
+fn side<'a>(b: &'a GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> R<Side<'a>> {
     let m = tessellate_labeled(b, defl, ang, maxlen, region)?;
     let mut edge_tris: FxMap<(u32, u32), [u32; 2]> = FxMap::default();
     let mut count: FxMap<(u32, u32), u32> = FxMap::default();
@@ -1027,11 +1013,33 @@ enum St {
 /// exact geometry disagree (an intersection passing a vertex closer than the mesh resolves), again
 /// on finer meshes.
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
+    boolean_with(a, b, op, false)
+}
+
+/// As `boolean`; with `jitter`, a degenerate mesh contact is retried once at a resolution that
+/// shares no sample positions with the first (for tools that are all meshed at that resolution,
+/// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
+pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
     let mut last = String::new();
-    for rel in [1e-3, 2.5e-4, 6.25e-5] {
+    let mut jittered = !jitter;
+    let mut rels = vec![1e-3, 2.5e-4, 6.25e-5];
+    let mut i = 0;
+    while i < rels.len() {
+        let rel = rels[i];
+        i += 1;
         match boolean_at(a, b, op, rel) {
             Ok(g) => return Ok(g),
             Err(e) => {
+                // A mesh vertex exactly on the other mesh (curves in a common plane, say) is a
+                // matter of where the samples fall: once, another resolution that shares no
+                // sample positions with the first.
+                if e.contains("degenerate mesh contact") && !jittered {
+                    jittered = true;
+                    rels = vec![rel * 0.8173];
+                    i = 0;
+                    last = e;
+                    continue;
+                }
                 // Not a question of resolution: refuse at once.
                 if e.contains("degenerate mesh contact") || e.contains("not handled") || e.contains("no parameter curve") || e.contains("boundaries of a rebuilt face touch") {
                     return Err(e);
@@ -1084,12 +1092,24 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
     let defl = rel * scale;
     // Dense meshes only where the other solid is: faces away from it take no part in the
     // intersection (their mesh still closes the solid for the ray tests).
-    let grown = |(l, h): (P3, P3)| -> Option<(P3, P3)> {
+    // Every intersection point lies on a face of each solid, so a face needs the fine mesh only
+    // where it meets the box of a face of the other solid (12 separate holes: 12 small regions,
+    // not the box round all of them).
+    let grown = |g: &GBrep| -> Option<Vec<(P3, P3)>> {
         let m = 0.02 * scale + 10.0 * defl;
-        if l.iter().chain(h.iter()).all(|x| x.is_finite()) { Some((l.map(|x| x - m), h.map(|x| x + m))) } else { None }
+        let mut v = Vec::with_capacity(g.faces.len());
+        for fi in 0..g.faces.len() {
+            let (l, h) = face_box(g, fi);
+            if !l.iter().chain(h.iter()).all(|x| x.is_finite()) {
+                return None;
+            }
+            v.push((l.map(|x| x - m), h.map(|x| x + m)));
+        }
+        Some(v)
     };
-    let sa = side(a, defl, 0.25, 50.0 * defl, grown(solid_box(b)))?;
-    let sb = side(b, defl, 0.25, 50.0 * defl, grown(solid_box(a)))?;
+    let (ra, rb) = (grown(b), grown(a));
+    let sa = side(a, defl, 0.25, 50.0 * defl, ra.as_deref())?;
+    let sb = side(b, defl, 0.25, 50.0 * defl, rb.as_deref())?;
     let (pts, segs) = intersect_meshes(&sa, &sb)?;
     if pts.is_empty() {
         return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());

@@ -189,7 +189,7 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
 /// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
 /// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
 /// mesh's crossings with another mesh follow the true intersection closely.
-pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<(P3, P3)>) -> Result<Mesh, String> {
+pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
     mesh(b, defl, ang, true, maxlen, region)
 }
 
@@ -222,8 +222,12 @@ pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
     (lo.map(|x| x - grow), hi.map(|x| x + grow))
 }
 
+/// Longest triangle side on a cylinder or cone over its arc step. Both are ruled: a triangle
+/// along the rulings is exact however long, so only the general cap (maxlen) limits it.
+/// Measured (booleans, 12 holes, splits; 583 cases): 3 -> unlimited is 1.32x faster, 8 more
+/// pass, 2 fewer, none wrong. BZK_CYL_ASPECT overrides it for experiments.
 fn cyl_aspect() -> f64 {
-    std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(3.0)
+    std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY)
 }
 
 /// Longest triangle side wanted on a face (curved faces: a few curvature steps).
@@ -239,11 +243,11 @@ fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
     c.min(maxlen)
 }
 
-fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<(P3, P3)>) -> Result<Mesh, String> {
+fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
     // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
-    // the region (where the other solid is) need no cap: no intersection runs on them.
+    // every region box (the other solid's faces) need no cap: no intersection runs on them.
     let fcap: Vec<f64> = b
         .faces
         .iter()
@@ -252,9 +256,9 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             if !labels {
                 return f64::INFINITY;
             }
-            if let Some((rl, rh)) = region {
+            if let Some(boxes) = region {
                 let (lo, hi) = face_box(b, fi);
-                if (0..3).any(|k| hi[k] < rl[k] || lo[k] > rh[k]) {
+                if !boxes.iter().any(|(rl, rh)| (0..3).all(|k| hi[k] >= rl[k] && lo[k] <= rh[k])) {
                     return f64::INFINITY;
                 }
             }

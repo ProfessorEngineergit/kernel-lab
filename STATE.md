@@ -49,16 +49,17 @@
 ## Corpus status (2026-12-10, build after 472b64e, native, 1302 cases)
 | category | n | bzk alone | OCCT 7.6 native | occt-wasm | speedup vs OCCT native (n) | vs occt-wasm (n) |
 |---|---|---|---|---|---|---|
-| boolean | 419 | 322 | 50 | 364 | 2.4x (40) | 3.5x (305) |
-| cut12 | 105 | 83 | 100 | 100 | 0.9x (83) | 1.0x (83) |
-| split | 210 | 180 | 190 | 190 | 6.5x (178) | 7.4x (178) |
+| boolean | 419 | 324 | 50 | 364 | 2.6x (41) | 3.9x (307) |
+| cut12 | 105 | 87 | 100 | 100 | 2.2x (87) | 2.3x (87) |
+| split | 210 | 180 | 190 | 190 | 8.4x (178) | 9.7x (178) |
 | import | 111 | 101 | 105 | 105 | 23.2x (99) | 21.7x (99) |
 | step | 105 | 98 | 104 | 105 | 30.0x (97) | 25.5x (98) |
 | mesh | 105 | 73 | 103 | 103 | 2.6x (73) | 2.7x (73) |
 | fillet | 71 | 30 | 49 | 49 | 51.7x (30) | 64.6x (30) |
 | chamfer | 71 | 30 | 43 | 43 | 45.8x (30) | 69.1x (30) |
 | shell | 105 | 20 | 29 | 29 | 47.9x (19) | 63.7x (19) |
-| ALL | 1302 | 937 | 773 | 1088 | | |
+| ALL | 1302 | 943 | 773 | 1088 | | |
+- boolean, cut12, split rows: re-run after the unlimited cylinder aspect (results.md).
 - 1302 cases: the blend fix (results.md) dropped 8 fillet/chamfer cases of models with no convex
   edge left. bzk wrong where occt-wasm is right: 31 (25 mesh, mostly the 1e-9 reference-volume
   question; 3 boolean, 1 cut12, 1 split, 1 step).
@@ -132,6 +133,13 @@ Order of work:
 - gsplit: general intersection curves (sphere, torus, revolution, B-spline faces crossed
   obliquely): trace h = 0 between the boundary events with the exact walk order.
 - STEP import: "wire not closed in parameter space" refuses 35 cases across categories.
-- Cylinder aspect (BZK_CYL_ASPECT): 12 is 1.40x faster on booleans than 3; two cut12 refusals at
-  12 came from grid rows lying exactly on a symmetry plane, fixed by an irrational grid shift
-  (labelled meshes only). Re-run of the 335-case comparison decides the default.
+- Boolean speed: cylinders and cones are now meshed without an aspect cap (ruled surfaces:
+  long triangles along the rulings are exact). 12 holes on 1533: 590 ms -> 26 ms (OCCT 19 ms).
+  Next: profile the remaining time per stage (mesh, mesh-mesh crossing, tracing, rebuild) on
+  the slowest both-pass booleans; exact analytic intersection curves for plane/plane,
+  plane/cylinder, plane/cone and coaxial pairs would skip the tracing.
+- Wrong boolean repro: abc/00004058/split-mid-z through the boolean fallback at
+  rel = 8.173e-4 (instead of 1e-3) returns a section face with wrong trim (bad mesh edges at
+  z = 0.5, faces 19/20). Default refuses it (degenerate contact): the bug is latent.
+- STEP import poles: see results.md (2026-12-10, not kept); bzk's own mesher needs to handle a
+  degenerate edge on a B-spline face first.

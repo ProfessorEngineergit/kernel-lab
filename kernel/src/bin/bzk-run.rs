@@ -316,7 +316,7 @@ fn cut_many_g(g: &bzk::gbrep::GBrep, tools: &[&Shape]) -> Result<Shape, Fail> {
         for x in &gs[1..] {
             tool = bzk::gprim::merge(&tool, x);
         }
-        return bzk::gbool::boolean(g, &tool, bzk::gbool::BoolOp::Cut).map(Shape::G).map_err(Fail::Unsupported);
+        return bzk::gbool::boolean_with(g, &tool, bzk::gbool::BoolOp::Cut, true).map(Shape::G).map_err(Fail::Unsupported);
     }
     let mut cur = g.clone();
     for x in &gs {
