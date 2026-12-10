@@ -60,16 +60,26 @@
 - 24 of the mesh fails are reference-volume differences of 1e-9..1e-8 (results.md 2026-12-10).
 - Timings before the tessellation speedups of 24ba12f/4092d73 and with background load.
 
+## Goal now: a standalone kernel (no OCCT fallback)
+The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
+more. OCCT stays only as the measure and, until then, as the hybrid fallback. A category drops
+the fallback when bzk alone is at least as reliable as occt-wasm on it (the stronger baseline).
+Gap per category (bzk alone vs occt-wasm, 2ddae34): boolean +(-46: 318 vs 364), cut12 -18,
+split -77, import -5, step -8, mesh -30 (24 of them the reference-volume question),
+fillet/chamfer/shell -106 (not implemented on general B-reps).
+Order of work:
+1. Booleans/split/cut12 without refusals: the unsupported reasons (corners, traces not reaching
+   their end, tangent and coincident contact) need exact handling, not refusal. Coincident
+   planar faces and tangent cylinder-plane contact first (most frequent in split and cut12).
+   Analytic intersection curves for elementary pairs (plane/plane, plane/cylinder, plane/cone,
+   plane/sphere, coaxial) remove tracing there entirely.
+2. Import/step/mesh: trace the remaining 13 import/step differences one by one.
+3. Fillet and chamfer on general B-reps (rolling ball between two faces, then chains and
+   vertex blends), shell/offset, draft, face removal and moving (Kernel: removeFaces etc.).
+4. Remaining Kernel calls (loft, sweep, wrapTool, sectionDrawing, IGES, mesh import, STL).
+5. Speed: labelled-mesh cost (see below), threads, WASM corpus run.
+
 ## Next
-- Running: full lab-native corpus pass (bench results in scratch), OCCT baselines abc native +
-  wasm (bench/results/, uncommitted until complete). Then: hybrid report per category with
-  geometric-mean speedup.
-- Boolean unsupported reasons left: edge-face crossing not converging (19), corner not resolved
-  (10), tracing not reaching its end (9), tangent stalls. Then fillet/chamfer on G shapes.
-- Hybrid drivers (hybrid-native, hybrid-wasm): 69/69 both (OCCT 66 and 64); 14.1x and 6.8x
-  over OCCT across all cases both pass.
-- Next: local turned features on prisms (countersink/chamfer of a hole edge, boss-root fillet:
-  prism outside a radius + revolution inside, glue coplanar faces), partial revolve, ruled
-  polygon lofts, booleans across axes (needs real 3D surface intersection), corpus baselines
-  (generation: `sh bench/gen-corpus.sh`, resumable).
-- Corpus: gen-corpus still running in background (bench/cases/gen.log); then OCCT baselines on it.
+- Cylinder aspect (BZK_CYL_ASPECT): 12 is 1.40x faster on booleans than 3; two cut12 refusals at
+  12 came from grid rows lying exactly on a symmetry plane, fixed by an irrational grid shift
+  (labelled meshes only). Re-run of the 335-case comparison decides the default.
