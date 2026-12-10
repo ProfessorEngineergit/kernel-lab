@@ -4923,3 +4923,506 @@
 ✓ abc/00003948/cut-turned-copy                       1510.525 ms  
 ✓ abc/00003948/intersect-turned-copy                 1508.184 ms  
 ✓ abc/00003948/cut-shifted-copy                      1461.638 ms  
+✓ abc/00003948/cut-12-holes                          1252.906 ms  
+✗ abc/00003948/shell                                              error: shellWithHistory: operation failed, the result is not a valid solid
+✓ abc/00004003/import                                  19.654 ms  
+
+✓ abc/00004003/step-roundtrip                          28.014 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004003/tessellate                               2.650 ms  
+✓ abc/00004003/split-mid-z                              6.606 ms  
+✓ abc/00004003/split-oblique                           10.223 ms  
+✓ abc/00004003/fuse-turned-copy                       106.580 ms  
+✓ abc/00004003/cut-turned-copy                        100.600 ms  
+✓ abc/00004003/intersect-turned-copy                   95.459 ms  
+✓ abc/00004003/cut-shifted-copy                        20.991 ms  
+✓ abc/00004003/cut-12-holes                           130.113 ms  
+✗ abc/00004003/fillet                                  31.713 ms  volume 9558.639422480393 outside [9558.77140860587, 9558.933682775849]
+✗ abc/00004003/chamfer                                 25.824 ms  volume 9557.862108795682 outside [9558.095292642833, 9558.257566812812]
+✗ abc/00004003/shell                                              error: shellWithHistory: operation failed, the depth is too large for this solid
+✓ abc/00004058/import                                 102.292 ms  
+
+✓ abc/00004058/step-roundtrip                          96.155 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004058/tessellate                               2.621 ms  
+✗ abc/00004058/split-mid-z                             69.518 ms  volume 1092.924170770674 != 1092.9322241440152
+✗ abc/00004058/split-oblique                           94.860 ms  volume 1092.8632163560083 != 1092.9322241440152
+✓ abc/00004058/fuse-turned-copy                       589.260 ms  
+✓ abc/00004058/cut-turned-copy                        467.844 ms  
+✓ abc/00004058/intersect-turned-copy                  626.723 ms  
+✓ abc/00004058/cut-shifted-copy                       354.248 ms  
+✗ abc/00004058/cut-12-holes                           546.715 ms  mesh not closed; mesh not consistently oriented
+✗ abc/00004058/fillet                                 103.200 ms  volume 1093.01268062776 outside [1092.9050913652745, 1092.9400113370848]
+✗ abc/00004058/chamfer                                110.686 ms  volume 1092.588399701519 outside [1092.7558084874952, 1092.7907284593055]
+✗ abc/00004058/shell                                              error: shellWithHistory: operation failed, the solid is too thin for this depth
+✓ abc/00004106/import                                  14.789 ms  
+
+✓ abc/00004106/step-roundtrip                          21.067 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004106/tessellate                               1.357 ms  
+✓ abc/00004106/split-mid-z                              7.277 ms  
+✗ abc/00004106/split-oblique                           18.013 ms  volume 75.4003409529625 != 75.40016550882211
+✓ abc/00004106/fuse-turned-copy                       172.277 ms  
+✓ abc/00004106/cut-turned-copy                        173.046 ms  
+✓ abc/00004106/intersect-turned-copy                  145.886 ms  
+✓ abc/00004106/cut-shifted-copy                        82.336 ms  
+✓ abc/00004106/cut-12-holes                           124.403 ms  
+✗ abc/00004106/fillet                                             error: filletWithHistory: produced an invalid solid
+✗ abc/00004106/chamfer                                            error: chamferWithHistory: produced an invalid solid
+✗ abc/00004106/shell                                              error: ambiguous pick near (6.661338147750939e-16, -1.5189063273201094e-16, 6)
+✓ abc/00004135/import                                  57.500 ms  
+
+✓ abc/00004135/step-roundtrip                         117.053 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004135/tessellate                               7.151 ms  
+✓ abc/00004135/split-mid-z                            104.875 ms  
+✓ abc/00004135/split-oblique                          101.941 ms  
+✓ abc/00004135/fuse-turned-copy                        73.271 ms  
+✓ abc/00004135/cut-turned-copy                         56.468 ms  
+✓ abc/00004135/intersect-turned-copy                   54.041 ms  
+✓ abc/00004135/cut-shifted-copy                        36.325 ms  
+✓ abc/00004135/cut-12-holes                            51.317 ms  
+✓ abc/00004135/fillet                                  80.199 ms  
+✓ abc/00004135/chamfer                                 54.686 ms  
+✗ abc/00004135/shell                                              error: shellWithHistory: operation failed
+✓ abc/00004211/import                                  21.243 ms  
+
+✓ abc/00004211/step-roundtrip                          25.176 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004211/tessellate                            1385.995 ms  
+✓ abc/00004211/split-mid-z                             69.086 ms  
+✗ abc/00004211/split-oblique                          108.111 ms  volume 2613669.4156401535 != 2613672.082159639
+✓ abc/00004211/fuse-turned-copy                       531.908 ms  
+✓ abc/00004211/cut-turned-copy                        544.080 ms  
+✓ abc/00004211/intersect-turned-copy                  536.653 ms  
+✓ abc/00004211/cut-shifted-copy                       423.834 ms  
+✓ abc/00004211/cut-12-holes                           436.716 ms  
+✗ abc/00004211/shell                                              error: shellWithHistory: Standard_ConstructionError
+✓ abc/00004250/import                                   6.825 ms  
+
+✓ abc/00004250/step-roundtrip                           9.543 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004250/tessellate                               1.313 ms  
+✓ abc/00004250/split-mid-z                              9.652 ms  
+✓ abc/00004250/split-oblique                           16.675 ms  
+✓ abc/00004250/fuse-turned-copy                       162.384 ms  
+✓ abc/00004250/cut-turned-copy                        182.919 ms  
+✓ abc/00004250/intersect-turned-copy                  208.834 ms  
+✓ abc/00004250/cut-shifted-copy                        60.723 ms  
+✓ abc/00004250/cut-12-holes                           383.682 ms  
+✗ abc/00004250/shell                                              error: shellWithHistory: operation failed, the solid is too thin for this depth
+✗ abc/00004286/import                                 267.212 ms  mesh not closed
+✓ abc/00004314/import                                 232.539 ms  
+
+✓ abc/00004314/step-roundtrip                         361.289 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004314/tessellate                              40.732 ms  
+✓ abc/00004314/split-mid-z                             53.476 ms  
+✓ abc/00004314/split-oblique                           86.346 ms  
+✓ abc/00004314/fuse-turned-copy                       775.848 ms  
+✓ abc/00004314/cut-turned-copy                        543.930 ms  
+✓ abc/00004314/intersect-turned-copy                  469.066 ms  
+✓ abc/00004314/cut-shifted-copy                       314.135 ms  
+✓ abc/00004314/cut-12-holes                           177.015 ms  
+✓ abc/00004314/fillet                                 284.933 ms  
+✓ abc/00004314/chamfer                                349.569 ms  
+✗ abc/00004314/shell                                              error: shellWithHistory: operation failed, the result is not a valid solid
+✓ abc/00004346/import                                  30.893 ms  
+
+✓ abc/00004346/step-roundtrip                          33.033 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004346/tessellate                               2.998 ms  
+✓ abc/00004346/split-mid-z                             14.135 ms  
+✓ abc/00004346/split-oblique                           22.379 ms  
+✗ abc/00004346/fuse-turned-copy                       147.127 ms  volume 7784.246163161223 != 12057.97405905783
+✗ abc/00004346/cut-turned-copy                        116.858 ms  volume 7784.24593420566 != 4274.468585757641
+✗ abc/00004346/intersect-turned-copy                  115.933 ms  solids 0 < 1; volume 0 != 3508.968885541368; checker: getBoundingBox: shape has no geometry
+✗ abc/00004346/cut-shifted-copy                        96.597 ms  BRepCheck: invalid; a solid with non-positive volume; volume 0 != 5455.023844343977; mesh not closed; mesh not manifold; mesh not consistently oriented; self-in
+✓ abc/00004346/cut-12-holes                           238.341 ms  
+✓ abc/00004346/fillet                                  33.160 ms  
+✓ abc/00004346/chamfer                                 29.864 ms  
+✗ abc/00004346/shell                                              error: shellWithHistory: operation failed, the solid is too thin for this depth
+✓ abc/00004375/import                                  10.713 ms  
+
+✓ abc/00004375/step-roundtrip                          15.590 ms  
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+
+******        Transferring Shape, ShapeType = 2                      ******
+
+✓ abc/00004375/tessellate                               2.619 ms  
+✓ abc/00004375/split-mid-z                             12.877 ms  
+✓ abc/00004375/split-oblique                           15.313 ms  
+✓ abc/00004375/fuse-turned-copy                       294.354 ms  
+✓ abc/00004375/cut-turned-copy                        288.409 ms  
+✓ abc/00004375/intersect-turned-copy                  289.517 ms  
+✓ abc/00004375/cut-shifted-copy                        67.511 ms  
+✓ abc/00004375/cut-12-holes                           282.255 ms  
+✓ abc/00004375/shell                                   50.220 ms  
+
+occt-wasm: 1002 pass, 203 fail, 0 unsupported, of 1205; wrote /home/user/kernel-lab/bench/results/occt-wasm-abc.jsonl

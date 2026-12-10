@@ -11,7 +11,7 @@
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
-use crate::tess::{tessellate_labeled, Mesh};
+use crate::tess::{face_box, tessellate_labeled, Mesh};
 use robust::{orient2d, orient3d, Coord, Coord3D};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,8 +164,22 @@ struct Side<'a> {
     edge_tris: FxMap<(u32, u32), [u32; 2]>,
 }
 
-fn side(b: &GBrep, defl: f64, ang: f64, maxlen: f64) -> R<Side<'_>> {
-    let m = tessellate_labeled(b, defl, ang, maxlen)?;
+/// A box holding the whole solid (faces' boxes, curved faces grown by their radii).
+fn solid_box(g: &GBrep) -> (P3, P3) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for fi in 0..g.faces.len() {
+        let (l, h) = face_box(g, fi);
+        for k in 0..3 {
+            lo[k] = lo[k].min(l[k]);
+            hi[k] = hi[k].max(h[k]);
+        }
+    }
+    (lo, hi)
+}
+
+fn side(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<(P3, P3)>) -> R<Side<'_>> {
+    let m = tessellate_labeled(b, defl, ang, maxlen, region)?;
     let mut edge_tris: FxMap<(u32, u32), [u32; 2]> = FxMap::default();
     let mut count: FxMap<(u32, u32), u32> = FxMap::default();
     for t in 0..m.idx.len() / 3 {
@@ -1062,8 +1076,14 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         }
     }
     let defl = rel * scale;
-    let sa = side(a, defl, 0.25, 50.0 * defl)?;
-    let sb = side(b, defl, 0.25, 50.0 * defl)?;
+    // Dense meshes only where the other solid is: faces away from it take no part in the
+    // intersection (their mesh still closes the solid for the ray tests).
+    let grown = |(l, h): (P3, P3)| -> Option<(P3, P3)> {
+        let m = 0.02 * scale + 10.0 * defl;
+        if l.iter().chain(h.iter()).all(|x| x.is_finite()) { Some((l.map(|x| x - m), h.map(|x| x + m))) } else { None }
+    };
+    let sa = side(a, defl, 0.25, 50.0 * defl, grown(solid_box(b)))?;
+    let sb = side(b, defl, 0.25, 50.0 * defl, grown(solid_box(a)))?;
     let (pts, segs) = intersect_meshes(&sa, &sb)?;
     if pts.is_empty() {
         return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());
@@ -1649,7 +1669,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
     if out.shells.len() == 1 {
         out.solids.push(vec![0]);
     } else {
-        let m = tessellate_labeled(&out, defl, 0.5, f64::INFINITY)?;
+        let m = tessellate_labeled(&out, defl, 0.5, f64::INFINITY, None)?;
         let ns = out.shells.len();
         let mut vol = vec![0.0; ns];
         let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];

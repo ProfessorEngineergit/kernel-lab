@@ -183,22 +183,55 @@ fn inside_faces(cdt: &Cdt) -> Vec<bool> {
 }
 
 pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    mesh(b, defl, ang, false, f64::INFINITY)
+    mesh(b, defl, ang, false, f64::INFINITY, None)
 }
 
 /// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
 /// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
 /// mesh's crossings with another mesh follow the true intersection closely.
-pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64) -> Result<Mesh, String> {
-    mesh(b, defl, ang, true, maxlen)
+pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<(P3, P3)>) -> Result<Mesh, String> {
+    mesh(b, defl, ang, true, maxlen, region)
+}
+
+/// A box around a face: its edges' samples, grown by how far the surface can bulge past them.
+pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
+    let f = &b.faces[fi];
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut put = |p: P3| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    };
+    for &(e, _) in f.wires.iter().flatten() {
+        let ed = &b.edges[e];
+        put(b.verts[ed.v0].p);
+        if let Some(c) = &ed.curve {
+            for k in 0..=16 {
+                put(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0));
+            }
+        }
+    }
+    let grow = match &f.surf {
+        Surface::Plane(_) => 0.0,
+        Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
+        Surface::Torus(_, a, r) => a + r,
+        _ => f64::INFINITY,
+    };
+    (lo.map(|x| x - grow), hi.map(|x| x + grow))
+}
+
+fn cyl_aspect() -> f64 {
+    std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(3.0)
 }
 
 /// Longest triangle side wanted on a face (curved faces: a few curvature steps).
 fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
     let c = match s {
         Surface::Plane(_) => f64::INFINITY,
-        Surface::Cyl(_, r) => 3.0 * r * arc_step(*r, defl, ang),
-        Surface::Cone(_, r, _) => 3.0 * r.abs().max(defl) * arc_step(r.abs().max(defl), defl, ang),
+        Surface::Cyl(_, r) => cyl_aspect() * r * arc_step(*r, defl, ang),
+        Surface::Cone(_, r, _) => cyl_aspect() * r.abs().max(defl) * arc_step(r.abs().max(defl), defl, ang),
         Surface::Sphere(_, r) => 3.0 * r * arc_step(*r, defl, ang),
         Surface::Torus(_, _, r) => 3.0 * r * arc_step(*r, defl, ang),
         _ => maxlen,
@@ -206,14 +239,33 @@ fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
     c.min(maxlen)
 }
 
-fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mesh, String> {
+fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<(P3, P3)>) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
+    // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
+    // the region (where the other solid is) need no cap: no intersection runs on them.
+    let fcap: Vec<f64> = b
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| {
+            if !labels {
+                return f64::INFINITY;
+            }
+            if let Some((rl, rh)) = region {
+                let (lo, hi) = face_box(b, fi);
+                if (0..3).any(|k| hi[k] < rl[k] || lo[k] > rh[k]) {
+                    return f64::INFINITY;
+                }
+            }
+            face_cap(&f.surf, defl, ang, maxlen)
+        })
+        .collect();
     // Per edge, the shortest triangle side wanted on its faces (labelled meshes only).
     let mut ecap = vec![f64::INFINITY; b.edges.len()];
     if labels {
-        for f in &b.faces {
-            let c = face_cap(&f.surf, defl, ang, maxlen);
+        for (fi, f) in b.faces.iter().enumerate() {
+            let c = fcap[fi];
             for &(e, _) in f.wires.iter().flatten() {
                 ecap[e] = ecap[e].min(c);
             }
@@ -274,7 +326,10 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mes
         }
         es.push((ts, gi));
     }
+    let dbg = std::env::var_os("BZK_DEBUG_TESS").is_some();
     for (fi, f) in b.faces.iter().enumerate() {
+        let t_face = std::time::Instant::now();
+        let n_before = m.pos.len();
         let surf = &f.surf;
         let plane = if let Surface::Plane(a) = surf { Some(*a) } else { None };
         // Boundary polygons in parameter space with mesh indices.
@@ -356,7 +411,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mes
             // Interior grid, kept off the boundary.
             let (mut du, mut dv) = steps(surf, bb, defl, ang);
             if labels {
-                let cap = face_cap(surf, defl, ang, maxlen);
+                let cap = fcap[fi];
                 du = du.min(cap / su);
                 dv = dv.min(cap / sv);
             }
@@ -464,6 +519,9 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mes
             if labels {
                 m.tri_face.push(fi as u32);
             }
+        }
+        if dbg {
+            eprintln!("tess face {fi} {:?}: {} points, {:.2} ms", std::mem::discriminant(surf), m.pos.len() - n_before, t_face.elapsed().as_secs_f64() * 1e3);
         }
     }
     Ok(m)
