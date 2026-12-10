@@ -369,19 +369,43 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mes
                 let keep = 0.3 * (if nu > 1 { gu * su } else { f64::INFINITY }).min(if nv > 1 { gv * sv } else { f64::INFINITY });
                 // Boundary segments in scaled coordinates, bucketed by v for the distance test.
                 let segs: Vec<(P2, P2)> = uvpolys.iter().flat_map(|p| (0..p.len()).map(move |k| ([p[k][0] * su, p[k][1] * sv], [p[(k + 1) % p.len()][0] * su, p[(k + 1) % p.len()][1] * sv]))).collect();
-                for &u in &us {
-                    for &v in &vs {
-                        let uv = [u, v];
-                        if !point_in(&uvpolys, uv) {
-                            continue;
+                // Row by row (the same tests as point_in and a scan of all segments, without the
+                // cost per point): the boundary's crossings of the row, and the segments near it.
+                let mut grid_pts: Vec<(usize, usize)> = Vec::new();
+                for (iv, &v) in vs.iter().enumerate() {
+                    let mut xs: Vec<f64> = Vec::new();
+                    for poly in &uvpolys {
+                        let n = poly.len();
+                        let mut j = n - 1;
+                        for i in 0..n {
+                            let (a, b) = (poly[i], poly[j]);
+                            if (a[1] > v) != (b[1] > v) {
+                                xs.push((b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]) + a[0]);
+                            }
+                            j = i;
                         }
-                        let s = [u * su, v * sv];
-                        if segs.iter().any(|&(a, b)| seg_dist(s, a, b) < keep) {
-                            continue;
-                        }
-                        let g = new_point(&mut m, uv);
-                        cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
                     }
+                    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let sv_ = v * sv;
+                    let near: Vec<(P2, P2)> = segs.iter().filter(|(a, b)| a[1].min(b[1]) - keep < sv_ && a[1].max(b[1]) + keep > sv_).copied().collect();
+                    for (iu, &u) in us.iter().enumerate() {
+                        // Inside: an odd number of crossings right of u (strictly greater).
+                        let k = xs.partition_point(|&x| x <= u);
+                        if (xs.len() - k) % 2 == 0 {
+                            continue;
+                        }
+                        let s = [u * su, sv_];
+                        if near.iter().any(|&(a, b)| seg_dist(s, a, b) < keep) {
+                            continue;
+                        }
+                        grid_pts.push((iu, iv));
+                    }
+                }
+                // Inserted in the same order as before (u-major): equal Delaunay ties resolve alike.
+                grid_pts.sort_unstable();
+                for uv in grid_pts.into_iter().map(|(iu, iv)| [us[iu], vs[iv]]) {
+                    let g = new_point(&mut m, uv);
+                    cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
                 }
             }
             // Refinement: split triangles whose centre leaves the surface by more than the
