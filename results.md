@@ -375,3 +375,22 @@ medians of up to 5 repetitions of the operation alone.
 - Also: the fine-mesh region is now the union of the other solid's face boxes rather than one
   box round it all; no measurable change on 1533 (the holes run through large faces), kept as
   the tighter rule.
+
+## 2026-12-10 — Booleans: local mesh refinement at the failure spot (not kept)
+- Observation: the slowest both-pass booleans (3047, 2777, 2185, 1569: 0.06x-0.27x of
+  occt-wasm) all fail at rel 1e-3 and 2.5e-4 and pass only at 6.25e-5, so both solids are
+  meshed three times, the last 16x finer. Reasons at the coarse levels: "an intersection
+  passes a corner the mesh did not resolve", "starts at a branch point", "edge-face crossing
+  does not converge / moved away from its mesh estimate".
+- Tried: record where the failure happens and refine only the faces whose box comes within
+  2% of the size of that spot (per-face deflection factor 1/4 per round, edges take their
+  finest face's factor), before the global chain.
+- Result on 3047 cut-12-holes (one rep): base 101 ms, local 1/4 214 ms, local 1/16 778 ms
+  per round, while the global 2.5e-4 round costs 227 ms: the faces near the spot are the
+  large faces holding the holes, so a per-face refinement refines nearly as much as the
+  global one, and the branch-point refusal stays at every resolution. Total 3.8 s vs 1.2 s:
+  reverted.
+- Learned: the cost is in re-meshing large faces; the useful fixes are (a) a size field inside
+  a face (fine only near the spot), or better (b) not needing resolution at all: insert the
+  edge-face crossing the corner check finds as an event instead of refusing, and handle a run
+  that starts at a branch point from the exact tangents of both branches.
