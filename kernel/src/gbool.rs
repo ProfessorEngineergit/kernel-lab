@@ -37,8 +37,8 @@ struct Side<'a> {
     edge_tris: FxMap<(u32, u32), [u32; 2]>,
 }
 
-fn side(b: &GBrep, defl: f64, ang: f64) -> R<Side<'_>> {
-    let m = tessellate_labeled(b, defl, ang)?;
+fn side(b: &GBrep, defl: f64, ang: f64, maxlen: f64) -> R<Side<'_>> {
+    let m = tessellate_labeled(b, defl, ang, maxlen)?;
     let mut edge_tris: FxMap<(u32, u32), [u32; 2]> = FxMap::default();
     let mut count: FxMap<(u32, u32), u32> = FxMap::default();
     for t in 0..m.idx.len() / 3 {
@@ -401,6 +401,87 @@ fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
     [a[0], a[1]]
 }
 
+/// Unit tangent of the intersection of two surfaces at a point (unoriented).
+fn xtangent(fa: &Surface, fb: &Surface, ua: P2, ub: P2) -> Option<P3> {
+    let n = cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])));
+    if len(n) < 1e-6 { None } else { Some(unit(n)) }
+}
+
+/// Traces the intersection of two surfaces from `start` (tangent oriented) to `end` (or back to
+/// the start for a closed curve): predictor along the tangent, Newton on the plane across it,
+/// steps halved where the tangent turns by more than 0.2 rad.
+fn march(fa: &Surface, fb: &Surface, start: XS, end: Option<XS>, hmax: f64, max_len: f64, scale: f64) -> R<Vec<XS>> {
+    let mut out = vec![start];
+    let mut h = hmax;
+    let mut travelled = 0.0;
+    loop {
+        let x = *out.last().unwrap();
+        // Arrival: the target lies within the next step, ahead along the tangent.
+        // A loop that crosses one edge once (a seam) starts and ends at the same point: like a
+        // closed curve, it must first leave it.
+        let away = travelled > 2.0 * hmax.min(max_len / 8.0);
+        let target = match end {
+            Some(e) if dist(e.p, start.p) > 1e-9 * scale.max(1.0) || away => Some(e),
+            Some(_) => None,
+            None if away => Some(start),
+            None => None,
+        };
+        if let Some(e) = target {
+            let c = sub(e.p, x.p);
+            let cl = len(c);
+            if cl <= 1.2 * h && (cl < 1e-12 * scale.max(1.0) || dot(c, x.d) > 0.9 * cl) {
+                let mut e = e;
+                let t = xtangent(fa, fb, e.ua, e.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
+                e.d = if dot(t, x.d) < 0.0 { mul(t, -1.0) } else { t };
+                if cl < 1e-9 * scale.max(1.0) {
+                    out.pop();
+                    if out.is_empty() {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("zero-length run at {:?}", e.p);
+                        }
+                        return Err("boolean: intersection edge of zero length".into());
+                    }
+                }
+                out.push(e);
+                return Ok(out);
+            }
+        }
+        if travelled > max_len {
+            return Err("boolean: tracing the intersection did not reach its end".into());
+        }
+        let g = add(x.p, mul(x.d, h));
+        let (da, db) = (duv(fa, x.ua, x.d), duv(fb, x.ub, x.d));
+        let ga = [x.ua[0] + da[0] * h, x.ua[1] + da[1] * h];
+        let gb = [x.ub[0] + db[0] * h, x.ub[1] + db[1] * h];
+        let ok = surf_surf(fa, fb, ga, gb, g, x.d, scale).and_then(|(ua, ub, p)| {
+            let c = sub(p, x.p);
+            let cl = len(c);
+            let t = xtangent(fa, fb, ua, ub)?;
+            let t = if dot(t, x.d) < 0.0 { mul(t, -1.0) } else { t };
+            let turn = dot(t, x.d).clamp(-1.0, 1.0).acos();
+            if cl < 0.3 * h || cl > 1.5 * h || dot(c, x.d) <= 0.0 || turn > 0.2 {
+                return None;
+            }
+            Some((XS { p, ua, ub, d: t }, cl, turn))
+        });
+        match ok {
+            Some((y, cl, turn)) => {
+                out.push(y);
+                travelled += cl;
+                if turn < 0.05 {
+                    h = (h * 1.5).min(hmax);
+                }
+            }
+            None => {
+                h *= 0.5;
+                if h < 1e-7 * scale.max(1.0) {
+                    return Err("boolean: tracing the intersection stalls (tangent surfaces?)".into());
+                }
+            }
+        }
+    }
+}
+
 struct XEdge {
     curve: Curve,
     t1: f64,
@@ -442,6 +523,12 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
             let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
             if err > tol {
                 if h < 1e-7 * scale.max(1.0) {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("no convergence at piece {i} of {}: h {h:e} err {err:e}", xs.len());
+                        for (k, x) in xs.iter().enumerate().skip(i.saturating_sub(3)).take(8) {
+                            eprintln!("  {k} p {:?} d {:?}", x.p, x.d);
+                        }
+                    }
                     return Err("boolean: intersection curve does not converge (tangent surfaces?)".into());
                 }
                 ins.push((i + 1, XS { p, ua, ub, d: tangent(ua, ub, dir) }));
@@ -501,12 +588,16 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
 
 /// Ray parity of point p against a closed mesh (retries other directions near degeneracies).
 fn inside_mesh(s: &Side, p: P3) -> R<bool> {
+    let tris: Vec<[P3; 3]> = (0..s.m.idx.len() as u32 / 3).map(|t| s.tri(t)).collect();
+    inside_tris(&tris, p)
+}
+
+fn inside_tris(tris: &[[P3; 3]], p: P3) -> R<bool> {
     let dirs = [[0.5773, 0.5774, 0.5776], [-0.31, 0.83, 0.46], [0.71, -0.12, -0.69], [0.09, -0.97, 0.21]];
     'dir: for d in dirs {
         let d = unit(d);
         let mut n = 0;
-        for t in 0..s.m.idx.len() as u32 / 3 {
-            let [a, b, c] = s.tri(t);
+        for &[a, b, c] in tris {
             let e1 = sub(b, a);
             let e2 = sub(c, a);
             let h = cross(d, e2);
@@ -601,8 +692,8 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
         }
     }
     let defl = 1e-3 * scale;
-    let sa = side(a, defl, 0.25)?;
-    let sb = side(b, defl, 0.25)?;
+    let sa = side(a, defl, 0.25, 0.05 * scale)?;
+    let sb = side(b, defl, 0.25, 0.05 * scale)?;
     let (pts, segs) = intersect_meshes(&sa, &sb)?;
     if pts.is_empty() {
         return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());
@@ -698,6 +789,9 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
         if (t - tg).abs() > 2.0 * (t1 - t0).abs() + 1e-9 {
             return Err("boolean: edge-face crossing moved away from its mesh estimate".into());
         }
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("event side {sd} edge {e} face {face}: mesh {:?} exact {:?} moved {:e} t {tg} -> {t} (segment {t0} {t1})", pt.p, p, dist(pt.p, p));
+        }
         out.verts.push(GVert { p, tol });
         evv.insert(pi, EvV { v: out.verts.len() - 1, p, side: sd, edge: e, t, face, uv });
     }
@@ -716,52 +810,33 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     let mut forig: Vec<(usize, usize)> = Vec::new();
     for r in &runs {
         let (fa, fb) = (&a.faces[r.fa], &b.faces[r.fb]);
-        let mut xs: Vec<XS> = Vec::with_capacity(r.pts.len());
         let m = r.pts.len();
-        for (k, &(pi, ha, hb)) in r.pts.iter().enumerate() {
-            let dir = if k + 1 < m { sub(pts[r.pts[k + 1].0].p, pts[pi].p) } else { sub(pts[pi].p, pts[r.pts[k - 1].0].p) };
-            let dir = if len(dir) > 0.0 { unit(dir) } else { [1.0, 0.0, 0.0] };
-            let x = match evv.get(&pi) {
+        // End samples: events are fixed points; a closed loop starts at its first sample.
+        let endpoint = |k: usize| -> R<XS> {
+            let (pi, ha, hb) = r.pts[k];
+            Ok(match evv.get(&pi) {
                 Some(ev) => {
-                    // Fixed point; uv on the edge's own face from its parameter curve.
+                    // uv on the edge's own face from its parameter curve.
                     let (ua, ub) = if ev.side == 0 { (pc_uv(a, ev.edge, r.fa, ev.t, ha)?, near_uv(&fb.surf, ev.uv, hb)) } else { (near_uv(&fa.surf, ev.uv, ha), pc_uv(b, ev.edge, r.fb, ev.t, hb)?) };
-                    XS { p: ev.p, ua, ub, d: dir }
+                    XS { p: ev.p, ua, ub, d: [0.0; 3] }
                 }
                 None => {
+                    let dir = unit(sub(pts[r.pts[k + 1].0].p, pts[pi].p));
                     let (ua, ub, p) = surf_surf(&fa.surf, &fb.surf, ha, hb, pts[pi].p, dir, scale).ok_or("boolean: intersection point does not converge")?;
-                    XS { p, ua, ub, d: dir }
+                    XS { p, ua, ub, d: [0.0; 3] }
                 }
-            };
-            xs.push(x);
-        }
-        // Drop samples closer than the tolerance to the previous one (keep both ends).
-        let mut ys: Vec<XS> = Vec::with_capacity(xs.len());
-        for (k, x) in xs.iter().enumerate() {
-            if k > 0 && k + 1 < xs.len() && dist(x.p, ys.last().unwrap().p) < 1e3 * tol {
-                continue;
-            }
-            if k + 1 == xs.len() && ys.len() > 1 && dist(x.p, ys.last().unwrap().p) < 1e3 * tol {
-                ys.pop();
-            }
-            ys.push(*x);
-        }
-        if r.closed {
-            // The loop returns to its first sample exactly.
-            let first = ys[0];
-            *ys.last_mut().unwrap() = first;
-        }
-        if ys.len() < 2 || (r.closed && ys.len() < 4) {
-            return Err("boolean: intersection edge too short".into());
-        }
-        // Exact tangents.
-        for k in 0..ys.len() {
-            let dir = if k + 1 < ys.len() { sub(ys[k + 1].p, ys[k].p) } else { sub(ys[k].p, ys[k - 1].p) };
-            let n = cross(fa.surf.normal(ys[k].ua[0], ys[k].ua[1]), fb.surf.normal(ys[k].ub[0], ys[k].ub[1]));
-            if len(n) < 1e-6 {
-                return Err("boolean: surfaces tangent along the intersection".into());
-            }
-            let n = unit(n);
-            ys[k].d = if dot(n, dir) < 0.0 { mul(n, -1.0) } else { n };
+            })
+        };
+        let mut start = endpoint(0)?;
+        let end = if r.closed { None } else { Some(endpoint(m - 1)?) };
+        // Starting direction: toward the first mesh point well away from the start.
+        let far = r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 10.0 * defl).unwrap_or(pts[r.pts[1].0].p);
+        let t0 = xtangent(&fa.surf, &fb.surf, start.ua, start.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
+        start.d = if dot(t0, sub(far, start.p)) < 0.0 { mul(t0, -1.0) } else { t0 };
+        let poly: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
+        let ys = march(&fa.surf, &fb.surf, start, end, 0.02 * scale, 3.0 * poly + 20.0 * defl, scale)?;
+        if std::env::var_os("BZK_DEBUG3").is_some() {
+            eprintln!("run faces {} {} closed {}: {} mesh points, {} traced", r.fa, r.fb, r.closed, m, ys.len());
         }
         let xe = build_edge(&fa.surf, &fb.surf, ys, tol, scale)?;
         let (v0, v1) = if r.closed {
@@ -1014,6 +1089,17 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
                 (0.5 * ar, poly)
             };
             let info: Vec<(f64, Vec<P2>)> = wires.iter().map(area_of).collect();
+            if std::env::var_os("BZK_DEBUG2").is_some() {
+                eprintln!("solid {s} face {fi} {:?}: {} wires", std::mem::discriminant(&f.surf), wires.len());
+                for (wi, w) in wires.iter().enumerate() {
+                    eprintln!("  wire {wi} area {:.6e}", info[wi].0);
+                    for &u in w {
+                        let us = &uses[u];
+                        let arc = arcs.iter().any(|x| x.e == us.e);
+                        eprintln!("    e{} {} fw {} v {}->{} uv {:?} -> {:?}", us.e, if arc { "arc" } else { "piece" }, us.fw, us.v0, us.v1, us.uv0, us.uv1);
+                    }
+                }
+            }
             let outers: Vec<usize> = (0..wires.len()).filter(|&i| info[i].0 > 0.0).collect();
             if outers.is_empty() {
                 return Err("boolean: a face has holes but no outer boundary".into());
@@ -1050,6 +1136,9 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
                 }
                 out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol });
                 forig.push((s, fi));
+                if std::env::var_os("BZK_DEBUG2").is_some() {
+                    eprintln!("  -> result face {nf}: wires {grp:?}");
+                }
             }
         }
     }
@@ -1111,10 +1200,51 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
             }
         }
         out.shells.push(shell);
-        out.solids.push(vec![c]);
     }
     if out.faces.is_empty() {
         return Err("boolean: empty result".into());
+    }
+    // Solids: shells of positive volume, each with the shells of negative volume (voids) that
+    // lie inside it.
+    if out.shells.len() == 1 {
+        out.solids.push(vec![0]);
+    } else {
+        let m = tessellate_labeled(&out, defl, 0.5, f64::INFINITY)?;
+        let ns = out.shells.len();
+        let mut vol = vec![0.0; ns];
+        let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
+        for t in 0..m.idx.len() / 3 {
+            let c = comp[m.tri_face[t] as usize];
+            let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
+            vol[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
+            tris[c].push(q);
+        }
+        let mut solid_of = vec![usize::MAX; ns];
+        for c in 0..ns {
+            if vol[c] > 0.0 {
+                solid_of[c] = out.solids.len();
+                out.solids.push(vec![c]);
+            }
+        }
+        for c in 0..ns {
+            if vol[c] > 0.0 {
+                continue;
+            }
+            // A point of the void: a vertex of its first face's first edge.
+            let f = out.shells[c][0];
+            let p = out.verts[out.edges[out.faces[f].wires[0][0].0].v0].p;
+            let mut host: Option<(f64, usize)> = None;
+            for d in 0..ns {
+                if vol[d] > 0.0 && inside_tris(&tris[d], p)? && host.map_or(true, |h| vol[d] < h.0) {
+                    host = Some((vol[d], d));
+                }
+            }
+            let (_, d) = host.ok_or("boolean: a void shell lies in no solid")?;
+            out.solids[solid_of[d]].push(c);
+        }
+        if out.solids.is_empty() {
+            return Err("boolean: no shell of positive volume".into());
+        }
     }
     out.fix_tolerances();
     Ok(out)

@@ -183,21 +183,59 @@ fn inside_faces(cdt: &Cdt) -> Vec<bool> {
 }
 
 pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    mesh(b, defl, ang, false)
+    mesh(b, defl, ang, false, f64::INFINITY)
 }
 
-/// The display mesh with face, parameter and edge labels (for booleans).
-pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    mesh(b, defl, ang, true)
+/// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
+/// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
+/// mesh's crossings with another mesh follow the true intersection closely.
+pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64) -> Result<Mesh, String> {
+    mesh(b, defl, ang, true, maxlen)
 }
 
-fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool) -> Result<Mesh, String> {
+/// Longest triangle side wanted on a face (curved faces: a few curvature steps).
+fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
+    let c = match s {
+        Surface::Plane(_) => f64::INFINITY,
+        Surface::Cyl(_, r) => 3.0 * r * arc_step(*r, defl, ang),
+        Surface::Cone(_, r, _) => 3.0 * r.abs().max(defl) * arc_step(r.abs().max(defl), defl, ang),
+        Surface::Sphere(_, r) => 3.0 * r * arc_step(*r, defl, ang),
+        Surface::Torus(_, _, r) => 3.0 * r * arc_step(*r, defl, ang),
+        _ => maxlen,
+    };
+    c.min(maxlen)
+}
+
+fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
+    // Per edge, the shortest triangle side wanted on its faces (labelled meshes only).
+    let mut ecap = vec![f64::INFINITY; b.edges.len()];
+    if labels {
+        for f in &b.faces {
+            let c = face_cap(&f.surf, defl, ang, maxlen);
+            for &(e, _) in f.wires.iter().flatten() {
+                ecap[e] = ecap[e].min(c);
+            }
+        }
+    }
     // Edge samples: parameters and mesh indices.
     let mut es: Vec<(Vec<f64>, Vec<u32>)> = Vec::with_capacity(b.edges.len());
-    for e in &b.edges {
+    for (ei, e) in b.edges.iter().enumerate() {
         let ts = match &e.curve {
+            Some(c) if ecap[ei].is_finite() => {
+                // Subdivide each sampled interval to the faces' wanted length.
+                let base = sample(c, e.t0, e.t1, defl, ang);
+                let mut ts = vec![base[0]];
+                for w in base.windows(2) {
+                    let l = dist(c.at(w[0]), c.at(w[1]));
+                    let n = (l / ecap[ei]).ceil().clamp(1.0, 1000.0) as usize;
+                    for k in 1..=n {
+                        ts.push(w[0] + (w[1] - w[0]) * k as f64 / n as f64);
+                    }
+                }
+                ts
+            }
             Some(c) => sample(c, e.t0, e.t1, defl, ang),
             None => {
                 let n = ((e.t1 - e.t0) / ang).ceil().max(1.0) as usize;
@@ -316,7 +354,12 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool) -> Result<Mesh, String> {
         };
         if plane.is_none() {
             // Interior grid, kept off the boundary.
-            let (du, dv) = steps(surf, bb, defl, ang);
+            let (mut du, mut dv) = steps(surf, bb, defl, ang);
+            if labels {
+                let cap = face_cap(surf, defl, ang, maxlen);
+                du = du.min(cap / su);
+                dv = dv.min(cap / sv);
+            }
             let nu = if du.is_finite() { ((bb[2] - bb[0]) / du).ceil().clamp(1.0, 400.0) as usize } else { 1 };
             let nv = if dv.is_finite() { ((bb[3] - bb[1]) / dv).ceil().clamp(1.0, 400.0) as usize } else { 1 };
             if nu > 1 || nv > 1 {
