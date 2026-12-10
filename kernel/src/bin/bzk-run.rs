@@ -239,6 +239,74 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     }
 }
 
+/// Split of a general B-rep by a plane: its parts on either side (common and difference with a
+/// half-space box), as one shape of several solids.
+fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
+    use bzk::gbool::{boolean, BoolOp};
+    let m = bzk::tess::tessellate(g, 1e9, 1.0).map_err(Fail::Unsupported)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in &m.pos {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let d = dot(sub(hi, lo), sub(hi, lo)).sqrt() + 1e-6;
+    let c = mul(add(lo, hi), 0.5);
+    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let x = unit(cross(helper, n));
+    let y = cross(n, x);
+    let h = dot(sub(c, o), n).max(0.0) + 2.0 * d;
+    let q = sub(c, mul(n, dot(sub(c, o), n)));
+    let corner = sub(sub(q, mul(x, 2.0 * d)), mul(y, 2.0 * d));
+    let half = bzk::gprim::box_brep(corner, x, y, n, [4.0 * d, 4.0 * d, h]);
+    let above = boolean(g, &half, BoolOp::Common).map_err(Fail::Unsupported)?;
+    let below = boolean(g, &half, BoolOp::Cut).map_err(Fail::Unsupported)?;
+    Ok(Shape::G(bzk::gprim::merge(&above, &below)))
+}
+
+/// A prism that is one full circle extruded: the cylinder as a general B-rep.
+fn prism_cylinder(p: &Prism) -> Option<bzk::gbrep::GBrep> {
+    if p.slabs.len() != 1 || p.slabs[0].r.len() != 1 || p.slabs[0].r[0].len() != 1 || p.slabs[0].r[0][0].len() != 1 {
+        return None;
+    }
+    let sl = &p.slabs[0];
+    match sl.r[0][0][0] {
+        Seg::Arc { c, r, a, b, .. } if a == b => {
+            let base = add(p.o, add(add(mul(p.x, c[0]), mul(p.y, c[1])), mul(p.z, sl.z0)));
+            Some(bzk::gprim::cylinder_brep(base, p.z, p.x, r, sl.z1 - sl.z0))
+        }
+        _ => None,
+    }
+}
+
+/// Several tools cut from a general B-rep at once: disjoint cylinders become one tool.
+fn cut_many_g(g: &bzk::gbrep::GBrep, tools: &[&Shape]) -> Result<Shape, Fail> {
+    let mut gs = Vec::new();
+    for t in tools {
+        match t {
+            Shape::G(x) => gs.push(x.clone()),
+            Shape::Prism(p) => gs.push(prism_cylinder(p).ok_or_else(|| Fail::Unsupported("cut of a general B-rep by this prism".into()))?),
+            _ => return Err(Fail::Unsupported("cut of a general B-rep by this tool".into())),
+        }
+    }
+    let boxes: Vec<(P3, P3)> = gs.iter().map(bzk::gprim::bbox).collect();
+    let apart = |i: usize, j: usize| (0..3).any(|k| boxes[i].1[k] < boxes[j].0[k] || boxes[j].1[k] < boxes[i].0[k]);
+    let disjoint = (0..gs.len()).all(|i| (i + 1..gs.len()).all(|j| apart(i, j)));
+    if disjoint && !gs.is_empty() {
+        let mut tool = gs[0].clone();
+        for x in &gs[1..] {
+            tool = bzk::gprim::merge(&tool, x);
+        }
+        return bzk::gbool::boolean(g, &tool, bzk::gbool::BoolOp::Cut).map(Shape::G).map_err(Fail::Unsupported);
+    }
+    let mut cur = g.clone();
+    for x in &gs {
+        cur = bzk::gbool::boolean(&cur, x, bzk::gbool::BoolOp::Cut).map_err(Fail::Unsupported)?;
+    }
+    Ok(Shape::G(cur))
+}
+
 fn transform(s: &Shape, f: &dyn Fn(&Solid) -> Solid, g: &dyn Fn(&Prism) -> Option<Prism>, h: &dyn Fn(&Lathe) -> Option<Lathe>) -> Result<Shape, Fail> {
     transform_g(s, f, g, h, None)
 }
@@ -338,6 +406,9 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let target = s(t.int()?)?;
             let n = t.int()?;
             let tools: Vec<&Shape> = (0..n).map(|_| s(t.int()?)).collect::<Result<_, _>>()?;
+            if let Shape::G(g) = target {
+                return cut_many_g(g, &tools);
+            }
             // All tools at once when they are prisms on the target's axis.
             let frame = match (target, tools.iter().find(|x| matches!(x, Shape::Prism(_)))) {
                 (Shape::Prism(p), _) => Some(p.clone()),
@@ -404,6 +475,9 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "split" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
+            if let Shape::G(g) = a {
+                return split_g(g, o, n);
+            }
             if let Shape::Lathe(l) = a {
                 if let Some((lo, hi)) = l.split(o, n)? {
                     let parts = [lo, hi].into_iter().filter(|x| !x.r.is_empty()).map(Shape::Lathe).collect();

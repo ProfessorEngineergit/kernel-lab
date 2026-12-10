@@ -692,7 +692,8 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
         pb.push([b.ub[0] - eb[0] * h / 3.0, b.ub[1] - eb[1] * h / 3.0]);
         pb.push(b.ub);
         // Deviation of the 3D curve from both surfaces' parameter curves at a few points.
-        for s in [0.25, 0.5, 0.75] {
+        for k in 1..16 {
+            let s = k as f64 / 16.0;
             let c = hermite3(a.p, a.d, b.p, b.d, h, s);
             let qa = hermite2(a.ua, da, b.ua, db, h, s);
             let qb = hermite2(a.ub, ea, b.ub, eb, h, s);
@@ -782,7 +783,30 @@ enum St {
     Out,
 }
 
+/// The boolean, first on a mesh of 1/1000 of the parts' size; where the mesh's topology and the
+/// exact geometry disagree (an intersection passing a vertex closer than the mesh resolves), again
+/// on finer meshes.
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
+    let mut last = String::new();
+    for rel in [1e-3, 2.5e-4, 6.25e-5] {
+        match boolean_at(a, b, op, rel) {
+            Ok(g) => return Ok(g),
+            Err(e) => {
+                // Not a question of resolution: refuse at once.
+                if e.contains("degenerate mesh contact") || e.contains("not handled") || e.contains("no parameter curve") {
+                    return Err(e);
+                }
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("boolean at {rel}: {e}");
+                }
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
     // Mesh resolution relative to the parts' size.
     let bbox = |g: &GBrep| {
         let mut lo = [f64::INFINITY; 3];
@@ -817,9 +841,9 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
             }
         }
     }
-    let defl = 1e-3 * scale;
-    let sa = side(a, defl, 0.25, 0.05 * scale)?;
-    let sb = side(b, defl, 0.25, 0.05 * scale)?;
+    let defl = rel * scale;
+    let sa = side(a, defl, 0.25, 50.0 * defl)?;
+    let sb = side(b, defl, 0.25, 50.0 * defl)?;
     let (pts, segs) = intersect_meshes(&sa, &sb)?;
     if pts.is_empty() {
         return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());
