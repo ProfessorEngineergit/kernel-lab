@@ -401,6 +401,120 @@ fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
     [a[0], a[1]]
 }
 
+/// A face's trimmed domain: its wires as parameter polygons, and their 3D points.
+struct Domain {
+    polys: Vec<Vec<P2>>,
+    pts: Vec<Vec<P3>>,
+}
+
+fn domain(g: &GBrep, f: usize) -> Domain {
+    let face = &g.faces[f];
+    let mut polys = Vec::new();
+    let mut pts = Vec::new();
+    for w in &face.wires {
+        let mut poly = Vec::new();
+        let mut p3 = Vec::new();
+        for &(e, fw) in w {
+            let ed = &g.edges[e];
+            let pc = ed.pcs.iter().find(|x| x.0 == f).map(|x| if !fw && x.2.is_some() { x.2.as_ref().unwrap() } else { &x.1 });
+            let n = 24;
+            for k in 0..n {
+                let s = k as f64 / n as f64;
+                let t = if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 - (ed.t1 - ed.t0) * s };
+                let uv = match (&face.surf, pc) {
+                    (Surface::Plane(ax), _) => match &ed.curve {
+                        Some(c) => local2(ax, c.at(t)),
+                        None => continue,
+                    },
+                    (_, Some(pc)) => pc.at(t),
+                    _ => continue,
+                };
+                poly.push(uv);
+                p3.push(face.surf.at(uv[0], uv[1]));
+            }
+        }
+        if poly.len() > 2 {
+            polys.push(poly);
+            pts.push(p3);
+        }
+    }
+    Domain { polys, pts }
+}
+
+impl Domain {
+    /// Every sample inside the face, or within `near` of its boundary.
+    fn holds(&self, ys: &[XS], first: bool, near: f64) -> bool {
+        ys.iter().all(|y| {
+            let uv = if first { y.ua } else { y.ub };
+            let mut inside = false;
+            for poly in &self.polys {
+                if point_in_poly(poly, uv) {
+                    inside = !inside;
+                }
+            }
+            inside
+                || self.pts.iter().any(|w| {
+                    (0..w.len()).any(|k| {
+                        let (a, b) = (w[k], w[(k + 1) % w.len()]);
+                        let ab = sub(b, a);
+                        let l2 = dot(ab, ab);
+                        let t = if l2 > 0.0 { (dot(sub(y.p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        dist(y.p, add(a, mul(ab, t))) < near
+                    })
+                })
+        })
+    }
+}
+
+fn dist_polyline(p: P3, ys: &[XS]) -> f64 {
+    let mut best = f64::INFINITY;
+    for w in ys.windows(2) {
+        let (a, b) = (w[0].p, w[1].p);
+        let ab = sub(b, a);
+        let l2 = dot(ab, ab);
+        let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min(dist(p, add(a, mul(ab, t))));
+    }
+    best
+}
+
+/// Where a traced intersection passes close to a corner of face f (of solid g), the mesh may have
+/// missed it crossing the face's edges there: solve exactly whether an edge of f at that corner
+/// meets the other surface near the curve, other than at the curve's own ends.
+fn check_corners(g: &GBrep, f: usize, other: &Surface, odom: &Domain, ofirst: bool, ys: &[XS], defl: f64, scale: f64) -> R<()> {
+    let near = 5.0 * defl;
+    let ends = [ys[0].p, ys[ys.len() - 1].p];
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let Some(c) = &ed.curve else { continue };
+        for (v, tv) in [(ed.v0, ed.t0), (ed.v1, ed.t1)] {
+            let vp = g.verts[v].p;
+            if dist_polyline(vp, ys) > near {
+                continue;
+            }
+            // Start from the curve point nearest the vertex.
+            let mut q = ys[0];
+            for y in ys {
+                if dist(y.p, vp) < dist(q.p, vp) {
+                    q = *y;
+                }
+            }
+            let uv0 = near_uv(other, other.invert(vp, Some(q.ub)), q.ub);
+            if let Some((t, ouv, p)) = curve_surface(c, other, tv, uv0, scale) {
+                let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+                let inside = t > lo + 1e-9 * (hi - lo) && t < hi - 1e-9 * (hi - lo);
+                let known = ends.iter().any(|x| dist(*x, p) < 1e-6 * scale.max(1.0));
+                // Only a crossing inside the other face is an event the mesh missed.
+                let x = XS { p, ua: ouv, ub: ouv, d: [0.0; 3] };
+                if inside && !known && dist_polyline(p, ys) < near && odom.holds(&[x], ofirst, 0.0) {
+                    return Err("boolean: an intersection passes a corner the mesh did not resolve".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Unit tangent of the intersection of two surfaces at a point (unoriented).
 fn xtangent(fa: &Surface, fb: &Surface, ua: P2, ub: P2) -> Option<P3> {
     let n = cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])));
@@ -447,6 +561,16 @@ fn march(fa: &Surface, fb: &Surface, start: XS, end: Option<XS>, hmax: f64, max_
             }
         }
         if travelled > max_len {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                let best = out.iter().map(|y| end.map_or(dist(y.p, start.p), |e| dist(y.p, e.p))).fold(f64::INFINITY, f64::min);
+                eprintln!("march: start {:?} end {:?} travelled {travelled} max {max_len} steps {} closest {best} h {h}", start.p, end.map(|e| e.p), out.len());
+                for y in &out {
+                    eprintln!("   {:?} d {:?} ua {:?} ub {:?}", y.p, y.d, y.ua, y.ub);
+                }
+                if let Some(e) = end {
+                    eprintln!("   end ua {:?} ub {:?}", e.ua, e.ub);
+                }
+            }
             return Err("boolean: tracing the intersection did not reach its end".into());
         }
         let g = add(x.p, mul(x.d, h));
@@ -459,7 +583,9 @@ fn march(fa: &Surface, fb: &Surface, start: XS, end: Option<XS>, hmax: f64, max_
             let t = xtangent(fa, fb, ua, ub)?;
             let t = if dot(t, x.d) < 0.0 { mul(t, -1.0) } else { t };
             let turn = dot(t, x.d).clamp(-1.0, 1.0).acos();
-            if cl < 0.3 * h || cl > 1.5 * h || dot(c, x.d) <= 0.0 || turn > 0.2 {
+            // The chord must agree with the tangents at both ends (else the step jumped to
+            // another part of the curve).
+            if cl < 0.3 * h || cl > 1.5 * h || dot(c, x.d) <= 0.95 * cl || dot(c, t) <= 0.95 * cl || turn > 0.2 {
                 return None;
             }
             Some((XS { p, ua, ub, d: t }, cl, turn))
@@ -786,6 +912,12 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
         let face = other.m.tri_face[tri as usize] as usize;
         let uvg = other.uv_in(tri, pt.p);
         let (t, uv, p) = curve_surface(c, &other.b.faces[face].surf, tg, uvg, scale).ok_or("boolean: edge-face crossing does not converge")?;
+        // The crossing must lie on the edge itself, not on its curve beyond a vertex (the mesh
+        // then put it on the wrong side of that vertex).
+        let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+        if t < lo - 1e-9 * (hi - lo) || t > hi + 1e-9 * (hi - lo) {
+            return Err("boolean: an edge-face crossing lies beyond the edge's end (crossing near a vertex)".into());
+        }
         if (t - tg).abs() > 2.0 * (t1 - t0).abs() + 1e-9 {
             return Err("boolean: edge-face crossing moved away from its mesh estimate".into());
         }
@@ -808,6 +940,7 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     // Origins (solid, index) of result edges and faces, for diagnostics.
     let mut eorig: Vec<(usize, usize)> = Vec::new();
     let mut forig: Vec<(usize, usize)> = Vec::new();
+    let mut doms: [FxMap<usize, Domain>; 2] = [FxMap::default(), FxMap::default()];
     for r in &runs {
         let (fa, fb) = (&a.faces[r.fa], &b.faces[r.fb]);
         let m = r.pts.len();
@@ -834,10 +967,30 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
         let t0 = xtangent(&fa.surf, &fb.surf, start.ua, start.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
         start.d = if dot(t0, sub(far, start.p)) < 0.0 { mul(t0, -1.0) } else { t0 };
         let poly: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
-        let ys = march(&fa.surf, &fb.surf, start, end, 0.02 * scale, 3.0 * poly + 20.0 * defl, scale)?;
+        let hmax = (0.02 * scale).min(0.25 * poly).max(10.0 * tol);
+        let ys = match march(&fa.surf, &fb.surf, start, end, hmax, 3.0 * poly + 20.0 * defl, scale) {
+            Ok(y) => y,
+            Err(e) => {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("run {} {} mesh points:", r.fa, r.fb);
+                    for &(pi, ha, hb) in &r.pts {
+                        eprintln!("   {:?} ha {ha:?} hb {hb:?}", pts[pi].p);
+                    }
+                }
+                return Err(e);
+            }
+        };
         if std::env::var_os("BZK_DEBUG3").is_some() {
             eprintln!("run faces {} {} closed {}: {} mesh points, {} traced", r.fa, r.fb, r.closed, m, ys.len());
         }
+        doms[0].entry(r.fa).or_insert_with(|| domain(a, r.fa));
+        doms[1].entry(r.fb).or_insert_with(|| domain(b, r.fb));
+        let (da, db) = (&doms[0][&r.fa], &doms[1][&r.fb]);
+        if !da.holds(&ys, true, 5.0 * defl) || !db.holds(&ys, false, 5.0 * defl) {
+            return Err("boolean: an intersection leaves its face (mesh and exact topology differ)".into());
+        }
+        check_corners(a, r.fa, &fb.surf, db, false, &ys, defl, scale)?;
+        check_corners(b, r.fb, &fa.surf, da, true, &ys, defl, scale)?;
         let xe = build_edge(&fa.surf, &fb.surf, ys, tol, scale)?;
         let (v0, v1) = if r.closed {
             out.verts.push(GVert { p: xe.curve.at(0.0), tol });
@@ -1203,6 +1356,23 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     }
     if out.faces.is_empty() {
         return Err("boolean: empty result".into());
+    }
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        let mut vs: Vec<Vec<usize>> = vec![Vec::new(); out.verts.len()];
+        for (fi, f) in out.faces.iter().enumerate() {
+            for &(e, _) in f.wires.iter().flatten() {
+                for v in [out.edges[e].v0, out.edges[e].v1] {
+                    if !vs[v].contains(&comp[fi]) {
+                        vs[v].push(comp[fi]);
+                    }
+                }
+            }
+        }
+        for (v, s) in vs.iter().enumerate() {
+            if s.len() > 1 {
+                eprintln!("vertex {v} at {:?} in shells {s:?}", out.verts[v].p);
+            }
+        }
     }
     // Solids: shells of positive volume, each with the shells of negative volume (voids) that
     // lie inside it.
