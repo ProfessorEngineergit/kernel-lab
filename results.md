@@ -165,3 +165,31 @@ medians of up to 5 repetitions of the operation alone.
 - Speed, native, NIST ctc_01: import 7.4 ms vs OCCT 120 ms (16x), STEP roundtrip 6.0 ms vs 417 ms
   (70x), tessellate 9.3 ms vs 21 ms (2.3x). ctc_02 import 124 ms vs 739 ms (6x; 80 % in parameter
   curves, NURBS evaluation dominates).
+
+## 2026-12-10 — Booleans on general B-reps: topology from a mesh, geometry exact (kept)
+- Idea (DESIGN.md, gbool.rs): intersect labelled tessellations of both solids with exact
+  orient3d predicates (robust 1.2, MIT/Apache-2.0); the crossing loops give the topology (which
+  faces meet, where edges pierce faces). Every event is then solved exactly (edge-face Newton),
+  every run between events traced exactly on both surfaces (marching with chord/tangent
+  agreement), stored as C1 cubic B-splines with parameter curves on both faces. Exact checks
+  refuse wherever mesh and exact topology could differ (traced curve leaving its face, a corner
+  the mesh did not resolve, crossings beyond an edge's end); refused attempts retry on meshes
+  4x and 16x finer, then return "unsupported" so the hybrid gives the case to OCCT.
+- Split = common + cut with a half-space box; 12 holes = one cut with the merged disjoint tools.
+- Boolean category (fuse/cut/intersect of turned and shifted copies of every corpus model),
+  first full pass: 254 pass, 11 fail, 173 unsupported of 438. Of the 156 non-passing cases (other
+  than STEP import gaps), after two fixes: 78 pass, 15 fail, 63 unsupported.
+  Fixes: (1) edge tolerance from the curve/parameter-curve deviation sampled 15 times per piece
+  instead of 3 (2464: BRepCheck InvalidCurveOnSurface); (2) face boundary polygons sampled
+  adaptively to defl/2 instead of 24 points per edge (a circle of radius 41 sagged 0.34 mm, so
+  correct curves were refused as leaving their face).
+- Every remaining fail checked so far is a case OCCT 7.6 native also gets wrong (163, 346, 1622,
+  2679, 2820, 3435, 3815, ftc_06, ftc_11: OCCT with wrong volume or error; ours mostly with the
+  right volume but a checker mesh that is not manifold). 2679: a real 0.013 mm^3 lens-shaped void
+  between a cylinder and an almost tangent plane; OCCT's mesher folds at its thin tip.
+- Speed, native: ctc_01 fuse/cut/intersect turned copies 18-24 ms (OCCT native: error on all
+  four, occt-wasm 1652 ms for the one it does); 12 holes in ctc_01 38 ms vs OCCT 119 ms;
+  ctc_03 12 holes: unsupported (tangent intersection), OCCT 1713 ms.
+- Lessons: the mesh is a good oracle for topology only where it resolves the geometry; every
+  place it may not (corners, tangencies, sagging boundaries) needs an exact check that refuses,
+  and refusal plus a finer retry is cheap compared to a wrong answer.

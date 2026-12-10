@@ -38,9 +38,20 @@
 - Native OCCT diagnostics: small C++ tools built against /usr/include/opencascade (7.6):
   BRepCheck status per subshape, per-face area/volume, edge curve-vs-surface deviation (not in repo;
   build line `g++ -O1 -std=c++17 x.cpp -I/usr/include/opencascade -lTKBRep -lTKTopAlgo -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKGeomBase -lTKSTEP -lTKXSBase -lTKGeomAlgo -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209`).
-- Not yet: transforms and booleans on G shapes (corpus split/boolean/fillet cases go to OCCT in hybrid).
+- Booleans on G shapes (gbool.rs; DESIGN.md "Booleans on general B-reps"): fuse/cut/common,
+  split (half-space box), cutMany (merged disjoint tools); rigid transforms. Refuses with
+  "unsupported" when exact and mesh topology could differ (retries at 4x, 16x finer meshes).
+  Corpus boolean category: ~330 of 438 pass (results.md 2026-12-10); remaining fails are cases
+  OCCT also gets wrong. Debug: BZK_DEBUG=1 (events, refusals), BZK_DEBUG2=1 (result face wires).
+- OCCT diagnostics now in bench/tools (build.sh): brepcheck, badface, shells, shellcontact.
+- Fillet/chamfer/shell on G shapes: not yet (go to OCCT).
 
 ## Next
+- Running: full lab-native corpus pass (bench results in scratch), OCCT baselines abc native +
+  wasm (bench/results/, uncommitted until complete). Then: hybrid report per category with
+  geometric-mean speedup.
+- Boolean unsupported reasons left: edge-face crossing not converging (19), corner not resolved
+  (10), tracing not reaching its end (9), tangent stalls. Then fillet/chamfer on G shapes.
 - Hybrid drivers (hybrid-native, hybrid-wasm): 69/69 both (OCCT 66 and 64); 14.1x and 6.8x
   over OCCT across all cases both pass.
 - Next: local turned features on prisms (countersink/chamfer of a hole edge, boss-root fillet:
