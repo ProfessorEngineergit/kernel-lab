@@ -316,12 +316,21 @@ fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
 
 /// Point where curve c meets surface s, near (t, uv): (t, uv, point).
 fn curve_surface(c: &Curve, s: &Surface, mut t: f64, mut uv: P2, scale: f64) -> Option<(f64, P2, P3)> {
-    for _ in 0..40 {
+    let dbg = std::env::var_os("BZK_DEBUG").is_some();
+    for it in 0..40 {
         let (p, d) = c.d1(t);
         let (q, su, sv) = s.d1(uv[0], uv[1]);
         let r = sub(q, p);
+        if dbg && it > 30 {
+            eprintln!("curve_surface it {it}: t {t} uv {uv:?} |r| {:e}", len(r));
+        }
         // d·dt - su·du - sv·dv = q - p
-        let x = solve3([d, mul(su, -1.0), mul(sv, -1.0)], r)?;
+        let Some(x) = solve3([d, mul(su, -1.0), mul(sv, -1.0)], r) else {
+            if dbg {
+                eprintln!("curve_surface singular at t {t} uv {uv:?} |r| {:e} d {d:?} su {su:?} sv {sv:?}", len(r));
+            }
+            return None;
+        };
         t += x[0];
         uv = [uv[0] + x[1], uv[1] + x[2]];
         let step = len(mul(d, x[0]));
@@ -330,13 +339,22 @@ fn curve_surface(c: &Curve, s: &Surface, mut t: f64, mut uv: P2, scale: f64) -> 
             let q = s.at(uv[0], uv[1]);
             return if dist(p, q) < 1e-9 * scale.max(1.0) { Some((t, uv, p)) } else { None };
         }
+        // Large parameter values (lines with a far origin) limit how small a step can get:
+        // a converged residual is enough once the steps stop shrinking.
+        if len(r) < 1e-11 * scale.max(1.0) && it > 8 {
+            let p = c.at(t);
+            let q = s.at(uv[0], uv[1]);
+            if dist(p, q) < 1e-9 * scale.max(1.0) {
+                return Some((t, uv, p));
+            }
+        }
     }
     None
 }
 
 /// Intersection point of two surfaces on the plane through g across direction n.
 fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, scale: f64) -> Option<(P2, P2, P3)> {
-    for _ in 0..40 {
+    for it in 0..40 {
         let (pa, au, av) = sa.d1(ua[0], ua[1]);
         let (pb, bu, bv) = sb.d1(ub[0], ub[1]);
         let r = sub(pb, pa);
@@ -350,10 +368,15 @@ fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, s
         ua = [ua[0] + x[0], ua[1] + x[1]];
         ub = [ub[0] + x[2], ub[1] + x[3]];
         let step = len(add(mul(au, x[0]), mul(av, x[1]))) + len(add(mul(bu, x[2]), mul(bv, x[3])));
-        if step < 1e-13 * scale.max(1.0) {
+        if step < 1e-13 * scale.max(1.0) || (it > 8 && len(r) < 1e-11 * scale.max(1.0)) {
             let pa = sa.at(ua[0], ua[1]);
             let pb = sb.at(ub[0], ub[1]);
-            return if dist(pa, pb) < 1e-9 * scale.max(1.0) { Some((ua, ub, mul(add(pa, pb), 0.5))) } else { None };
+            if dist(pa, pb) < 1e-9 * scale.max(1.0) {
+                return Some((ua, ub, mul(add(pa, pb), 0.5)));
+            }
+            if step < 1e-13 * scale.max(1.0) {
+                return None;
+            }
         }
     }
     None
@@ -659,9 +682,11 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
         }
         t
     };
-    for _round in 0..12 {
+    let mut refit = vec![false; xs.len()];
+    for _round in 0..16 {
         let ts = params(&xs);
         let mut ins: Vec<(usize, XS)> = Vec::new();
+        let mut retry = false;
         for i in 0..xs.len() - 1 {
             let h = ts[i + 1] - ts[i];
             let (a, b) = (&xs[i], &xs[i + 1]);
@@ -672,9 +697,30 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
             let (ua, ub, p) = surf_surf(fa, fb, ga, gb, g, dir, scale).ok_or("boolean: intersection curve lost between samples")?;
             let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
             if err > tol {
+                if h < 1e-7 * scale.max(1.0) && !refit[i] {
+                    // Near-tangent surfaces make the normals' cross product a poor tangent at
+                    // a sample: take the tangents of this piece's ends from neighbouring samples
+                    // (once), then keep refining.
+                    for k in [i, i + 1] {
+                        let a = xs[k.saturating_sub(1)].p;
+                        let b = xs[(k + 1).min(xs.len() - 1)].p;
+                        let c = sub(b, a);
+                        if len(c) > 0.0 {
+                            xs[k].d = unit(c);
+                        }
+                    }
+                    refit[i] = true;
+                    retry = true;
+                    continue;
+                }
+                if h < 1e-7 * scale.max(1.0) && err < 1e-6 * scale.max(1.0) {
+                    // Converged as far as the parametrisations allow here (domain ends, far
+                    // origins): keep the piece; the edge tolerance takes the measured deviation.
+                    continue;
+                }
                 if h < 1e-7 * scale.max(1.0) {
                     if std::env::var_os("BZK_DEBUG").is_some() {
-                        eprintln!("no convergence at piece {i} of {}: h {h:e} err {err:e}", xs.len());
+                        eprintln!("no convergence at piece {i} of {}: h {h:e} err {err:e} (3d {:e} a {:e} b {:e}) ua {:?}->{:?} ub {:?}->{:?} surfs {:?} {:?}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), xs[i].ua, xs[i + 1].ua, xs[i].ub, xs[i + 1].ub, std::mem::discriminant(fa), std::mem::discriminant(fb));
                         for (k, x) in xs.iter().enumerate().skip(i.saturating_sub(3)).take(8) {
                             eprintln!("  {k} p {:?} d {:?}", x.p, x.d);
                         }
@@ -684,7 +730,7 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
                 ins.push((i + 1, XS { p, ua, ub, d: tangent(ua, ub, dir) }));
             }
         }
-        if ins.is_empty() {
+        if ins.is_empty() && !retry {
             break;
         }
         if xs.len() + ins.len() > 20000 {
@@ -692,6 +738,7 @@ fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64)
         }
         for (k, (i, x)) in ins.into_iter().enumerate() {
             xs.insert(i + k, x);
+            refit.insert(i + k, false);
         }
     }
     let ts = params(&xs);
