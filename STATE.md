@@ -46,6 +46,20 @@
 - OCCT diagnostics now in bench/tools (build.sh): brepcheck, badface, shells, shellcontact.
 - Fillet/chamfer/shell on G shapes: not yet (go to OCCT).
 
+## Corpus status (2026-12-10, build 2ddae34, native, 1310 cases)
+| category | n | bzk alone | OCCT 7.6 native | occt-wasm | hybrid (bzk, else occt-wasm) | speedup vs OCCT native (n) |
+|---|---|---|---|---|---|---|
+| boolean | 419 | 318 | 50 | 364 | 378 | 2.0x (40) |
+| cut12 | 105 | 82 | 100 | 100 | 99 | 0.7x (82) |
+| split | 210 | 113 | 190 | 190 | 191 | 1.2x (111) |
+| import | 111 | 100 | 105 | 105 | 107 | 24.9x (98) |
+| step | 105 | 97 | 104 | 105 | 104 | 31.4x (96) |
+| mesh | 105 | 73 | 103 | 103 | 79 | 2.5x (73) |
+| fillet/chamfer/shell | 255 | 0 | 106 | 106 | 106 | - |
+| ALL | 1310 | 783 | 758 | 1073 | 1064 | 4.3x (500) |
+- 24 of the mesh fails are reference-volume differences of 1e-9..1e-8 (results.md 2026-12-10).
+- Timings before the tessellation speedups of 24ba12f/4092d73 and with background load.
+
 ## Next
 - Running: full lab-native corpus pass (bench results in scratch), OCCT baselines abc native +
   wasm (bench/results/, uncommitted until complete). Then: hybrid report per category with
