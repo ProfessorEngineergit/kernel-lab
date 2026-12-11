@@ -76,3 +76,7 @@ of a refusal or a wrong result.
 - Profile every category in native and WASM, on a weak machine profile (single thread), and with
   threads.
 - Only categories below target; import, STEP and mesh are already fast enough.
+
+## Phase 5 (last, only when everything above is done): a readable repository
+- Clean module structure, documentation, examples, contribution guide, licence overview.
+- Name proposals for the kernel and the repository.
