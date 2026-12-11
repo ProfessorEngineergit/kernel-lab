@@ -1,5 +1,14 @@
 # State
 
+
+## Current plan: see PLAN.md (2026-12-11)
+Order: phase 1 open-ended designs (exact boolean without the auxiliary mesh, fillet as shape
+operation, shell as offset plus boolean, incremental history rebuild, tolerant import), phase 2
+missing features, phase 3 reliability, phase 4 speed. Latest measured build r42 (a5ac540):
+boolean 3.01x, split 4.76x, cut12 8.93x over native OCCT, no status change against r41.
+Next concrete step: phase 1.1, census of quadric pairs refused by the exact section and closed-form
+intersection curves for them.
+
 ## Works
 - `corpus/fetch.py --write-manifest` (or without flag to verify): NIST (11) + ABC sample (100), manifest committed.
 - `corpus/constructed.ts`: 69 hand-built cases with analytic answers.
