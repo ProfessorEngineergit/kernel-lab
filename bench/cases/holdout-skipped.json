@@ -1,0 +1,22 @@
+[
+ {
+  "id": "holdout/00000030",
+  "why": "input fails checks (only the import case kept): self-intersections: 7"
+ },
+ {
+  "id": "holdout/00001335",
+  "why": "input volume -155.22769025618567"
+ },
+ {
+  "id": "holdout/00001467",
+  "why": "input fails checks (only the import case kept): BRepCheck: invalid"
+ },
+ {
+  "id": "holdout/00001505",
+  "why": "input fails checks (only the import case kept): mesh not closed"
+ },
+ {
+  "id": "holdout/00002423",
+  "why": "input volume -3228.9368351835637"
+ }
+]
