@@ -109,6 +109,10 @@ First goal report (2026-12-11, bzk best of full4 + boolean re-run + tight mesh r
 - Env: BZK_NOEXACT (mesh path only), BZK_EXACT_ONLY, BZK_TIME (also counts pairs and root
   searches), BZK_DEBUG_X (arc offsets), BZK_NOBRANCH2.
 - Holdout: OCCT native baseline done (bench/results/occt-native-holdout.log, 732 of 1163 pass).
+  First bzk run (bench/results/lab-native-holdout.log, before the shell-pick and tight-volume
+  fixes): keep 616/732 (84 %), beyond 233/431 (54 %), 11.3x where both solve, 3.9x total, 70
+  counted wrong (25 shell "ambiguous pick" = broken cases, fixed since; boolean 17, split 8,
+  mesh 7, step 6, cut12 4, import 3). Shell, split and step to be re-run for all drivers.
 
 ## Goal now: a standalone kernel (no OCCT fallback)
 The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
