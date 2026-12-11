@@ -101,6 +101,31 @@ fn scales(s: &Surface, bb: [f64; 4]) -> (f64, f64) {
 }
 
 /// Grid steps in u and v for the initial interior points (from curvature of the iso-lines).
+fn sort_adds() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_SORT_ADDS").is_none())
+}
+
+/// Index of (x, y) along a Hilbert curve over a 1024 x 1024 grid.
+fn hilbert(mut x: u32, mut y: u32) -> u32 {
+    let mut d = 0;
+    let mut s = 512;
+    while s > 0 {
+        let rx = ((x & s) > 0) as u32;
+        let ry = ((y & s) > 0) as u32;
+        d += s * s * ((3 * rx) ^ ry);
+        if ry == 0 {
+            if rx == 1 {
+                x = 1023 - x;
+                y = 1023 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        s /= 2;
+    }
+    d
+}
+
 fn nurbs_per_span() -> usize {
     static G: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var("BZK_NURBS_PER_SPAN").ok().and_then(|x| x.parse().ok()).unwrap_or(2))
@@ -565,18 +590,44 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             // Refinement: split triangles whose centre leaves the surface by more than the
             // deflection.
             let (mut t_in, mut t_chk, mut t_ins) = (0.0, 0.0, 0.0);
+            // Points go only into inside triangles, and edge flips never cross a constraint, so
+            // the faces outside the boundary stay the same faces: found once, by their vertices.
+            // A triangle that passed the test passes it again: remembered the same way.
+            let key = |f: [FixedVertexHandle; 3]| {
+                let mut k = [f[0].index() as u64, f[1].index() as u64, f[2].index() as u64];
+                k.sort_unstable();
+                (k[0] << 42) | (k[1] << 21) | k[2]
+            };
+            // Round 0 tests every inside triangle; later rounds only those at the points the
+            // round before inserted: an insertion (and each flip it makes) creates only triangles
+            // at the new point, and the others were tested already.
+            let mut fresh: Vec<FixedVertexHandle> = Vec::new();
             for _round in 0..10 {
                 let tq = std::time::Instant::now();
-                let inside = inside_faces(&cdt);
+                let mut cand: Vec<spade::handles::FixedFaceHandle<spade::handles::InnerTag>> = Vec::new();
+                if _round == 0 {
+                    let inside = inside_faces(&cdt);
+                    cand.extend(cdt.inner_faces().filter(|f| inside[f.fix().index()]).map(|f| f.fix()));
+                } else {
+                    let mut seen: crate::fxhash::FxSet<u64> = Default::default();
+                    for &h in &fresh {
+                        for e in cdt.vertex(h).out_edges() {
+                            if let Some(f) = e.face().as_inner() {
+                                if seen.insert(key(f.vertices().map(|v| v.fix()))) {
+                                    cand.push(f.fix());
+                                }
+                            }
+                        }
+                    }
+                }
+                fresh.clear();
                 t_in += tq.elapsed().as_secs_f64() * 1e3;
                 let tq = std::time::Instant::now();
                 let mut adds: Vec<P2> = Vec::new();
-                for fh in cdt.inner_faces() {
-                    if !inside[fh.fix().index()] {
-                        continue;
-                    }
+                for &fx in &cand {
+                    let fh = cdt.face(fx);
                     let vs = fh.vertices();
-                    let p: Vec<P3> = vs.iter().map(|v| m.pos[v.data().g as usize]).collect();
+                    let p: [P3; 3] = vs.map(|v| m.pos[v.data().g as usize]);
                     let c3 = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
                     let cuv = {
                         let q = vs.iter().fold([0.0, 0.0], |a, v| [a[0] + v.position().x, a[1] + v.position().y]);
@@ -600,9 +651,19 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                     break;
                 }
                 let tq = std::time::Instant::now();
+                if sort_adds() {
+                    // Nearby points one after another: each insertion's search starts at the last.
+                    let (lo, w) = ([bb[0], bb[1]], [(bb[2] - bb[0]).max(1e-300), (bb[3] - bb[1]).max(1e-300)]);
+                    let cell = |p: &P2| {
+                        let x = (((p[0] - lo[0]) / w[0]).clamp(0.0, 1.0) * 1023.0) as u32;
+                        let y = (((p[1] - lo[1]) / w[1]).clamp(0.0, 1.0) * 1023.0) as u32;
+                        hilbert(x, y)
+                    };
+                    adds.sort_by_cached_key(cell);
+                }
                 for uv in adds {
                     let g = new_point(&mut m, uv);
-                    cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
+                    fresh.push(cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?);
                 }
                 t_ins += tq.elapsed().as_secs_f64() * 1e3;
             }

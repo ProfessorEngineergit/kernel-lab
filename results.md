@@ -703,3 +703,20 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
   geometric mean of the per-case speedup x1.11. 1002: 439M -> 214M instructions.
 - Learned: the deflection bound alone does not keep a surface mesh free of self-intersections
   where parameter lines converge.
+
+## r29/r30: tessellation refinement and STEP parser (2026-12-11, kept)
+- Refinement tests only the triangles at the points the previous round inserted (an insertion
+  and its flips only create triangles at the new point), finds the faces outside the boundary
+  once, inserts each round's points in Hilbert order, and evaluates B-spline surface points
+  without derivatives (bit-identical). 4211 tessellate 99 -> 24 ms.
+- Tried and dropped: grid lines per knot span from the control net's second-derivative bound.
+  The grid fits better, but grid points cost as much to insert as refinement points, so the
+  face got slower (98 -> 55 ms against 40 ms for the uniform grid).
+- STEP parser: entity names and enumerations shared per file, the first record of an entity
+  stored inline. ctc_04 import 248M -> 235M instructions, identical output.
+- Mesh (105): no status change, total 15.4x -> 21.0x. Boolean, cut12, split: no status
+  change (geo mean x1.06, x1.09, x1.05). Import: no status change, 18.1x -> 19.4x; step:
+  no status change, 25.1x -> 26.2x.
+- The six mesh failures are tight-volume differences of the import on files whose edges lie up to
+  3e-4 off their faces (4211: OCCT's own parameter curve is 8.7e-4 off, bzk's 3.3e-4). The
+  reference uses OCCT's projection; the check stays as it is (tools/pcdist measures this).

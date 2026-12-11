@@ -1,16 +1,19 @@
 //! ISO 10303-21 (STEP physical file) reader: entity table with parsed parameters.
 //!
 //! Only the DATA section is read. Values are kept as a small tree; references are entity ids.
+//! Entity names and enumeration values are shared per file (one allocation per distinct name).
+
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub enum Val {
     Ref(u32),
     Num(f64),
     Str(String),
-    Enum(String),
+    Enum(Rc<str>),
     List(Vec<Val>),
     /// A typed parameter such as LENGTH_MEASURE(1.0).
-    Typed(String, Vec<Val>),
+    Typed(Rc<str>, Vec<Val>),
     Null,
     Derived,
 }
@@ -31,8 +34,8 @@ impl Val {
     }
     pub fn flag(&self) -> Option<bool> {
         match self {
-            Val::Enum(e) if e == "T" => Some(true),
-            Val::Enum(e) if e == "F" => Some(false),
+            Val::Enum(e) if &**e == "T" => Some(true),
+            Val::Enum(e) if &**e == "F" => Some(false),
             _ => None,
         }
     }
@@ -41,19 +44,25 @@ impl Val {
     }
 }
 
-/// One entity: a simple record, or a complex one (several partial records).
+/// One entity: a simple record, or a complex one (several partial records: the first in
+/// name and args, the others in `more`).
 #[derive(Clone, Debug)]
 pub struct Ent {
-    pub parts: Vec<(String, Vec<Val>)>,
+    name: Rc<str>,
+    args: Vec<Val>,
+    more: Vec<(Rc<str>, Vec<Val>)>,
 }
 
 impl Ent {
-    pub fn name(&self) -> &str { &self.parts[0].0 }
-    pub fn args(&self) -> &[Val] { &self.parts[0].1 }
+    pub fn name(&self) -> &str { &self.name }
+    pub fn args(&self) -> &[Val] { &self.args }
     pub fn part(&self, n: &str) -> Option<&[Val]> {
-        self.parts.iter().find(|p| p.0 == n).map(|p| &p.1[..])
+        if &*self.name == n {
+            return Some(&self.args);
+        }
+        self.more.iter().find(|p| &*p.0 == n).map(|p| &p.1[..])
     }
-    pub fn has(&self, n: &str) -> bool { self.parts.iter().any(|p| p.0 == n) }
+    pub fn has(&self, n: &str) -> bool { &*self.name == n || self.more.iter().any(|p| &*p.0 == n) }
 }
 
 pub struct File {
@@ -74,6 +83,7 @@ impl File {
 struct P<'a> {
     s: &'a [u8],
     i: usize,
+    names: std::collections::HashMap<&'a [u8], Rc<str>>,
 }
 
 impl<'a> P<'a> {
@@ -104,13 +114,22 @@ impl<'a> P<'a> {
             Err(format!("STEP: expected '{}' at byte {}", c as char, self.i))
         }
     }
-    fn ident(&mut self) -> String {
+    fn ident(&mut self) -> Rc<str> {
         self.ws();
         let a = self.i;
         while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_' || self.s[self.i] == b'-') {
             self.i += 1;
         }
-        String::from_utf8_lossy(&self.s[a..self.i]).into_owned()
+        self.intern(a, self.i)
+    }
+    fn intern(&mut self, a: usize, b: usize) -> Rc<str> {
+        let k: &'a [u8] = &self.s[a..b];
+        if let Some(r) = self.names.get(k) {
+            return r.clone();
+        }
+        let r: Rc<str> = Rc::from(String::from_utf8_lossy(k).as_ref());
+        self.names.insert(k, r.clone());
+        r
     }
     fn uint(&mut self) -> u32 {
         let mut v: u32 = 0;
@@ -147,7 +166,7 @@ impl<'a> P<'a> {
                         }
                     }
                 }
-                Ok(Val::Str(String::from_utf8_lossy(&out).into_owned()))
+                Ok(Val::Str(if out.is_empty() { String::new() } else { String::from_utf8_lossy(&out).into_owned() }))
             }
             b'.' => {
                 self.i += 1;
@@ -155,7 +174,7 @@ impl<'a> P<'a> {
                 while self.i < self.s.len() && self.s[self.i] != b'.' {
                     self.i += 1;
                 }
-                let e = String::from_utf8_lossy(&self.s[a..self.i]).into_owned();
+                let e = self.intern(a, self.i);
                 self.i += 1;
                 Ok(Val::Enum(e))
             }
@@ -221,18 +240,18 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 
 pub fn parse(src: &[u8]) -> Result<File, String> {
     let start = find(src, b"DATA;").ok_or("STEP: no DATA section")? + 5;
-    let mut p = P { s: src, i: start };
+    let mut p = P { s: src, i: start, names: Default::default() };
     let mut idx: Vec<u32> = Vec::new();
-    let mut ents = Vec::new();
+    let mut ents = Vec::with_capacity(src.len() / 64);
     loop {
         match p.peek() {
             b'#' => {
                 p.i += 1;
                 let id = p.uint();
                 p.eat(b'=')?;
-                let mut parts = Vec::new();
-                if p.peek() == b'(' {
+                let ent = if p.peek() == b'(' {
                     p.i += 1;
+                    let mut parts = Vec::new();
                     while p.peek() != b')' {
                         let n = p.ident();
                         if n.is_empty() {
@@ -242,22 +261,27 @@ pub fn parse(src: &[u8]) -> Result<File, String> {
                         parts.push((n, a));
                     }
                     p.i += 1;
+                    if parts.is_empty() {
+                        return Err(format!("STEP: bad complex entity #{id}"));
+                    }
+                    let (name, args) = parts.remove(0);
+                    Ent { name, args, more: parts }
                 } else {
-                    let n = p.ident();
-                    let a = p.list()?;
-                    parts.push((n, a));
-                }
+                    let name = p.ident();
+                    let args = p.list()?;
+                    Ent { name, args, more: Vec::new() }
+                };
                 p.eat(b';')?;
                 if idx.len() <= id as usize {
                     idx.resize(id as usize + 1, u32::MAX);
                 }
                 idx[id as usize] = ents.len() as u32;
-                ents.push(Ent { parts });
+                ents.push(ent);
             }
             0 => break,
             _ => {
                 let w = p.ident();
-                if w == "ENDSEC" {
+                if &*w == "ENDSEC" {
                     break;
                 }
                 return Err(format!("STEP: unexpected '{w}' at byte {}", p.i));

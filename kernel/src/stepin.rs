@@ -409,10 +409,12 @@ impl<'a> Imp<'a> {
             let ed = &self.b.edges[e];
             let s = &self.b.faces[f].surf;
             let hint = self.vuv.get(&(f, ed.v0)).copied();
+            let tq = std::time::Instant::now();
             let r = match &ed.curve {
                 Some(c) => pcurve(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
+            let us = tq.elapsed().as_secs_f64() * 1e6;
             if r.1.is_finite() {
                 let (a, b) = (r.0.at(ed.t0), r.0.at(ed.t1));
                 self.vuv.entry((f, ed.v0)).or_insert(a);
@@ -420,7 +422,7 @@ impl<'a> Imp<'a> {
             }
             if std::env::var("BZK_DEBUG").is_ok() {
                 let kind = match &r.0 { PCurve::Line { .. } => "line".to_string(), PCurve::Spline { knots, .. } => format!("spline {}", knots.len()) };
-                eprintln!("pcurve e{} f{} {:?} {} dev {:e}", e, f, std::mem::discriminant(&self.b.faces[f].surf), kind, r.1);
+                eprintln!("pcurve e{} f{} {:?} {} dev {:e} curve {:?} us {us:.1}", e, f, std::mem::discriminant(&self.b.faces[f].surf), kind, r.1, ed.curve.as_ref().map(std::mem::discriminant));
             }
             self.pcs.insert((e, f), r);
         }

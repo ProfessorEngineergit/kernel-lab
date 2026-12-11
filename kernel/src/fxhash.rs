@@ -39,3 +39,4 @@ impl Hasher for Fx {
 }
 
 pub type FxMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fx>>;
+pub type FxSet<K> = std::collections::HashSet<K, BuildHasherDefault<Fx>>;

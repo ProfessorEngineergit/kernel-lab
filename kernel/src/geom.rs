@@ -547,6 +547,32 @@ impl NurbsS {
         let f = |d: [f64; 4]| [(d[0] - d[3] * p[0]) / w, (d[1] - d[3] * p[1]) / w, (d[2] - d[3] * p[2]) / w];
         (p, f(sx), f(sy))
     }
+    /// The point only: the same sums as d1 without the derivatives (bit-identical point).
+    pub fn at(&self, u: f64, v: f64) -> P3 {
+        let (u, v) = self.wrap(u, v);
+        let (pu, pv) = (self.ku.deg, self.kv.deg);
+        if pu == 0 || pv == 0 || pu > 15 || pv > 15 || !patches_on() {
+            return self.d1_deboor(u, v).0;
+        }
+        let pt = self.patch(self.ku.span_near(u, &self.patches.last_u), self.kv.span_near(v, &self.patches.last_v));
+        let (x, y) = (u - pt.uc, v - pt.vc);
+        let n = pv + 1;
+        let mut s = [0.0f64; 4];
+        for a in (0..=pu).rev() {
+            let row = &pt.c[a * n..(a + 1) * n];
+            let mut r = row[pv];
+            for b in (0..pv).rev() {
+                for k in 0..4 {
+                    r[k] = r[k] * y + row[b][k];
+                }
+            }
+            for k in 0..4 {
+                s[k] = s[k] * x + r[k];
+            }
+        }
+        let w = s[3];
+        [s[0] / w, s[1] / w, s[2] / w]
+    }
     /// Evaluation by the basis functions (reference for the patches; any degree).
     pub fn d1_deboor(&self, u: f64, v: f64) -> (P3, P3, P3) {
         let (mut bu, mut du, mut bv, mut dv) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
@@ -780,7 +806,12 @@ impl Surface {
             }
         }
     }
-    pub fn at(&self, u: f64, v: f64) -> P3 { self.d1(u, v).0 }
+    pub fn at(&self, u: f64, v: f64) -> P3 {
+        match self {
+            Surface::Nurbs(n) => n.at(u, v),
+            _ => self.d1(u, v).0,
+        }
+    }
     pub fn normal(&self, u: f64, v: f64) -> P3 {
         let (_, a, b) = self.d1(u, v);
         cross(a, b)
