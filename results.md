@@ -913,3 +913,80 @@ Regression against r42 over boolean, split and cut12 (native, 4 cores, other wor
 - split: 3435 split-oblique unsup -> pass; 4.57x. cut12: no change; 9.10x.
 - Learned: the sliver check caught no wrong result and cost three correct ones: now opt-in
   (BZK_SLIVER). The vertex-fan and shell-touch checks cost nothing here and stay on.
+
+## r47-r49: freeform pairs in the exact section, far ruling touches, crossing-wire check (2026-12-11)
+Idea: take the 47 boolean programs whose faces are not analytic (NURBS, extrusion, revolution) off
+the mesh path.
+- One parametric face against an analytic one: the existing contour tracer on the parametric face's
+  parameters against the analytic implicit function. New pieces: certified speed bounds of spline,
+  extrusion and revolution surfaces from their poles (hodograph convex hull, rational case through
+  the weights' minimum); a finer exclusion inside cells whose corners agree in sign; refinement of
+  contour samples by the direction across the chord in space (spline parameters are scaled very
+  unevenly: u over 0.008 against v over 1); edge crossings with a parametric surface by the signed
+  distance to the foot point (projection continued along the edge), roots off the surface dropped
+  (the foot jumps there), and balls covering the face (gfree::Hull) to skip far edges, far parts of
+  edges and faces that lie on one side of the analytic surface.
+- Two parametric faces (gfree.rs, new): enclosure of both parameter boxes by balls from the speed
+  bounds, pairs split until small, Newton from each small pair, tracing both ways from each point,
+  refused near tangency, where two branches come close, or where a small deeply overlapping pair
+  holds no point.
+- Outcome (exact path only, 47 programs): 4-5 solved exactly, most of the rest refused for other
+  reasons (crossings off the curves from imprecise input edges, two-crossings at a point, branch
+  ends). Speed: after the covering balls, 3904 cut-turned 711 -> 80 ms, 4135 cut-shifted 884 -> 26 ms,
+  but the mesh path does these in 57 and 5 ms. The enclosure of large spline pairs (66 x 24 poles)
+  and of revolution pairs takes seconds before refusing. In r48 (freeform on) no case changed from
+  unsupported to pass through it, boolean time rose, and split 4058 mid-z and oblique turned from
+  unsupported into wrong results (self-crossing cap wire at imprecise input vertices).
+- Kept, off by default (BZK_FREEFORM=1): the contour and enclosure code. The balls bound the speed
+  linearly in the cell size; Bezier sub-patch hulls (quadratic convergence) would be needed to make
+  the enclosure cheap.
+- Far ruling touches (kept, on): the refusal "a ruling nearly touches the other surface" (8 programs,
+  18 % of boolean time in r46) fired in all inspected cases where the touching ruling's double root
+  lies far beyond the face's v range (w = -59 against 0.8..1.9; -21469 against -11.7..0; -424
+  against +-0.54). Branches there are cut off whichever way they join, so the touch is ignored when
+  it lies more than 1 % of the size plus 10 % of the range outside. ctc_01 and ftc_09 cut-shifted
+  now exact; the others go on to other refusals (3815: an input edge 1.8e-3 off its cylinder with
+  tolerance 2.1e-4).
+- Crossing-wire check (now off by default, BZK_WIRE_CHECK=1): assemble refuses a result face whose
+  parameter curves, sampled, cross properly. Caught the 4058 split results of r48 (freeform on).
+- r49 (freeform off, far touches on, wire check on) against r46: boolean 444 fuse/cut and 1441 fuse
+  back to pass (sliver check off), no new wrong result; but the wire check refused 8 boolean and 2
+  cut-12 results that OCCT's checker finds valid (1569, 1832 x3, 2820, 4106 x2; 1107, 3331 cut-12).
+  Their crossings are artefacts: chords of two edges leaving a corner nearly tangent, and parameter
+  curve ends a little off their vertex (1e-4 off, within tolerance). Confirming a chord crossing on
+  the curves (4 x 4 sub-chords, 5 levels) removes the first kind; sparing crossings within twice the
+  vertex or edge tolerance of an end removes the second, but then also spares the real 4058
+  crossing (4.3e-4 from a vertex whose edges carry 8e-4 and 3e-3). No rule tried separates them
+  (vertex tolerance alone: 1e-7 for all, crossings at 8e-5..2.5e-4 valid, 4.3e-4 invalid). With
+  the default settings the check found no wrong result, so it is off until a sound rule is found.
+  Totals r49: boolean 12245 ms vs OCCT 34580 (2.82x), split 4.32x, cut-12 10.2x (with load).
+
+## 2026-12-11: fillets and chamfers with curved side edges and curved end faces (gfillet.rs)
+
+- Idea: the direct construction (blend cylinder or chamfer plane between two planar faces) only
+  took straight side edges and planar end faces. A curved side edge (a circle of a hole or a round)
+  is trimmed where it meets the blend's tangent line in its face: the first crossing from the
+  vertex of dot(x - p, d) = t, bracketed on 256 samples and bisected. A curved end face (cylinder,
+  cone, sphere, torus: any surface with an implicit form) is cut along the curve where the blend
+  surface meets it: on each ruling of the blend (a line) a 1D Newton solve onto the end face, joined
+  by cubic Hermite pieces with tangents from the two normals, halved until the 3D curve and both
+  parameter curves are within 1e-7 of the surfaces. Where the blend nearly touches the end face
+  (an end face tangent to a blend's face along a side edge: the normals' cross product below 0.2)
+  the 1D solve degenerates; there the general intersection fit (surface-surface projections) is
+  used instead.
+- The check that a blend removes no other edge now works on curved parts: the removed part of a
+  face is given by points around its boundary (side edges sampled), compared in the face's
+  parameters scaled to lengths, with a general point-in-polygon depth and a box reject.
+- Reliability (fillet / chamfer categories, against r31): +11 pass each (ctc_01, ftc_08, 163,
+  1313, 1832, 1973, 2052, 2679, 3215, 3400, 3570), no pass lost, no wrong result. Goal report:
+  fillet 39/56 of OCCT's passes (70 %, was 61 %), 7/27 of its failures; chamfer 33/46 (72 %),
+  9/32; zero wrong in both.
+- Speed: totals fillet 72 ms vs OCCT 1194 (16.6x), chamfer 51 vs 946 (18.6x); were 30x/26x over
+  fewer cases. The new cases cost 3-12 ms each (1313: 9.6 ms against OCCT 5.5; ftc_08: 11.7 vs
+  35.7). First version with the general fit and the region check on dense polygons: 1313 13.5 ms,
+  ftc_08 35 ms (region check 49 %: a box reject fixed it; the general fit 48 %: the 1D-solve
+  fitter halves it where it applies).
+- Still refused: "the blend runs past a side edge" (220, 1622, 2710, 3008, 4003, 4135, 4346: the
+  blend eats the side face), "an end of the edge does not join exactly three edges" (2223, 2364,
+  4314), "two blends overlap in a face" (346, ftc_07: blended edges meeting at a face), 2820.
+

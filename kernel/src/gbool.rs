@@ -706,7 +706,7 @@ pub(crate) fn out_normal(f: &GFace, uv: P2) -> P3 {
 }
 
 /// Derivative of the parameters along a 3D direction d on surface s at uv (least squares).
-fn duv(s: &Surface, uv: P2, d: P3) -> P2 {
+pub(crate) fn duv(s: &Surface, uv: P2, d: P3) -> P2 {
     let (_, su, sv) = s.d1(uv[0], uv[1]);
     let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
     let (r1, r2) = (dot(su, d), dot(sv, d));
@@ -727,7 +727,7 @@ pub(crate) struct XS {
     pub(crate) d: P3,
 }
 
-fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
+pub(crate) fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
     let (s2, s3) = (s * s, s * s * s);
     let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
     let h10 = s3 - 2.0 * s2 + s;
@@ -736,7 +736,7 @@ fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
     add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
 }
 
-fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
+pub(crate) fn hermite2(p0: P2, d0: P2, p1: P2, d1: P2, h: f64, s: f64) -> P2 {
     let a = hermite3([p0[0], p0[1], 0.0], [d0[0], d0[1], 0.0], [p1[0], p1[1], 0.0], [d1[0], d1[1], 0.0], h, s);
     [a[0], a[1]]
 }
@@ -2478,6 +2478,156 @@ fn cusp_check() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_CUSP").is_some())
 }
 
+// Off: in r49 it refused 10 valid results (chords of edges leaving a corner nearly tangent, and
+// pcurve ends a little off their vertex within tolerance) and caught no wrong one with the
+// default settings; confirming on the curves and sparing crossings near a vertex then also spared
+// the one wrong result it had caught (4058 split with BZK_FREEFORM).
+fn wire_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_WIRE_CHECK").is_some())
+}
+
+/// The first face whose wires, sampled in its parameters, cross (two segments meeting inside
+/// both, not merely touching): segments of one use next to each other, and the last and first
+/// segments of consecutive uses in a wire (they meet at the shared vertex), are not compared.
+pub(crate) fn crossing_wire(out: &GBrep) -> Option<usize> {
+    // A segment: chord ends, use id, index in its use, and the parameter interval it samples
+    // (t at its first and second end) with its parameter curve.
+    type Seg<'a> = (P2, P2, usize, usize, f64, f64, &'a PCurve);
+    let cr = |o: P2, a: P2, b: P2| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let proper = |a0: P2, a1: P2, b0: P2, b1: P2| -> bool {
+        let (d1, d2) = (cr(a0, a1, b0), cr(a0, a1, b1));
+        let (d3, d4) = (cr(b0, b1, a0), cr(b0, b1, a1));
+        let la = (a1[0] - a0[0]).hypot(a1[1] - a0[1]);
+        let lb = (b1[0] - b0[0]).hypot(b1[1] - b0[1]);
+        let eps = 1e-9 * la * lb;
+        ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+    };
+    // A chord crossing is confirmed on the curves: both pieces are cut finer and the crossing
+    // must persist between sub-chords, down to pieces far shorter than the sampling (chords of
+    // two curves leaving a corner nearly tangent cross where the curves do not).
+    fn confirm(a: (f64, f64, &PCurve), b: (f64, f64, &PCurve), depth: u32, proper: &dyn Fn(P2, P2, P2, P2) -> bool) -> Option<P2> {
+        let k = 4;
+        let pa: Vec<(f64, P2)> = (0..=k).map(|i| {
+            let t = a.0 + (a.1 - a.0) * i as f64 / k as f64;
+            (t, a.2.at(t))
+        }).collect();
+        let pb: Vec<(f64, P2)> = (0..=k).map(|i| {
+            let t = b.0 + (b.1 - b.0) * i as f64 / k as f64;
+            (t, b.2.at(t))
+        }).collect();
+        for i in 0..k {
+            for j in 0..k {
+                if !proper(pa[i].1, pa[i + 1].1, pb[j].1, pb[j + 1].1) {
+                    continue;
+                }
+                if depth == 0 {
+                    // The crossing of the two sub-chords.
+                    let (p, r) = (pa[i].1, [pa[i + 1].1[0] - pa[i].1[0], pa[i + 1].1[1] - pa[i].1[1]]);
+                    let (q, sv) = (pb[j].1, [pb[j + 1].1[0] - pb[j].1[0], pb[j + 1].1[1] - pb[j].1[1]]);
+                    let den = r[0] * sv[1] - r[1] * sv[0];
+                    let t = ((q[0] - p[0]) * sv[1] - (q[1] - p[1]) * sv[0]) / den;
+                    return Some([p[0] + r[0] * t, p[1] + r[1] * t]);
+                }
+                if let Some(x) = confirm((pa[i].0, pa[i + 1].0, a.2), (pb[j].0, pb[j + 1].0, b.2), depth - 1, proper) {
+                    return Some(x);
+                }
+            }
+        }
+        None
+    }
+    'face: for (fi, f) in out.faces.iter().enumerate() {
+        let mut segs: Vec<Seg> = Vec::new();
+        let mut nseg: Vec<usize> = Vec::new();
+        let mut prev: Vec<usize> = Vec::new();
+        let mut next: Vec<usize> = Vec::new();
+        let mut uid = 0usize;
+        let mut ue: Vec<usize> = Vec::new();
+        for w in &f.wires {
+            let base = uid;
+            let m = w.len();
+            for (k, &(e, fw)) in w.iter().enumerate() {
+                let ed = &out.edges[e];
+                let Some(pc) = ed.pcs.iter().find(|x| x.0 == fi) else { continue 'face };
+                let c = if fw { &pc.1 } else { pc.2.as_ref().unwrap_or(&pc.1) };
+                let n = match c {
+                    PCurve::Line { .. } => 1,
+                    PCurve::Spline { knots, .. } => 8 * (knots.len() - 1).max(1),
+                };
+                let mut ts: Vec<f64> = (0..=n).map(|i| ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64).collect();
+                if !fw {
+                    ts.reverse();
+                }
+                let pts: Vec<P2> = ts.iter().map(|&t| c.at(t)).collect();
+                for i in 0..n {
+                    segs.push((pts[i], pts[i + 1], uid, i, ts[i], ts[i + 1], c));
+                }
+                nseg.push(n);
+                ue.push(e);
+                prev.push(base + (k + m - 1) % m);
+                next.push(base + (k + 1) % m);
+                uid += 1;
+            }
+        }
+        if segs.len() < 3 {
+            continue;
+        }
+        // A crossing within tolerance of an end of either edge is the tolerated gap or overlap
+        // where two edges meet at a vertex, not a crossing of the boundary.
+        let at_vertex = |x: P2, ua: usize, ub: usize| -> bool {
+            let p = f.surf.at(x[0], x[1]);
+            [ue[ua], ue[ub]].iter().any(|&e| {
+                let ed = &out.edges[e];
+                [ed.v0, ed.v1].iter().any(|&v| dist(p, out.verts[v].p) <= 2.0 * out.verts[v].tol.max(ed.tol))
+            })
+        };
+        let lo = |s: &Seg| s.0[0].min(s.1[0]);
+        segs.sort_by(|a, b| lo(a).partial_cmp(&lo(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let skip = |a: &Seg, b: &Seg| -> bool {
+            if a.2 == b.2 {
+                return a.3.abs_diff(b.3) <= 1;
+            }
+            let ends = |x: &Seg, y: &Seg| next[x.2] == y.2 && x.3 + 1 == nseg[x.2] && y.3 == 0;
+            ends(a, b) || ends(b, a) || (prev[a.2] == b.2 && next[a.2] == b.2 && (a.3 == 0 || a.3 + 1 == nseg[a.2]))
+        };
+        for i in 0..segs.len() {
+            let a = segs[i];
+            let ahi = a.0[0].max(a.1[0]);
+            let (aylo, ayhi) = (a.0[1].min(a.1[1]), a.0[1].max(a.1[1]));
+            for b in segs[i + 1..].iter() {
+                if lo(b) > ahi {
+                    break;
+                }
+                if b.0[1].min(b.1[1]) > ayhi || b.0[1].max(b.1[1]) < aylo || skip(&a, b) {
+                    continue;
+                }
+                if !proper(a.0, a.1, b.0, b.1) {
+                    continue;
+                }
+                let Some(x) = confirm((a.4, a.5, a.6), (b.4, b.5, b.6), 5, &proper) else { continue };
+                if at_vertex(x, a.2, b.2) {
+                    if std::env::var_os("BZK_DEBUG_WIRE").is_some() {
+                        let p = f.surf.at(x[0], x[1]);
+                        let d: Vec<(f64, f64)> = [ue[a.2], ue[b.2]].iter().flat_map(|&e| {
+                            let ed = &out.edges[e];
+                            [ed.v0, ed.v1].map(|v| (dist(p, out.verts[v].p), out.verts[v].tol))
+                        }).collect();
+                        eprintln!("crossing at a vertex, face {fi} uses {} {}: {d:?}", a.2, b.2);
+                    }
+                    continue;
+                }
+                {
+                    if std::env::var_os("BZK_DEBUG_WIRE").is_some() {
+                        eprintln!("crossing face {fi} {:?} uses {} {} (of {}) segs {} {} of {} {}: a {:?} {:?} b {:?} {:?}", std::mem::discriminant(&f.surf), a.2, b.2, uid, a.3, b.3, nseg[a.2], nseg[b.2], a.0, a.1, b.0, b.1);
+                    }
+                    return Some(fi);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn sliver_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_SLIVER").is_some())
@@ -2553,6 +2703,16 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         }
         if u.len() == 2 && fwd[e] != 0 {
             return Err("boolean: result faces disagree in orientation along an edge".into());
+        }
+    }
+    // No face's boundary crosses itself in its parameters (sampled parameter curves; two uses
+    // meeting at a vertex are not compared at their segments there).
+    if wire_check() {
+        if let Some(fi) = crossing_wire(out) {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("crossing wire in face {fi}: {:?}", out.faces[fi].surf);
+            }
+            return Err("boolean: a face's boundary crosses itself".into());
         }
     }
     // Every vertex a manifold one: the faces round it form one fan (the corners of the faces'

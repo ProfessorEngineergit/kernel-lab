@@ -146,25 +146,9 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
                     .iter()
                     .find(|&&x| x != b.e && edge_uses(g, x).iter().any(|u| u.0 == b.f[i]))
                     .ok_or("blend: no side edge at an end")?;
-                let ad = &g.edges[a];
-                let Some(Curve::Line { p: ap, d: adir }) = &ad.curve else {
-                    if std::env::var("BZK_DEBUG_BLEND").is_ok() {
-                        let kinds: Vec<String> = edge_uses(g, a).iter().map(|u| format!("{:?}", std::mem::discriminant(&g.faces[u.0].surf))).collect();
-                        eprintln!("side edge {a} {:?} faces {kinds:?}", ad.curve.as_ref().map(|c| std::mem::discriminant(c)));
-                    }
-                    return Err("blend: a side edge is not straight".into());
-                };
-                let lp = add(b.p[k], mul(b.d[i], b.t));
-                let (_, s) = line_line(lp, b.dir, *ap, *adir).ok_or("blend: a side edge is parallel to the edge")?;
-                // The trimmed point must lie inside the side edge, away from its far end.
-                let (t0, t1) = (ad.t0.min(ad.t1), ad.t0.max(ad.t1));
-                let far = if ad.v0 == v { ad.t1 } else { ad.t0 };
-                let near = if ad.v0 == v { ad.t0 } else { ad.t1 };
-                if !(s > t0 && s < t1) || (s - far).abs() < 1e-6 * (t1 - t0) || (s - near).abs() < 1e-9 * (t1 - t0) {
-                    return Err("blend: the blend runs past a side edge".into());
-                }
+                let s = side_cut(g, a, v, b.p[k], b.d[i], b.t, b.dir)?;
                 side[i] = (a, s);
-                q[i] = add(*ap, mul(*adir, s));
+                q[i] = g.edges[a].curve.as_ref().unwrap().at(s);
                 // The end face: the side edge's other face.
                 let gf = edge_uses(g, a).iter().map(|u| u.0).find(|&f| f != b.f[i]).ok_or("blend: side edge with one face")?;
                 if gface.is_some_and(|x| x != gf) {
@@ -173,17 +157,24 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
                 gface = Some(gf);
             }
             let gf = gface.unwrap();
-            plane_of(&g.faces[gf]).ok_or("blend: an end face is not planar")?;
+            if plane_of(&g.faces[gf]).is_none() && crate::gxsect::implicit(&g.faces[gf].surf, q[0]).is_none() {
+                return Err("blend: an end face is not analytic".into());
+            }
             if std::env::var("BZK_DEBUG_BLEND").is_ok() {
                 eprintln!("blend e{} faces {:?} end {k} v{v} endface {gf} sides {:?} q {:?}", b.e, b.f, side, q);
             }
             ends.push(End { g: gf, side, q });
         }
+        let pieces: Vec<[Vec<P3>; 2]> = (0..2)
+            .map(|k| {
+                let v = if k == 0 { ed.v0 } else { ed.v1 };
+                [side_piece(g, ends[k].side[0], v), side_piece(g, ends[k].side[1], v)]
+            })
+            .collect();
         for i in 0..2 {
-            regions.push((b.f[i], vec![b.p[0], ends[0].q[i], ends[1].q[i], b.p[1]], vec![b.e, ends[0].side[i].0, ends[1].side[i].0]));
-        }
-        for (k, en) in ends.iter().enumerate() {
-            regions.push((en.g, vec![b.p[k], en.q[0], en.q[1]], vec![en.side[0].0, en.side[1].0]));
+            let mut poly = pieces[0][i].clone();
+            poly.extend(pieces[1][i].iter().rev());
+            regions.push((b.f[i], poly, vec![b.e, ends[0].side[i].0, ends[1].side[i].0]));
         }
         // New vertices: per end, the two trimmed points.
         let mut vq = [[0usize; 2]; 2];
@@ -242,34 +233,68 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         };
         let mut cuts = [0usize; 2];
         for (k, en) in ends.iter().enumerate() {
-            let (gax, _) = plane_of(&g.faces[en.g]).unwrap();
-            let curve = match axis {
-                None => {
-                    let d = sub(en.q[1], en.q[0]);
-                    Curve::Line { p: en.q[0], d: unit(d) }
+            let gsurf = &g.faces[en.g].surf;
+            let mut cut_pts: Vec<P3> = Vec::new();
+            if let Some((gax, _)) = plane_of(&g.faces[en.g]) {
+                let curve = match axis {
+                    None => {
+                        let d = sub(en.q[1], en.q[0]);
+                        Curve::Line { p: en.q[0], d: unit(d) }
+                    }
+                    Some(ax) => cyl_plane(&ax, size, &gax, en.q[0], en.q[1])?,
+                };
+                let (t0, t1) = match &curve {
+                    Curve::Line { .. } => (0.0, dist(en.q[0], en.q[1])),
+                    c => {
+                        let a0 = c.project(en.q[0], None);
+                        let mut a1 = c.project(en.q[1], Some(a0));
+                        // The short way round (the blend's section is less than a half turn).
+                        while a1 - a0 > std::f64::consts::PI {
+                            a1 -= std::f64::consts::TAU;
+                        }
+                        while a0 - a1 > std::f64::consts::PI {
+                            a1 += std::f64::consts::TAU;
+                        }
+                        if a1 < a0 {
+                            return Err("blend: unexpected arc direction".into());
+                        }
+                        (a0, a1)
+                    }
+                };
+                let dev = dist(curve.at(t0), en.q[0]).max(dist(curve.at(t1), en.q[1]));
+                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * dev), pcs: Vec::new() });
+            } else {
+                // A curved end face: the blend surface meets it along a curve traced ruling by
+                // ruling of the blend surface, fitted to the fit tolerance.
+                let (a0, ga) = (en.side[0].0, en.g);
+                let h0 = g.edges[a0].pcs.iter().find(|x| x.0 == ga).map(|x| x.1.at(en.side[0].1)).unwrap_or_else(|| gsurf.invert(en.q[0], None));
+                let ruling = |l: f64| -> (P3, P3) {
+                    match &surf {
+                        Surface::Cyl(ax, r) => {
+                            let a1 = {
+                                let q = sub(en.q[1], ax.o);
+                                dot(q, ax.y).atan2(dot(q, ax.x))
+                            };
+                            let u = l * a1;
+                            (add(ax.o, add(mul(ax.x, r * u.cos()), mul(ax.y, r * u.sin()))), ax.z)
+                        }
+                        _ => (add(en.q[0], mul(sub(en.q[1], en.q[0]), l)), b.dir),
+                    }
+                };
+                let xe = cut_on(&surf, &ruling, gsurf, en.q[0], en.q[1], h0, scale)?;
+                let n = 32;
+                for j in 1..n {
+                    cut_pts.push(xe.curve.at(xe.t1 * j as f64 / n as f64));
                 }
-                Some(ax) => cyl_plane(&ax, size, &gax, en.q[0], en.q[1])?,
-            };
-            let (t0, t1) = match &curve {
-                Curve::Line { .. } => (0.0, dist(en.q[0], en.q[1])),
-                c => {
-                    let a0 = c.project(en.q[0], None);
-                    let mut a1 = c.project(en.q[1], Some(a0));
-                    // The short way round (the blend's section is less than a half turn).
-                    while a1 - a0 > std::f64::consts::PI {
-                        a1 -= std::f64::consts::TAU;
-                    }
-                    while a0 - a1 > std::f64::consts::PI {
-                        a1 += std::f64::consts::TAU;
-                    }
-                    if a1 < a0 {
-                        return Err("blend: unexpected arc direction".into());
-                    }
-                    (a0, a1)
-                }
-            };
-            let dev = dist(curve.at(t0), en.q[0]).max(dist(curve.at(t1), en.q[1]));
-            out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * dev), pcs: Vec::new() });
+                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * xe.dev), pcs: vec![(en.g, xe.pb, None)] });
+            }
+            {
+                let mut poly = pieces[k][0].clone();
+                poly.extend(cut_pts);
+                poly.extend(pieces[k][1].iter().rev());
+                poly.pop();
+                regions.push((en.g, poly, vec![en.side[0].0, en.side[1].0]));
+            }
             cuts[k] = out.edges.len() - 1;
             // In the end face: between the two side edges at the old vertex.
             let v = if k == 0 { ed.v0 } else { ed.v1 };
@@ -358,6 +383,265 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     Ok(out)
 }
 
+/// Parameter where side edge `a` (from its end at vertex v) meets the blend's tangent line: the
+/// points x of the face with dot(x - p, d) = t, d the in-face direction away from the edge.
+fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f64> {
+    let ad = &g.edges[a];
+    if ad.v0 == ad.v1 {
+        return Err("blend: a side edge is closed".into());
+    }
+    let c = ad.curve.as_ref().ok_or("blend: a side edge has no curve")?;
+    let (t0, t1) = (ad.t0.min(ad.t1), ad.t0.max(ad.t1));
+    let far = if ad.v0 == v { ad.t1 } else { ad.t0 };
+    let near = if ad.v0 == v { ad.t0 } else { ad.t1 };
+    let s = match c {
+        Curve::Line { p: ap, d: adir } => {
+            let lp = add(p, mul(d, t));
+            line_line(lp, dir, *ap, *adir).ok_or("blend: a side edge is parallel to the edge")?.1
+        }
+        _ => {
+            // The first crossing from the vertex (where the offset is -t), bracketed on samples
+            // and bisected to the end.
+            let f = |x: f64| dot(sub(c.at(x), p), d) - t;
+            let n = 256;
+            let mut a = (near, f(near));
+            let mut br = None;
+            for k in 1..=n {
+                let x = near + (far - near) * k as f64 / n as f64;
+                let fx = f(x);
+                if a.1 < 0.0 && fx >= 0.0 {
+                    br = Some((a, (x, fx)));
+                    break;
+                }
+                a = (x, fx);
+            }
+            let ((mut x0, _), (mut x1, _)) = br.ok_or("blend: the blend runs past a side edge")?;
+            for _ in 0..200 {
+                let m = 0.5 * (x0 + x1);
+                if m == x0 || m == x1 {
+                    break;
+                }
+                if f(m) < 0.0 {
+                    x0 = m;
+                } else {
+                    x1 = m;
+                }
+            }
+            0.5 * (x0 + x1)
+        }
+    };
+    if !(s > t0 && s < t1) || (s - far).abs() < 1e-6 * (t1 - t0) || (s - near).abs() < 1e-9 * (t1 - t0) {
+        return Err("blend: the blend runs past a side edge".into());
+    }
+    Ok(s)
+}
+
+/// Points of the removed part of a side edge, from the vertex to the trimmed point.
+fn side_piece(g: &GBrep, (a, s): (usize, f64), v: usize) -> Vec<P3> {
+    let ad = &g.edges[a];
+    let c = ad.curve.as_ref().unwrap();
+    let near = if ad.v0 == v { ad.t0 } else { ad.t1 };
+    let n = if matches!(c, Curve::Line { .. }) { 1 } else { 32 };
+    let mut pts: Vec<P3> = (0..=n).map(|k| c.at(near + (s - near) * k as f64 / n as f64)).collect();
+    pts[0] = g.verts[v].p;
+    pts
+}
+
+/// The curve where the blend surface meets a curved end face between q0 and q1: points on the
+/// blend's rulings (ruling(l), l in [0, 1], a point and a unit direction) solved onto the end
+/// surface (a 1D solve each), joined by cubic Hermite pieces with exact tangents, halved until
+/// the 3D curve and both parameter curves stay within the fit tolerance. h0: q0's parameters
+/// on the end surface.
+fn cut_on(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+    match cut_fast(blend, ruling, gs, q0, q1, h0, scale) {
+        Ok(x) => Ok(x),
+        Err(_) => cut_general(blend, ruling, gs, q0, q1, h0, scale),
+    }
+}
+
+fn cut_fast(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+    use crate::gbool::{duv, hermite2, hermite3};
+    struct Smp {
+        l: f64,
+        w: f64,
+        p: P3,
+        ua: P2,
+        ub: P2,
+        d: P3,
+    }
+    let tol = 1e-7_f64.max(1e-10 * scale);
+    let h = 1e-7 * scale.max(1e-3);
+    let (b0, d0) = ruling(0.0);
+    let (b1, d1) = ruling(1.0);
+    let (w0, w1) = (dot(sub(q0, b0), d0), dot(sub(q1, b1), d1));
+    let solve = |l: f64, guess: f64| -> Option<(P3, f64)> {
+        let (b, d) = ruling(l);
+        let f = |x: f64| crate::gxsect::implicit(gs, add(b, mul(d, x))).unwrap_or(f64::NAN);
+        let mut x = guess;
+        for _ in 0..50 {
+            let fx = f(x);
+            if !fx.is_finite() {
+                return None;
+            }
+            if fx.abs() < 1e-13 * scale.max(1.0) {
+                return if (x - guess).abs() < 0.5 * scale { Some((add(b, mul(d, x)), x)) } else { None };
+            }
+            let df = (f(x + h) - f(x - h)) / (2.0 * h);
+            if !(df.abs() > 1e-3) {
+                // The ruling runs nearly along the end face.
+                return None;
+            }
+            x -= fx / df;
+        }
+        None
+    };
+    // The tangent from the surfaces' normals; where they nearly touch (an end face tangent to a
+    // blend's face along a side edge) the 1D solve degenerates too, and the caller falls back to
+    // the general intersection fit.
+    let smp = |l: f64, w: f64, p: P3, ha: P2, hb: P2, along: P3| -> Option<Smp> {
+        let ua = blend.invert(p, Some(ha));
+        let ub = gs.invert(p, Some(hb));
+        let (na, nb) = (blend.normal(ua[0], ua[1]), gs.normal(ub[0], ub[1]));
+        let t = cross(na, nb);
+        let lt = len(t);
+        if !(lt > 0.2 * len(na) * len(nb)) {
+            return None;
+        }
+        let d = if dot(t, along) < 0.0 { mul(t, -1.0 / lt) } else { mul(t, 1.0 / lt) };
+        Some(Smp { l, w, p, ua, ub, d })
+    };
+    let bad = || -> String { "blend: the blend surface does not cross the end face cleanly".into() };
+    let n0 = 16;
+    let mut pts: Vec<(f64, f64, P3)> = vec![(0.0, w0, q0)];
+    for k in 1..n0 {
+        let l = k as f64 / n0 as f64;
+        let guess = pts.last().unwrap().1 + (w1 - w0) / n0 as f64;
+        let (p, w) = solve(l, guess).ok_or_else(bad)?;
+        pts.push((l, w, p));
+    }
+    pts.push((1.0, w1, q1));
+    let mut xs: Vec<Smp> = Vec::new();
+    let (mut ha, mut hb) = (blend.invert(q0, None), h0);
+    for k in 0..pts.len() {
+        let along = sub(pts[(k + 1).min(pts.len() - 1)].2, pts[k.saturating_sub(1)].2);
+        let x = smp(pts[k].0, pts[k].1, pts[k].2, ha, hb, along).ok_or_else(bad)?;
+        ha = x.ua;
+        hb = x.ub;
+        xs.push(x);
+    }
+    let mut dev: f64 = 0.0;
+    let mut i = 0;
+    while i + 1 < xs.len() {
+        let (a, b) = (&xs[i], &xs[i + 1]);
+        let hh = dist(a.p, b.p);
+        let (da0, da1) = (duv(blend, a.ua, a.d), duv(blend, b.ua, b.d));
+        let (db0, db1) = (duv(gs, a.ub, a.d), duv(gs, b.ub, b.d));
+        let mut e: f64 = 0.0;
+        for s in [0.25, 0.5, 0.75] {
+            let c = hermite3(a.p, a.d, b.p, b.d, hh, s);
+            let qa = hermite2(a.ua, da0, b.ua, da1, hh, s);
+            let qb = hermite2(a.ub, db0, b.ub, db1, hh, s);
+            e = e.max(dist(c, blend.at(qa[0], qa[1]))).max(dist(c, gs.at(qb[0], qb[1])));
+        }
+        if e > 0.5 * tol {
+            if xs.len() > 4000 || b.l - a.l < 1e-9 {
+                return Err("blend: the end face curve needs too many pieces".into());
+            }
+            let l = 0.5 * (a.l + b.l);
+            let (p, w) = solve(l, 0.5 * (a.w + b.w)).ok_or_else(bad)?;
+            let x = smp(l, w, p, a.ua, a.ub, sub(b.p, a.p)).ok_or_else(bad)?;
+            xs.insert(i + 1, x);
+            continue;
+        }
+        dev = dev.max(e);
+        i += 1;
+    }
+    // Bezier poles of the pieces, then the C1 B-spline with double interior knots.
+    let n = xs.len() - 1;
+    let mut ts = vec![0.0];
+    for k in 0..n {
+        ts.push(ts[k] + dist(xs[k].p, xs[k + 1].p));
+    }
+    let mut bp: Vec<P3> = vec![xs[0].p];
+    let mut pa: Vec<P2> = vec![xs[0].ua];
+    let mut pb: Vec<P2> = vec![xs[0].ub];
+    for k in 0..n {
+        let hh = ts[k + 1] - ts[k];
+        let (a, b) = (&xs[k], &xs[k + 1]);
+        let (da0, da1) = (duv(blend, a.ua, a.d), duv(blend, b.ua, b.d));
+        let (db0, db1) = (duv(gs, a.ub, a.d), duv(gs, b.ub, b.d));
+        bp.push(add(a.p, mul(a.d, hh / 3.0)));
+        bp.push(sub(b.p, mul(b.d, hh / 3.0)));
+        pa.push([a.ua[0] + da0[0] * hh / 3.0, a.ua[1] + da0[1] * hh / 3.0]);
+        pa.push([b.ua[0] - da1[0] * hh / 3.0, b.ua[1] - da1[1] * hh / 3.0]);
+        pa.push(b.ua);
+        pb.push([a.ub[0] + db0[0] * hh / 3.0, a.ub[1] + db0[1] * hh / 3.0]);
+        pb.push([b.ub[0] - db1[0] * hh / 3.0, b.ub[1] - db1[1] * hh / 3.0]);
+        pb.push(b.ub);
+    }
+    bp.push(xs[n].p);
+    let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
+    Ok(crate::gbool::XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev })
+}
+
+/// The same curve through the general intersection fit (surface-surface projections), for
+/// ends where the blend nearly touches the end face.
+fn cut_general(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+    use crate::gbool::XS;
+    let n = 16;
+    let (b0, d0) = ruling(0.0);
+    let (b1, d1) = ruling(1.0);
+    let (w0, w1) = (dot(sub(q0, b0), d0), dot(sub(q1, b1), d1));
+    let h = 1e-7 * scale.max(1e-3);
+    let mut pts: Vec<P3> = vec![q0];
+    let mut w = w0;
+    for k in 1..n {
+        let l = k as f64 / n as f64;
+        let (b, d) = ruling(l);
+        let mut x = if k == 1 { w0 + (w1 - w0) * l } else { w + (w1 - w0) / n as f64 };
+        let f = |x: f64| crate::gxsect::implicit(gs, add(b, mul(d, x))).unwrap_or(f64::NAN);
+        let mut ok = false;
+        for _ in 0..50 {
+            let fx = f(x);
+            if !fx.is_finite() {
+                break;
+            }
+            if fx.abs() < 1e-13 * scale.max(1.0) {
+                ok = true;
+                break;
+            }
+            let df = (f(x + h) - f(x - h)) / (2.0 * h);
+            if !(df.abs() > 1e-3) {
+                break;
+            }
+            x -= fx / df;
+        }
+        if !ok || (x - w).abs() > 0.5 * scale {
+            return Err("blend: the blend surface does not cross the end face cleanly".into());
+        }
+        w = x;
+        pts.push(add(b, mul(d, x)));
+    }
+    pts.push(q1);
+    let mut xs: Vec<XS> = Vec::new();
+    let (mut ha, mut hb) = (blend.invert(q0, None), h0);
+    for k in 0..pts.len() {
+        let p = pts[k];
+        let ua = blend.invert(p, Some(ha));
+        let ub = gs.invert(p, Some(hb));
+        ha = ua;
+        hb = ub;
+        let along = sub(pts[(k + 1).min(pts.len() - 1)], pts[k.saturating_sub(1)]);
+        let t = cross(blend.normal(ua[0], ua[1]), gs.normal(ub[0], ub[1]));
+        let lt = len(t);
+        let d = if lt < 1e-12 { unit(along) } else if dot(t, along) < 0.0 { mul(t, -1.0 / lt) } else { mul(t, 1.0 / lt) };
+        xs.push(XS { p, ua, ub, d });
+    }
+    let tol = 1e-7_f64.max(1e-10 * scale);
+    crate::gbool::build_edge(blend, gs, xs, tol, scale).map_err(|e| format!("blend: {e}"))
+}
+
 fn en_point(ends: &[End], k: usize, i: usize) -> P3 {
     ends[k].q[i]
 }
@@ -408,39 +692,61 @@ pub(crate) fn cyl_plane(ax: &Ax, r: f64, gax: &Ax, p0: P3, p1: P3) -> R<Curve> {
     Ok(Curve::Ellipse { ax: cax, a, b: r })
 }
 
-/// The removed parts of faces must hold no other edge of the face and must not overlap.
+/// The removed parts of faces must hold no other edge of the face and must not overlap. A part
+/// is given by points around its boundary; curved faces are compared in their parameters,
+/// scaled to lengths at the part's first point.
 fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)], tol: f64) -> R<()> {
     let margin = 10.0 * tol;
-    let poly2 = |f: usize, poly: &[P3]| -> Option<(Ax, Vec<P2>)> {
-        let (ax, _) = plane_of(&g.faces[f])?;
-        let mut q: Vec<P2> = poly.iter().map(|p| local2(&ax, *p)).collect();
-        let mut ar = 0.0;
-        for k in 0..q.len() {
-            let (a, b) = (q[k], q[(k + 1) % q.len()]);
-            ar += a[0] * b[1] - b[0] * a[1];
+    // The face's 2D map near a point.
+    let map = |f: usize, at: P3| -> Box<dyn Fn(P3) -> P2 + '_> {
+        let face = &g.faces[f];
+        if let Some((ax, _)) = plane_of(face) {
+            return Box::new(move |p: P3| local2(&ax, p));
         }
-        if ar < 0.0 {
-            q.reverse();
-        }
-        Some((ax, q))
+        let sf = &face.surf;
+        let h = sf.invert(at, None);
+        let (_, du, dv) = sf.d1(h[0], h[1]);
+        let (su, sv) = (len(du).max(1e-300), len(dv).max(1e-300));
+        Box::new(move |p: P3| {
+            let q = sf.invert(p, Some(h));
+            [q[0] * su, q[1] * sv]
+        })
     };
-    // Signed distance inside a counter-clockwise convex polygon (positive inside).
+    let seg_d = |a: P2, b: P2, p: P2| -> f64 {
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let l2 = e[0] * e[0] + e[1] * e[1];
+        let t = if l2 > 0.0 { (((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        (p[0] - a[0] - t * e[0]).hypot(p[1] - a[1] - t * e[1])
+    };
+    // Signed distance to the polygon's boundary, positive inside.
     let depth = |q: &[P2], p: P2| -> f64 {
         let mut d = f64::INFINITY;
+        let mut inside = false;
         for k in 0..q.len() {
             let (a, b) = (q[k], q[(k + 1) % q.len()]);
-            let e = [b[0] - a[0], b[1] - a[1]];
-            let l = (e[0] * e[0] + e[1] * e[1]).sqrt();
-            if l < 1e-300 {
-                continue;
+            d = d.min(seg_d(a, b, p));
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                if x > p[0] {
+                    inside = !inside;
+                }
             }
-            d = d.min((e[0] * (p[1] - a[1]) - e[1] * (p[0] - a[0])) / l);
         }
-        d
+        if inside { d } else { -d }
     };
-    let mut polys: Vec<(usize, Ax, Vec<P2>)> = Vec::new();
+    let orient = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     for (f, poly, skip) in regions {
-        let (ax, q) = poly2(*f, poly).ok_or("blend: a face is not planar")?;
+        let m = map(*f, poly[0]);
+        let q: Vec<P2> = poly.iter().map(|p| m(*p)).collect();
+        // Points outside the part's box widened by the margin are clear of it.
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in &q {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k] - 2.0 * margin);
+                hi[k] = hi[k].max(p[k] + 2.0 * margin);
+            }
+        }
+        let near = |p: P2| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
         for &(e, _) in g.faces[*f].wires.iter().flatten() {
             if skip.contains(&e) {
                 continue;
@@ -449,38 +755,31 @@ fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)], tol: f64) 
             let Some(c) = &ed.curve else { continue };
             let n = if matches!(c, Curve::Line { .. }) { 16 } else { 256 };
             for k in 0..=n {
-                let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64);
-                if depth(&q, local2(&ax, p)) > -margin {
+                let p = m(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64));
+                if near(p) && depth(&q, p) > -margin {
                     return Err("blend: the blend reaches another edge of a face".into());
                 }
             }
         }
-        polys.push((*f, ax, q));
     }
-    // Two removed parts of one face must not overlap (separating axis test, convex polygons).
-    for i in 0..polys.len() {
-        for j in i + 1..polys.len() {
-            if polys[i].0 != polys[j].0 {
+    // Two removed parts of one face must not overlap.
+    for i in 0..regions.len() {
+        for j in i + 1..regions.len() {
+            if regions[i].0 != regions[j].0 {
                 continue;
             }
-            let a = &polys[i].2;
-            let b: Vec<P2> = regions[j].1.iter().map(|p| local2(&polys[i].1, *p)).collect();
-            let mut b = b;
-            let mut ar = 0.0;
-            for k in 0..b.len() {
-                let (p, q) = (b[k], b[(k + 1) % b.len()]);
-                ar += p[0] * q[1] - q[0] * p[1];
-            }
-            if ar < 0.0 {
-                b.reverse();
-            }
-            let separated = |x: &[P2], y: &[P2]| (0..x.len()).any(|k| y.iter().all(|&p| {
-                let (a0, a1) = (x[k], x[(k + 1) % x.len()]);
-                let e = [a1[0] - a0[0], a1[1] - a0[1]];
-                let l = (e[0] * e[0] + e[1] * e[1]).sqrt().max(1e-300);
-                (e[0] * (p[1] - a0[1]) - e[1] * (p[0] - a0[0])) / l < margin
-            }));
-            if !(separated(a, &b) || separated(&b, a)) {
+            let m = map(regions[i].0, regions[i].1[0]);
+            let a: Vec<P2> = regions[i].1.iter().map(|p| m(*p)).collect();
+            let b: Vec<P2> = regions[j].1.iter().map(|p| m(*p)).collect();
+            let deep = a.iter().any(|&p| depth(&b, p) > margin) || b.iter().any(|&p| depth(&a, p) > margin);
+            let cross = (0..a.len()).any(|x| {
+                let (a0, a1) = (a[x], a[(x + 1) % a.len()]);
+                (0..b.len()).any(|y| {
+                    let (b0, b1) = (b[y], b[(y + 1) % b.len()]);
+                    orient(a0, a1, b0) * orient(a0, a1, b1) < 0.0 && orient(b0, b1, a0) * orient(b0, b1, a1) < 0.0
+                })
+            });
+            if deep || cross {
                 return Err("blend: two blends overlap in a face".into());
             }
         }
