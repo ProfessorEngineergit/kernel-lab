@@ -774,10 +774,30 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                 }
                 let (rs, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
-                let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-                for q in dm.finest()?.polys.iter().flatten() {
-                    bx = [bx[0].min(q[0]), bx[1].min(q[1]), bx[2].max(q[0]), bx[3].max(q[1])];
-                }
+                // The face's parameter box from its coarse boundary, widened by that boundary's
+                // error (4 x its deflection, in length along the rulings and in angle by the
+                // smallest radius); the fine boundary where the radius gets small.
+                let pbox = |polys: &Vec<Vec<P2>>| {
+                    let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                    for q in polys.iter().flatten() {
+                        bx = [bx[0].min(q[0]), bx[1].min(q[1]), bx[2].max(q[0]), bx[3].max(q[1])];
+                    }
+                    bx
+                };
+                let cb = pbox(&dm.polys);
+                let wpad = 4.0 * cdefl;
+                let rmin = match rs {
+                    Surface::Cyl(_, r) => *r,
+                    Surface::Cone(_, r, al) => (r + (cb[1] - wpad) * al.sin()).abs().min((r + (cb[3] + wpad) * al.sin()).abs()),
+                    _ => 0.0,
+                };
+                let bx = if rmin > 1e-2 * scale {
+                    let upad = if cb[2] - cb[0] > TAU - 1e-9 { 0.0 } else { wpad / rmin };
+                    let ub = if cb[2] - cb[0] + 2.0 * upad >= TAU { [cb[0], cb[0] + TAU] } else { [cb[0] - upad, cb[2] + upad] };
+                    [ub[0], cb[1] - wpad, ub[1], cb[3] + wpad]
+                } else {
+                    pbox(&dm.finest()?.polys)
+                };
                 let pu = 1e-9 * (bx[2] - bx[0]).abs().max(1.0);
                 let bx = [bx[0] - pu, bx[1], bx[2] + pu, bx[3]];
                 let mut cs = ruled_ssi(rs, os, bx, tau, scale).or_else(|| dbg(why))?;
@@ -1456,4 +1476,104 @@ fn poly_param(c: &Comp, p: P3) -> (f64, f64) {
         }
     }
     best
+}
+
+/// Point-in-solid by ray parity against the exact faces of a solid of planes, cylinders, cones
+/// and spheres: along a ray each surface's quadric is a quadratic, and every hit is classified
+/// against its face's boundary. A ray that passes near a face boundary, touches a surface or
+/// starts on one is not trusted: up to seven directions are tried, then None.
+pub(crate) struct RayClass<'a> {
+    g: &'a GBrep,
+    doms: Vec<std::cell::OnceCell<Option<FDom<'a>>>>,
+    boxes: Vec<(P3, P3)>,
+    scale: f64,
+}
+
+impl<'a> RayClass<'a> {
+    pub(crate) fn new(g: &'a GBrep, scale: f64) -> Option<RayClass<'a>> {
+        for f in &g.faces {
+            if !matches!(f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..)) {
+                return None;
+            }
+        }
+        Some(RayClass { g, doms: (0..g.faces.len()).map(|_| std::cell::OnceCell::new()).collect(), boxes: (0..g.faces.len()).map(|f| face_box(g, f)).collect(), scale })
+    }
+
+    pub(crate) fn inside(&self, p: P3) -> Option<bool> {
+        let tau = 1e-9 * self.scale.max(1.0);
+        let margin = 1e-5 * self.scale;
+        // Fixed, irregular directions (reproducible).
+        const DIRS: [[f64; 3]; 7] = [[0.5773, 0.6312, 0.5180], [-0.2871, 0.8013, -0.5248], [0.9127, -0.3061, 0.2706], [-0.6649, -0.4472, 0.5983], [0.1102, -0.7743, -0.6231], [-0.8517, 0.1729, -0.4946], [0.3810, 0.3326, -0.8627]];
+        'dir: for d in DIRS {
+            let d = unit(d);
+            let mut count = 0usize;
+            for (f, face) in self.g.faces.iter().enumerate() {
+                // Ray against the face's box.
+                let (lo, hi) = self.boxes[f];
+                let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+                for k in 0..3 {
+                    if d[k].abs() < 1e-300 {
+                        if p[k] < lo[k] - margin || p[k] > hi[k] + margin {
+                            t1 = -1.0;
+                        }
+                        continue;
+                    }
+                    let (a, b) = ((lo[k] - margin - p[k]) / d[k], (hi[k] + margin - p[k]) / d[k]);
+                    t0 = t0.max(a.min(b));
+                    t1 = t1.min(a.max(b));
+                }
+                if t1 < t0 {
+                    continue;
+                }
+                let s = &face.surf;
+                let c = quadric(s, p)?;
+                let fp = quadric(s, add(p, d))?;
+                let fm = quadric(s, sub(p, d))?;
+                let (qa, qb) = (0.5 * (fp + fm) - c, 0.5 * (fp - fm));
+                let mut roots: Vec<f64> = Vec::new();
+                if matches!(s, Surface::Plane(_)) {
+                    if qb.abs() < 1e-9 {
+                        continue; // parallel: no crossing (on it is caught by the start test)
+                    }
+                    roots.push(-c / qb);
+                } else {
+                    let disc = qb * qb - 4.0 * qa * c;
+                    if qa.abs() < 1e-12 {
+                        continue 'dir; // along a ruling or an asymptote
+                    }
+                    if disc < 0.0 {
+                        continue;
+                    }
+                    if disc.sqrt() / qa.abs() < 1e-6 * self.scale {
+                        continue 'dir; // touching (two hits closer than 1e-6 x size)
+                    }
+                    let q = -0.5 * (qb + qb.signum() * disc.sqrt());
+                    roots.push(q / qa);
+                    if q != 0.0 {
+                        roots.push(c / q);
+                    }
+                }
+                for t in roots {
+                    if t.abs() < 1e-6 * self.scale {
+                        return None; // on the surface
+                    }
+                    if t < 0.0 {
+                        continue;
+                    }
+                    let x = add(p, mul(d, t));
+                    if !on_nappe(s, x, tau) {
+                        continue;
+                    }
+                    let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
+                    match dom.as_ref()?.classify(s, x, margin) {
+                        None => continue 'dir,
+                        Some((true, _)) => count += 1,
+                        Some((false, _)) => {}
+                    }
+                }
+            }
+            return Some(count % 2 == 1);
+        }
+        None
+    }
 }

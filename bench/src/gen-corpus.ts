@@ -18,7 +18,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const SET = process.env.BENCH_SET ?? 'corpus';
@@ -62,7 +62,70 @@ function moved(m: MeshInput, f: (p: V3) => V3): MeshInput {
   return { positions: P, indices: m.indices };
 }
 
+/**
+ * A point picking the face to open: on the face, clear of every other face (1e-3 of the
+ * diagonal). The face's centre of mass projected onto it can land on a hole's edge, which no
+ * kernel can resolve ("ambiguous pick"): centroids of the face's own mesh triangles, largest
+ * first, are tried before that point.
+ */
+function shellPick(shape: H, best: H, diag: number): V3 {
+  const faces = k.getSubShapes(shape, 'face') as H[];
+  const clear = (p: V3) => {
+    const vx = k.makeVertex(p.x, p.y, p.z);
+    let own = Infinity, other = Infinity;
+    for (const f of faces) {
+      const d = k.distanceBetween(f, vx);
+      if (k.isSame(f, best)) own = Math.min(own, d); else other = Math.min(other, d);
+    }
+    return own < 1e-7 && other > 1e-3 * diag;
+  };
+  const m = k.tessellate(best, { linearDeflection: Math.max(1e-4, 2e-4 * diag), angularDeflection: 0.1 });
+  const tris: { a: number; c: V3 }[] = [];
+  for (let i = 0; i < m.indices.length; i += 3) {
+    const P = [0, 1, 2].map((j) => v(m.positions[3 * m.indices[i + j]!]!, m.positions[3 * m.indices[i + j]! + 1]!, m.positions[3 * m.indices[i + j]! + 2]!));
+    const e1 = v(P[1]!.x - P[0]!.x, P[1]!.y - P[0]!.y, P[1]!.z - P[0]!.z), e2 = v(P[2]!.x - P[0]!.x, P[2]!.y - P[0]!.y, P[2]!.z - P[0]!.z);
+    const a = len(v(e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x));
+    tris.push({ a, c: v((P[0]!.x + P[1]!.x + P[2]!.x) / 3, (P[0]!.y + P[1]!.y + P[2]!.y) / 3, (P[0]!.z + P[1]!.z + P[2]!.z) / 3) });
+  }
+  tris.sort((x, y) => y.a - x.a);
+  const centre = k.projectPointOnFace(best, k.getSurfaceCenterOfMass(best));
+  if (clear(centre)) return centre;
+  for (const t of tris.slice(0, 40)) {
+    const p = k.projectPointOnFace(best, t.c);
+    if (clear(p)) return p;
+  }
+  return centre;
+}
+
 for (const model of models) {
+  if (existsSync(partFile(model.id)) && args['shell-picks']) {
+    // Recompute only the face pick of the shell case (results.md, 2026-12-11).
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    const sc = (part.cases as Case[]).find((c) => c.category === 'shell');
+    if (sc) {
+      const mark = k.checkpoint();
+      try {
+        const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
+        const bb = k.getBoundingBox(shape);
+        const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
+        const faces = k.getSubShapes(shape, 'face') as H[];
+        let best: H | null = null, bestA = 0;
+        for (const f of faces) {
+          if (k.surfaceType(f) !== 'plane') continue;
+          const a = k.getSurfaceArea(f);
+          if (a > bestA) { bestA = a; best = f; }
+        }
+        const st = sc.steps[1] as Step & { faces: { near: V3[] } };
+        if (best !== null) st.faces = { near: [shellPick(shape, best, diag)] };
+      } finally {
+        k.releaseSince(mark);
+      }
+      writeFileSync(partFile(model.id), JSON.stringify(part));
+    }
+    cases.push(...part.cases);
+    skipped.push(...part.skipped);
+    continue;
+  }
   if (existsSync(partFile(model.id)) && args.blends) {
     // Rebuild only the fillet and chamfer cases of a model, keeping its other cases as they are.
     const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
@@ -199,8 +262,7 @@ for (const model of models) {
       }
       if (best !== null) {
         const t = Math.min(size.x, size.y, size.z) / 40;
-        const c = k.getSurfaceCenterOfMass(best);
-        const pt = k.projectPointOnFace(best, c);
+        const pt = shellPick(shape, best, diag);
         // No exact reference: the hollowed part must keep less than the solid's volume.
         cases.push({ ...base, id: id('shell'), category: 'shell', steps: [imp, { op: 'shell', shape: 0, faces: { near: [pt] }, thickness: t }], timed: 1,
           expect: { solids: 1, volumeRange: [0, V] } });

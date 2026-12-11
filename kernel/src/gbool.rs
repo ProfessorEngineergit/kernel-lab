@@ -1167,6 +1167,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
     // The two solids' meshes: made by the mesh-based section, else only if a vertex needs a
     // point test.
     let mut msides: [Option<Side>; 2] = [None, None];
+    let mut rays: [Option<Option<crate::gxsect::RayClass>>; 2] = [None, None];
     let xs = if exact { crate::gxsect::section(a, b, scale) } else { None };
     if exact && xs.is_none() {
         return Err("boolean: no exact section".into());
@@ -1514,7 +1515,15 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
                 None => break,
                 Some(v) => {
                     let used = solids[s].edges.iter().any(|e| e.v0 == v || e.v1 == v);
-                    // Only the other solid's mesh is needed (made once, on demand).
+                    // Exactly by rays where the other solid allows it, else on its mesh (made
+                    // once, on demand).
+                    if used && rays[1 - s].is_none() {
+                        rays[1 - s] = Some(crate::gxsect::RayClass::new(solids[1 - s], scale));
+                    }
+                    if let Some(inside) = rays[1 - s].as_ref().and_then(|r| r.as_ref()).and_then(|r| r.inside(solids[s].verts[v].p)) {
+                        vst[s][v] = if inside { St::In } else { St::Out };
+                        continue;
+                    }
                     if used && msides[1 - s].is_none() {
                         msides[1 - s] = Some(side(solids[1 - s], defl, 0.25, 50.0 * defl, None)?);
                     }

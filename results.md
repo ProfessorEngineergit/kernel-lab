@@ -468,3 +468,23 @@ medians of up to 5 repetitions of the operation alone.
   are distance-like) brought 1876 to 34 ms, results equal to the last bit (volumes identical);
   over the corpus 1.39x over the first exact build, 1.07x over the mesh-only baseline, no
   status change.
+
+## Holdout set, first run, and a broken shell pick (2026-12-11)
+- First bzk run on the 100 held-out models (never looked at; aggregates only), against native
+  OCCT on the same cases: keeps 616 of the 732 OCCT solves (84 %), solves 233 of the 431 OCCT
+  failures (54 %), 11.3x geometric mean where both solve, 3.9x total time; 70 counted wrong, 25
+  of them shell.
+- The shell "wrongs" were no results at all: `error: ambiguous pick` in both kernels (OCCT
+  native 27 times on the holdout set, 29 on the ABC part of the corpus). The generator picked
+  the face to open with its centre of mass projected onto it, which lands on the edge of a
+  central hole: the case names no face. Fixed in bench/src/gen-corpus.ts (`shellPick`: the
+  centre if it is clear of every other face by 1e-3 of the diagonal, else the centroid of the
+  face's largest mesh triangle that is), applied to the existing case files with
+  `--shell-picks`: 40 shell cases of the corpus and 34 of the holdout set changed, nothing
+  else (checked case by case). Thickness and checks are unchanged. Every driver re-runs the
+  shell category on the new picks.
+- Volume checks of 1e-6 (split, STEP round trip) were made against OCCT's default integration
+  of the occt-wasm import: on 2710 split bzk and native OCCT agree to 1e-11 and both "fail" by
+  1.7e-6 against it (also 4106, 4211). The tight integration used for the 1e-9 mesh checks now
+  applies to every volume check of 1e-6 or less (bench/src/check.ts), for every driver alike;
+  all drivers re-run split and step.
