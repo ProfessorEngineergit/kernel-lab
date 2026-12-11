@@ -1369,7 +1369,16 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
     let (hi, _) = speed_bounds(pa, bx)?;
     implicit(ob, [0.0; 3])?;
     let f = |u: f64, v: f64| implicit(ob, pa.at(u, v)).unwrap();
-    let h = 2e-3 * scale;
+    // Cells small against the size and against both surfaces' radii of curvature.
+    let rad = |s: &Surface| -> f64 {
+        match s {
+            Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
+            Surface::Torus(_, rr, r) => r.min((rr - r).abs().max(*r)),
+            Surface::Cone(..) => f64::INFINITY,
+            _ => f64::INFINITY,
+        }
+    };
+    let h = (2e-3 * scale).min(0.05 * rad(pa)).min(0.05 * rad(ob));
     let (wu, wv) = (bx[2] - bx[0], bx[3] - bx[1]);
     if !(wu > 0.0 && wv > 0.0) {
         return dbg("an empty parameter box");

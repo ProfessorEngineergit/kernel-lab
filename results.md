@@ -537,3 +537,17 @@ medians of up to 5 repetitions of the operation alone.
 - Splits through the boolean fallback compute both halves from one section
   (`gbool::boolean_pair`): ftc_10 split-oblique 343 ms -> 189 ms, output byte-identical
   (BZK_SPLIT_TWICE=1 gives the old way).
+
+## 2026-12-11: contour section for torus pairs (kept off)
+
+- `contour_ssi` (gxsect.rs, BZK_CONTOUR=1): exact-only coverage of the 734 boolean/cut12/split
+  programs 397 -> 434. Regression (boolean, cut12, split): one new wrong result, 1622
+  cut-turned (volume right to 5e-11, BRepCheck valid, but the checker's mesh finds an edge
+  used four times between a cylinder face and a torus face: two section edges nearly on top of
+  each other). Cells made smaller than 5 % of the radii (torus tubes of 1.27 mm had 0.8 mm
+  cells) did not change it.
+- Speed: the 35 programs it newly takes exactly were all solved by the mesh path before, and
+  the contour path is slower on them (geometric mean 0.76x). So it gains neither
+  reliability nor speed today; it stays off by default. Lesson: the exact section only pays
+  where the coarse mesh level fails; where the coarse mesh works it is cheaper than
+  quadtree contours with many root searches.
