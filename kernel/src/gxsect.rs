@@ -377,6 +377,11 @@ fn pair_analytic() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_ALL_ANALYTIC").is_none())
 }
 
+fn closed_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CLOSED_FIX").is_none())
+}
+
 fn tight_cls() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TIGHT").is_none())
@@ -2461,6 +2466,9 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     } else if full && ivs.len() == 1 && ivs[0].0 == u0 && ivs[0].1 == u1 {
         wrap_all = true;
     }
+    if std::env::var_os("BZK_DEBUG_RULED").is_some() {
+        eprintln!("ruled ivs: u {u0}..{u1} full {full} w {w0}..{w1} linear {linear}: {ivs:?} wrap_all {wrap_all}");
+    }
     let hmax = 0.01 * scale;
     let point = |u: f64, w: f64| -> P3 {
         let (p, d) = ruling(ra, u).unwrap();
@@ -2571,11 +2579,24 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
             out.push(Comp { pts: c.iter().map(|&(u, w)| (point(u, w), [u, w], [0.0, 0.0])).collect(), closed });
             continue;
         }
-        // Rotate a closed branch to start outside, then split into runs inside.
+        // Rotate a closed branch to start outside, then split into runs inside. A branch round
+        // the whole turn of u keeps u continuous: the samples moved to the end gain a turn, and
+        // the run that ends there exits towards the first sample (a turn on).
         let mut c = c;
+        let mut close_to: Option<(f64, f64)> = None;
         if closed {
             let k = c.iter().position(|x| !ok(x)).unwrap();
+            let n = c.len();
+            let wraps = closed_fix() && full && n > 1 && (c[n - 1].0 - c[0].0).abs() > std::f64::consts::PI;
             c.rotate_left(k);
+            if wraps {
+                for x in c[n - k..].iter_mut() {
+                    x.0 += TAU;
+                }
+            }
+            if closed_fix() {
+                close_to = Some((c[0].0 + if wraps { TAU } else { 0.0 }, c[0].1));
+            }
         }
         // Where the branch leaves: bisection between a sample inside and one outside, each
         // step back on the branch (the root at that u nearest the interpolated w).
@@ -2591,7 +2612,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         };
         let mut run: Vec<(f64, f64)> = Vec::new();
         let mut last: Option<(f64, f64)> = None;
-        for x in c.into_iter().chain(std::iter::once((f64::NAN, f64::NAN))) {
+        for x in c.into_iter().chain(close_to).chain(std::iter::once((f64::NAN, f64::NAN))) {
             if x.0.is_finite() && ok(&x) {
                 if run.is_empty() {
                     if let Some(o) = last {

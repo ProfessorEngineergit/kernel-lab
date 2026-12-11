@@ -858,3 +858,14 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
   parameter curves from its 3D boundary). 1441 cut-shifted then gets past that piece and stops
   at a closed branch whose two crossings pair wrongly (both pieces inside both faces: a crossing
   is missing there).
+- Fine wire check (BZK_FINE_WIRE=1, off): each rebuilt face's wires sampled at 128 points per
+  edge use, crossings farther than a vertex's tolerance from every vertex refused. It catches
+  4058 and 4106 (frame on) and turns the dev-set wrong result 4106 split-oblique into a refusal,
+  but refuses 5 cases that pass (2820 cut-shifted, 4106 cut-shifted and intersect-turned, 1107
+  and 3331 cut12) and costs a lot (boolean geometric mean 0.58x, split 0.28x). Off.
+- r42: a closed ruled branch that leaves the face is rotated to start outside; its last run now
+  exits towards the first sample (before, it ended at its last inside sample: "an open branch
+  ends inside both faces"), and a branch round the whole turn keeps u continuous (the samples
+  moved to the end gain a turn). Of the 12 programs refused that way, 6 now go exact and pass
+  on the bench (630, 1107, 2820 cut-shifted, 1666 x3); 1441 and 2777 now stop at a vertex on
+  the other surface / an edge touching it.
