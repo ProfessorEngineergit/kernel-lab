@@ -428,3 +428,35 @@ medians of up to 5 repetitions of the operation alone.
   1002 236 -> 55 ms, 1569 26 -> 11 ms; small faces get slower (821 0.2 -> 0.7 ms).
 - Learned: the geometric mean is decided by the many small parts, where the mesher's fixed cost
   per face dominates; that is the next target for mesh speed, not the big faces.
+
+## Exact section before the mesh path (2026-12-11)
+- Idea: for analytic faces, find the section in closed form (or along the rulings of a cylinder
+  or cone for a quadric partner) instead of meshing both solids (DESIGN.md, "Exact section
+  before the mesh"). The mesh path stays as the fallback.
+- Coverage (exact section alone, all 734 boolean/cut12/split programs): 263 at the first try with
+  closed forms only; 281 with rulings; 387 after (a) cutting a ruled branch at its exact exit
+  from the face's v range (it was cut at the last sample inside, up to 1 % of the model away,
+  so the crossings there found no branch) and (b) skipping the "branch ends inside both faces"
+  test where the branch ends at its crossing. Main refusals left: a face that is not analytic 82,
+  surfaces of revolution not coaxial 38, two roots of an edge between samples 32.
+- Bugs found on the way, each by the harness:
+  - Parameter curves of exact arcs were made without a start hint and landed one turn off the
+    face's own range on cylinders (wire not closed, face unorientable: 1402, 3215, 3400, 3607,
+    2554, 3134, 1002). Fixed: hints walked from the arc's middle (inside both faces), general
+    branches shifted by whole turns to the face's range.
+  - Input edges lie off their surfaces by up to their tolerance (2464: the cylinder/sphere edge
+    is on the cylinder, 1.8e-4 off the sphere), so the exact circle missed the vertex: faces with
+    gaps, volume off by 1e-6. Fixed: where an end misses its vertex by more than 1e-7 x size, the
+    arc is built from exact samples of the curve that end at the vertices.
+  - Ruled branches near an asymptote were refined to 2^30 points (ftc_06: 90 s and the memory
+    limit). Fixed: no refinement where both ends are beyond the face's v range, and a bound of
+    200 000 samples (refused beyond).
+- Wrong results removed (all now refused): ftc_06 fuse and 0002 cut-shifted (the two-way start
+  at a branch point accepted a trace along near-tangent surfaces: now refused when the normals'
+  cross product is below 0.15); 2820 fuse/cut/intersect (two edges of a lens-shaped face crossed
+  within 1/1000 of their length of a vertex, between the 16 samples per edge of the crossing
+  test: two-edge boundaries are now sampled finely near the ends).
+- Tried and dropped: (a) the same fine test on every boundary: imprecise ABC input crosses
+  itself near vertices within a few times its edge tolerance in faces BRepCheck accepts (2820
+  cut-shifted and cut-12 were refused); (b) growing a vertex's tolerance to cover a crossing
+  within its edges' tolerance: 2820 intersect then gave an invalid result.

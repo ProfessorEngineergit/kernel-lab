@@ -48,8 +48,10 @@ fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
         Curve::Circle { r, .. } => uniform(((t1 - t0) / arc_step(*r, defl, ang)).ceil().max(1.0) as usize),
         Curve::Ellipse { a, b, .. } => uniform(((t1 - t0) / arc_step(b * b / a, defl, ang)).ceil().max(1.0) as usize),
         Curve::Nurbs(n) => {
+            // Two samples per span to start, at most 64 (an intersection edge has hundreds of
+            // short spans; the subdivision below adds what the deflection needs).
             let spans = n.pw.len().saturating_sub(n.kn.deg).max(1);
-            let mut ts = uniform(2 * spans);
+            let mut ts = uniform((2 * spans).min(64));
             let mut out = vec![t0];
             let mut stack: Vec<(f64, f64, usize)> = Vec::new();
             for w in ts.windows(2).rev() {
@@ -397,12 +399,25 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
         // spade refuses coordinates below about 1e-43 in magnitude (other than zero).
         let flush = |x: f64| if x.abs() < 1e-30 { 0.0 } else { x };
         let sc = |p: P2| Point2::new(flush(p[0] * su), flush(p[1] * sv));
+        // Boundary points on a circle are exactly cocircular, which sends the in-circle tests
+        // to their slow exact path; a fixed shift of 1e-9 of the face's size per mesh vertex
+        // (only in this face's parameter plane: the 3D points are unchanged) avoids that.
+        let eps = 1e-9 * ((bb[2] - bb[0]) * su).abs().max(((bb[3] - bb[1]) * sv).abs());
+        // The shift depends on the parameters only, so points that coincide there (a pole, a
+        // seam's two copies of a vertex) still coincide.
+        let scb = |p: P2, _g: u32| {
+            let h = (p[0].to_bits() ^ p[1].to_bits().rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let h = h ^ (h >> 31);
+            let a = (h & 0xFFFF) as f64 / 65535.0 - 0.5;
+            let b = ((h >> 16) & 0xFFFF) as f64 / 65535.0 - 0.5;
+            Point2::new(flush(p[0] * su + a * eps), flush(p[1] * sv + b * eps))
+        };
         let mut cdt = Cdt::new();
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
         for poly in &polys {
             let mut hs = Vec::with_capacity(poly.len());
             for &(uv, g) in poly {
-                hs.push(cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?);
+                hs.push(cdt.insert(TV { p: scb(uv, g), g }).map_err(|e| format!("tessellate: {e:?}"))?);
             }
             handles.push(hs);
         }
@@ -570,7 +585,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             }
         }
         if dbg {
-            eprintln!("tess face {fi} {:?}: {} points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", std::mem::discriminant(surf), m.pos.len() - n_before, t_face.elapsed().as_secs_f64() * 1e3);
+            eprintln!("tess face {fi} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
         }
     }
     Ok(m)

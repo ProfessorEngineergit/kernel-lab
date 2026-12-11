@@ -9,6 +9,7 @@ pub mod gbool;
 pub mod gfillet;
 pub mod gshell;
 pub mod gsplit;
+pub mod gxsect;
 pub mod gbrep;
 pub mod gprim;
 pub mod geom;

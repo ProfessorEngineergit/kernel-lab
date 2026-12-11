@@ -254,3 +254,36 @@ need merged events. The kernel detects these (exact zero, Newton failing to conv
 curve leaving its mesh loop by more than the deflection, a non-manifold result) and answers
 "unsupported", so the hybrid driver hands the case to OCCT. Coincident faces and edge-edge
 events are the next step after the generic case works.
+
+## Exact section before the mesh (2026-12-11)
+
+The mesh front end spends most of a boolean's time meshing both solids finely enough that the
+crossings chain correctly. For the faces that dominate mechanical parts (planes, cylinders,
+cones, spheres, tori) the section can be found without any mesh. `gxsect.rs` tries that first;
+the mesh path stays as the fallback.
+
+1. **Face pairs** whose boxes overlap; every face must be analytic.
+2. **Curves of each pair in closed form** where one exists: plane-plane line, plane-cylinder
+   circle/lines/ellipse, plane-sphere circle, plane across the axis of a cone or torus, sphere-
+   sphere, parallel cylinders, coaxial surfaces of revolution. Each curve is checked on both
+   implicit equations.
+3. **General pairs of a ruled surface (cylinder, cone) and a quadric**: along each ruling the
+   quadric is a quadratic in the ruling parameter, so the section is the two root branches over
+   u, with turning points where the discriminant changes sign (bisection). Branches are sampled
+   to a spacing bound, clipped to the face's v range at exact exit points, and every sample is on
+   both surfaces. Pairs where the leading coefficient changes sign (a ruling parallel to an
+   asymptote) or the discriminant nearly touches zero are refused.
+4. **Events**: roots of the other surface's implicit function along each edge (sampling, sign
+   changes, bisection; a touching minimum or an end on the surface refuses), kept if inside the
+   other face (classification against the face's boundary polygon in parameter space, refused
+   within a margin of the boundary).
+5. **Arcs**: each event belongs to exactly one curve; between consecutive events the piece is
+   kept if its middle is inside both faces; every crossing must bound as many pieces as its edge
+   has uses in the face (a seam two). Closed curves without events are checked all round.
+6. **Edges** are the closed-form curve itself where its ends meet the vertices, else exact
+   samples ending at the vertices (input edges lie off their surfaces by up to their tolerance,
+   so the curve can miss the vertex by that much). Parameter curves start from parameters in the
+   face's own range (whole turns matter on periodic surfaces).
+
+The rest (classification, rebuilding faces, assembling shells) is shared with the mesh path.
+Refusal is cheap: when any step cannot decide, the mesh path runs.

@@ -33,6 +33,12 @@ fn o2(a: P2, b: P2, c: P2) -> f64 {
 /// Whether the closed polygons (a face's wires in UV) cross: two of their segments, other than
 /// neighbours sharing an end, intersect properly. A sweep over x.
 fn polys_cross(polys: &[&Vec<P2>]) -> bool {
+    !poly_crossings(polys, true).is_empty()
+}
+
+/// Points where segments of the polygons cross (only the first when `first`).
+fn poly_crossings(polys: &[&Vec<P2>], first: bool) -> Vec<P2> {
+    let mut found = Vec::new();
     let mut segs: Vec<(P2, P2)> = Vec::new();
     for p in polys {
         for k in 0..p.len() {
@@ -63,12 +69,16 @@ fn polys_cross(polys: &[&Vec<P2>]) -> bool {
             let (d1, d2) = (o2(s.0, s.1, t.0), o2(s.0, s.1, t.1));
             let (d3, d4) = (o2(t.0, t.1, s.0), o2(t.0, t.1, s.1));
             if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
-                return true;
+                let f = d1 / (d1 - d2);
+                found.push([t.0[0] + (t.1[0] - t.0[0]) * f, t.0[1] + (t.1[1] - t.0[1]) * f]);
+                if first {
+                    return found;
+                }
             }
         }
         active.push(i);
     }
-    false
+    found
 }
 
 /// Whether two of a face's wires (given as their edges) come within their tolerances of each
@@ -494,7 +504,7 @@ fn curve_surface(c: &Curve, s: &Surface, mut t: f64, mut uv: P2, scale: f64) -> 
 }
 
 /// Intersection point of two surfaces on the plane through g across direction n.
-fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, scale: f64) -> Option<(P2, P2, P3)> {
+pub(crate) fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P3, n: P3, scale: f64) -> Option<(P2, P2, P3)> {
     for it in 0..40 {
         let (pa, au, av) = sa.d1(ua[0], ua[1]);
         let (pb, bu, bv) = sb.d1(ub[0], ub[1]);
@@ -543,12 +553,12 @@ fn duv(s: &Surface, uv: P2, d: P3) -> P2 {
 
 /// Exact sample on an intersection edge.
 #[derive(Clone, Copy, Debug)]
-struct XS {
-    p: P3,
-    ua: P2,
-    ub: P2,
+pub(crate) struct XS {
+    pub(crate) p: P3,
+    pub(crate) ua: P2,
+    pub(crate) ub: P2,
     /// Unit tangent along the edge's direction.
-    d: P3,
+    pub(crate) d: P3,
 }
 
 fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
@@ -695,6 +705,9 @@ fn check_corners(g: &GBrep, f: usize, other: &Surface, odom: &Domain, ofirst: bo
                 // Only a crossing inside the other face is an event the mesh missed.
                 let x = XS { p, ua: ouv, ub: ouv, d: [0.0; 3] };
                 if inside && !known && dist_polyline(p, ys) < near && odom.holds(&[x], ofirst, 0.0) {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("corner: face {f} (side {}) edge {e} vertex {v} at {vp:?}: crossing {p:?} t {t} in [{lo}, {hi}]; vertex to curve {:e}, crossing to curve {:e}, defl {defl:e}; curve ends {:?} {:?}", if ofirst { 1 } else { 0 }, dist_polyline(vp, ys), dist_polyline(p, ys), ends[0], ends[1]);
+                    }
                     return Err("boolean: an intersection passes a corner the mesh did not resolve".into());
                 }
             }
@@ -704,7 +717,7 @@ fn check_corners(g: &GBrep, f: usize, other: &Surface, odom: &Domain, ofirst: bo
 }
 
 /// Unit tangent of the intersection of two surfaces at a point (unoriented).
-fn xtangent(fa: &Surface, fb: &Surface, ua: P2, ub: P2) -> Option<P3> {
+pub(crate) fn xtangent(fa: &Surface, fb: &Surface, ua: P2, ub: P2) -> Option<P3> {
     let n = cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])));
     if len(n) < 1e-6 { None } else { Some(unit(n)) }
 }
@@ -810,17 +823,17 @@ fn march(fa: &Surface, fb: &Surface, start: XS, end: Option<XS>, hmax: f64, max_
     }
 }
 
-struct XEdge {
-    curve: Curve,
-    t1: f64,
-    pa: PCurve,
-    pb: PCurve,
-    dev: f64,
+pub(crate) struct XEdge {
+    pub(crate) curve: Curve,
+    pub(crate) t1: f64,
+    pub(crate) pa: PCurve,
+    pub(crate) pb: PCurve,
+    pub(crate) dev: f64,
 }
 
 /// The intersection edge through exact samples (first and last fixed), refined until the 3D
 /// curve and both parameter curves stay within `tol` of the true intersection.
-fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64) -> R<XEdge> {
+pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64) -> R<XEdge> {
     let tangent = |ua: P2, ub: P2, dir: P3| -> P3 {
         let n = cross(fa.normal(ua[0], ua[1]), fb.normal(ub[0], ub[1]));
         let l = len(n);
@@ -1020,6 +1033,25 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 /// shares no sample positions with the first (for tools that are all meshed at that resolution,
 /// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
 pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
+    // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
+    if std::env::var_os("BZK_NOEXACT").is_none() {
+        let t0 = std::time::Instant::now();
+        let r = boolean_at(a, b, op, 1e-3, true);
+        if std::env::var_os("BZK_TIME").is_some() {
+            eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
+        }
+        match r {
+            Ok(g) => return Ok(g),
+            Err(e) => {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("boolean exact: {e}");
+                }
+                if std::env::var_os("BZK_EXACT_ONLY").is_some() {
+                    return Err(e);
+                }
+            }
+        }
+    }
     let mut last = String::new();
     let mut jittered = !jitter;
     let mut rels = vec![1e-3, 2.5e-4, 6.25e-5];
@@ -1027,7 +1059,12 @@ pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> 
     while i < rels.len() {
         let rel = rels[i];
         i += 1;
-        match boolean_at(a, b, op, rel) {
+        let t0 = std::time::Instant::now();
+        let r = boolean_at(a, b, op, rel, false);
+        if std::env::var_os("BZK_TIME").is_some() {
+            eprintln!("bool rel {rel}: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
+        }
+        match r {
             Ok(g) => return Ok(g),
             Err(e) => {
                 // A mesh vertex exactly on the other mesh (curves in a common plane, say) is a
@@ -1054,7 +1091,7 @@ pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> 
     Err(last)
 }
 
-fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
+fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
     // Mesh resolution relative to the parts' size.
     let bbox = |g: &GBrep| {
         let mut lo = [f64::INFINITY; 3];
@@ -1107,10 +1144,70 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         }
         Some(v)
     };
+    let tm = std::env::var_os("BZK_TIME").is_some();
+    let t0 = std::time::Instant::now();
+    let lap = |what: &str| if tm { eprintln!("bool rel {rel}: {what} at {:.2} ms", t0.elapsed().as_secs_f64() * 1e3) };
+    // Result under construction.
+    let mut out = GBrep::default();
+    let mut vmap: [Vec<Option<usize>>; 2] = [vec![None; a.verts.len()], vec![None; b.verts.len()]];
+    // Event vertices, keyed by loop point (by event, from the exact section).
+    let mut evv: FxMap<usize, EvV> = FxMap::default();
+    let tol = 1e-7_f64.max(1e-10 * scale);
+    struct Arc {
+        e: usize,
+        fa: usize,
+        fb: usize,
+        pa: PCurve,
+        pb: PCurve,
+    }
+    let mut arcs: Vec<Arc> = Vec::new();
+    // Origins (solid, index) of result edges and faces, for diagnostics.
+    let mut eorig: Vec<(usize, usize)> = Vec::new();
+    let mut forig: Vec<(usize, usize)> = Vec::new();
+    // The two solids' meshes: made by the mesh-based section, else only if a vertex needs a
+    // point test.
+    let mut msides: Option<(Side, Side)> = None;
+    let xs = if exact { crate::gxsect::section(a, b, scale) } else { None };
+    if exact && xs.is_none() {
+        return Err("boolean: no exact section".into());
+    }
+    if let Some((xevs, xarcs)) = xs {
+        lap("exact section");
+        for (k, x) in xevs.iter().enumerate() {
+            out.verts.push(GVert { p: x.p, tol });
+            evv.insert(k, EvV { v: out.verts.len() - 1, p: x.p, side: x.side, edge: x.edge, t: x.t, face: x.face, uv: x.uv });
+        }
+        for x in &xarcs {
+            let (v0, v1) = match x.ends {
+                Some((k0, k1)) => (evv[&k0].v, evv[&k1].v),
+                None => {
+                    let p0 = match &x.samples { Some(xs) => xs[0].p, None => x.curve.at(x.t0) };
+                    out.verts.push(GVert { p: p0, tol });
+                    (out.verts.len() - 1, out.verts.len() - 1)
+                }
+            };
+            if let Some(xs) = &x.samples {
+                let xe = build_edge(&a.faces[x.fa].surf, &b.faces[x.fb].surf, xs.clone(), tol, scale)?;
+                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new() });
+                eorig.push((9, 0));
+                arcs.push(Arc { e: out.edges.len() - 1, fa: x.fa, fb: x.fb, pa: xe.pa, pb: xe.pb });
+                continue;
+            }
+            let (pa, da) = pcurve(&x.curve, x.t0, x.t1, &a.faces[x.fa].surf, tol, Some(x.hint.0));
+            let (pb, db) = pcurve(&x.curve, x.t0, x.t1, &b.faces[x.fb].surf, tol, Some(x.hint.1));
+            out.edges.push(GEdge { curve: Some(x.curve.clone()), t0: x.t0, t1: x.t1, v0, v1, tol: (1.5 * da.max(db)).max(tol), pcs: Vec::new() });
+            eorig.push((9, 0));
+            arcs.push(Arc { e: out.edges.len() - 1, fa: x.fa, fb: x.fb, pa, pb });
+        }
+    } else {
     let (ra, rb) = (grown(b), grown(a));
     let sa = side(a, defl, 0.25, 50.0 * defl, ra.as_deref())?;
+    lap("mesh a");
     let sb = side(b, defl, 0.25, 50.0 * defl, rb.as_deref())?;
-    let (pts, segs) = intersect_meshes(&sa, &sb)?;
+    lap("mesh b");
+    let xr = intersect_meshes(&sa, &sb);
+    lap("mesh x mesh");
+    let (pts, segs) = xr?;
     if pts.is_empty() {
         return Err("boolean: no intersection (containment and disjoint parts not handled yet)".into());
     }
@@ -1180,12 +1277,6 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         }
     }
 
-    // Result under construction.
-    let mut out = GBrep::default();
-    let mut vmap: [Vec<Option<usize>>; 2] = [vec![None; a.verts.len()], vec![None; b.verts.len()]];
-    // Event vertices, keyed by loop point.
-    let mut evv: FxMap<usize, EvV> = FxMap::default();
-    let tol = 1e-7_f64.max(1e-10 * scale);
     for (pi, pt) in pts.iter().enumerate() {
         let (sd, e) = match evs[pi] {
             Ev::None => continue,
@@ -1219,17 +1310,6 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
     }
 
     // Exact intersection edges.
-    struct Arc {
-        e: usize,
-        fa: usize,
-        fb: usize,
-        pa: PCurve,
-        pb: PCurve,
-    }
-    let mut arcs: Vec<Arc> = Vec::new();
-    // Origins (solid, index) of result edges and faces, for diagnostics.
-    let mut eorig: Vec<(usize, usize)> = Vec::new();
-    let mut forig: Vec<(usize, usize)> = Vec::new();
     let mut doms: [FxMap<usize, Domain>; 2] = [FxMap::default(), FxMap::default()];
     for r in &runs {
         let (fa, fb) = (&a.faces[r.fa], &b.faces[r.fb]);
@@ -1253,28 +1333,81 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         let mut start = endpoint(0)?;
         let end = if r.closed { None } else { Some(endpoint(m - 1)?) };
         // Starting direction: toward the first mesh point well away from the start.
-        let far = r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 10.0 * defl).unwrap_or(pts[r.pts[1].0].p);
+        // A run shorter than a few deflections says nothing about direction beyond its end
+        // events, which are exact: aim at the end.
+        let poly_len: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
+        let short_end = match &end {
+            Some(e) if poly_len < 4.0 * defl && dist(e.p, start.p) > 1e3 * tol => Some(e.p),
+            _ => None,
+        };
+        let far = short_end.unwrap_or_else(|| r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 10.0 * defl).unwrap_or(pts[r.pts[1].0].p));
         let t0 = xtangent(&fa.surf, &fb.surf, start.ua, start.ub).ok_or("boolean: surfaces tangent at an intersection point")?;
         start.d = if dot(t0, sub(far, start.p)) < 0.0 { mul(t0, -1.0) } else { t0 };
-        // The exact tangent must point roughly along the mesh's curve; else the start is a
-        // branch point (or a tangency) and marching would follow another branch.
-        let near_pt = r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 2.0 * defl).unwrap_or(far);
-        if dot(start.d, unit(sub(near_pt, start.p))) < 0.7 {
-            return Err("boolean: an intersection starts at a branch point".into());
-        }
+        // The exact tangent should point along the mesh's curve. Where the surfaces meet at a
+        // shallow angle, or the run turns near its start, the mesh's direction there is poor: an
+        // open run then tries both ways and keeps the trace that reaches its end and stays near
+        // every mesh point of the run. A closed run that disagrees is refused.
+        let near_pt = short_end.unwrap_or_else(|| r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 2.0 * defl).unwrap_or(far));
+        let agree = dot(start.d, unit(sub(near_pt, start.p)));
         let poly: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
         let hmax = (0.02 * scale).min(0.25 * poly).max(10.0 * tol);
-        let ys = match march(&fa.surf, &fb.surf, start, end, hmax, 3.0 * poly + 20.0 * defl, scale) {
-            Ok(y) => y,
-            Err(e) => {
+        let dbg_run = |e: &str| {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("run {} {} ({e}) mesh points:", r.fa, r.fb);
+                for &(pi, ha, hb) in &r.pts {
+                    eprintln!("   {:?} ha {ha:?} hb {hb:?}", pts[pi].p);
+                }
+            }
+        };
+        let ys = if agree >= 0.7 {
+            match march(&fa.surf, &fb.surf, start, end, hmax, 3.0 * poly + 20.0 * defl, scale) {
+                Ok(y) => y,
+                Err(e) => {
+                    dbg_run(&e);
+                    return Err(e);
+                }
+            }
+        } else {
+            let sn = len(cross(unit(fa.surf.normal(start.ua[0], start.ua[1])), unit(fb.surf.normal(start.ub[0], start.ub[1]))));
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                let ev = evv.get(&r.pts[0].0).map(|e| (e.side, e.edge, e.face));
+                eprintln!("branch: run {} {} start {:?} event {ev:?} tangent {:?} to mesh {:?} dot {agree:.3}; |na x nb| {sn:.3e}; run {} pts, poly {poly:.3e}, defl {defl:e}", r.fa, r.fb, start.p, start.d, unit(sub(near_pt, start.p)), r.pts.len());
+            }
+            // Near tangency (the surfaces' normals within ~9 degrees) the mesh cannot say where
+            // the curve runs: refused.
+            if end.is_none() || sn < 0.15 || std::env::var_os("BZK_NOBRANCH2").is_some() {
+                return Err("boolean: an intersection starts at a branch point".into());
+            }
+            // Accepted only if exactly one way fits: its length within a factor 1.5 of the
+            // mesh's, and every mesh point near it (the mesh's error grows as the surfaces' angle
+            // shrinks; never more than a fifth of the run).
+            let near = (4.0 * defl / sn).min(0.2 * poly).max(2.0 * defl);
+            let mut fits = Vec::new();
+            for d in [start.d, mul(start.d, -1.0)] {
+                let st = XS { d, ..start };
+                let my = march(&fa.surf, &fb.surf, st, end, hmax, 3.0 * poly + 20.0 * defl, scale);
                 if std::env::var_os("BZK_DEBUG").is_some() {
-                    eprintln!("run {} {} mesh points:", r.fa, r.fb);
-                    for &(pi, ha, hb) in &r.pts {
-                        eprintln!("   {:?} ha {ha:?} hb {hb:?}", pts[pi].p);
+                    match &my {
+                        Ok(y) => eprintln!("branch try: len {:.3e} poly {poly:.3e} far {:.3e} near {near:.3e}", y.windows(2).map(|w| dist(w[0].p, w[1].p)).sum::<f64>(), r.pts.iter().map(|x| dist_polyline(pts[x.0].p, y)).fold(0.0, f64::max)),
+                        Err(e) => eprintln!("branch try: {e}"),
                     }
                 }
-                return Err(e);
+                if let Ok(y) = my {
+                    let l: f64 = y.windows(2).map(|w| dist(w[0].p, w[1].p)).sum();
+                    if l < 1.5 * poly + 4.0 * defl && l > poly / 1.5 - 4.0 * defl && r.pts.iter().all(|x| dist_polyline(pts[x.0].p, &y) < near) {
+                        fits.push(y);
+                    }
+                }
             }
+            // Both ways fit when both traces are the same curve (a tangent that barely leans
+            // either way): then either will do.
+            if fits.len() == 2 && fits[0].iter().all(|x| dist_polyline(x.p, &fits[1]) < 2.0 * defl) && fits[1].iter().all(|x| dist_polyline(x.p, &fits[0]) < 2.0 * defl) {
+                fits.pop();
+            }
+            if fits.len() != 1 {
+                return Err("boolean: an intersection starts at a branch point".into());
+            }
+            fits.pop().unwrap()
         };
         if std::env::var_os("BZK_DEBUG3").is_some() {
             eprintln!("run faces {} {} closed {}: {} mesh points, {} traced", r.fa, r.fb, r.closed, m, ys.len());
@@ -1312,10 +1445,12 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         arcs.push(Arc { e: out.edges.len() - 1, fa: r.fa, fb: r.fb, pa: xe.pa, pb: xe.pb });
     }
 
+    msides = Some((sa, sb));
+    }
+    lap("events and traces");
     // Edge pieces and their state against the other solid.
     let keep_out = [op != BoolOp::Common, op == BoolOp::Fuse];
     let solids = [a, b];
-    let sides = [&sa, &sb];
     // Per solid, per edge: (t, vertex, state before, state after) sorted by t.
     let mut cuts: [Vec<Vec<(f64, usize, St, St)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
     for ev in evv.values() {
@@ -1379,7 +1514,11 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
                 None => break,
                 Some(v) => {
                     let used = solids[s].edges.iter().any(|e| e.v0 == v || e.v1 == v);
-                    vst[s][v] = if !used { St::Out } else if inside_mesh(sides[1 - s], solids[s].verts[v].p)? { St::In } else { St::Out };
+                    if used && msides.is_none() {
+                        msides = Some((side(a, defl, 0.25, 50.0 * defl, None)?, side(b, defl, 0.25, 50.0 * defl, None)?));
+                    }
+                    let other = msides.as_ref().map(|m| if s == 0 { &m.1 } else { &m.0 });
+                    vst[s][v] = if !used { St::Out } else if inside_mesh(other.unwrap(), solids[s].verts[v].p)? { St::In } else { St::Out };
                 }
             }
         }
@@ -1421,6 +1560,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
         }
     }
 
+    lap("edge pieces");
     // Faces: kept pieces of the old wires plus the new edges, chained in parameter space.
     let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
     for s in 0..2 {
@@ -1522,7 +1662,9 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64) -> R<GBrep> {
             }
         }
     }
+    lap("faces");
     assemble(&mut out, defl)?;
+    lap("assemble");
     out.fix_tolerances();
     Ok(out)
 }
@@ -1692,6 +1834,58 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
         }
     }
+    // Where one use ends and the next starts, both must reach their vertex in the face's
+    // parameters: a larger gap leaves a spur that can cross the boundary.
+    for w in &wires {
+        for i in 0..w.len() {
+            let (u, v) = (&uses[w[i]], &uses[w[(i + 1) % w.len()]]);
+            let (p, q) = (use_at(out, u, plane, 1.0), use_at(out, v, plane, 0.0));
+            let d = match plane { Some(_) => ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt(), None => dist(surf.at(p[0], p[1]), surf.at(q[0], q[1])) };
+            let t = out.verts[u.v1].tol.max(out.edges[u.e].tol).max(out.edges[v.e].tol);
+            if d > 2.0 * t + 1e-9 * scale {
+                return Err("boolean: a face boundary misses a vertex".into());
+            }
+        }
+    }
+    // A boundary of two edges with the same ends no farther apart than a few times their
+    // tolerance: a sliver within the input's accuracy, whose edges may cross each other.
+    for w in &wires {
+        if w.len() != 2 {
+            continue;
+        }
+        let (ea, eb) = (&out.edges[uses[w[0]].e], &out.edges[uses[w[1]].e]);
+        let (Some(ca), Some(cb)) = (&ea.curve, &eb.curve) else { continue };
+        let pb: Vec<P3> = (0..=64).map(|k| cb.at(eb.t0 + (eb.t1 - eb.t0) * k as f64 / 64.0)).collect();
+        let mut wid = 0.0f64;
+        for k in 1..16 {
+            let p = ca.at(ea.t0 + (ea.t1 - ea.t0) * k as f64 / 16.0);
+            wid = wid.max(pb.iter().map(|&q| dist(p, q)).fold(f64::INFINITY, f64::min));
+        }
+        if wid < 10.0 * ea.tol.max(eb.tol) {
+            return Err("boolean: a sliver face within its edges' tolerance".into());
+        }
+    }
+    // Two edges between the same vertices can leave them nearly tangent to each other and
+    // cross close to one, between the 16 samples per edge of the check below: a finer look near
+    // the ends. (Only there: longer boundaries of imprecise input often cross themselves near a
+    // vertex within a few times their edges' tolerance, as the input faces already did, and
+    // BRepCheck accepts them.)
+    let mut ss: Vec<f64> = (0..64).map(|k| k as f64 / 64.0).collect();
+    ss.extend((7..16).flat_map(|j| [0.5f64.powi(j), 1.0 - 0.5f64.powi(j)]));
+    ss.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let at3 = |q: P2| match plane { Some(ax) => add(add(ax.o, mul(ax.x, q[0])), mul(ax.y, q[1])), None => surf.at(q[0], q[1]) };
+    for w in wires.iter().filter(|w| w.len() == 2) {
+        let fine: Vec<P2> = w.iter().flat_map(|&u| ss.iter().map(move |&x| (u, x))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect();
+        // Crossings within a vertex's tolerance of it are no crossing (as BRepCheck counts).
+        // (Growing the vertex's tolerance to the edges' instead was tried: 2820 then gave an
+        // invalid result.)
+        for x in poly_crossings(&[&fine], false) {
+            let p = at3(x);
+            if w.iter().all(|&u| dist(p, out.verts[uses[u].v1].p) > out.verts[uses[u].v1].tol) {
+                return Err("boolean: a rebuilt face's boundary crosses itself".into());
+            }
+        }
+    }
     let outers: Vec<usize> = (0..wires.len()).filter(|&i| info[i].0 > 0.0).collect();
     if outers.is_empty() {
         return Err("boolean: a face has holes but no outer boundary".into());
@@ -1744,17 +1938,25 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 /// (shells of positive volume, each with the shells of negative volume inside it).
 pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
+    let mut fwd = vec![0i32; out.edges.len()];
     for (fi, f) in out.faces.iter().enumerate() {
         for w in &f.wires {
-            for &(e, _) in w {
+            for &(e, fw) in w {
                 uses_of[e].push(fi);
+                // Wires run counter-clockwise about the surface normal: about the face normal
+                // when the face is reversed they run the other way.
+                fwd[e] += if fw != f.rev { 1 } else { -1 };
             }
         }
     }
     for (e, u) in uses_of.iter().enumerate() {
-        // Degenerate edges (poles, apexes) are used once, all others twice.
+        // Degenerate edges (poles, apexes) are used once, all others twice, once each way (the
+        // faces on either side are oriented alike).
         if u.len() != if out.edges[e].curve.is_none() { 1 } else { 2 } {
             return Err(format!("boolean: result edge used {} times", u.len()));
+        }
+        if u.len() == 2 && fwd[e] != 0 {
+            return Err("boolean: result faces disagree in orientation along an edge".into());
         }
     }
     out.shells.clear();
@@ -1790,16 +1992,30 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         out.solids.push(vec![0]);
         return Ok(());
     }
-    let m = tessellate_labeled(out, defl, 0.5, f64::INFINITY, None)?;
     let ns = out.shells.len();
-    let mut vol = vec![0.0; ns];
-    let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
-    for t in 0..m.idx.len() / 3 {
-        let c = comp[m.tri_face[t] as usize];
-        let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
-        vol[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
-        tris[c].push(q);
-    }
+    // The signs of the shells' volumes, from a mesh: first one four times coarser, which decides
+    // where each volume clearly exceeds that mesh's error (within 4 defl of the faces, so 4 defl
+    // times the area; with half that again as margin) and no shell is a void (a void's point
+    // test needs the fine mesh).
+    let shell_vols = |d: f64| -> R<(Vec<f64>, Vec<f64>, Vec<Vec<[P3; 3]>>)> {
+        let m = tessellate_labeled(out, d, 0.5, f64::INFINITY, None)?;
+        let mut vol = vec![0.0; ns];
+        let mut area = vec![0.0; ns];
+        let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
+        for t in 0..m.idx.len() / 3 {
+            let c = comp[m.tri_face[t] as usize];
+            let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
+            vol[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
+            area[c] += 0.5 * len(cross(sub(q[1], q[0]), sub(q[2], q[0])));
+            tris[c].push(q);
+        }
+        Ok((vol, area, tris))
+    };
+    let coarse = shell_vols(4.0 * defl).ok().filter(|(v, a, _)| (0..ns).all(|c| v[c] > 6.0 * a[c] * defl));
+    let (vol, _, tris) = match coarse {
+        Some(x) => x,
+        None => shell_vols(defl)?,
+    };
     let mut solid_of = vec![usize::MAX; ns];
     for c in 0..ns {
         if vol[c] > 0.0 {
