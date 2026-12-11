@@ -239,3 +239,17 @@ Order of work:
   z = 0.5, faces 19/20). Default refuses it (degenerate contact): the bug is latent.
 - STEP import poles: see results.md (2026-12-10, not kept); bzk's own mesher needs to handle a
   degenerate edge on a B-spline face first.
+
+## 2026-12-11 evening: r16
+
+- Binary of record: kernel at ad0b4a8 (`cargo build --release`), dev results r16 (1371 cases):
+  1035 pass, 18 fail, 318 refused; no status change against r14.
+- Checker: open meshes are confirmed with `bench/tools/meshretry` (build with
+  `bench/tools/build.sh`); 590 split-oblique now passes (it was an OCCT BRepMesh defect).
+- Import: Newton inversion at domain bounds fixed, pcurve derivatives cached; import total
+  818 ms vs OCCT native 7050 ms (8.6x, was 4.9x).
+- Remaining dev wrong results where OCCT is right: the six tessellate tight-volume cases and
+  4058 step-roundtrip, all dirty STEP files (edge curves 7e-4 .. 1.1e-2 off their faces in
+  OCCT's own reading); see results.md. Everything else wrong is also wrong for OCCT.
+- Next: boolean total time (18.8 s vs OCCT 33.7 s, 1.8x). Four cut-shifted-copy cases take
+  1.1-1.7 s each on the mesh path (coincident faces refused by the exact section).
