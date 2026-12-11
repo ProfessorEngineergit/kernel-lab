@@ -593,3 +593,15 @@ medians of up to 5 repetitions of the operation alone.
 - Instructions for ctc_02's import 1.90e9 -> 1.42e9. Import category total 1437 -> 818 ms
   before the last two changes (OCCT native 7050 ms: 4.9x -> 8.6x); r16 vs r14 on all 1371
   dev cases: no status change, geometric mean speed-up import 1.26x, step 1.08x, mesh 1.10x.
+
+## 2026-12-11: intersection edges from imprecise samples (r17)
+
+- 590 cut-12-holes took 1.2 s on the exact path, 97 % of it in `build_edge`: single
+  cylinder/cylinder edges of 5 mm became 9700 Hermite pieces. The exact section's samples are
+  good to its own tolerance (1e-9 x model size, 1e-6 mm here), above the fit tolerance
+  (1e-7 mm); every piece next to an original sample kept a fit error of 1-3e-7 however short
+  it got (alternating pieces 1e-13 / 2e-7 at h = 1.5e-3), so refinement ran until its cap.
+- Fix: interior samples are first pulled onto both surfaces by the surface/surface Newton
+  (`surf_surf`, the same one that makes inserted points); ends (vertices) stay.
+  590 cut-12-holes 1220 -> 74 ms. Regression on boolean, cut12 and split (759 cases): no
+  status change; cut12 total 5096 -> 3818 ms (OCCT native 20833 ms: 4.1x -> 5.5x).

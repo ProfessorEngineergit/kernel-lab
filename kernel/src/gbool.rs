@@ -894,6 +894,21 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
         }
         t
     };
+    // Interior samples onto both surfaces at full precision (the exact section's samples are
+    // good to its tolerance only, which can exceed the fit tolerance: refinement next to such a
+    // sample would then never converge). The ends are vertices and stay.
+    let n_in = xs.len();
+    if std::env::var_os("BZK_NOPOLISH").is_none() {
+        let n = xs.len();
+        for k in 1..n.saturating_sub(1) {
+            let x = xs[k];
+            if let Some((ua, ub, p)) = surf_surf(fa, fb, x.ua, x.ub, x.p, x.d, scale) {
+                if dist(p, x.p) < 1e-5 * scale.max(1.0) {
+                    xs[k] = XS { p, ua, ub, d: tangent(ua, ub, x.d) };
+                }
+            }
+        }
+    }
     let mut refit = vec![false; xs.len()];
     for _round in 0..16 {
         let ts = params(&xs);
@@ -908,6 +923,9 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             let dir = unit(sub(b.p, a.p));
             let (ua, ub, p) = surf_surf(fa, fb, ga, gb, g, dir, scale).ok_or("boolean: intersection curve lost between samples")?;
             let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
+            if std::env::var_os("BZK_EDGESTAT2").is_some() && _round < 3 && i % 50 == 0 {
+                eprintln!("  round {_round} piece {i}/{} h {h:.3e} err3d {:.2e} erra {:.2e} errb {:.2e} angle {:.2e}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), len(cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])))));
+            }
             if err > tol {
                 if h < 1e-7 * scale.max(1.0) && !refit[i] && std::env::var_os("BZK_NOREFIT").is_none() {
                     // Near-tangent surfaces make the normals' cross product a poor tangent at
@@ -955,6 +973,9 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     }
     let ts = params(&xs);
     let n = xs.len() - 1;
+    if std::env::var_os("BZK_EDGESTAT").is_some() {
+        eprintln!("build_edge: {n_in} samples in, {n} pieces, length {:.4}, surfaces {:?} / {:?}", ts[n], std::mem::discriminant(fa), std::mem::discriminant(fb));
+    }
     // Bezier poles of the pieces, then the C1 B-spline with double interior knots.
     let mut p3: Vec<P3> = vec![xs[0].p];
     let mut pa: Vec<P2> = vec![xs[0].ua];
@@ -1118,7 +1139,7 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
         let t0 = std::time::Instant::now();
         let r = boolean_ops(a, b, op, rel, false);
         if std::env::var_os("BZK_TIME").is_some() {
-            eprintln!("bool rel {rel}: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
+            match &r { Ok(_) => eprintln!("bool rel {rel}: done in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel}: failed in {:.2} ms: {e}", t0.elapsed().as_secs_f64() * 1e3) }
         }
         match r {
             Ok(g) => return Ok(g),
