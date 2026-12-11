@@ -684,3 +684,12 @@ reference (BZK_NO_PATCH=1) and for degree 0 or above 15; BZK_PATCHCHECK=1 compar
   OCCT: import 10.3x -> 13.8x, step 16.3x -> 20.3x, mesh 11.4x -> 13.3x, boolean 2.2x.
 - r25 (curves too), import/step/mesh: no status change; import 16.0x, step 22.6x, mesh 13.4x.
   ctc_02 import 149 -> 91 ms, 1356 111 -> 65 ms.
+
+## 2026-12-11: parameter-curve checks reuse the Newton points (r26)
+Idea: each check point of a parameter curve inverted the curve point from the fitted uv, then evaluated the surface
+again at the fitted uv and at the projection. The Newton iteration already has the surface point at its start (the
+fitted uv) and, once converged, the point at its result to first order in a step below 1e-11 (Surface::invert_at).
+Surfaces also remember the knot span last used (span_near), as most evaluations follow one another.
+- ctc_02 import 536 M instructions (was 695 M); whole run 881 -> 716 M.
+- import, step, mesh: no status change; geometric mean 1.05x over r25. Totals vs native OCCT: import 18.1x,
+  step 25.1x, mesh 13.4x.

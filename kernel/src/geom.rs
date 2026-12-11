@@ -97,6 +97,19 @@ impl Knots {
         }
         (ks, ms)
     }
+    /// span(t), trying the span last found first (a hint shared through `last`; 0 is none).
+    fn span_near(&self, t: f64, last: &std::sync::atomic::AtomicUsize) -> usize {
+        let h = last.load(std::sync::atomic::Ordering::Relaxed);
+        let p = self.deg;
+        let n = self.n() - 1;
+        // Only an inner span, holding t strictly as span() would choose it.
+        if h >= p && h <= n && self.k[h] <= t && t < self.k[h + 1] && t > self.k[p] && t < self.k[n + 1] {
+            return h;
+        }
+        let s = self.span(t);
+        last.store(s, std::sync::atomic::Ordering::Relaxed);
+        s
+    }
     fn span(&self, t: f64) -> usize {
         let p = self.deg;
         let n = self.n() - 1;
@@ -295,6 +308,7 @@ pub struct SpanPoly {
 #[derive(Default)]
 pub struct SpanCache {
     cells: std::sync::OnceLock<Vec<std::sync::OnceLock<Box<SpanPoly>>>>,
+    last: std::sync::atomic::AtomicUsize,
 }
 
 impl Clone for SpanCache {
@@ -322,7 +336,7 @@ impl Nurbs {
         if p == 0 || p > 15 || !patches_on() {
             return self.d1_deboor(t);
         }
-        let sp = self.kn.span(t);
+        let sp = self.kn.span_near(t, &self.spans.last);
         let cells = self.spans.cells.get_or_init(|| (0..self.kn.k.len()).map(|_| std::sync::OnceLock::new()).collect());
         let poly = cells[sp].get_or_init(|| {
             let tc = 0.5 * (self.kn.k[sp] + self.kn.k[sp + 1]);
@@ -406,6 +420,9 @@ pub struct Patch {
 #[derive(Default)]
 pub struct PatchCache {
     cells: std::sync::OnceLock<Vec<std::sync::OnceLock<Box<Patch>>>>,
+    /// The spans last evaluated (most evaluations follow one another closely).
+    last_u: std::sync::atomic::AtomicUsize,
+    last_v: std::sync::atomic::AtomicUsize,
 }
 
 impl Clone for PatchCache {
@@ -505,7 +522,7 @@ impl NurbsS {
         if pu == 0 || pv == 0 || pu > 15 || pv > 15 || !patches_on() {
             return self.d1_deboor(u, v);
         }
-        let pt = self.patch(self.ku.span(u), self.kv.span(v));
+        let pt = self.patch(self.ku.span_near(u, &self.patches.last_u), self.kv.span_near(v, &self.patches.last_v));
         let (x, y) = (u - pt.uc, v - pt.vc);
         let n = pv + 1;
         let (mut s, mut sx, mut sy) = ([0.0f64; 4], [0.0f64; 4], [0.0f64; 4]);
@@ -857,7 +874,27 @@ impl Surface {
             _ => self.invert_numeric(p, hint),
         }
     }
+    /// The parameters of p from the hint h, with the surface points at h and at the result
+    /// (numerically inverted surfaces take both from the Newton iteration: the first at h, the
+    /// last from the converged step, first order in a step below 1e-11).
+    pub fn invert_at(&self, p: P3, h: P2) -> (P2, P3, P3) {
+        match self {
+            Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..) => {
+                let uv = self.invert(p, Some(h));
+                (uv, self.at(h[0], h[1]), self.at(uv[0], uv[1]))
+            }
+            _ => {
+                let (uv, first, last) = self.invert_numeric_pts(p, Some(h));
+                let first = first.unwrap_or_else(|| self.at(h[0], h[1]));
+                let last = last.unwrap_or_else(|| self.at(uv[0], uv[1]));
+                (uv, first, last)
+            }
+        }
+    }
     fn invert_numeric(&self, p: P3, hint: Option<P2>) -> P2 {
+        self.invert_numeric_pts(p, hint).0
+    }
+    fn invert_numeric_pts(&self, p: P3, hint: Option<P2>) -> (P2, Option<P3>, Option<P3>) {
         let (du, dv) = self.domain();
         let clampd = |x: f64, d: [f64; 2]| x.clamp(d[0], d[1]);
         let finite = |d: [f64; 2], c: f64| if d[0].is_finite() { d } else { [c - 1.0, c + 1.0] };
@@ -897,11 +934,16 @@ impl Surface {
             INVERTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let mut uv = start;
+        let mut first: Option<P3> = None;
+        let mut last: Option<P3> = None;
         for _it in 0..40 {
             if count_on() {
                 ITERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             let (s, a, b) = self.d1(uv[0], uv[1]);
+            if _it == 0 {
+                first = Some(s);
+            }
             let r = sub(p, s);
             let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
             let (ra, rb) = (dot(r, a), dot(r, b));
@@ -950,10 +992,11 @@ impl Surface {
                 eprintln!("inv it {} uv {:?} step {:?} step3 {:e} r {:e} dom {:?} {:?}", _it, uv, [x, y], step3, len(r), du, dv);
             }
             if step3 < 1e-11 || x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
+                last = Some(add(s, add(mul(a, x), mul(b, y))));
                 break;
             }
         }
-        uv
+        (uv, first, last)
     }
 }
 
@@ -1032,7 +1075,6 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         uvs.push(uv);
         h = uv;
     }
-    let dev_at = |t: f64, uv: P2| dist(s.at(uv[0], uv[1]), c.at(t));
     // Affine in t? Then the parameter curve is a line, exactly.
     let (a, b) = (uvs[0], uvs[n0]);
     let dt = t1 - t0;
@@ -1043,9 +1085,10 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     for k in 0..=2 * n0 {
         let t = t0 + dt * (k as f64 + 0.37) / (2 * n0 + 1) as f64;
         let q = line.at(t);
-        let proj = uv_of(t, q);
-        let e = dist(s.at(q[0], q[1]), s.at(proj[0], proj[1]));
-        dev = dev.max(dev_at(t, q));
+        let ct = c.at(t);
+        let (_, sq, sp) = s.invert_at(ct, q);
+        let e = dist(sq, sp);
+        dev = dev.max(dist(sq, ct));
         if e > tol {
             affine = false;
             break;
@@ -1126,9 +1169,10 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 let q = pc.at(t);
                 // Fit error against the projection of the curve point (the curve itself may lie
                 // off the surface; that distance is the edge's tolerance, not a fit error).
-                let proj = uv_of(t, q);
-                worst = worst.max(dist(s.at(q[0], q[1]), s.at(proj[0], proj[1])));
-                pdev = pdev.max(dev_at(t, q));
+                let ct = c.at(t);
+                let (_, sq, sp) = s.invert_at(ct, q);
+                worst = worst.max(dist(sq, sp));
+                pdev = pdev.max(dist(sq, ct));
             }
             dev = dev.max(pdev);
             // A piece that fits stays as it is (its Hermite data do not change).
