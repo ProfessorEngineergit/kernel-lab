@@ -6,9 +6,11 @@
 #   tools/meshedges out.brep [defl] [ang]  (BRepMesh edges not shared by two triangles)
 #   tools/meshretry in.brep defl out.bin  (BRepMesh, rotating wire starts of faces it skips; checker)
 #   tools/tightvol a.step b.brep ...  (volume, tight integration; used by the checker)
+#   tools/pcdist a.(step|brep)  (per face and edge: distance between 3D curve and parameter curve)
 cd "$(dirname "$0")"
 L="-lTKBRep -lTKTopAlgo -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKGeomBase -lTKGeomAlgo"
 for t in brepcheck badface shells; do g++ -w -O1 -std=c++17 $t.cpp -I/usr/include/opencascade $L -o $t || exit 1; done
 g++ -w -O1 -std=c++17 meshedges.cpp -I/usr/include/opencascade $L -lTKMesh -o meshedges || exit 1
 g++ -O2 -std=c++17 meshretry.cpp -I/usr/include/opencascade $L -lTKMesh -o meshretry || exit 1
 g++ -w -O1 -std=c++17 tightvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o tightvol || exit 1
+g++ -w -O1 -std=c++17 pcdist.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o pcdist || exit 1
