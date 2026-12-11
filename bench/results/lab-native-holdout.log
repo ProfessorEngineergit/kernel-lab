@@ -1,287 +1,287 @@
 · holdout/00000030/import                                         STEP: an edge has no parameter curve on its face (through a pole?)
-✓ holdout/00000098/import                              40.442 ms  
-✓ holdout/00000098/step-roundtrip                      44.561 ms  
-✓ holdout/00000098/tessellate                          15.585 ms  
+✓ holdout/00000098/import                              43.561 ms  
+✓ holdout/00000098/step-roundtrip                      50.620 ms  
+✓ holdout/00000098/tessellate                          14.599 ms  
 · holdout/00000098/split-mid-z                                    boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00000098/split-oblique                      362.513 ms  
+✓ holdout/00000098/split-oblique                      205.146 ms  
 · holdout/00000098/fuse-turned-copy                               boolean: an intersection starts at a branch point
 · holdout/00000098/cut-turned-copy                                boolean: an intersection starts at a branch point
 · holdout/00000098/intersect-turned-copy                          boolean: an intersection starts at a branch point
-✗ holdout/00000098/cut-shifted-copy                    87.150 ms  BRepCheck: invalid; mesh not closed
-✓ holdout/00000098/cut-12-holes                       174.285 ms  
+✗ holdout/00000098/cut-shifted-copy                    89.186 ms  BRepCheck: invalid; mesh not closed
+✓ holdout/00000098/cut-12-holes                        83.129 ms  
 · holdout/00000098/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00000140/import                               0.678 ms  
-✓ holdout/00000140/step-roundtrip                       1.138 ms  
-✓ holdout/00000140/tessellate                           2.194 ms  
-✓ holdout/00000140/split-mid-z                          2.155 ms  
-✓ holdout/00000140/split-oblique                        6.581 ms  
-✓ holdout/00000140/fuse-turned-copy                    18.490 ms  
-✓ holdout/00000140/cut-turned-copy                     40.184 ms  
-✓ holdout/00000140/intersect-turned-copy               20.065 ms  
-✓ holdout/00000140/cut-shifted-copy                    11.408 ms  
-✓ holdout/00000140/cut-12-holes                         9.249 ms  
-✓ holdout/00000140/fillet                               0.817 ms  
-✓ holdout/00000140/chamfer                              0.819 ms  
+✓ holdout/00000140/import                               0.721 ms  
+✓ holdout/00000140/step-roundtrip                       1.103 ms  
+✓ holdout/00000140/tessellate                           1.459 ms  
+✓ holdout/00000140/split-mid-z                          2.109 ms  
+✓ holdout/00000140/split-oblique                        7.322 ms  
+✓ holdout/00000140/fuse-turned-copy                    16.095 ms  
+✓ holdout/00000140/cut-turned-copy                     34.416 ms  
+✓ holdout/00000140/intersect-turned-copy               19.160 ms  
+✓ holdout/00000140/cut-shifted-copy                     8.598 ms  
+✓ holdout/00000140/cut-12-holes                         6.218 ms  
+✓ holdout/00000140/fillet                               0.961 ms  
+✓ holdout/00000140/chamfer                              0.786 ms  
 · holdout/00000140/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00000177/import                               0.263 ms  
-✓ holdout/00000177/step-roundtrip                       0.463 ms  
-✓ holdout/00000177/tessellate                           1.595 ms  
-✓ holdout/00000177/split-mid-z                          0.399 ms  
-✓ holdout/00000177/split-oblique                        1.225 ms  
-✓ holdout/00000177/fuse-turned-copy                    24.260 ms  
-✓ holdout/00000177/cut-turned-copy                     25.609 ms  
-✓ holdout/00000177/intersect-turned-copy               26.513 ms  
-✓ holdout/00000177/cut-shifted-copy                     8.063 ms  
-✓ holdout/00000177/cut-12-holes                        16.558 ms  
-✗ holdout/00000177/shell                                          error: ambiguous pick
-✓ holdout/00000250/import                               0.746 ms  
-✓ holdout/00000250/step-roundtrip                       0.889 ms  
-✓ holdout/00000250/tessellate                           0.765 ms  
-✓ holdout/00000250/split-mid-z                          0.731 ms  
-✓ holdout/00000250/split-oblique                        3.964 ms  
-✓ holdout/00000250/fuse-turned-copy                     8.156 ms  
-✓ holdout/00000250/cut-turned-copy                      9.434 ms  
-✓ holdout/00000250/intersect-turned-copy                6.902 ms  
-✓ holdout/00000250/cut-shifted-copy                     7.145 ms  
-✓ holdout/00000250/cut-12-holes                        16.705 ms  
+✓ holdout/00000177/import                               0.305 ms  
+✓ holdout/00000177/step-roundtrip                       0.447 ms  
+✓ holdout/00000177/tessellate                           2.256 ms  
+✓ holdout/00000177/split-mid-z                          0.646 ms  
+✓ holdout/00000177/split-oblique                        1.277 ms  
+✓ holdout/00000177/fuse-turned-copy                    27.215 ms  
+✓ holdout/00000177/cut-turned-copy                     19.471 ms  
+✓ holdout/00000177/intersect-turned-copy               22.345 ms  
+✓ holdout/00000177/cut-shifted-copy                     6.386 ms  
+✓ holdout/00000177/cut-12-holes                        14.472 ms  
+✓ holdout/00000177/shell                                0.626 ms  
+✓ holdout/00000250/import                               0.571 ms  
+✓ holdout/00000250/step-roundtrip                       0.851 ms  
+✓ holdout/00000250/tessellate                           0.715 ms  
+✓ holdout/00000250/split-mid-z                          0.802 ms  
+✓ holdout/00000250/split-oblique                        3.457 ms  
+✓ holdout/00000250/fuse-turned-copy                     5.453 ms  
+✓ holdout/00000250/cut-turned-copy                      4.337 ms  
+✓ holdout/00000250/intersect-turned-copy                4.330 ms  
+✓ holdout/00000250/cut-shifted-copy                     4.837 ms  
+✓ holdout/00000250/cut-12-holes                         9.271 ms  
 · holdout/00000250/fillet                                         blend: a side edge is not straight
 · holdout/00000250/chamfer                                        blend: a side edge is not straight
 · holdout/00000250/shell                                          shell: an opened face is tangent to a kept one
-✓ holdout/00000287/import                               0.478 ms  
-✓ holdout/00000287/step-roundtrip                       0.737 ms  
-✓ holdout/00000287/tessellate                           0.786 ms  
-✓ holdout/00000287/split-mid-z                          1.576 ms  
-✓ holdout/00000287/split-oblique                        1.329 ms  
-✓ holdout/00000287/fuse-turned-copy                    16.917 ms  
-✓ holdout/00000287/cut-turned-copy                     21.242 ms  
-✓ holdout/00000287/intersect-turned-copy               16.695 ms  
-✓ holdout/00000287/cut-shifted-copy                     6.936 ms  
-✓ holdout/00000287/cut-12-holes                        28.664 ms  
-✓ holdout/00000287/fillet                               0.452 ms  
-✓ holdout/00000287/chamfer                              0.380 ms  
+✓ holdout/00000287/import                               0.673 ms  
+✓ holdout/00000287/step-roundtrip                       0.667 ms  
+✓ holdout/00000287/tessellate                           0.679 ms  
+✓ holdout/00000287/split-mid-z                          1.133 ms  
+✓ holdout/00000287/split-oblique                        1.216 ms  
+✓ holdout/00000287/fuse-turned-copy                    12.231 ms  
+✓ holdout/00000287/cut-turned-copy                     16.141 ms  
+✓ holdout/00000287/intersect-turned-copy               12.794 ms  
+✓ holdout/00000287/cut-shifted-copy                     6.919 ms  
+✓ holdout/00000287/cut-12-holes                        13.876 ms  
+✓ holdout/00000287/fillet                               0.385 ms  
+✓ holdout/00000287/chamfer                              0.354 ms  
 · holdout/00000287/shell                                          shell: a concave edge ends at a vertex of more than three edges
-✓ holdout/00000321/import                              10.074 ms  
-✓ holdout/00000321/step-roundtrip                      22.209 ms  
-✓ holdout/00000321/tessellate                          69.123 ms  
-✓ holdout/00000321/split-mid-z                         19.744 ms  
-✓ holdout/00000321/split-oblique                       24.530 ms  
-✗ holdout/00000321/fuse-turned-copy                    37.063 ms  self-intersections: 1
-✓ holdout/00000321/cut-turned-copy                     32.366 ms  
-✗ holdout/00000321/intersect-turned-copy               53.892 ms  self-intersections: 3
-✓ holdout/00000321/cut-shifted-copy                    44.849 ms  
-✓ holdout/00000321/cut-12-holes                       146.924 ms  
-✗ holdout/00000321/shell                                          error: ambiguous pick
-✓ holdout/00000367/import                               0.468 ms  
-✓ holdout/00000367/step-roundtrip                       0.891 ms  
-✓ holdout/00000367/tessellate                           0.680 ms  
-✓ holdout/00000367/split-mid-z                          2.085 ms  
-✓ holdout/00000367/split-oblique                        2.438 ms  
-✓ holdout/00000367/fuse-turned-copy                     9.846 ms  
-✓ holdout/00000367/cut-turned-copy                     10.265 ms  
-✓ holdout/00000367/intersect-turned-copy                9.408 ms  
-✓ holdout/00000367/cut-shifted-copy                     7.370 ms  
-✓ holdout/00000367/cut-12-holes                        10.062 ms  
-✓ holdout/00000367/fillet                               0.528 ms  
-✓ holdout/00000367/chamfer                              0.473 ms  
-✗ holdout/00000367/shell                                          error: ambiguous pick
-✓ holdout/00000406/import                               0.261 ms  
-✓ holdout/00000406/step-roundtrip                       0.378 ms  
-✓ holdout/00000406/tessellate                           2.135 ms  
-✓ holdout/00000406/split-mid-z                          1.352 ms  
-✓ holdout/00000406/split-oblique                        6.891 ms  
-✓ holdout/00000406/fuse-turned-copy                    13.221 ms  
-✓ holdout/00000406/cut-turned-copy                     12.750 ms  
-✓ holdout/00000406/intersect-turned-copy               16.724 ms  
-✓ holdout/00000406/cut-shifted-copy                    17.960 ms  
-✓ holdout/00000406/cut-12-holes                        40.586 ms  
-✗ holdout/00000406/shell                                          error: ambiguous pick
-✓ holdout/00000488/import                             111.635 ms  
-✓ holdout/00000488/step-roundtrip                     119.723 ms  
-✓ holdout/00000488/tessellate                          27.489 ms  
-✓ holdout/00000488/split-mid-z                        158.892 ms  
+✓ holdout/00000321/import                               7.036 ms  
+✓ holdout/00000321/step-roundtrip                      17.872 ms  
+✓ holdout/00000321/tessellate                          74.817 ms  
+✓ holdout/00000321/split-mid-z                         12.019 ms  
+✓ holdout/00000321/split-oblique                       19.765 ms  
+✗ holdout/00000321/fuse-turned-copy                    36.904 ms  self-intersections: 1
+✓ holdout/00000321/cut-turned-copy                     36.494 ms  
+✗ holdout/00000321/intersect-turned-copy               54.151 ms  self-intersections: 3
+✓ holdout/00000321/cut-shifted-copy                    42.551 ms  
+✓ holdout/00000321/cut-12-holes                       119.333 ms  
+· holdout/00000321/shell                                          shell: an edge of this kind cannot be offset yet
+✓ holdout/00000367/import                               0.462 ms  
+✓ holdout/00000367/step-roundtrip                       0.817 ms  
+✓ holdout/00000367/tessellate                           0.695 ms  
+✓ holdout/00000367/split-mid-z                          2.263 ms  
+✓ holdout/00000367/split-oblique                        2.695 ms  
+✓ holdout/00000367/fuse-turned-copy                     6.382 ms  
+✓ holdout/00000367/cut-turned-copy                      6.590 ms  
+✓ holdout/00000367/intersect-turned-copy                6.768 ms  
+✓ holdout/00000367/cut-shifted-copy                     5.790 ms  
+✓ holdout/00000367/cut-12-holes                         5.823 ms  
+✓ holdout/00000367/fillet                               0.602 ms  
+✓ holdout/00000367/chamfer                              0.519 ms  
+✓ holdout/00000367/shell                                0.942 ms  
+✓ holdout/00000406/import                               0.470 ms  
+✓ holdout/00000406/step-roundtrip                       0.373 ms  
+✓ holdout/00000406/tessellate                           1.193 ms  
+✓ holdout/00000406/split-mid-z                          1.265 ms  
+✓ holdout/00000406/split-oblique                        4.484 ms  
+✓ holdout/00000406/fuse-turned-copy                    16.303 ms  
+✓ holdout/00000406/cut-turned-copy                     10.541 ms  
+✓ holdout/00000406/intersect-turned-copy               14.557 ms  
+✓ holdout/00000406/cut-shifted-copy                    15.348 ms  
+✓ holdout/00000406/cut-12-holes                        26.937 ms  
+✓ holdout/00000406/shell                                0.469 ms  
+✓ holdout/00000488/import                             116.961 ms  
+✓ holdout/00000488/step-roundtrip                     117.940 ms  
+✓ holdout/00000488/tessellate                          25.382 ms  
+✓ holdout/00000488/split-mid-z                         95.173 ms  
 · holdout/00000488/split-oblique                                  boolean: input mesh is not a closed manifold
-✓ holdout/00000488/fuse-turned-copy                   144.875 ms  
-✓ holdout/00000488/cut-turned-copy                    136.949 ms  
-✓ holdout/00000488/intersect-turned-copy              113.563 ms  
-✓ holdout/00000488/cut-shifted-copy                   121.827 ms  
-✓ holdout/00000488/cut-12-holes                       112.692 ms  
+✓ holdout/00000488/fuse-turned-copy                   109.336 ms  
+✓ holdout/00000488/cut-turned-copy                    138.521 ms  
+✓ holdout/00000488/intersect-turned-copy              114.213 ms  
+✓ holdout/00000488/cut-shifted-copy                   105.116 ms  
+✓ holdout/00000488/cut-12-holes                        88.447 ms  
 · holdout/00000488/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00000562/import                               1.952 ms  
-✓ holdout/00000562/step-roundtrip                       3.174 ms  
-✓ holdout/00000562/tessellate                           1.366 ms  
-✓ holdout/00000562/split-mid-z                          3.321 ms  
-✓ holdout/00000562/split-oblique                        5.533 ms  
-✓ holdout/00000562/fuse-turned-copy                    22.814 ms  
-✓ holdout/00000562/cut-turned-copy                     25.133 ms  
-✓ holdout/00000562/intersect-turned-copy               28.694 ms  
-✓ holdout/00000562/cut-shifted-copy                    15.385 ms  
-✓ holdout/00000562/cut-12-holes                        14.203 ms  
+✓ holdout/00000562/import                               2.761 ms  
+✓ holdout/00000562/step-roundtrip                       2.664 ms  
+✓ holdout/00000562/tessellate                           1.473 ms  
+✓ holdout/00000562/split-mid-z                          4.778 ms  
+✓ holdout/00000562/split-oblique                        6.388 ms  
+✓ holdout/00000562/fuse-turned-copy                    24.610 ms  
+✓ holdout/00000562/cut-turned-copy                     29.743 ms  
+✓ holdout/00000562/intersect-turned-copy               32.372 ms  
+✓ holdout/00000562/cut-shifted-copy                     9.664 ms  
+✓ holdout/00000562/cut-12-holes                        11.240 ms  
 · holdout/00000562/fillet                                         blend: the blend runs past a side edge
 · holdout/00000562/chamfer                                        blend: the blend runs past a side edge
 · holdout/00000562/shell                                          shell: a face shrinks to nothing
-✓ holdout/00000613/import                              55.296 ms  
-✓ holdout/00000613/step-roundtrip                      56.971 ms  
-✓ holdout/00000613/tessellate                          10.228 ms  
+✓ holdout/00000613/import                              65.108 ms  
+✓ holdout/00000613/step-roundtrip                      58.946 ms  
+✓ holdout/00000613/tessellate                           9.254 ms  
 · holdout/00000613/split-mid-z                                    boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00000613/split-oblique                      190.788 ms  
-✓ holdout/00000613/fuse-turned-copy                    55.325 ms  
+✓ holdout/00000613/split-oblique                      125.617 ms  
+✓ holdout/00000613/fuse-turned-copy                    52.570 ms  
 · holdout/00000613/cut-turned-copy                                tessellate: boundary crosses itself in parameter space
-✓ holdout/00000613/intersect-turned-copy               53.672 ms  
-✓ holdout/00000613/cut-shifted-copy                    48.072 ms  
-✓ holdout/00000613/cut-12-holes                       134.791 ms  
+✓ holdout/00000613/intersect-turned-copy               58.646 ms  
+✓ holdout/00000613/cut-shifted-copy                    47.543 ms  
+✓ holdout/00000613/cut-12-holes                       114.392 ms  
 · holdout/00000613/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00000658/import                               0.729 ms  
-✓ holdout/00000658/step-roundtrip                       0.942 ms  
-✓ holdout/00000658/tessellate                           4.849 ms  
-✓ holdout/00000658/split-mid-z                          3.213 ms  
-✓ holdout/00000658/split-oblique                       26.599 ms  
-✓ holdout/00000658/fuse-turned-copy                   122.408 ms  
-✓ holdout/00000658/cut-turned-copy                    157.356 ms  
-✓ holdout/00000658/intersect-turned-copy              124.861 ms  
-✓ holdout/00000658/cut-shifted-copy                  1001.871 ms  
-✓ holdout/00000658/cut-12-holes                        52.071 ms  
-· holdout/00000658/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00000712/import                               0.371 ms  
-✓ holdout/00000712/step-roundtrip                       0.470 ms  
-✓ holdout/00000712/tessellate                           0.404 ms  
-✓ holdout/00000712/split-mid-z                          0.463 ms  
-✓ holdout/00000712/split-oblique                        0.451 ms  
-✓ holdout/00000712/fuse-turned-copy                     6.817 ms  
-✓ holdout/00000712/cut-turned-copy                      7.173 ms  
-✓ holdout/00000712/intersect-turned-copy                7.033 ms  
-✓ holdout/00000712/cut-shifted-copy                     4.499 ms  
-✓ holdout/00000712/cut-12-holes                        26.285 ms  
+✓ holdout/00000658/import                               0.653 ms  
+✓ holdout/00000658/step-roundtrip                       0.838 ms  
+✓ holdout/00000658/tessellate                           4.776 ms  
+✓ holdout/00000658/split-mid-z                          2.858 ms  
+✓ holdout/00000658/split-oblique                       16.340 ms  
+✓ holdout/00000658/fuse-turned-copy                   994.131 ms  
+✓ holdout/00000658/cut-turned-copy                   1028.824 ms  
+✓ holdout/00000658/intersect-turned-copy              931.735 ms  
+✓ holdout/00000658/cut-shifted-copy                   875.240 ms  
+✓ holdout/00000658/cut-12-holes                        50.163 ms  
+· holdout/00000658/shell                                          shell: an opened face is tangent to a kept one
+✓ holdout/00000712/import                               0.654 ms  
+✓ holdout/00000712/step-roundtrip                       0.498 ms  
+✓ holdout/00000712/tessellate                           0.412 ms  
+✓ holdout/00000712/split-mid-z                          0.461 ms  
+✓ holdout/00000712/split-oblique                        0.524 ms  
+✓ holdout/00000712/fuse-turned-copy                     6.168 ms  
+✓ holdout/00000712/cut-turned-copy                      6.491 ms  
+✓ holdout/00000712/intersect-turned-copy                7.633 ms  
+✓ holdout/00000712/cut-shifted-copy                     4.336 ms  
+✓ holdout/00000712/cut-12-holes                        18.355 ms  
 · holdout/00000712/fillet                                         blend: a side edge is not straight
 · holdout/00000712/chamfer                                        blend: a side edge is not straight
-✗ holdout/00000712/shell                                          error: ambiguous pick
-✗ holdout/00000766/import                             163.701 ms  BRepCheck: invalid
-✗ holdout/00000766/step-roundtrip                     153.890 ms  BRepCheck: invalid
-✗ holdout/00000766/tessellate                          70.073 ms  BRepCheck: invalid
-✗ holdout/00000766/split-mid-z                        104.200 ms  BRepCheck: invalid
-✗ holdout/00000766/split-oblique                      255.426 ms  BRepCheck: invalid
-✗ holdout/00000766/fuse-turned-copy                  1173.111 ms  BRepCheck: invalid
-· holdout/00000766/cut-turned-copy                                tessellate: boundary crosses itself in parameter space
-· holdout/00000766/intersect-turned-copy                          tessellate: boundary crosses itself in parameter space
-✗ holdout/00000766/cut-shifted-copy                   131.169 ms  BRepCheck: invalid
-✗ holdout/00000766/cut-12-holes                        68.291 ms  BRepCheck: invalid
+✓ holdout/00000712/shell                                1.190 ms  
+✗ holdout/00000766/import                             159.556 ms  BRepCheck: invalid
+✗ holdout/00000766/step-roundtrip                     142.786 ms  BRepCheck: invalid
+✗ holdout/00000766/tessellate                          62.223 ms  BRepCheck: invalid
+✗ holdout/00000766/split-mid-z                         67.541 ms  BRepCheck: invalid
+✗ holdout/00000766/split-oblique                      162.375 ms  BRepCheck: invalid
+· holdout/00000766/fuse-turned-copy                               boolean: an intersection starts at a branch point
+· holdout/00000766/cut-turned-copy                                boolean: an intersection starts at a branch point
+· holdout/00000766/intersect-turned-copy                          boolean: an intersection starts at a branch point
+✗ holdout/00000766/cut-shifted-copy                   127.127 ms  BRepCheck: invalid
+✗ holdout/00000766/cut-12-holes                        81.118 ms  BRepCheck: invalid
 · holdout/00000766/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00000800/import                               3.799 ms  
-✓ holdout/00000800/step-roundtrip                       2.587 ms  
-✓ holdout/00000800/tessellate                           2.035 ms  
-✓ holdout/00000800/split-mid-z                          4.722 ms  
-✓ holdout/00000800/split-oblique                        3.453 ms  
-✓ holdout/00000800/fuse-turned-copy                    37.485 ms  
-✓ holdout/00000800/cut-turned-copy                     31.832 ms  
-✓ holdout/00000800/intersect-turned-copy               28.130 ms  
-✓ holdout/00000800/cut-shifted-copy                    22.074 ms  
-✓ holdout/00000800/cut-12-holes                        30.418 ms  
+✓ holdout/00000800/import                               2.994 ms  
+✓ holdout/00000800/step-roundtrip                       2.909 ms  
+✓ holdout/00000800/tessellate                           2.166 ms  
+✓ holdout/00000800/split-mid-z                          5.831 ms  
+✓ holdout/00000800/split-oblique                        3.546 ms  
+✓ holdout/00000800/fuse-turned-copy                    27.598 ms  
+✓ holdout/00000800/cut-turned-copy                     26.024 ms  
+✓ holdout/00000800/intersect-turned-copy               20.029 ms  
+✓ holdout/00000800/cut-shifted-copy                    12.769 ms  
+✓ holdout/00000800/cut-12-holes                        12.832 ms  
 · holdout/00000800/fillet                                         blend: the blend runs past a side edge
 · holdout/00000800/chamfer                                        blend: the blend runs past a side edge
 · holdout/00000800/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00000844/import                               2.159 ms  
-✓ holdout/00000844/step-roundtrip                       3.100 ms  
-✓ holdout/00000844/tessellate                           2.667 ms  
-✓ holdout/00000844/split-mid-z                          7.839 ms  
-✓ holdout/00000844/split-oblique                        7.757 ms  
-✓ holdout/00000844/fuse-turned-copy                    37.741 ms  
-✓ holdout/00000844/cut-turned-copy                     35.497 ms  
-✓ holdout/00000844/intersect-turned-copy               44.282 ms  
-✓ holdout/00000844/cut-shifted-copy                    35.868 ms  
-✓ holdout/00000844/cut-12-holes                       237.262 ms  
+✓ holdout/00000844/import                               4.097 ms  
+✓ holdout/00000844/step-roundtrip                       4.536 ms  
+✓ holdout/00000844/tessellate                           2.475 ms  
+✓ holdout/00000844/split-mid-z                         10.473 ms  
+✓ holdout/00000844/split-oblique                        7.859 ms  
+✓ holdout/00000844/fuse-turned-copy                    37.454 ms  
+✓ holdout/00000844/cut-turned-copy                     40.298 ms  
+✓ holdout/00000844/intersect-turned-copy               54.069 ms  
+✓ holdout/00000844/cut-shifted-copy                    35.725 ms  
+✓ holdout/00000844/cut-12-holes                       235.777 ms  
 · holdout/00000844/fillet                                         blend: a side edge is not straight
 · holdout/00000844/chamfer                                        blend: a side edge is not straight
-✗ holdout/00000844/shell                                          error: ambiguous pick
-✓ holdout/00000872/import                               0.463 ms  
-✓ holdout/00000872/step-roundtrip                       0.591 ms  
-✓ holdout/00000872/tessellate                           0.080 ms  
-✓ holdout/00000872/split-mid-z                          0.561 ms  
-✓ holdout/00000872/split-oblique                        0.574 ms  
-✓ holdout/00000872/fuse-turned-copy                     1.937 ms  
-✓ holdout/00000872/cut-turned-copy                      1.443 ms  
-✓ holdout/00000872/intersect-turned-copy                1.169 ms  
-✓ holdout/00000872/cut-shifted-copy                     2.965 ms  
-✓ holdout/00000872/cut-12-holes                         4.855 ms  
-✓ holdout/00000872/fillet                               0.328 ms  
-✓ holdout/00000872/chamfer                              0.262 ms  
+✓ holdout/00000844/shell                                7.467 ms  
+✓ holdout/00000872/import                               0.563 ms  
+✓ holdout/00000872/step-roundtrip                       0.610 ms  
+✓ holdout/00000872/tessellate                           0.109 ms  
+✓ holdout/00000872/split-mid-z                          0.588 ms  
+✓ holdout/00000872/split-oblique                        0.817 ms  
+✓ holdout/00000872/fuse-turned-copy                     2.738 ms  
+✓ holdout/00000872/cut-turned-copy                      1.262 ms  
+✓ holdout/00000872/intersect-turned-copy                1.405 ms  
+✓ holdout/00000872/cut-shifted-copy                     3.032 ms  
+✓ holdout/00000872/cut-12-holes                         6.151 ms  
+✓ holdout/00000872/fillet                               0.389 ms  
+✓ holdout/00000872/chamfer                              0.254 ms  
 · holdout/00000872/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00000920/import                               2.318 ms  
-✓ holdout/00000920/step-roundtrip                       3.524 ms  
-✗ holdout/00000920/tessellate                           1.468 ms  tight volume 39.01406838487218 != 39.014053878252184 (tolerance 9.66e-6)
+✓ holdout/00000920/import                               2.523 ms  
+✓ holdout/00000920/step-roundtrip                       3.054 ms  
+✗ holdout/00000920/tessellate                           1.512 ms  tight volume 39.01406838487218 != 39.014053878252184 (tolerance 9.66e-6)
 · holdout/00000920/split-mid-z                                    boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00000920/split-oblique                       17.363 ms  
-✓ holdout/00000920/fuse-turned-copy                  1183.749 ms  
-✓ holdout/00000920/cut-turned-copy                   1256.610 ms  
-✓ holdout/00000920/intersect-turned-copy             1237.702 ms  
-✓ holdout/00000920/cut-shifted-copy                    19.709 ms  
-✓ holdout/00000920/cut-12-holes                       149.913 ms  
+✓ holdout/00000920/split-oblique                       23.366 ms  
+✓ holdout/00000920/fuse-turned-copy                  1064.469 ms  
+✓ holdout/00000920/cut-turned-copy                   1026.494 ms  
+✓ holdout/00000920/intersect-turned-copy             1044.852 ms  
+✓ holdout/00000920/cut-shifted-copy                    17.938 ms  
+✓ holdout/00000920/cut-12-holes                       115.520 ms  
 · holdout/00000920/shell                                          shell: an edge not shared by two faces
-✓ holdout/00000976/import                               0.266 ms  
-✓ holdout/00000976/step-roundtrip                       0.367 ms  
-✓ holdout/00000976/tessellate                           3.480 ms  
-✓ holdout/00000976/split-mid-z                          0.257 ms  
-✓ holdout/00000976/split-oblique                        2.728 ms  
-✓ holdout/00000976/fuse-turned-copy                    20.663 ms  
-✓ holdout/00000976/cut-turned-copy                     21.200 ms  
-✓ holdout/00000976/intersect-turned-copy               22.451 ms  
-✓ holdout/00000976/cut-shifted-copy                    14.471 ms  
-✓ holdout/00000976/cut-12-holes                        64.274 ms  
+✓ holdout/00000976/import                               0.305 ms  
+✓ holdout/00000976/step-roundtrip                       0.416 ms  
+✓ holdout/00000976/tessellate                           3.418 ms  
+✓ holdout/00000976/split-mid-z                          0.313 ms  
+✓ holdout/00000976/split-oblique                        2.793 ms  
+✓ holdout/00000976/fuse-turned-copy                    20.290 ms  
+✓ holdout/00000976/cut-turned-copy                     22.436 ms  
+✓ holdout/00000976/intersect-turned-copy               21.047 ms  
+✓ holdout/00000976/cut-shifted-copy                    14.184 ms  
+✓ holdout/00000976/cut-12-holes                        60.899 ms  
 · holdout/00000976/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00001016/import                               0.541 ms  
-✓ holdout/00001016/step-roundtrip                       0.832 ms  
-✓ holdout/00001016/tessellate                           4.108 ms  
-✓ holdout/00001016/split-mid-z                          1.163 ms  
-✓ holdout/00001016/split-oblique                        2.284 ms  
-✓ holdout/00001016/fuse-turned-copy                    18.639 ms  
-✓ holdout/00001016/cut-turned-copy                     21.191 ms  
-✓ holdout/00001016/intersect-turned-copy               18.110 ms  
-✓ holdout/00001016/cut-shifted-copy                    13.850 ms  
-✗ holdout/00001016/cut-12-holes                        39.516 ms  BRepCheck: invalid; mesh not closed
+✓ holdout/00001016/import                               0.499 ms  
+✓ holdout/00001016/step-roundtrip                       0.862 ms  
+✓ holdout/00001016/tessellate                           3.418 ms  
+✓ holdout/00001016/split-mid-z                          1.272 ms  
+✓ holdout/00001016/split-oblique                        2.141 ms  
+✓ holdout/00001016/fuse-turned-copy                    14.918 ms  
+✓ holdout/00001016/cut-turned-copy                     21.217 ms  
+✓ holdout/00001016/intersect-turned-copy               13.862 ms  
+✓ holdout/00001016/cut-shifted-copy                    15.854 ms  
+✗ holdout/00001016/cut-12-holes                        45.311 ms  BRepCheck: invalid; mesh not closed
 · holdout/00001016/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00001061/import                              29.712 ms  
-✗ holdout/00001061/step-roundtrip                      33.238 ms  volume 11928.783186082044 != 11928.770645286537
-✗ holdout/00001061/tessellate                           5.366 ms  tight volume 11928.78573015257 != 11928.770645304981 (tolerance 7.64e-4)
-✗ holdout/00001061/split-mid-z                         11.490 ms  volume 11928.814452561895 != 11928.770645286537
-✓ holdout/00001061/split-oblique                        3.348 ms  
-✓ holdout/00001061/fuse-turned-copy                    11.916 ms  
-✓ holdout/00001061/cut-turned-copy                     11.173 ms  
-✓ holdout/00001061/intersect-turned-copy               10.059 ms  
+✓ holdout/00001061/import                              33.854 ms  
+✗ holdout/00001061/step-roundtrip                      33.978 ms  volume 11928.783186082044 != 11928.770645286537
+✗ holdout/00001061/tessellate                           7.196 ms  tight volume 11928.78573015257 != 11928.770645304981 (tolerance 7.64e-4)
+✗ holdout/00001061/split-mid-z                          8.978 ms  volume 11928.814452561895 != 11928.770645286537
+✓ holdout/00001061/split-oblique                        4.838 ms  
+✓ holdout/00001061/fuse-turned-copy                    12.461 ms  
+✓ holdout/00001061/cut-turned-copy                     11.308 ms  
+✓ holdout/00001061/intersect-turned-copy               10.380 ms  
 · holdout/00001061/cut-shifted-copy                               boolean: no intersection (containment and disjoint parts not handled yet)
 · holdout/00001061/cut-12-holes                                   boolean: no intersection (containment and disjoint parts not handled yet)
 · holdout/00001061/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00001139/import                               1.107 ms  
-✓ holdout/00001139/step-roundtrip                       1.134 ms  
-✓ holdout/00001139/tessellate                           1.353 ms  
-✓ holdout/00001139/split-mid-z                          0.776 ms  
+✓ holdout/00001139/import                               0.607 ms  
+✓ holdout/00001139/step-roundtrip                       0.844 ms  
+✓ holdout/00001139/tessellate                           2.008 ms  
+✓ holdout/00001139/split-mid-z                          1.297 ms  
 · holdout/00001139/split-oblique                                  tessellate: boundary crosses itself in parameter space
-✗ holdout/00001139/fuse-turned-copy                    80.044 ms  mesh not manifold; mesh not consistently oriented
-✓ holdout/00001139/cut-turned-copy                     81.514 ms  
+✗ holdout/00001139/fuse-turned-copy                    94.505 ms  mesh not manifold; mesh not consistently oriented
+✓ holdout/00001139/cut-turned-copy                     85.834 ms  
 · holdout/00001139/intersect-turned-copy                          boolean: a rebuilt face's boundary crosses itself
-✓ holdout/00001139/cut-shifted-copy                    83.228 ms  
-✓ holdout/00001139/cut-12-holes                        32.994 ms  
-✓ holdout/00001139/fillet                               0.605 ms  
-✓ holdout/00001139/chamfer                              0.914 ms  
-✗ holdout/00001139/shell                                          error: ambiguous pick
-✓ holdout/00001193/import                              19.966 ms  
-✓ holdout/00001193/step-roundtrip                      20.860 ms  
-✓ holdout/00001193/tessellate                           3.571 ms  
-✗ holdout/00001193/split-mid-z                          8.199 ms  volume 72881.66048695266 != 72881.97111612088
-✗ holdout/00001193/split-oblique                        7.915 ms  volume 72881.64276194913 != 72881.97111612088
-✓ holdout/00001193/fuse-turned-copy                   105.008 ms  
-✓ holdout/00001193/cut-turned-copy                    105.523 ms  
-✓ holdout/00001193/intersect-turned-copy              101.953 ms  
-✓ holdout/00001193/cut-shifted-copy                    46.119 ms  
-✓ holdout/00001193/cut-12-holes                       500.510 ms  
-✗ holdout/00001193/shell                                          error: ambiguous pick
-✓ holdout/00001238/import                               2.648 ms  
-✓ holdout/00001238/step-roundtrip                       2.655 ms  
-✓ holdout/00001238/tessellate                           1.460 ms  
-✓ holdout/00001238/split-mid-z                          5.263 ms  
+✓ holdout/00001139/cut-shifted-copy                   101.434 ms  
+✓ holdout/00001139/cut-12-holes                        16.788 ms  
+✓ holdout/00001139/fillet                               0.653 ms  
+✓ holdout/00001139/chamfer                              0.578 ms  
+✗ holdout/00001139/shell                                1.178 ms  BRepCheck: invalid; mesh not closed; self-intersections: 230
+✓ holdout/00001193/import                              23.341 ms  
+✓ holdout/00001193/step-roundtrip                      21.859 ms  
+✓ holdout/00001193/tessellate                           6.184 ms  
+✗ holdout/00001193/split-mid-z                          8.725 ms  volume 72881.66048695266 != 72881.97111612088
+✗ holdout/00001193/split-oblique                       10.693 ms  volume 72881.64276194913 != 72881.97111612088
+✓ holdout/00001193/fuse-turned-copy                   110.843 ms  
+✓ holdout/00001193/cut-turned-copy                    137.043 ms  
+✓ holdout/00001193/intersect-turned-copy              123.282 ms  
+✓ holdout/00001193/cut-shifted-copy                    56.469 ms  
+✓ holdout/00001193/cut-12-holes                       283.926 ms  
+· holdout/00001193/shell                                          shell: an edge of this kind cannot be offset yet
+✓ holdout/00001238/import                               4.163 ms  
+✓ holdout/00001238/step-roundtrip                       2.330 ms  
+✓ holdout/00001238/tessellate                           1.593 ms  
+✓ holdout/00001238/split-mid-z                          6.968 ms  
 · holdout/00001238/split-oblique                                  tessellate: boundary crosses itself in parameter space
-✓ holdout/00001238/fuse-turned-copy                    31.436 ms  
-✓ holdout/00001238/cut-turned-copy                     45.421 ms  
-✓ holdout/00001238/intersect-turned-copy               32.039 ms  
-✓ holdout/00001238/cut-shifted-copy                    83.128 ms  
-✓ holdout/00001238/cut-12-holes                        59.169 ms  
+✓ holdout/00001238/fuse-turned-copy                    42.541 ms  
+✓ holdout/00001238/cut-turned-copy                     52.826 ms  
+✓ holdout/00001238/intersect-turned-copy               36.322 ms  
+✓ holdout/00001238/cut-shifted-copy                    94.334 ms  
+✓ holdout/00001238/cut-12-holes                        60.084 ms  
 · holdout/00001238/fillet                                         blend: a side edge is not straight
 · holdout/00001238/chamfer                                        blend: a side edge is not straight
 · holdout/00001238/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
@@ -296,67 +296,67 @@
 · holdout/00001278/cut-shifted-copy                               STEP: an edge has no parameter curve on its face (through a pole?)
 · holdout/00001278/cut-12-holes                                   STEP: an edge has no parameter curve on its face (through a pole?)
 · holdout/00001278/shell                                          STEP: an edge has no parameter curve on its face (through a pole?)
-✓ holdout/00001383/import                               5.164 ms  
-✓ holdout/00001383/step-roundtrip                       6.943 ms  
-✓ holdout/00001383/tessellate                           0.873 ms  
-✓ holdout/00001383/split-mid-z                          9.115 ms  
-✓ holdout/00001383/split-oblique                        6.283 ms  
-✓ holdout/00001383/fuse-turned-copy                    30.973 ms  
-✓ holdout/00001383/cut-turned-copy                     24.799 ms  
-✓ holdout/00001383/intersect-turned-copy               19.385 ms  
-✓ holdout/00001383/cut-shifted-copy                    19.827 ms  
-✓ holdout/00001383/cut-12-holes                        22.294 ms  
-✓ holdout/00001383/fillet                               2.517 ms  
-✓ holdout/00001383/chamfer                              2.505 ms  
+✓ holdout/00001383/import                               5.649 ms  
+✓ holdout/00001383/step-roundtrip                       7.302 ms  
+✓ holdout/00001383/tessellate                           0.899 ms  
+✓ holdout/00001383/split-mid-z                          9.617 ms  
+✓ holdout/00001383/split-oblique                        6.775 ms  
+✓ holdout/00001383/fuse-turned-copy                    33.188 ms  
+✓ holdout/00001383/cut-turned-copy                     25.104 ms  
+✓ holdout/00001383/intersect-turned-copy               21.566 ms  
+✓ holdout/00001383/cut-shifted-copy                    21.141 ms  
+✓ holdout/00001383/cut-12-holes                        20.555 ms  
+✓ holdout/00001383/fillet                               2.488 ms  
+✓ holdout/00001383/chamfer                              2.577 ms  
 · holdout/00001383/shell                                          shell: an edge of the offset shrinks to nothing
-✓ holdout/00001414/import                               1.216 ms  
-✓ holdout/00001414/step-roundtrip                       1.974 ms  
-✓ holdout/00001414/tessellate                           3.708 ms  
-✓ holdout/00001414/split-mid-z                          2.186 ms  
-✓ holdout/00001414/split-oblique                        3.410 ms  
-✓ holdout/00001414/fuse-turned-copy                    90.993 ms  
-✓ holdout/00001414/cut-turned-copy                     92.110 ms  
-✓ holdout/00001414/intersect-turned-copy              133.711 ms  
-✓ holdout/00001414/cut-shifted-copy                    23.727 ms  
-✓ holdout/00001414/cut-12-holes                       549.894 ms  
+✓ holdout/00001414/import                               1.339 ms  
+✓ holdout/00001414/step-roundtrip                       1.942 ms  
+✓ holdout/00001414/tessellate                           3.666 ms  
+✓ holdout/00001414/split-mid-z                          2.330 ms  
+✓ holdout/00001414/split-oblique                        3.644 ms  
+✓ holdout/00001414/fuse-turned-copy                    98.419 ms  
+✓ holdout/00001414/cut-turned-copy                    114.565 ms  
+✓ holdout/00001414/intersect-turned-copy              141.343 ms  
+✓ holdout/00001414/cut-shifted-copy                    31.261 ms  
+✓ holdout/00001414/cut-12-holes                       465.591 ms  
 · holdout/00001414/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
 · holdout/00001467/import                                         STEP: wire not closed in parameter space (1.0879831221605875e-4)
-✓ holdout/00001505/import                               0.647 ms  
-✓ holdout/00001549/import                               0.087 ms  
+✓ holdout/00001505/import                               0.736 ms  
+✓ holdout/00001549/import                               0.184 ms  
 ✓ holdout/00001549/step-roundtrip                       0.113 ms  
-✓ holdout/00001549/tessellate                           0.146 ms  
-✓ holdout/00001549/split-mid-z                          0.096 ms  
-✓ holdout/00001549/split-oblique                        0.489 ms  
-✓ holdout/00001549/fuse-turned-copy                     2.901 ms  
-✓ holdout/00001549/cut-turned-copy                      2.782 ms  
-✓ holdout/00001549/intersect-turned-copy                2.972 ms  
-✓ holdout/00001549/cut-shifted-copy                     0.830 ms  
-✓ holdout/00001549/cut-12-holes                        16.494 ms  
-✓ holdout/00001549/shell                                0.087 ms  
-✓ holdout/00001594/import                               2.339 ms  
-✓ holdout/00001594/step-roundtrip                       3.117 ms  
-✓ holdout/00001594/tessellate                           0.189 ms  
+✓ holdout/00001549/tessellate                           0.149 ms  
+✓ holdout/00001549/split-mid-z                          0.048 ms  
+✓ holdout/00001549/split-oblique                        0.536 ms  
+✓ holdout/00001549/fuse-turned-copy                     3.187 ms  
+✓ holdout/00001549/cut-turned-copy                      3.054 ms  
+✓ holdout/00001549/intersect-turned-copy                2.998 ms  
+✓ holdout/00001549/cut-shifted-copy                     0.932 ms  
+✓ holdout/00001549/cut-12-holes                         8.616 ms  
+✓ holdout/00001549/shell                                0.089 ms  
+✓ holdout/00001594/import                               3.830 ms  
+✓ holdout/00001594/step-roundtrip                       2.339 ms  
+✓ holdout/00001594/tessellate                           0.184 ms  
 · holdout/00001594/split-mid-z                                    boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00001594/split-oblique                        4.767 ms  
-✓ holdout/00001594/fuse-turned-copy                    13.921 ms  
-✓ holdout/00001594/cut-turned-copy                     14.718 ms  
-✓ holdout/00001594/intersect-turned-copy               13.688 ms  
-✓ holdout/00001594/cut-shifted-copy                    14.123 ms  
-✓ holdout/00001594/cut-12-holes                        37.754 ms  
+✓ holdout/00001594/split-oblique                        2.742 ms  
+✓ holdout/00001594/fuse-turned-copy                    13.895 ms  
+✓ holdout/00001594/cut-turned-copy                     15.480 ms  
+✓ holdout/00001594/intersect-turned-copy               14.908 ms  
+✓ holdout/00001594/cut-shifted-copy                    12.765 ms  
+✓ holdout/00001594/cut-12-holes                        35.102 ms  
 · holdout/00001594/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00001640/import                               2.208 ms  
-✓ holdout/00001640/step-roundtrip                       3.076 ms  
-✓ holdout/00001640/tessellate                           1.188 ms  
-✓ holdout/00001640/split-mid-z                         36.511 ms  
-✓ holdout/00001640/split-oblique                       12.553 ms  
-✓ holdout/00001640/fuse-turned-copy                    43.734 ms  
-✓ holdout/00001640/cut-turned-copy                     27.595 ms  
-✓ holdout/00001640/intersect-turned-copy               13.650 ms  
-✓ holdout/00001640/cut-shifted-copy                    28.643 ms  
-✓ holdout/00001640/cut-12-holes                        37.490 ms  
-✓ holdout/00001640/fillet                               3.695 ms  
-✓ holdout/00001640/chamfer                              3.600 ms  
-✗ holdout/00001640/shell                                          error: ambiguous pick
+✓ holdout/00001640/import                               2.538 ms  
+✓ holdout/00001640/step-roundtrip                       2.931 ms  
+✓ holdout/00001640/tessellate                           1.191 ms  
+✓ holdout/00001640/split-mid-z                         42.820 ms  
+✓ holdout/00001640/split-oblique                       10.817 ms  
+✓ holdout/00001640/fuse-turned-copy                    48.500 ms  
+✓ holdout/00001640/cut-turned-copy                     27.626 ms  
+✓ holdout/00001640/intersect-turned-copy               12.427 ms  
+✓ holdout/00001640/cut-shifted-copy                    26.670 ms  
+✓ holdout/00001640/cut-12-holes                        33.245 ms  
+✓ holdout/00001640/fillet                               3.726 ms  
+✓ holdout/00001640/chamfer                              4.065 ms  
+✓ holdout/00001640/shell                               14.449 ms  
 · holdout/00001682/import                                         STEP: wire not closed in parameter space (7.442691398069439e0)
 · holdout/00001682/step-roundtrip                                 STEP: wire not closed in parameter space (7.442691398069439e0)
 · holdout/00001682/tessellate                                     STEP: wire not closed in parameter space (7.442691398069439e0)
@@ -370,180 +370,180 @@
 · holdout/00001682/fillet                                         STEP: wire not closed in parameter space (7.442691398069439e0)
 · holdout/00001682/chamfer                                        STEP: wire not closed in parameter space (7.442691398069439e0)
 · holdout/00001682/shell                                          STEP: wire not closed in parameter space (7.442691398069439e0)
-✓ holdout/00001727/import                               0.308 ms  
-✓ holdout/00001727/step-roundtrip                       0.408 ms  
-✓ holdout/00001727/tessellate                           0.154 ms  
-✓ holdout/00001727/split-mid-z                          0.529 ms  
-✓ holdout/00001727/split-oblique                        0.955 ms  
-✓ holdout/00001727/fuse-turned-copy                     2.575 ms  
-✓ holdout/00001727/cut-turned-copy                      3.923 ms  
-✓ holdout/00001727/intersect-turned-copy                2.292 ms  
-✓ holdout/00001727/cut-shifted-copy                     1.595 ms  
-✓ holdout/00001727/cut-12-holes                        11.708 ms  
-✓ holdout/00001727/fillet                               0.274 ms  
-✓ holdout/00001727/chamfer                              0.391 ms  
-✗ holdout/00001727/shell                                          error: ambiguous pick
-✓ holdout/00001770/import                              51.582 ms  
-✗ holdout/00001770/step-roundtrip                      60.971 ms  volume 745.2797391363453 != 745.2813494521234
-✗ holdout/00001770/tessellate                           6.246 ms  tight volume 745.2797532757421 != 745.2813469088403 (tolerance 8.52e-5)
-✗ holdout/00001770/split-mid-z                         84.302 ms  volume 745.2773595185372 != 745.2813494521234
-✗ holdout/00001770/split-oblique                       82.093 ms  volume 745.2788506162319 != 745.2813494521234
-✗ holdout/00001770/fuse-turned-copy                   302.314 ms  BRepCheck: invalid; mesh not closed
+✓ holdout/00001727/import                               0.335 ms  
+✓ holdout/00001727/step-roundtrip                       0.380 ms  
+✓ holdout/00001727/tessellate                           0.147 ms  
+✓ holdout/00001727/split-mid-z                          0.696 ms  
+✓ holdout/00001727/split-oblique                        0.990 ms  
+✓ holdout/00001727/fuse-turned-copy                     2.838 ms  
+✓ holdout/00001727/cut-turned-copy                      2.397 ms  
+✓ holdout/00001727/intersect-turned-copy                2.806 ms  
+✓ holdout/00001727/cut-shifted-copy                     1.535 ms  
+✓ holdout/00001727/cut-12-holes                         5.904 ms  
+✓ holdout/00001727/fillet                               0.261 ms  
+✓ holdout/00001727/chamfer                              0.319 ms  
+· holdout/00001727/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
+✓ holdout/00001770/import                              59.633 ms  
+✗ holdout/00001770/step-roundtrip                      62.538 ms  volume 745.2797391363453 != 745.2813494521234
+✗ holdout/00001770/tessellate                           6.055 ms  tight volume 745.2797532757421 != 745.2813469088403 (tolerance 8.52e-5)
+✗ holdout/00001770/split-mid-z                         47.567 ms  volume 745.2773595185371 != 745.2813494521234
+✗ holdout/00001770/split-oblique                       48.267 ms  volume 745.278850616232 != 745.2813494521234
+✗ holdout/00001770/fuse-turned-copy                   236.227 ms  BRepCheck: invalid; mesh not closed
 · holdout/00001770/cut-turned-copy                                boolean: a rebuilt face's boundary crosses itself
-✗ holdout/00001770/intersect-turned-copy              255.341 ms  BRepCheck: invalid
+✗ holdout/00001770/intersect-turned-copy              240.917 ms  BRepCheck: invalid
 · holdout/00001770/cut-shifted-copy                               boolean: a rebuilt face's boundary crosses itself
-✗ holdout/00001770/cut-12-holes                       712.961 ms  BRepCheck: invalid; mesh not closed; self-intersections: 15
-✗ holdout/00001770/shell                                          error: ambiguous pick
-✓ holdout/00001817/import                               0.443 ms  
-✓ holdout/00001817/step-roundtrip                       0.409 ms  
-✓ holdout/00001817/tessellate                           0.049 ms  
-✓ holdout/00001817/split-mid-z                          0.486 ms  
-✓ holdout/00001817/split-oblique                        0.701 ms  
-✓ holdout/00001817/fuse-turned-copy                     1.048 ms  
-✓ holdout/00001817/cut-turned-copy                      1.340 ms  
-✓ holdout/00001817/intersect-turned-copy                0.397 ms  
-✓ holdout/00001817/cut-shifted-copy                     1.389 ms  
-✓ holdout/00001817/cut-12-holes                        13.290 ms  
-✓ holdout/00001817/fillet                               0.318 ms  
-✓ holdout/00001817/chamfer                              0.200 ms  
+✗ holdout/00001770/cut-12-holes                        85.628 ms  BRepCheck: invalid; mesh not closed
+· holdout/00001770/shell                                          shell: a face of this kind cannot be offset yet
+✓ holdout/00001817/import                               0.337 ms  
+✓ holdout/00001817/step-roundtrip                       0.536 ms  
+✓ holdout/00001817/tessellate                           0.061 ms  
+✓ holdout/00001817/split-mid-z                          0.476 ms  
+✓ holdout/00001817/split-oblique                        0.600 ms  
+✓ holdout/00001817/fuse-turned-copy                     1.104 ms  
+✓ holdout/00001817/cut-turned-copy                      0.801 ms  
+✓ holdout/00001817/intersect-turned-copy                0.390 ms  
+✓ holdout/00001817/cut-shifted-copy                     0.637 ms  
+✓ holdout/00001817/cut-12-holes                         8.030 ms  
+✓ holdout/00001817/fillet                               0.227 ms  
+✓ holdout/00001817/chamfer                              0.191 ms  
 · holdout/00001817/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00001855/import                               0.301 ms  
-✓ holdout/00001855/step-roundtrip                       0.403 ms  
-✓ holdout/00001855/tessellate                           0.108 ms  
-✓ holdout/00001855/split-mid-z                          0.291 ms  
-✓ holdout/00001855/split-oblique                        0.523 ms  
-✓ holdout/00001855/fuse-turned-copy                     2.221 ms  
-✓ holdout/00001855/cut-turned-copy                      2.200 ms  
-✓ holdout/00001855/intersect-turned-copy                1.763 ms  
-✓ holdout/00001855/cut-shifted-copy                     3.041 ms  
-✓ holdout/00001855/cut-12-holes                        20.549 ms  
+✓ holdout/00001855/import                               0.298 ms  
+✓ holdout/00001855/step-roundtrip                       0.760 ms  
+✓ holdout/00001855/tessellate                           0.109 ms  
+✓ holdout/00001855/split-mid-z                          0.300 ms  
+✓ holdout/00001855/split-oblique                        0.424 ms  
+✓ holdout/00001855/fuse-turned-copy                     2.145 ms  
+✓ holdout/00001855/cut-turned-copy                      1.836 ms  
+✓ holdout/00001855/intersect-turned-copy                1.920 ms  
+✓ holdout/00001855/cut-shifted-copy                     3.581 ms  
+✓ holdout/00001855/cut-12-holes                        19.779 ms  
 · holdout/00001855/fillet                                         blend: the blend runs past a side edge
 · holdout/00001855/chamfer                                        blend: the blend runs past a side edge
 · holdout/00001855/shell                                          shell: a concave edge ends at a curved face
-✓ holdout/00001905/import                               0.135 ms  
-✓ holdout/00001905/step-roundtrip                       0.159 ms  
-✓ holdout/00001905/tessellate                           0.016 ms  
-✓ holdout/00001905/split-mid-z                          0.108 ms  
-✓ holdout/00001905/split-oblique                        0.127 ms  
-✓ holdout/00001905/fuse-turned-copy                     0.310 ms  
-✓ holdout/00001905/cut-turned-copy                      0.267 ms  
-✓ holdout/00001905/intersect-turned-copy                0.222 ms  
-✓ holdout/00001905/cut-shifted-copy                     0.157 ms  
-✓ holdout/00001905/cut-12-holes                        11.599 ms  
-✓ holdout/00001905/fillet                               0.121 ms  
-✓ holdout/00001905/chamfer                              0.088 ms  
-✓ holdout/00001905/shell                                0.138 ms  
-✓ holdout/00001937/import                              39.564 ms  
-✓ holdout/00001937/step-roundtrip                      39.362 ms  
-✓ holdout/00001937/tessellate                          17.681 ms  
-✓ holdout/00001937/split-mid-z                         53.376 ms  
-✓ holdout/00001937/split-oblique                       28.216 ms  
+✓ holdout/00001905/import                               0.110 ms  
+✓ holdout/00001905/step-roundtrip                       0.131 ms  
+✓ holdout/00001905/tessellate                           0.017 ms  
+✓ holdout/00001905/split-mid-z                          0.154 ms  
+✓ holdout/00001905/split-oblique                        0.121 ms  
+✓ holdout/00001905/fuse-turned-copy                     0.425 ms  
+✓ holdout/00001905/cut-turned-copy                      0.259 ms  
+✓ holdout/00001905/intersect-turned-copy                0.235 ms  
+✓ holdout/00001905/cut-shifted-copy                     0.148 ms  
+✓ holdout/00001905/cut-12-holes                         3.344 ms  
+✓ holdout/00001905/fillet                               0.168 ms  
+✓ holdout/00001905/chamfer                              0.085 ms  
+✓ holdout/00001905/shell                                0.081 ms  
+✓ holdout/00001937/import                              38.989 ms  
+✓ holdout/00001937/step-roundtrip                      50.635 ms  
+✓ holdout/00001937/tessellate                          15.160 ms  
+✓ holdout/00001937/split-mid-z                         54.456 ms  
+✓ holdout/00001937/split-oblique                       27.033 ms  
 · holdout/00001937/fuse-turned-copy                               boolean: an intersection starts at a branch point
 · holdout/00001937/cut-turned-copy                                boolean: an intersection starts at a branch point
 · holdout/00001937/intersect-turned-copy                          boolean: an intersection starts at a branch point
-✓ holdout/00001937/cut-shifted-copy                   164.951 ms  
-✓ holdout/00001937/cut-12-holes                       115.042 ms  
+✓ holdout/00001937/cut-shifted-copy                   161.917 ms  
+✓ holdout/00001937/cut-12-holes                        99.204 ms  
 · holdout/00001937/fillet                                         blend: a side edge is not straight
 · holdout/00001937/chamfer                                        blend: a side edge is not straight
 · holdout/00001937/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00001987/import                               2.435 ms  
-✓ holdout/00001987/step-roundtrip                       3.396 ms  
-✓ holdout/00001987/tessellate                           2.080 ms  
-✓ holdout/00001987/split-mid-z                         19.463 ms  
-✓ holdout/00001987/split-oblique                       21.824 ms  
-✓ holdout/00001987/fuse-turned-copy                   381.407 ms  
-✓ holdout/00001987/cut-turned-copy                    410.826 ms  
-✓ holdout/00001987/intersect-turned-copy              375.658 ms  
-✓ holdout/00001987/cut-shifted-copy                    63.448 ms  
-✓ holdout/00001987/cut-12-holes                       119.936 ms  
-✗ holdout/00001987/shell                                          error: ambiguous pick
-✓ holdout/00002034/import                               1.104 ms  
-✓ holdout/00002034/step-roundtrip                       1.876 ms  
-✓ holdout/00002034/tessellate                           3.494 ms  
-✓ holdout/00002034/split-mid-z                         12.208 ms  
-✓ holdout/00002034/split-oblique                      122.712 ms  
-✓ holdout/00002034/fuse-turned-copy                   450.313 ms  
-✓ holdout/00002034/cut-turned-copy                    270.116 ms  
-✓ holdout/00002034/intersect-turned-copy              270.353 ms  
-✓ holdout/00002034/cut-shifted-copy                    98.384 ms  
-✓ holdout/00002034/cut-12-holes                        89.712 ms  
+✓ holdout/00001987/import                               2.777 ms  
+✓ holdout/00001987/step-roundtrip                       3.231 ms  
+✓ holdout/00001987/tessellate                           1.794 ms  
+✓ holdout/00001987/split-mid-z                         21.519 ms  
+✓ holdout/00001987/split-oblique                       21.080 ms  
+✓ holdout/00001987/fuse-turned-copy                   352.125 ms  
+✓ holdout/00001987/cut-turned-copy                    360.314 ms  
+✓ holdout/00001987/intersect-turned-copy              340.442 ms  
+✓ holdout/00001987/cut-shifted-copy                    74.016 ms  
+✓ holdout/00001987/cut-12-holes                       448.842 ms  
+✓ holdout/00001987/shell                               23.991 ms  
+✓ holdout/00002034/import                               1.411 ms  
+✓ holdout/00002034/step-roundtrip                       1.831 ms  
+✓ holdout/00002034/tessellate                           2.707 ms  
+✓ holdout/00002034/split-mid-z                         12.676 ms  
+✓ holdout/00002034/split-oblique                       62.376 ms  
+✓ holdout/00002034/fuse-turned-copy                   384.519 ms  
+✓ holdout/00002034/cut-turned-copy                    235.786 ms  
+✓ holdout/00002034/intersect-turned-copy              240.576 ms  
+✓ holdout/00002034/cut-shifted-copy                   112.446 ms  
+✓ holdout/00002034/cut-12-holes                        88.806 ms  
 · holdout/00002034/shell                                          shell: a face shrinks to nothing
-✓ holdout/00002066/import                               0.120 ms  
-✓ holdout/00002066/step-roundtrip                       0.124 ms  
-✓ holdout/00002066/tessellate                           0.015 ms  
-✓ holdout/00002066/split-mid-z                          0.098 ms  
-✓ holdout/00002066/split-oblique                        0.143 ms  
-✓ holdout/00002066/fuse-turned-copy                     0.197 ms  
-✓ holdout/00002066/cut-turned-copy                      0.163 ms  
-✓ holdout/00002066/intersect-turned-copy                0.122 ms  
-✓ holdout/00002066/cut-shifted-copy                     0.172 ms  
-✓ holdout/00002066/cut-12-holes                         7.501 ms  
-✓ holdout/00002066/fillet                               0.117 ms  
-✓ holdout/00002066/chamfer                              0.090 ms  
-✓ holdout/00002066/shell                                0.076 ms  
-✓ holdout/00002112/import                               1.352 ms  
-✓ holdout/00002112/step-roundtrip                       1.164 ms  
-✓ holdout/00002112/tessellate                           0.153 ms  
-✓ holdout/00002112/split-mid-z                          1.042 ms  
-✓ holdout/00002112/split-oblique                        1.202 ms  
-✓ holdout/00002112/fuse-turned-copy                     5.483 ms  
-✓ holdout/00002112/cut-turned-copy                      4.617 ms  
-✓ holdout/00002112/intersect-turned-copy                3.185 ms  
-✓ holdout/00002112/cut-shifted-copy                     3.524 ms  
-✓ holdout/00002112/cut-12-holes                        40.767 ms  
-✓ holdout/00002112/fillet                               0.515 ms  
-✓ holdout/00002112/chamfer                              0.493 ms  
+✓ holdout/00002066/import                               0.110 ms  
+✓ holdout/00002066/step-roundtrip                       0.128 ms  
+✓ holdout/00002066/tessellate                           0.020 ms  
+✓ holdout/00002066/split-mid-z                          0.112 ms  
+✓ holdout/00002066/split-oblique                        0.124 ms  
+✓ holdout/00002066/fuse-turned-copy                     0.255 ms  
+✓ holdout/00002066/cut-turned-copy                      0.298 ms  
+✓ holdout/00002066/intersect-turned-copy                0.194 ms  
+✓ holdout/00002066/cut-shifted-copy                     0.176 ms  
+✓ holdout/00002066/cut-12-holes                         3.550 ms  
+✓ holdout/00002066/fillet                               0.138 ms  
+✓ holdout/00002066/chamfer                              0.112 ms  
+✓ holdout/00002066/shell                                0.082 ms  
+✓ holdout/00002112/import                               1.137 ms  
+✓ holdout/00002112/step-roundtrip                       1.122 ms  
+✓ holdout/00002112/tessellate                           0.172 ms  
+✓ holdout/00002112/split-mid-z                          1.421 ms  
+✓ holdout/00002112/split-oblique                        1.643 ms  
+✓ holdout/00002112/fuse-turned-copy                     5.521 ms  
+✓ holdout/00002112/cut-turned-copy                      3.550 ms  
+✓ holdout/00002112/intersect-turned-copy                3.048 ms  
+✓ holdout/00002112/cut-shifted-copy                     3.028 ms  
+✓ holdout/00002112/cut-12-holes                        28.181 ms  
+✓ holdout/00002112/fillet                               0.545 ms  
+✓ holdout/00002112/chamfer                              0.449 ms  
 · holdout/00002112/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00002167/import                               5.341 ms  
-✓ holdout/00002167/step-roundtrip                       3.341 ms  
-✗ holdout/00002167/tessellate                           1.351 ms  display mesh not manifold; display mesh not oriented
-✓ holdout/00002167/split-mid-z                          8.254 ms  
-✓ holdout/00002167/split-oblique                        9.783 ms  
-✓ holdout/00002167/fuse-turned-copy                    29.429 ms  
-✓ holdout/00002167/cut-turned-copy                     26.925 ms  
-✓ holdout/00002167/intersect-turned-copy               19.443 ms  
-✓ holdout/00002167/cut-shifted-copy                    18.323 ms  
-✓ holdout/00002167/cut-12-holes                        39.008 ms  
-✓ holdout/00002167/fillet                               1.471 ms  
-✓ holdout/00002167/chamfer                              1.276 ms  
+✓ holdout/00002167/import                               2.776 ms  
+✓ holdout/00002167/step-roundtrip                       4.649 ms  
+✗ holdout/00002167/tessellate                           1.933 ms  display mesh not manifold; display mesh not oriented
+✓ holdout/00002167/split-mid-z                         10.210 ms  
+✓ holdout/00002167/split-oblique                        6.835 ms  
+✓ holdout/00002167/fuse-turned-copy                    29.925 ms  
+✓ holdout/00002167/cut-turned-copy                     31.683 ms  
+✓ holdout/00002167/intersect-turned-copy               19.835 ms  
+✓ holdout/00002167/cut-shifted-copy                    17.948 ms  
+✓ holdout/00002167/cut-12-holes                        32.957 ms  
+✓ holdout/00002167/fillet                               1.346 ms  
+✓ holdout/00002167/chamfer                              1.474 ms  
 · holdout/00002167/shell                                          shell: a face shrinks to nothing
-✓ holdout/00002203/import                               3.206 ms  
-✓ holdout/00002203/step-roundtrip                       3.747 ms  
-✓ holdout/00002203/tessellate                           4.497 ms  
-✓ holdout/00002203/split-mid-z                          3.168 ms  
-✓ holdout/00002203/split-oblique                        6.167 ms  
-✓ holdout/00002203/fuse-turned-copy                   149.830 ms  
-✓ holdout/00002203/cut-turned-copy                    157.540 ms  
-✓ holdout/00002203/intersect-turned-copy              156.759 ms  
-✓ holdout/00002203/cut-shifted-copy                    33.409 ms  
-✓ holdout/00002203/cut-12-holes                        22.244 ms  
-✓ holdout/00002203/shell                               56.888 ms  
-✓ holdout/00002241/import                               0.261 ms  
-✓ holdout/00002241/step-roundtrip                       0.331 ms  
-✓ holdout/00002241/tessellate                           0.035 ms  
-✓ holdout/00002241/split-mid-z                          0.326 ms  
-✓ holdout/00002241/split-oblique                        0.295 ms  
-✓ holdout/00002241/fuse-turned-copy                     0.853 ms  
-✓ holdout/00002241/cut-turned-copy                      0.720 ms  
-✓ holdout/00002241/intersect-turned-copy                0.556 ms  
-✓ holdout/00002241/cut-shifted-copy                     0.742 ms  
-✓ holdout/00002241/cut-12-holes                        10.249 ms  
-✓ holdout/00002241/fillet                               0.693 ms  
-✓ holdout/00002241/chamfer                              0.161 ms  
-✓ holdout/00002241/shell                                0.921 ms  
-✓ holdout/00002272/import                               0.435 ms  
-✓ holdout/00002272/step-roundtrip                       0.508 ms  
-✓ holdout/00002272/tessellate                           1.767 ms  
-✓ holdout/00002272/split-mid-z                          0.605 ms  
-✓ holdout/00002272/split-oblique                        0.808 ms  
-✓ holdout/00002272/fuse-turned-copy                     8.019 ms  
-✓ holdout/00002272/cut-turned-copy                     10.103 ms  
-✓ holdout/00002272/intersect-turned-copy               10.144 ms  
-✓ holdout/00002272/cut-shifted-copy                     3.428 ms  
-✓ holdout/00002272/cut-12-holes                        20.157 ms  
+✓ holdout/00002203/import                               3.864 ms  
+✓ holdout/00002203/step-roundtrip                       4.506 ms  
+✓ holdout/00002203/tessellate                           3.628 ms  
+✓ holdout/00002203/split-mid-z                          2.964 ms  
+✓ holdout/00002203/split-oblique                        7.790 ms  
+✓ holdout/00002203/fuse-turned-copy                   163.193 ms  
+✓ holdout/00002203/cut-turned-copy                    156.009 ms  
+✓ holdout/00002203/intersect-turned-copy              146.715 ms  
+✓ holdout/00002203/cut-shifted-copy                    29.633 ms  
+✓ holdout/00002203/cut-12-holes                        19.573 ms  
+✓ holdout/00002203/shell                               53.279 ms  
+✓ holdout/00002241/import                               0.228 ms  
+✓ holdout/00002241/step-roundtrip                       0.293 ms  
+✓ holdout/00002241/tessellate                           0.036 ms  
+✓ holdout/00002241/split-mid-z                          0.427 ms  
+✓ holdout/00002241/split-oblique                        0.405 ms  
+✓ holdout/00002241/fuse-turned-copy                     0.970 ms  
+✓ holdout/00002241/cut-turned-copy                      0.800 ms  
+✓ holdout/00002241/intersect-turned-copy                0.569 ms  
+✓ holdout/00002241/cut-shifted-copy                     0.367 ms  
+✓ holdout/00002241/cut-12-holes                         4.877 ms  
+✓ holdout/00002241/fillet                               0.606 ms  
+✓ holdout/00002241/chamfer                              0.137 ms  
+✓ holdout/00002241/shell                                0.963 ms  
+✓ holdout/00002272/import                               0.495 ms  
+✓ holdout/00002272/step-roundtrip                       0.676 ms  
+✓ holdout/00002272/tessellate                           1.340 ms  
+✓ holdout/00002272/split-mid-z                          0.529 ms  
+✓ holdout/00002272/split-oblique                        1.751 ms  
+✓ holdout/00002272/fuse-turned-copy                     8.247 ms  
+✓ holdout/00002272/cut-turned-copy                     10.628 ms  
+✓ holdout/00002272/intersect-turned-copy                8.702 ms  
+✓ holdout/00002272/cut-shifted-copy                     1.594 ms  
+✓ holdout/00002272/cut-12-holes                         6.390 ms  
 · holdout/00002272/fillet                                         blend: a side edge is not straight
 · holdout/00002272/chamfer                                        blend: a side edge is not straight
-✗ holdout/00002272/shell                                          error: ambiguous pick
+· holdout/00002272/shell                                          shell: a concave edge ends at a curved face
 · holdout/00002310/import                                         STEP: wire not closed in parameter space (1e0)
 · holdout/00002310/step-roundtrip                                 STEP: wire not closed in parameter space (1e0)
 · holdout/00002310/tessellate                                     STEP: wire not closed in parameter space (1e0)
@@ -557,117 +557,117 @@
 · holdout/00002310/fillet                                         STEP: wire not closed in parameter space (1e0)
 · holdout/00002310/chamfer                                        STEP: wire not closed in parameter space (1e0)
 · holdout/00002310/shell                                          STEP: wire not closed in parameter space (1e0)
-✓ holdout/00002346/import                               0.464 ms  
-✓ holdout/00002346/step-roundtrip                       0.504 ms  
-✓ holdout/00002346/tessellate                           0.340 ms  
-✓ holdout/00002346/split-mid-z                          0.772 ms  
-✓ holdout/00002346/split-oblique                        0.558 ms  
-✓ holdout/00002346/fuse-turned-copy                     3.904 ms  
-✓ holdout/00002346/cut-turned-copy                      2.964 ms  
-✓ holdout/00002346/intersect-turned-copy                4.135 ms  
-✓ holdout/00002346/cut-shifted-copy                     3.129 ms  
-✓ holdout/00002346/cut-12-holes                         6.529 ms  
-✓ holdout/00002346/fillet                               0.531 ms  
-✓ holdout/00002346/chamfer                              0.394 ms  
-✓ holdout/00002346/shell                                0.464 ms  
-✓ holdout/00002381/import                               0.354 ms  
-✓ holdout/00002381/step-roundtrip                       0.747 ms  
-✓ holdout/00002381/tessellate                           0.306 ms  
-✓ holdout/00002381/split-mid-z                          0.733 ms  
-✓ holdout/00002381/split-oblique                        1.001 ms  
-✓ holdout/00002381/fuse-turned-copy                     7.231 ms  
-✓ holdout/00002381/cut-turned-copy                     12.466 ms  
-✓ holdout/00002381/intersect-turned-copy                8.244 ms  
-✓ holdout/00002381/cut-shifted-copy                     6.858 ms  
-✓ holdout/00002381/cut-12-holes                        21.207 ms  
+✓ holdout/00002346/import                               0.303 ms  
+✓ holdout/00002346/step-roundtrip                       0.450 ms  
+✓ holdout/00002346/tessellate                           0.427 ms  
+✓ holdout/00002346/split-mid-z                          0.789 ms  
+✓ holdout/00002346/split-oblique                        0.645 ms  
+✓ holdout/00002346/fuse-turned-copy                     1.577 ms  
+✓ holdout/00002346/cut-turned-copy                      1.219 ms  
+✓ holdout/00002346/intersect-turned-copy                1.255 ms  
+✓ holdout/00002346/cut-shifted-copy                     1.252 ms  
+✓ holdout/00002346/cut-12-holes                         4.182 ms  
+✓ holdout/00002346/fillet                               2.136 ms  
+✓ holdout/00002346/chamfer                              0.418 ms  
+✓ holdout/00002346/shell                                0.515 ms  
+✓ holdout/00002381/import                               0.527 ms  
+✓ holdout/00002381/step-roundtrip                       0.612 ms  
+✓ holdout/00002381/tessellate                           0.332 ms  
+✓ holdout/00002381/split-mid-z                          1.185 ms  
+✓ holdout/00002381/split-oblique                        0.926 ms  
+✓ holdout/00002381/fuse-turned-copy                     7.610 ms  
+✓ holdout/00002381/cut-turned-copy                      7.242 ms  
+✓ holdout/00002381/intersect-turned-copy                7.469 ms  
+✓ holdout/00002381/cut-shifted-copy                     7.384 ms  
+✓ holdout/00002381/cut-12-holes                         6.976 ms  
 · holdout/00002381/fillet                                         blend: an end of the edge does not join exactly three edges
 · holdout/00002381/chamfer                                        blend: an end of the edge does not join exactly three edges
 · holdout/00002381/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00002486/import                               0.308 ms  
-✓ holdout/00002486/step-roundtrip                       0.292 ms  
-✓ holdout/00002486/tessellate                           0.716 ms  
-✓ holdout/00002486/split-mid-z                          0.223 ms  
-✓ holdout/00002486/split-oblique                        0.721 ms  
-✓ holdout/00002486/fuse-turned-copy                     9.400 ms  
-✓ holdout/00002486/cut-turned-copy                     10.954 ms  
-✓ holdout/00002486/intersect-turned-copy               14.775 ms  
-✓ holdout/00002486/cut-shifted-copy                    11.532 ms  
-✓ holdout/00002486/cut-12-holes                        40.194 ms  
-✗ holdout/00002486/shell                                          error: ambiguous pick
-✓ holdout/00002530/import                               0.693 ms  
+✓ holdout/00002486/import                               0.201 ms  
+✓ holdout/00002486/step-roundtrip                       0.266 ms  
+✓ holdout/00002486/tessellate                           0.627 ms  
+✓ holdout/00002486/split-mid-z                          0.230 ms  
+✓ holdout/00002486/split-oblique                        0.619 ms  
+✓ holdout/00002486/fuse-turned-copy                     8.140 ms  
+✓ holdout/00002486/cut-turned-copy                      9.518 ms  
+✓ holdout/00002486/intersect-turned-copy               12.610 ms  
+✓ holdout/00002486/cut-shifted-copy                     9.898 ms  
+✓ holdout/00002486/cut-12-holes                        39.859 ms  
+✓ holdout/00002486/shell                                0.398 ms  
+✓ holdout/00002530/import                               0.236 ms  
 ✓ holdout/00002530/step-roundtrip                       0.334 ms  
-✓ holdout/00002530/tessellate                           1.055 ms  
-✓ holdout/00002530/split-mid-z                          0.641 ms  
-✓ holdout/00002530/split-oblique                        1.177 ms  
-✓ holdout/00002530/fuse-turned-copy                    11.396 ms  
-✓ holdout/00002530/cut-turned-copy                     14.346 ms  
-✓ holdout/00002530/intersect-turned-copy               11.307 ms  
-✓ holdout/00002530/cut-shifted-copy                    12.785 ms  
+✓ holdout/00002530/tessellate                           1.165 ms  
+✓ holdout/00002530/split-mid-z                          0.771 ms  
+✓ holdout/00002530/split-oblique                        1.125 ms  
+✓ holdout/00002530/fuse-turned-copy                    10.864 ms  
+✓ holdout/00002530/cut-turned-copy                     12.244 ms  
+✓ holdout/00002530/intersect-turned-copy               10.376 ms  
+✓ holdout/00002530/cut-shifted-copy                     5.590 ms  
 · holdout/00002530/cut-12-holes                                   boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00002530/shell                                0.481 ms  
-✓ holdout/00002574/import                               2.787 ms  
-✓ holdout/00002574/step-roundtrip                       1.204 ms  
-✓ holdout/00002574/tessellate                           0.162 ms  
-✓ holdout/00002574/split-mid-z                          1.986 ms  
-✓ holdout/00002574/split-oblique                        1.872 ms  
-✓ holdout/00002574/fuse-turned-copy                     7.040 ms  
-✓ holdout/00002574/cut-turned-copy                      5.517 ms  
-✓ holdout/00002574/intersect-turned-copy                3.840 ms  
-✓ holdout/00002574/cut-shifted-copy                     5.017 ms  
-✓ holdout/00002574/cut-12-holes                        15.628 ms  
+✓ holdout/00002530/shell                                0.524 ms  
+✓ holdout/00002574/import                               1.644 ms  
+✓ holdout/00002574/step-roundtrip                       1.312 ms  
+✓ holdout/00002574/tessellate                           0.159 ms  
+✓ holdout/00002574/split-mid-z                          1.946 ms  
+✓ holdout/00002574/split-oblique                        1.994 ms  
+✓ holdout/00002574/fuse-turned-copy                     4.703 ms  
+✓ holdout/00002574/cut-turned-copy                      2.926 ms  
+✓ holdout/00002574/intersect-turned-copy                2.082 ms  
+✓ holdout/00002574/cut-shifted-copy                     2.919 ms  
+✓ holdout/00002574/cut-12-holes                         9.592 ms  
 · holdout/00002574/fillet                                         blend: the blend runs past a side edge
 · holdout/00002574/chamfer                                        blend: the blend runs past a side edge
 · holdout/00002574/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00002613/import                               4.180 ms  
-✓ holdout/00002613/step-roundtrip                       5.840 ms  
-✓ holdout/00002613/tessellate                           3.366 ms  
-✓ holdout/00002613/split-mid-z                          4.945 ms  
-✓ holdout/00002613/split-oblique                        5.626 ms  
-✓ holdout/00002613/fuse-turned-copy                    71.296 ms  
-✓ holdout/00002613/cut-turned-copy                     64.030 ms  
-✓ holdout/00002613/intersect-turned-copy               63.523 ms  
-✓ holdout/00002613/cut-shifted-copy                   151.827 ms  
-✓ holdout/00002613/cut-12-holes                        62.568 ms  
+✓ holdout/00002613/import                               4.494 ms  
+✓ holdout/00002613/step-roundtrip                       5.473 ms  
+✓ holdout/00002613/tessellate                           2.854 ms  
+✓ holdout/00002613/split-mid-z                          4.258 ms  
+✓ holdout/00002613/split-oblique                        4.548 ms  
+✓ holdout/00002613/fuse-turned-copy                    67.137 ms  
+✓ holdout/00002613/cut-turned-copy                     61.721 ms  
+✓ holdout/00002613/intersect-turned-copy               60.923 ms  
+✓ holdout/00002613/cut-shifted-copy                   153.147 ms  
+✓ holdout/00002613/cut-12-holes                        50.991 ms  
 · holdout/00002613/shell                                          shell: a vertex of the offset does not solve
-✓ holdout/00002658/import                               0.876 ms  
-✓ holdout/00002658/step-roundtrip                       1.182 ms  
-✓ holdout/00002658/tessellate                           1.001 ms  
-✓ holdout/00002658/split-mid-z                          1.719 ms  
-✓ holdout/00002658/split-oblique                        1.679 ms  
-✓ holdout/00002658/fuse-turned-copy                    23.688 ms  
-✓ holdout/00002658/cut-turned-copy                     21.437 ms  
-✓ holdout/00002658/intersect-turned-copy               19.947 ms  
+✓ holdout/00002658/import                               0.916 ms  
+✓ holdout/00002658/step-roundtrip                       1.417 ms  
+✓ holdout/00002658/tessellate                           0.939 ms  
+✓ holdout/00002658/split-mid-z                          1.704 ms  
+✓ holdout/00002658/split-oblique                        4.994 ms  
+✓ holdout/00002658/fuse-turned-copy                    22.031 ms  
+✓ holdout/00002658/cut-turned-copy                     17.350 ms  
+✓ holdout/00002658/intersect-turned-copy               18.327 ms  
 · holdout/00002658/cut-shifted-copy                               boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00002658/cut-12-holes                        12.791 ms  
+✓ holdout/00002658/cut-12-holes                         7.366 ms  
 · holdout/00002658/fillet                                         blend: a side edge is not straight
 · holdout/00002658/chamfer                                        blend: a side edge is not straight
 · holdout/00002658/shell                                          shell: a face shrinks to nothing
-✓ holdout/00002695/import                               2.269 ms  
-✓ holdout/00002695/step-roundtrip                       1.801 ms  
-✓ holdout/00002695/tessellate                           5.213 ms  
-✓ holdout/00002695/split-mid-z                          3.009 ms  
-✓ holdout/00002695/split-oblique                        2.425 ms  
-✓ holdout/00002695/fuse-turned-copy                    20.805 ms  
-✗ holdout/00002695/cut-turned-copy                     33.169 ms  mesh not manifold; mesh not consistently oriented; self-intersections: 13
-✓ holdout/00002695/intersect-turned-copy               31.224 ms  
-✓ holdout/00002695/cut-shifted-copy                    12.483 ms  
-✓ holdout/00002695/cut-12-holes                        15.613 ms  
+✓ holdout/00002695/import                               1.482 ms  
+✓ holdout/00002695/step-roundtrip                       2.224 ms  
+✓ holdout/00002695/tessellate                           6.770 ms  
+✓ holdout/00002695/split-mid-z                          2.470 ms  
+✓ holdout/00002695/split-oblique                        2.579 ms  
+✓ holdout/00002695/fuse-turned-copy                    17.914 ms  
+✗ holdout/00002695/cut-turned-copy                     39.779 ms  mesh not manifold; mesh not consistently oriented; self-intersections: 13
+✓ holdout/00002695/intersect-turned-copy               32.518 ms  
+✓ holdout/00002695/cut-shifted-copy                    10.845 ms  
+✓ holdout/00002695/cut-12-holes                         9.409 ms  
 · holdout/00002695/fillet                                         blend: the blend runs past a side edge
 · holdout/00002695/chamfer                                        blend: the blend runs past a side edge
 · holdout/00002695/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00002724/import                               0.176 ms  
-✓ holdout/00002724/step-roundtrip                       0.218 ms  
+✓ holdout/00002724/import                               0.188 ms  
+✓ holdout/00002724/step-roundtrip                       0.219 ms  
 ✓ holdout/00002724/tessellate                           0.026 ms  
-✓ holdout/00002724/split-mid-z                          0.189 ms  
-✓ holdout/00002724/split-oblique                        0.251 ms  
-✓ holdout/00002724/fuse-turned-copy                     1.952 ms  
-✓ holdout/00002724/cut-turned-copy                      0.724 ms  
-✓ holdout/00002724/intersect-turned-copy                0.711 ms  
-✓ holdout/00002724/cut-shifted-copy                     0.261 ms  
-✓ holdout/00002724/cut-12-holes                        13.595 ms  
-✓ holdout/00002724/fillet                               0.116 ms  
-✓ holdout/00002724/chamfer                              0.114 ms  
-✓ holdout/00002724/shell                                0.217 ms  
+✓ holdout/00002724/split-mid-z                          0.222 ms  
+✓ holdout/00002724/split-oblique                        0.260 ms  
+✓ holdout/00002724/fuse-turned-copy                     1.136 ms  
+✓ holdout/00002724/cut-turned-copy                      0.703 ms  
+✓ holdout/00002724/intersect-turned-copy                1.264 ms  
+✓ holdout/00002724/cut-shifted-copy                     0.345 ms  
+✓ holdout/00002724/cut-12-holes                         0.483 ms  
+✓ holdout/00002724/fillet                               0.130 ms  
+✓ holdout/00002724/chamfer                              0.098 ms  
+✓ holdout/00002724/shell                                0.215 ms  
 · holdout/00002756/import                                         STEP: wire not closed in parameter space (1.4311482434613274e0)
 · holdout/00002756/step-roundtrip                                 STEP: wire not closed in parameter space (1.4311482434613274e0)
 · holdout/00002756/tessellate                                     STEP: wire not closed in parameter space (1.4311482434613274e0)
@@ -681,69 +681,69 @@
 · holdout/00002756/fillet                                         STEP: wire not closed in parameter space (1.4311482434613274e0)
 · holdout/00002756/chamfer                                        STEP: wire not closed in parameter space (1.4311482434613274e0)
 · holdout/00002756/shell                                          STEP: wire not closed in parameter space (1.4311482434613274e0)
-✓ holdout/00002799/import                               0.733 ms  
-✓ holdout/00002799/step-roundtrip                       1.050 ms  
-✓ holdout/00002799/tessellate                           3.674 ms  
-✓ holdout/00002799/split-mid-z                          6.343 ms  
-✓ holdout/00002799/split-oblique                      201.105 ms  
-✓ holdout/00002799/fuse-turned-copy                    53.223 ms  
-✓ holdout/00002799/cut-turned-copy                     58.551 ms  
-✓ holdout/00002799/intersect-turned-copy               57.424 ms  
-✓ holdout/00002799/cut-shifted-copy                    98.814 ms  
-✓ holdout/00002799/cut-12-holes                       172.322 ms  
+✓ holdout/00002799/import                               0.735 ms  
+✓ holdout/00002799/step-roundtrip                       1.068 ms  
+✓ holdout/00002799/tessellate                           3.603 ms  
+✓ holdout/00002799/split-mid-z                          6.168 ms  
+✓ holdout/00002799/split-oblique                      114.627 ms  
+✓ holdout/00002799/fuse-turned-copy                    57.936 ms  
+✓ holdout/00002799/cut-turned-copy                     66.664 ms  
+✓ holdout/00002799/intersect-turned-copy               56.746 ms  
+✓ holdout/00002799/cut-shifted-copy                    83.619 ms  
+✓ holdout/00002799/cut-12-holes                       159.481 ms  
 · holdout/00002799/shell                                          shell: a face shrinks to nothing
-✗ holdout/00002847/import                              12.911 ms  BRepCheck: invalid
-✗ holdout/00002847/step-roundtrip                      16.633 ms  BRepCheck: invalid
-✗ holdout/00002847/tessellate                           7.983 ms  BRepCheck: invalid
+✗ holdout/00002847/import                              11.496 ms  BRepCheck: invalid
+✗ holdout/00002847/step-roundtrip                      18.629 ms  BRepCheck: invalid
+✗ holdout/00002847/tessellate                           7.606 ms  BRepCheck: invalid
 · holdout/00002847/split-mid-z                                    boolean: degenerate mesh contact (touching or coincident geometry)
-✗ holdout/00002847/split-oblique                       18.274 ms  BRepCheck: invalid
-✗ holdout/00002847/fuse-turned-copy                   331.613 ms  BRepCheck: invalid
-✗ holdout/00002847/cut-turned-copy                    319.495 ms  BRepCheck: invalid; mesh not manifold; mesh not consistently oriented
-✗ holdout/00002847/intersect-turned-copy              347.712 ms  BRepCheck: invalid
+✗ holdout/00002847/split-oblique                       19.688 ms  BRepCheck: invalid
+✗ holdout/00002847/fuse-turned-copy                   319.395 ms  BRepCheck: invalid
+✗ holdout/00002847/cut-turned-copy                    304.913 ms  BRepCheck: invalid; mesh not manifold; mesh not consistently oriented
+✗ holdout/00002847/intersect-turned-copy              315.046 ms  BRepCheck: invalid
 · holdout/00002847/cut-shifted-copy                               boolean: degenerate mesh contact (touching or coincident geometry)
 · holdout/00002847/cut-12-holes                                   boolean: an intersection starts at a branch point
 · holdout/00002847/fillet                                         blend: the blend runs past a side edge
 · holdout/00002847/chamfer                                        blend: the blend runs past a side edge
-✗ holdout/00002847/shell                                          error: ambiguous pick
-✓ holdout/00002899/import                               1.455 ms  
-✓ holdout/00002899/step-roundtrip                       1.547 ms  
-✓ holdout/00002899/tessellate                           0.716 ms  
-✓ holdout/00002899/split-mid-z                          2.252 ms  
-✓ holdout/00002899/split-oblique                        1.883 ms  
-✓ holdout/00002899/fuse-turned-copy                     8.947 ms  
-✓ holdout/00002899/cut-turned-copy                      8.726 ms  
-✓ holdout/00002899/intersect-turned-copy                8.250 ms  
-✓ holdout/00002899/cut-shifted-copy                     6.887 ms  
-✓ holdout/00002899/cut-12-holes                        14.214 ms  
+· holdout/00002847/shell                                          shell: a face shrinks to nothing
+✓ holdout/00002899/import                               1.425 ms  
+✓ holdout/00002899/step-roundtrip                       1.869 ms  
+✓ holdout/00002899/tessellate                           0.682 ms  
+✓ holdout/00002899/split-mid-z                          1.711 ms  
+✓ holdout/00002899/split-oblique                        2.269 ms  
+✓ holdout/00002899/fuse-turned-copy                     7.873 ms  
+✓ holdout/00002899/cut-turned-copy                      9.587 ms  
+✓ holdout/00002899/intersect-turned-copy                7.419 ms  
+✓ holdout/00002899/cut-shifted-copy                     6.938 ms  
+✓ holdout/00002899/cut-12-holes                        14.770 ms  
 · holdout/00002899/fillet                                         blend: a side edge is not straight
 · holdout/00002899/chamfer                                        blend: a side edge is not straight
 · holdout/00002899/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00002940/import                               0.206 ms  
-✓ holdout/00002940/step-roundtrip                       0.258 ms  
-✓ holdout/00002940/tessellate                           0.029 ms  
-✓ holdout/00002940/split-mid-z                          0.404 ms  
-✓ holdout/00002940/split-oblique                        0.395 ms  
-✓ holdout/00002940/fuse-turned-copy                     0.722 ms  
-✓ holdout/00002940/cut-turned-copy                      0.707 ms  
-✓ holdout/00002940/intersect-turned-copy                0.509 ms  
-✓ holdout/00002940/cut-shifted-copy                     0.602 ms  
-✓ holdout/00002940/cut-12-holes                        10.812 ms  
+✓ holdout/00002940/import                               0.193 ms  
+✓ holdout/00002940/step-roundtrip                       0.243 ms  
+✓ holdout/00002940/tessellate                           0.040 ms  
+✓ holdout/00002940/split-mid-z                          0.419 ms  
+✓ holdout/00002940/split-oblique                        0.525 ms  
+✓ holdout/00002940/fuse-turned-copy                     0.749 ms  
+✓ holdout/00002940/cut-turned-copy                      0.740 ms  
+✓ holdout/00002940/intersect-turned-copy                0.603 ms  
+✓ holdout/00002940/cut-shifted-copy                     0.770 ms  
+✓ holdout/00002940/cut-12-holes                        12.050 ms  
 · holdout/00002940/fillet                                         blend: the blend reaches another edge of a face
 · holdout/00002940/chamfer                                        blend: the blend reaches another edge of a face
-✗ holdout/00002940/shell                                0.978 ms  BRepCheck: invalid; volume 2977464.4797315 outside [0, 1696772.0183205225]; mesh not closed; mesh not manifold; mesh not consistently oriented; self-intersectio
-✓ holdout/00002982/import                               0.349 ms  
-✓ holdout/00002982/step-roundtrip                       0.431 ms  
-✓ holdout/00002982/tessellate                           0.110 ms  
-✓ holdout/00002982/split-mid-z                          0.347 ms  
-✓ holdout/00002982/split-oblique                        0.705 ms  
-✓ holdout/00002982/fuse-turned-copy                     1.734 ms  
-✓ holdout/00002982/cut-turned-copy                      1.663 ms  
-✓ holdout/00002982/intersect-turned-copy                1.603 ms  
-✓ holdout/00002982/cut-shifted-copy                     0.889 ms  
-✓ holdout/00002982/cut-12-holes                         9.840 ms  
-✓ holdout/00002982/fillet                               0.800 ms  
-✓ holdout/00002982/chamfer                              0.328 ms  
-✓ holdout/00002982/shell                                0.720 ms  
+✗ holdout/00002940/shell                                0.888 ms  BRepCheck: invalid; volume 2977464.4797315 outside [0, 1696772.0183205225]; mesh not closed; mesh not manifold; mesh not consistently oriented; self-intersectio
+✓ holdout/00002982/import                               0.400 ms  
+✓ holdout/00002982/step-roundtrip                       0.452 ms  
+✓ holdout/00002982/tessellate                           0.098 ms  
+✓ holdout/00002982/split-mid-z                          0.490 ms  
+✓ holdout/00002982/split-oblique                        0.480 ms  
+✓ holdout/00002982/fuse-turned-copy                     1.696 ms  
+✓ holdout/00002982/cut-turned-copy                      1.729 ms  
+✓ holdout/00002982/intersect-turned-copy                1.310 ms  
+✓ holdout/00002982/cut-shifted-copy                     0.787 ms  
+✓ holdout/00002982/cut-12-holes                         2.981 ms  
+✓ holdout/00002982/fillet                               0.565 ms  
+✓ holdout/00002982/chamfer                              0.379 ms  
+✓ holdout/00002982/shell                                0.725 ms  
 · holdout/00003031/import                                         STEP: wire not closed in parameter space (3.191533138243097e0)
 · holdout/00003031/step-roundtrip                                 STEP: wire not closed in parameter space (3.191533138243097e0)
 · holdout/00003031/tessellate                                     STEP: wire not closed in parameter space (3.191533138243097e0)
@@ -755,56 +755,56 @@
 · holdout/00003031/cut-shifted-copy                               STEP: wire not closed in parameter space (3.191533138243097e0)
 · holdout/00003031/cut-12-holes                                   STEP: wire not closed in parameter space (3.191533138243097e0)
 · holdout/00003031/shell                                          STEP: wire not closed in parameter space (3.191533138243097e0)
-✓ holdout/00003064/import                               8.838 ms  
-✓ holdout/00003064/step-roundtrip                      12.702 ms  
-✓ holdout/00003064/tessellate                           4.529 ms  
-✓ holdout/00003064/split-mid-z                          7.495 ms  
-✓ holdout/00003064/split-oblique                        8.514 ms  
-✓ holdout/00003064/fuse-turned-copy                   156.602 ms  
-✓ holdout/00003064/cut-turned-copy                    161.151 ms  
-✓ holdout/00003064/intersect-turned-copy              160.650 ms  
-✓ holdout/00003064/cut-shifted-copy                   455.368 ms  
-✓ holdout/00003064/cut-12-holes                       109.824 ms  
-✗ holdout/00003064/shell                                          error: ambiguous pick
-✓ holdout/00003115/import                               0.262 ms  
-✓ holdout/00003115/step-roundtrip                       0.430 ms  
-✓ holdout/00003115/tessellate                           1.608 ms  
-✓ holdout/00003115/split-mid-z                          0.328 ms  
-✓ holdout/00003115/split-oblique                        1.126 ms  
-✓ holdout/00003115/fuse-turned-copy                    20.449 ms  
-✓ holdout/00003115/cut-turned-copy                     18.205 ms  
-✓ holdout/00003115/intersect-turned-copy               22.969 ms  
-✓ holdout/00003115/cut-shifted-copy                    10.612 ms  
-✓ holdout/00003115/cut-12-holes                        53.821 ms  
-✗ holdout/00003115/shell                                          error: ambiguous pick
-✓ holdout/00003160/import                               0.536 ms  
-✓ holdout/00003160/step-roundtrip                       0.825 ms  
-✓ holdout/00003160/tessellate                           0.212 ms  
-✓ holdout/00003160/split-mid-z                          1.548 ms  
-✓ holdout/00003160/split-oblique                        0.879 ms  
-✓ holdout/00003160/fuse-turned-copy                     2.658 ms  
-✓ holdout/00003160/cut-turned-copy                      2.245 ms  
-✓ holdout/00003160/intersect-turned-copy                1.946 ms  
-✓ holdout/00003160/cut-shifted-copy                     1.833 ms  
-✓ holdout/00003160/cut-12-holes                         9.907 ms  
+✓ holdout/00003064/import                               7.645 ms  
+✓ holdout/00003064/step-roundtrip                       9.961 ms  
+✓ holdout/00003064/tessellate                           4.277 ms  
+✓ holdout/00003064/split-mid-z                          8.507 ms  
+✓ holdout/00003064/split-oblique                        8.374 ms  
+✓ holdout/00003064/fuse-turned-copy                   167.070 ms  
+✓ holdout/00003064/cut-turned-copy                    170.606 ms  
+✓ holdout/00003064/intersect-turned-copy              155.482 ms  
+✓ holdout/00003064/cut-shifted-copy                   445.256 ms  
+✓ holdout/00003064/cut-12-holes                        96.806 ms  
+✓ holdout/00003064/shell                              530.721 ms  
+✓ holdout/00003115/import                               0.253 ms  
+✓ holdout/00003115/step-roundtrip                       0.507 ms  
+✓ holdout/00003115/tessellate                           1.056 ms  
+✓ holdout/00003115/split-mid-z                          0.348 ms  
+✓ holdout/00003115/split-oblique                        1.260 ms  
+✓ holdout/00003115/fuse-turned-copy                    11.631 ms  
+✓ holdout/00003115/cut-turned-copy                     13.573 ms  
+✓ holdout/00003115/intersect-turned-copy               13.438 ms  
+✓ holdout/00003115/cut-shifted-copy                     4.053 ms  
+✓ holdout/00003115/cut-12-holes                        49.882 ms  
+✓ holdout/00003115/shell                                0.544 ms  
+✓ holdout/00003160/import                               0.735 ms  
+✓ holdout/00003160/step-roundtrip                       0.842 ms  
+✓ holdout/00003160/tessellate                           0.181 ms  
+✓ holdout/00003160/split-mid-z                          1.418 ms  
+✓ holdout/00003160/split-oblique                        1.004 ms  
+✓ holdout/00003160/fuse-turned-copy                     3.847 ms  
+✓ holdout/00003160/cut-turned-copy                      3.165 ms  
+✓ holdout/00003160/intersect-turned-copy                2.380 ms  
+✓ holdout/00003160/cut-shifted-copy                     2.356 ms  
+✓ holdout/00003160/cut-12-holes                         3.785 ms  
 · holdout/00003160/fillet                                         blend: an end of the edge does not join exactly three edges
 · holdout/00003160/chamfer                                        blend: an end of the edge does not join exactly three edges
-✗ holdout/00003160/shell                                          error: ambiguous pick
-✓ holdout/00003201/import                               0.980 ms  
-✓ holdout/00003201/step-roundtrip                       1.417 ms  
-✓ holdout/00003201/tessellate                           3.505 ms  
-✓ holdout/00003201/split-mid-z                          1.522 ms  
-✓ holdout/00003201/split-oblique                        1.675 ms  
-✓ holdout/00003201/fuse-turned-copy                    10.087 ms  
-✓ holdout/00003201/cut-turned-copy                      9.833 ms  
-✓ holdout/00003201/intersect-turned-copy                8.884 ms  
-✓ holdout/00003201/cut-shifted-copy                    14.656 ms  
-✓ holdout/00003201/cut-12-holes                        48.946 ms  
-✓ holdout/00003201/fillet                               0.980 ms  
-✓ holdout/00003201/chamfer                              0.941 ms  
-✗ holdout/00003201/shell                                1.894 ms  mesh not closed
-✗ holdout/00003231/import                              21.865 ms  BRepCheck: invalid; mesh not closed; mesh volume 146362.13118840157 far from B-rep volume 304227.64291623654
-✗ holdout/00003231/step-roundtrip                      25.886 ms  BRepCheck: invalid; mesh not closed; mesh volume 146366.04486087637 far from B-rep volume 304227.64317651646
+· holdout/00003160/shell                                          shell: a vertex of the offset does not solve
+✓ holdout/00003201/import                               1.089 ms  
+✓ holdout/00003201/step-roundtrip                       1.898 ms  
+✓ holdout/00003201/tessellate                           2.226 ms  
+✓ holdout/00003201/split-mid-z                          1.642 ms  
+✓ holdout/00003201/split-oblique                        1.775 ms  
+✓ holdout/00003201/fuse-turned-copy                     9.375 ms  
+✓ holdout/00003201/cut-turned-copy                      8.226 ms  
+✓ holdout/00003201/intersect-turned-copy                7.873 ms  
+✓ holdout/00003201/cut-shifted-copy                    17.891 ms  
+✓ holdout/00003201/cut-12-holes                        43.246 ms  
+✓ holdout/00003201/fillet                               1.211 ms  
+✓ holdout/00003201/chamfer                              1.232 ms  
+✗ holdout/00003201/shell                                2.315 ms  mesh not closed
+✗ holdout/00003231/import                              22.178 ms  BRepCheck: invalid; mesh not closed; mesh volume 146362.13118840157 far from B-rep volume 304227.64291623654
+✗ holdout/00003231/step-roundtrip                      27.869 ms  BRepCheck: invalid; mesh not closed; mesh volume 146366.04486087637 far from B-rep volume 304227.64317651646
 ✗ holdout/00003231/tessellate                                     error: tessellate: boundary crosses itself in parameter space
 · holdout/00003231/split-mid-z                                    tessellate: boundary crosses itself in parameter space
 · holdout/00003231/split-oblique                                  tessellate: boundary crosses itself in parameter space
@@ -816,42 +816,42 @@
 · holdout/00003231/fillet                                         blend: the blend runs past a side edge
 · holdout/00003231/chamfer                                        blend: the blend runs past a side edge
 · holdout/00003231/shell                                          shell: a concave edge ends at a curved face
-✓ holdout/00003268/import                               2.102 ms  
-✓ holdout/00003268/step-roundtrip                       2.966 ms  
-✓ holdout/00003268/tessellate                           0.404 ms  
-✓ holdout/00003268/split-mid-z                         60.232 ms  
-✓ holdout/00003268/split-oblique                       22.451 ms  
-✓ holdout/00003268/fuse-turned-copy                    45.640 ms  
-✓ holdout/00003268/cut-turned-copy                     47.935 ms  
-✓ holdout/00003268/intersect-turned-copy               53.330 ms  
-✓ holdout/00003268/cut-shifted-copy                    32.339 ms  
-✓ holdout/00003268/cut-12-holes                        37.130 ms  
+✓ holdout/00003268/import                               2.523 ms  
+✓ holdout/00003268/step-roundtrip                       3.102 ms  
+✓ holdout/00003268/tessellate                           0.369 ms  
+✓ holdout/00003268/split-mid-z                         60.932 ms  
+✓ holdout/00003268/split-oblique                       17.358 ms  
+✓ holdout/00003268/fuse-turned-copy                    51.257 ms  
+✓ holdout/00003268/cut-turned-copy                     54.656 ms  
+✓ holdout/00003268/intersect-turned-copy               57.115 ms  
+✓ holdout/00003268/cut-shifted-copy                    36.095 ms  
+✓ holdout/00003268/cut-12-holes                        34.453 ms  
 · holdout/00003268/fillet                                         blend: the blend runs past a side edge
 · holdout/00003268/chamfer                                        blend: the blend runs past a side edge
 · holdout/00003268/shell                                          shell: an edge of the offset turns
-✓ holdout/00003308/import                               2.879 ms  
-✓ holdout/00003308/step-roundtrip                       2.273 ms  
-✓ holdout/00003308/tessellate                           1.785 ms  
-✓ holdout/00003308/split-mid-z                          2.444 ms  
-✓ holdout/00003308/split-oblique                        1.979 ms  
-✓ holdout/00003308/fuse-turned-copy                     2.355 ms  
-✓ holdout/00003308/cut-turned-copy                      2.052 ms  
-✓ holdout/00003308/intersect-turned-copy                1.734 ms  
-✓ holdout/00003308/cut-shifted-copy                     2.794 ms  
-✓ holdout/00003308/cut-12-holes                        16.136 ms  
+✓ holdout/00003308/import                               2.223 ms  
+✓ holdout/00003308/step-roundtrip                       2.379 ms  
+✓ holdout/00003308/tessellate                           1.425 ms  
+✓ holdout/00003308/split-mid-z                          1.304 ms  
+✓ holdout/00003308/split-oblique                        1.310 ms  
+✓ holdout/00003308/fuse-turned-copy                     4.092 ms  
+✓ holdout/00003308/cut-turned-copy                      2.836 ms  
+✓ holdout/00003308/intersect-turned-copy                2.160 ms  
+✓ holdout/00003308/cut-shifted-copy                     2.592 ms  
+✓ holdout/00003308/cut-12-holes                         8.332 ms  
 · holdout/00003308/fillet                                         blend: a side edge is not straight
 · holdout/00003308/chamfer                                        blend: a side edge is not straight
 · holdout/00003308/shell                                          shell: an opened face is tangent to a kept one
-✓ holdout/00003348/import                              45.418 ms  
-✗ holdout/00003348/step-roundtrip                      47.744 ms  volume 6478.023989316909 != 6478.030838773349
-✓ holdout/00003348/tessellate                           8.930 ms  
-✓ holdout/00003348/split-mid-z                         48.933 ms  
-✓ holdout/00003348/split-oblique                       44.614 ms  
-✓ holdout/00003348/fuse-turned-copy                   748.453 ms  
+✓ holdout/00003348/import                              53.765 ms  
+✗ holdout/00003348/step-roundtrip                      51.223 ms  volume 6478.023989316909 != 6478.030838773349
+✓ holdout/00003348/tessellate                           9.713 ms  
+✓ holdout/00003348/split-mid-z                         28.638 ms  
+✓ holdout/00003348/split-oblique                       27.875 ms  
+✓ holdout/00003348/fuse-turned-copy                   633.079 ms  
 · holdout/00003348/cut-turned-copy                                tessellate: boundary crosses itself in parameter space
 · holdout/00003348/intersect-turned-copy                          tessellate: boundary crosses itself in parameter space
-✓ holdout/00003348/cut-shifted-copy                   106.630 ms  
-✓ holdout/00003348/cut-12-holes                        72.130 ms  
+✓ holdout/00003348/cut-shifted-copy                   105.339 ms  
+✓ holdout/00003348/cut-12-holes                        66.114 ms  
 · holdout/00003348/fillet                                         blend: a side edge is not straight
 · holdout/00003348/chamfer                                        blend: a side edge is not straight
 · holdout/00003348/shell                                          shell: a face shrinks to nothing
@@ -866,64 +866,64 @@
 · holdout/00003383/cut-shifted-copy                               STEP: B-spline edge against its curve
 · holdout/00003383/cut-12-holes                                   STEP: B-spline edge against its curve
 · holdout/00003383/shell                                          STEP: B-spline edge against its curve
-✓ holdout/00003414/import                               1.004 ms  
-✓ holdout/00003414/step-roundtrip                       1.419 ms  
-✓ holdout/00003414/tessellate                           1.317 ms  
-✓ holdout/00003414/split-mid-z                          3.502 ms  
-✓ holdout/00003414/split-oblique                       17.822 ms  
+✓ holdout/00003414/import                               1.104 ms  
+✓ holdout/00003414/step-roundtrip                       2.338 ms  
+✓ holdout/00003414/tessellate                           1.355 ms  
+✓ holdout/00003414/split-mid-z                          3.436 ms  
+✓ holdout/00003414/split-oblique                       17.950 ms  
 · holdout/00003414/fuse-turned-copy                               boolean: an intersection passes a corner the mesh did not resolve
 · holdout/00003414/cut-turned-copy                                boolean: an intersection passes a corner the mesh did not resolve
 · holdout/00003414/intersect-turned-copy                          boolean: an intersection passes a corner the mesh did not resolve
-✓ holdout/00003414/cut-shifted-copy                    41.569 ms  
-✓ holdout/00003414/cut-12-holes                       108.435 ms  
-✗ holdout/00003414/shell                                          error: ambiguous pick
-✓ holdout/00003455/import                               2.079 ms  
-✓ holdout/00003455/step-roundtrip                       2.745 ms  
-✓ holdout/00003455/tessellate                           1.730 ms  
-✓ holdout/00003455/split-mid-z                          4.031 ms  
-✓ holdout/00003455/split-oblique                        4.326 ms  
-✓ holdout/00003455/fuse-turned-copy                   625.432 ms  
-✓ holdout/00003455/cut-turned-copy                    617.330 ms  
-✓ holdout/00003455/intersect-turned-copy              725.110 ms  
-✓ holdout/00003455/cut-shifted-copy                    26.776 ms  
-✓ holdout/00003455/cut-12-holes                        54.030 ms  
+✓ holdout/00003414/cut-shifted-copy                    33.493 ms  
+✓ holdout/00003414/cut-12-holes                       125.430 ms  
+· holdout/00003414/shell                                          shell: wires of an offset face meet
+✓ holdout/00003455/import                               1.626 ms  
+✓ holdout/00003455/step-roundtrip                       2.799 ms  
+✓ holdout/00003455/tessellate                           1.702 ms  
+✓ holdout/00003455/split-mid-z                          3.621 ms  
+✓ holdout/00003455/split-oblique                        4.712 ms  
+✓ holdout/00003455/fuse-turned-copy                   570.907 ms  
+✓ holdout/00003455/cut-turned-copy                    573.064 ms  
+✓ holdout/00003455/intersect-turned-copy              526.501 ms  
+✓ holdout/00003455/cut-shifted-copy                    26.298 ms  
+✓ holdout/00003455/cut-12-holes                        47.988 ms  
 · holdout/00003455/fillet                                         blend: a side edge is not straight
 · holdout/00003455/chamfer                                        blend: a side edge is not straight
 · holdout/00003455/shell                                          shell: a face shrinks to nothing
-✓ holdout/00003502/import                             237.688 ms  
-✓ holdout/00003502/step-roundtrip                     225.579 ms  
-✓ holdout/00003502/tessellate                          41.145 ms  
-✓ holdout/00003502/split-mid-z                         34.748 ms  
+✓ holdout/00003502/import                             212.229 ms  
+✓ holdout/00003502/step-roundtrip                     220.201 ms  
+✓ holdout/00003502/tessellate                          38.135 ms  
+✓ holdout/00003502/split-mid-z                         33.572 ms  
 · holdout/00003502/split-oblique                                  tessellate: boundary crosses itself in parameter space
-✓ holdout/00003502/fuse-turned-copy                   150.508 ms  
-✓ holdout/00003502/cut-turned-copy                    153.377 ms  
-✓ holdout/00003502/intersect-turned-copy              191.916 ms  
-✓ holdout/00003502/cut-shifted-copy                   142.018 ms  
-✓ holdout/00003502/cut-12-holes                       115.594 ms  
+✓ holdout/00003502/fuse-turned-copy                   165.370 ms  
+✓ holdout/00003502/cut-turned-copy                    145.309 ms  
+✓ holdout/00003502/intersect-turned-copy              160.349 ms  
+✓ holdout/00003502/cut-shifted-copy                   130.348 ms  
+✓ holdout/00003502/cut-12-holes                       110.107 ms  
 · holdout/00003502/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00003553/import                               5.501 ms  
-✓ holdout/00003553/step-roundtrip                       5.414 ms  
-✓ holdout/00003553/tessellate                           1.808 ms  
-✓ holdout/00003553/split-mid-z                          7.256 ms  
-✓ holdout/00003553/split-oblique                        7.000 ms  
-✓ holdout/00003553/fuse-turned-copy                    17.511 ms  
-✓ holdout/00003553/cut-turned-copy                     13.236 ms  
-✓ holdout/00003553/intersect-turned-copy               21.227 ms  
-✓ holdout/00003553/cut-shifted-copy                    13.381 ms  
-✓ holdout/00003553/cut-12-holes                        39.695 ms  
-✓ holdout/00003553/fillet                               3.567 ms  
-✓ holdout/00003553/chamfer                              3.320 ms  
+✓ holdout/00003553/import                               6.205 ms  
+✓ holdout/00003553/step-roundtrip                       5.091 ms  
+✓ holdout/00003553/tessellate                           1.781 ms  
+✓ holdout/00003553/split-mid-z                          5.982 ms  
+✓ holdout/00003553/split-oblique                        8.141 ms  
+✓ holdout/00003553/fuse-turned-copy                    15.301 ms  
+✓ holdout/00003553/cut-turned-copy                     12.377 ms  
+✓ holdout/00003553/intersect-turned-copy               22.365 ms  
+✓ holdout/00003553/cut-shifted-copy                    12.612 ms  
+✓ holdout/00003553/cut-12-holes                        37.888 ms  
+✓ holdout/00003553/fillet                               3.878 ms  
+✓ holdout/00003553/chamfer                              3.300 ms  
 · holdout/00003553/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00003587/import                               1.090 ms  
-✓ holdout/00003587/step-roundtrip                       1.294 ms  
-✓ holdout/00003587/tessellate                           1.339 ms  
-✓ holdout/00003587/split-mid-z                          2.050 ms  
-✓ holdout/00003587/split-oblique                        2.373 ms  
-✓ holdout/00003587/fuse-turned-copy                    11.448 ms  
-✓ holdout/00003587/cut-turned-copy                     14.010 ms  
-✓ holdout/00003587/intersect-turned-copy                8.018 ms  
-✓ holdout/00003587/cut-shifted-copy                     7.614 ms  
-✓ holdout/00003587/cut-12-holes                        16.592 ms  
+✓ holdout/00003587/import                               1.352 ms  
+✓ holdout/00003587/step-roundtrip                       1.328 ms  
+✓ holdout/00003587/tessellate                           1.748 ms  
+✓ holdout/00003587/split-mid-z                          2.145 ms  
+✓ holdout/00003587/split-oblique                        2.598 ms  
+✓ holdout/00003587/fuse-turned-copy                     8.027 ms  
+✓ holdout/00003587/cut-turned-copy                      8.656 ms  
+✓ holdout/00003587/intersect-turned-copy                4.197 ms  
+✓ holdout/00003587/cut-shifted-copy                     5.788 ms  
+✓ holdout/00003587/cut-12-holes                         2.642 ms  
 · holdout/00003587/fillet                                         blend: a side edge is not straight
 · holdout/00003587/chamfer                                        blend: a side edge is not straight
 · holdout/00003587/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
@@ -938,76 +938,76 @@
 · holdout/00003622/cut-shifted-copy                               STEP: wire not closed in parameter space (4.9932031573376473e-1)
 · holdout/00003622/cut-12-holes                                   STEP: wire not closed in parameter space (4.9932031573376473e-1)
 · holdout/00003622/shell                                          STEP: wire not closed in parameter space (4.9932031573376473e-1)
-✓ holdout/00003659/import                              20.842 ms  
-✓ holdout/00003659/step-roundtrip                      21.949 ms  
-✓ holdout/00003659/tessellate                           9.852 ms  
-✓ holdout/00003659/split-mid-z                         15.227 ms  
-✓ holdout/00003659/split-oblique                       17.161 ms  
-✓ holdout/00003659/fuse-turned-copy                    26.939 ms  
-✓ holdout/00003659/cut-turned-copy                     39.760 ms  
-✓ holdout/00003659/intersect-turned-copy               43.702 ms  
-✓ holdout/00003659/cut-shifted-copy                    37.501 ms  
-✓ holdout/00003659/cut-12-holes                        47.972 ms  
+✓ holdout/00003659/import                              21.051 ms  
+✓ holdout/00003659/step-roundtrip                      25.438 ms  
+✓ holdout/00003659/tessellate                          10.643 ms  
+✓ holdout/00003659/split-mid-z                         10.272 ms  
+✓ holdout/00003659/split-oblique                       11.064 ms  
+✓ holdout/00003659/fuse-turned-copy                    21.804 ms  
+✓ holdout/00003659/cut-turned-copy                     38.889 ms  
+✓ holdout/00003659/intersect-turned-copy               35.465 ms  
+✓ holdout/00003659/cut-shifted-copy                    42.030 ms  
+✓ holdout/00003659/cut-12-holes                        38.380 ms  
 · holdout/00003659/fillet                                         blend: a side edge is not straight
 · holdout/00003659/chamfer                                        blend: a side edge is not straight
 · holdout/00003659/shell                                          shell: a face of this kind cannot be offset yet
-✓ holdout/00003707/import                               0.445 ms  
-✓ holdout/00003707/step-roundtrip                       0.725 ms  
-✓ holdout/00003707/tessellate                          34.107 ms  
-✓ holdout/00003707/split-mid-z                          4.653 ms  
-✓ holdout/00003707/split-oblique                       24.748 ms  
-✗ holdout/00003707/fuse-turned-copy                    54.588 ms  self-intersections: 2
-✗ holdout/00003707/cut-turned-copy                     64.849 ms  self-intersections: 2
-✗ holdout/00003707/intersect-turned-copy               61.061 ms  self-intersections: 1
-✗ holdout/00003707/cut-shifted-copy                    42.801 ms  self-intersections: 5
-✓ holdout/00003707/cut-12-holes                        58.824 ms  
-✓ holdout/00003749/import                               0.719 ms  
-✓ holdout/00003749/step-roundtrip                       1.077 ms  
-✓ holdout/00003749/tessellate                           0.797 ms  
-✓ holdout/00003749/split-mid-z                          1.810 ms  
-✓ holdout/00003749/split-oblique                        1.871 ms  
-✓ holdout/00003749/fuse-turned-copy                    39.220 ms  
-✓ holdout/00003749/cut-turned-copy                     21.253 ms  
-✓ holdout/00003749/intersect-turned-copy               19.948 ms  
-✓ holdout/00003749/cut-shifted-copy                    15.196 ms  
-✓ holdout/00003749/cut-12-holes                        41.448 ms  
-✓ holdout/00003749/fillet                               0.800 ms  
-✓ holdout/00003749/chamfer                              0.590 ms  
-✗ holdout/00003749/shell                                          error: ambiguous pick
-✓ holdout/00003789/import                               0.518 ms  
-✓ holdout/00003789/step-roundtrip                       0.823 ms  
-✓ holdout/00003789/tessellate                           0.723 ms  
-✓ holdout/00003789/split-mid-z                          0.730 ms  
-✓ holdout/00003789/split-oblique                        0.917 ms  
-✓ holdout/00003789/fuse-turned-copy                    25.102 ms  
-✓ holdout/00003789/cut-turned-copy                     32.008 ms  
-✓ holdout/00003789/intersect-turned-copy               22.918 ms  
-✓ holdout/00003789/cut-shifted-copy                    92.519 ms  
-✓ holdout/00003789/cut-12-holes                        39.837 ms  
-✗ holdout/00003789/shell                                          error: ambiguous pick
-✓ holdout/00003829/import                               0.522 ms  
-✓ holdout/00003829/step-roundtrip                       1.087 ms  
-✓ holdout/00003829/tessellate                           0.520 ms  
-✓ holdout/00003829/split-mid-z                          1.758 ms  
-✓ holdout/00003829/split-oblique                        1.865 ms  
-✓ holdout/00003829/fuse-turned-copy                    14.731 ms  
-✓ holdout/00003829/cut-turned-copy                     12.182 ms  
-✓ holdout/00003829/intersect-turned-copy               13.923 ms  
-✓ holdout/00003829/cut-shifted-copy                     5.462 ms  
-✓ holdout/00003829/cut-12-holes                        31.755 ms  
+✓ holdout/00003707/import                               0.446 ms  
+✓ holdout/00003707/step-roundtrip                       0.734 ms  
+✓ holdout/00003707/tessellate                          35.539 ms  
+✓ holdout/00003707/split-mid-z                          4.390 ms  
+✓ holdout/00003707/split-oblique                        8.568 ms  
+✗ holdout/00003707/fuse-turned-copy                    54.347 ms  self-intersections: 1
+✗ holdout/00003707/cut-turned-copy                     64.200 ms  self-intersections: 4
+✗ holdout/00003707/intersect-turned-copy               65.360 ms  self-intersections: 1
+✗ holdout/00003707/cut-shifted-copy                    40.797 ms  self-intersections: 5
+✓ holdout/00003707/cut-12-holes                        59.628 ms  
+✓ holdout/00003749/import                               0.935 ms  
+✓ holdout/00003749/step-roundtrip                       1.289 ms  
+✓ holdout/00003749/tessellate                           0.900 ms  
+✓ holdout/00003749/split-mid-z                          2.001 ms  
+✓ holdout/00003749/split-oblique                        2.406 ms  
+✓ holdout/00003749/fuse-turned-copy                    43.634 ms  
+✓ holdout/00003749/cut-turned-copy                     17.213 ms  
+✓ holdout/00003749/intersect-turned-copy               17.252 ms  
+✓ holdout/00003749/cut-shifted-copy                    18.479 ms  
+✓ holdout/00003749/cut-12-holes                        35.866 ms  
+✓ holdout/00003749/fillet                               1.035 ms  
+✓ holdout/00003749/chamfer                              0.524 ms  
+· holdout/00003749/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
+✓ holdout/00003789/import                               0.527 ms  
+✓ holdout/00003789/step-roundtrip                       0.763 ms  
+✓ holdout/00003789/tessellate                           0.767 ms  
+✓ holdout/00003789/split-mid-z                          0.662 ms  
+✓ holdout/00003789/split-oblique                        0.899 ms  
+✓ holdout/00003789/fuse-turned-copy                    19.877 ms  
+✓ holdout/00003789/cut-turned-copy                     32.133 ms  
+✓ holdout/00003789/intersect-turned-copy               23.560 ms  
+✓ holdout/00003789/cut-shifted-copy                    93.463 ms  
+✓ holdout/00003789/cut-12-holes                        37.090 ms  
+· holdout/00003789/shell                                          shell: the rim of an opened face is not a ring
+✓ holdout/00003829/import                               0.517 ms  
+✓ holdout/00003829/step-roundtrip                       0.804 ms  
+✓ holdout/00003829/tessellate                           0.569 ms  
+✓ holdout/00003829/split-mid-z                          1.019 ms  
+✓ holdout/00003829/split-oblique                        1.752 ms  
+✓ holdout/00003829/fuse-turned-copy                    10.827 ms  
+✓ holdout/00003829/cut-turned-copy                     13.144 ms  
+✓ holdout/00003829/intersect-turned-copy               11.391 ms  
+✓ holdout/00003829/cut-shifted-copy                     7.101 ms  
+✓ holdout/00003829/cut-12-holes                        17.110 ms  
 · holdout/00003829/fillet                                         blend: a side edge is not straight
 · holdout/00003829/chamfer                                        blend: a side edge is not straight
-✓ holdout/00003829/shell                                1.649 ms  
-✓ holdout/00003878/import                               0.712 ms  
-✓ holdout/00003878/step-roundtrip                       0.822 ms  
-✓ holdout/00003878/tessellate                           0.419 ms  
-✓ holdout/00003878/split-mid-z                          2.377 ms  
-✓ holdout/00003878/split-oblique                        0.921 ms  
-✓ holdout/00003878/fuse-turned-copy                    89.251 ms  
-✓ holdout/00003878/cut-turned-copy                     78.594 ms  
-✓ holdout/00003878/intersect-turned-copy               88.053 ms  
-✓ holdout/00003878/cut-shifted-copy                     5.266 ms  
-✓ holdout/00003878/cut-12-holes                         5.885 ms  
+✓ holdout/00003829/shell                                1.486 ms  
+✓ holdout/00003878/import                               0.675 ms  
+✓ holdout/00003878/step-roundtrip                       0.850 ms  
+✓ holdout/00003878/tessellate                           0.351 ms  
+✓ holdout/00003878/split-mid-z                          2.609 ms  
+✓ holdout/00003878/split-oblique                        1.031 ms  
+✓ holdout/00003878/fuse-turned-copy                    84.654 ms  
+✓ holdout/00003878/cut-turned-copy                     81.311 ms  
+✓ holdout/00003878/intersect-turned-copy               83.070 ms  
+✓ holdout/00003878/cut-shifted-copy                     5.396 ms  
+✓ holdout/00003878/cut-12-holes                         1.871 ms  
 · holdout/00003878/fillet                                         blend: a side edge is not straight
 · holdout/00003878/chamfer                                        blend: a side edge is not straight
 · holdout/00003878/shell                                          shell: an opened face is tangent to a kept one
@@ -1024,142 +1024,142 @@
 · holdout/00003919/fillet                                         STEP: an edge has no parameter curve on its face (through a pole?)
 · holdout/00003919/chamfer                                        STEP: an edge has no parameter curve on its face (through a pole?)
 · holdout/00003919/shell                                          STEP: an edge has no parameter curve on its face (through a pole?)
-✓ holdout/00003964/import                               0.528 ms  
-✓ holdout/00003964/step-roundtrip                       0.825 ms  
-✓ holdout/00003964/tessellate                           0.088 ms  
-✓ holdout/00003964/split-mid-z                          1.775 ms  
-✓ holdout/00003964/split-oblique                        0.822 ms  
-✓ holdout/00003964/fuse-turned-copy                     3.108 ms  
-✓ holdout/00003964/cut-turned-copy                      2.775 ms  
-✓ holdout/00003964/intersect-turned-copy                2.308 ms  
+✓ holdout/00003964/import                               0.639 ms  
+✓ holdout/00003964/step-roundtrip                       0.590 ms  
+✓ holdout/00003964/tessellate                           0.084 ms  
+✓ holdout/00003964/split-mid-z                          1.813 ms  
+✓ holdout/00003964/split-oblique                        0.782 ms  
+✓ holdout/00003964/fuse-turned-copy                     3.555 ms  
+✓ holdout/00003964/cut-turned-copy                      4.058 ms  
+✓ holdout/00003964/intersect-turned-copy                2.313 ms  
 · holdout/00003964/cut-shifted-copy                               boolean: degenerate mesh contact (touching or coincident geometry)
-✓ holdout/00003964/cut-12-holes                         6.193 ms  
+✓ holdout/00003964/cut-12-holes                         3.785 ms  
 · holdout/00003964/fillet                                         blend: the blend runs past a side edge
 · holdout/00003964/chamfer                                        blend: the blend runs past a side edge
 · holdout/00003964/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00004037/import                               6.084 ms  
-✓ holdout/00004037/step-roundtrip                      11.208 ms  
-✓ holdout/00004037/tessellate                           0.974 ms  
-✓ holdout/00004037/split-mid-z                        544.557 ms  
-✓ holdout/00004037/split-oblique                      164.568 ms  
-✓ holdout/00004037/fuse-turned-copy                   609.261 ms  
-✓ holdout/00004037/cut-turned-copy                    552.287 ms  
-✓ holdout/00004037/intersect-turned-copy              381.255 ms  
-✓ holdout/00004037/cut-shifted-copy                   220.783 ms  
-✓ holdout/00004037/cut-12-holes                       348.335 ms  
-✓ holdout/00004037/fillet                               3.567 ms  
-✓ holdout/00004037/chamfer                              3.767 ms  
-✓ holdout/00004037/shell                              377.712 ms  
-✓ holdout/00004078/import                               0.223 ms  
-✓ holdout/00004078/step-roundtrip                       0.185 ms  
+✓ holdout/00004037/import                               7.111 ms  
+✓ holdout/00004037/step-roundtrip                       8.170 ms  
+✓ holdout/00004037/tessellate                           2.650 ms  
+✓ holdout/00004037/split-mid-z                        564.409 ms  
+✓ holdout/00004037/split-oblique                      181.101 ms  
+✓ holdout/00004037/fuse-turned-copy                   618.432 ms  
+✓ holdout/00004037/cut-turned-copy                    470.978 ms  
+✓ holdout/00004037/intersect-turned-copy              368.812 ms  
+✓ holdout/00004037/cut-shifted-copy                   214.887 ms  
+✓ holdout/00004037/cut-12-holes                       352.778 ms  
+✓ holdout/00004037/fillet                               3.241 ms  
+✓ holdout/00004037/chamfer                              4.209 ms  
+✓ holdout/00004037/shell                              348.126 ms  
+✓ holdout/00004078/import                               0.167 ms  
+✓ holdout/00004078/step-roundtrip                       0.184 ms  
 ✓ holdout/00004078/tessellate                           0.020 ms  
-✓ holdout/00004078/split-mid-z                          0.130 ms  
-✓ holdout/00004078/split-oblique                        0.173 ms  
-✓ holdout/00004078/fuse-turned-copy                     0.450 ms  
-✓ holdout/00004078/cut-turned-copy                      0.410 ms  
-✓ holdout/00004078/intersect-turned-copy                0.305 ms  
-✓ holdout/00004078/cut-shifted-copy                     0.573 ms  
-✓ holdout/00004078/cut-12-holes                        12.008 ms  
-✓ holdout/00004078/fillet                               0.266 ms  
-✓ holdout/00004078/chamfer                              0.114 ms  
-✓ holdout/00004078/shell                                0.115 ms  
-✓ holdout/00004121/import                               1.975 ms  
-✓ holdout/00004121/step-roundtrip                       0.980 ms  
-✓ holdout/00004121/tessellate                           1.048 ms  
-✓ holdout/00004121/split-mid-z                          2.452 ms  
-✓ holdout/00004121/split-oblique                        1.717 ms  
-✓ holdout/00004121/fuse-turned-copy                     8.980 ms  
-✓ holdout/00004121/cut-turned-copy                     10.259 ms  
-✓ holdout/00004121/intersect-turned-copy                6.409 ms  
-✓ holdout/00004121/cut-shifted-copy                     6.725 ms  
-✓ holdout/00004121/cut-12-holes                         9.488 ms  
-✓ holdout/00004121/fillet                               0.307 ms  
-✓ holdout/00004121/chamfer                              0.387 ms  
-✓ holdout/00004121/shell                                2.431 ms  
-✓ holdout/00004183/import                               0.417 ms  
-✓ holdout/00004183/step-roundtrip                       0.486 ms  
-✓ holdout/00004183/tessellate                           0.663 ms  
-✓ holdout/00004183/split-mid-z                          0.295 ms  
-✓ holdout/00004183/split-oblique                        0.309 ms  
-✓ holdout/00004183/fuse-turned-copy                     3.305 ms  
-✓ holdout/00004183/cut-turned-copy                      4.338 ms  
-✓ holdout/00004183/intersect-turned-copy                3.126 ms  
-✓ holdout/00004183/cut-shifted-copy                     3.411 ms  
-✓ holdout/00004183/cut-12-holes                        10.472 ms  
-✓ holdout/00004183/fillet                               0.258 ms  
-✓ holdout/00004183/chamfer                              0.246 ms  
-✓ holdout/00004183/shell                                0.278 ms  
-✓ holdout/00004234/import                               1.731 ms  
-✓ holdout/00004234/step-roundtrip                       1.883 ms  
-✓ holdout/00004234/tessellate                           5.129 ms  
-✓ holdout/00004234/split-mid-z                          3.652 ms  
-✓ holdout/00004234/split-oblique                        4.945 ms  
-· holdout/00004234/fuse-turned-copy                               boolean: an intersection starts at a branch point
-· holdout/00004234/cut-turned-copy                                boolean: an intersection starts at a branch point
-· holdout/00004234/intersect-turned-copy                          boolean: an intersection starts at a branch point
-✓ holdout/00004234/cut-shifted-copy                    33.435 ms  
-✓ holdout/00004234/cut-12-holes                        22.710 ms  
+✓ holdout/00004078/split-mid-z                          0.156 ms  
+✓ holdout/00004078/split-oblique                        0.185 ms  
+✓ holdout/00004078/fuse-turned-copy                     0.447 ms  
+✓ holdout/00004078/cut-turned-copy                      0.408 ms  
+✓ holdout/00004078/intersect-turned-copy                0.341 ms  
+✓ holdout/00004078/cut-shifted-copy                     0.698 ms  
+✓ holdout/00004078/cut-12-holes                         9.672 ms  
+✓ holdout/00004078/fillet                               0.234 ms  
+✓ holdout/00004078/chamfer                              0.152 ms  
+✓ holdout/00004078/shell                                0.123 ms  
+✓ holdout/00004121/import                               0.863 ms  
+✓ holdout/00004121/step-roundtrip                       1.276 ms  
+✓ holdout/00004121/tessellate                           1.842 ms  
+✓ holdout/00004121/split-mid-z                          2.188 ms  
+✓ holdout/00004121/split-oblique                        1.615 ms  
+✓ holdout/00004121/fuse-turned-copy                     6.812 ms  
+✓ holdout/00004121/cut-turned-copy                      4.989 ms  
+✓ holdout/00004121/intersect-turned-copy                2.231 ms  
+✓ holdout/00004121/cut-shifted-copy                     1.645 ms  
+✓ holdout/00004121/cut-12-holes                         9.333 ms  
+✓ holdout/00004121/fillet                               0.409 ms  
+✓ holdout/00004121/chamfer                              0.250 ms  
+✓ holdout/00004121/shell                                1.285 ms  
+✓ holdout/00004183/import                               0.217 ms  
+✓ holdout/00004183/step-roundtrip                       0.310 ms  
+✓ holdout/00004183/tessellate                           0.607 ms  
+✓ holdout/00004183/split-mid-z                          0.332 ms  
+✓ holdout/00004183/split-oblique                        0.328 ms  
+✓ holdout/00004183/fuse-turned-copy                     2.685 ms  
+✓ holdout/00004183/cut-turned-copy                      2.552 ms  
+✓ holdout/00004183/intersect-turned-copy                2.258 ms  
+✓ holdout/00004183/cut-shifted-copy                     3.257 ms  
+✓ holdout/00004183/cut-12-holes                         5.838 ms  
+✓ holdout/00004183/fillet                               0.267 ms  
+✓ holdout/00004183/chamfer                              0.226 ms  
+✓ holdout/00004183/shell                                0.303 ms  
+✓ holdout/00004234/import                               1.519 ms  
+✓ holdout/00004234/step-roundtrip                       3.042 ms  
+✓ holdout/00004234/tessellate                           3.336 ms  
+✓ holdout/00004234/split-mid-z                          2.505 ms  
+✓ holdout/00004234/split-oblique                        5.354 ms  
+✓ holdout/00004234/fuse-turned-copy                    31.520 ms  
+✓ holdout/00004234/cut-turned-copy                     36.923 ms  
+✓ holdout/00004234/intersect-turned-copy               32.783 ms  
+✓ holdout/00004234/cut-shifted-copy                    31.829 ms  
+✓ holdout/00004234/cut-12-holes                         8.031 ms  
 · holdout/00004234/fillet                                         blend: a side edge is not straight
 · holdout/00004234/chamfer                                        blend: a side edge is not straight
 · holdout/00004234/shell                                          shell: an opened face is tangent to a kept one
-✓ holdout/00004266/import                               0.288 ms  
-✓ holdout/00004266/step-roundtrip                       0.361 ms  
-✓ holdout/00004266/tessellate                           0.279 ms  
-✓ holdout/00004266/split-mid-z                          0.548 ms  
-✓ holdout/00004266/split-oblique                        1.596 ms  
-✓ holdout/00004266/fuse-turned-copy                     9.107 ms  
-✓ holdout/00004266/cut-turned-copy                     12.936 ms  
-✓ holdout/00004266/intersect-turned-copy               10.689 ms  
-✓ holdout/00004266/cut-shifted-copy                    11.165 ms  
-✓ holdout/00004266/cut-12-holes                       824.957 ms  
-✓ holdout/00004266/shell                                0.447 ms  
-✓ holdout/00004301/import                               0.980 ms  
-✓ holdout/00004301/step-roundtrip                       0.992 ms  
-✓ holdout/00004301/tessellate                           0.370 ms  
-✓ holdout/00004301/split-mid-z                          1.199 ms  
-✓ holdout/00004301/split-oblique                        0.920 ms  
-✓ holdout/00004301/fuse-turned-copy                     2.528 ms  
-✓ holdout/00004301/cut-turned-copy                      3.575 ms  
-✓ holdout/00004301/intersect-turned-copy                2.317 ms  
-✓ holdout/00004301/cut-shifted-copy                     1.375 ms  
-✓ holdout/00004301/cut-12-holes                         6.722 ms  
-✓ holdout/00004301/fillet                               0.518 ms  
-✓ holdout/00004301/chamfer                              0.437 ms  
+✓ holdout/00004266/import                               0.294 ms  
+✓ holdout/00004266/step-roundtrip                       0.341 ms  
+✓ holdout/00004266/tessellate                           0.280 ms  
+✓ holdout/00004266/split-mid-z                          0.576 ms  
+✓ holdout/00004266/split-oblique                        1.744 ms  
+✓ holdout/00004266/fuse-turned-copy                     8.530 ms  
+✓ holdout/00004266/cut-turned-copy                     12.304 ms  
+✓ holdout/00004266/intersect-turned-copy               11.115 ms  
+✓ holdout/00004266/cut-shifted-copy                     9.178 ms  
+✓ holdout/00004266/cut-12-holes                       619.957 ms  
+✓ holdout/00004266/shell                                0.712 ms  
+✓ holdout/00004301/import                               0.803 ms  
+✓ holdout/00004301/step-roundtrip                       0.882 ms  
+✓ holdout/00004301/tessellate                           0.268 ms  
+✓ holdout/00004301/split-mid-z                          0.764 ms  
+✓ holdout/00004301/split-oblique                        0.921 ms  
+✓ holdout/00004301/fuse-turned-copy                     2.477 ms  
+✓ holdout/00004301/cut-turned-copy                      2.325 ms  
+✓ holdout/00004301/intersect-turned-copy                2.138 ms  
+✓ holdout/00004301/cut-shifted-copy                     1.363 ms  
+✓ holdout/00004301/cut-12-holes                         7.300 ms  
+✓ holdout/00004301/fillet                               0.509 ms  
+✓ holdout/00004301/chamfer                              0.654 ms  
 · holdout/00004301/shell                                          shell: concave edges meet at a vertex (corner ball not built yet)
-✓ holdout/00004327/import                               2.389 ms  
-✓ holdout/00004327/step-roundtrip                       2.222 ms  
-✓ holdout/00004327/tessellate                           6.655 ms  
-✓ holdout/00004327/split-mid-z                          1.994 ms  
-✓ holdout/00004327/split-oblique                        2.574 ms  
-✓ holdout/00004327/fuse-turned-copy                    19.360 ms  
-✓ holdout/00004327/cut-turned-copy                     17.502 ms  
-✓ holdout/00004327/intersect-turned-copy               19.000 ms  
-✓ holdout/00004327/cut-shifted-copy                    19.298 ms  
-✓ holdout/00004327/cut-12-holes                        27.840 ms  
-✗ holdout/00004327/shell                                          error: ambiguous pick
-✓ holdout/00004361/import                               3.749 ms  
-✓ holdout/00004361/step-roundtrip                       3.974 ms  
-✓ holdout/00004361/tessellate                           2.240 ms  
-✓ holdout/00004361/split-mid-z                          3.407 ms  
-✓ holdout/00004361/split-oblique                        4.331 ms  
-✓ holdout/00004361/fuse-turned-copy                    53.265 ms  
-✓ holdout/00004361/cut-turned-copy                     54.610 ms  
-✓ holdout/00004361/intersect-turned-copy               67.937 ms  
-✗ holdout/00004361/cut-shifted-copy                    27.664 ms  BRepCheck: invalid
-✗ holdout/00004361/cut-12-holes                        79.433 ms  mesh not closed
-✗ holdout/00004361/shell                                          error: ambiguous pick
-✓ holdout/00004397/import                               0.507 ms  
-✓ holdout/00004397/step-roundtrip                       0.993 ms  
-✓ holdout/00004397/tessellate                           0.511 ms  
-✓ holdout/00004397/split-mid-z                          1.600 ms  
-✓ holdout/00004397/split-oblique                        1.095 ms  
-✓ holdout/00004397/fuse-turned-copy                     6.519 ms  
-✓ holdout/00004397/cut-turned-copy                      4.127 ms  
-✓ holdout/00004397/intersect-turned-copy                3.817 ms  
-✓ holdout/00004397/cut-shifted-copy                     4.268 ms  
-✓ holdout/00004397/cut-12-holes                         7.623 ms  
+✓ holdout/00004327/import                               1.293 ms  
+✓ holdout/00004327/step-roundtrip                       1.654 ms  
+✓ holdout/00004327/tessellate                           6.937 ms  
+✓ holdout/00004327/split-mid-z                          1.878 ms  
+✓ holdout/00004327/split-oblique                        2.570 ms  
+✓ holdout/00004327/fuse-turned-copy                    23.941 ms  
+✓ holdout/00004327/cut-turned-copy                     16.289 ms  
+✓ holdout/00004327/intersect-turned-copy               18.767 ms  
+✓ holdout/00004327/cut-shifted-copy                    16.878 ms  
+✓ holdout/00004327/cut-12-holes                        13.941 ms  
+· holdout/00004327/shell                                          shell: a face shrinks to nothing
+✓ holdout/00004361/import                               3.478 ms  
+✓ holdout/00004361/step-roundtrip                       4.365 ms  
+✓ holdout/00004361/tessellate                           2.373 ms  
+✓ holdout/00004361/split-mid-z                          4.047 ms  
+✓ holdout/00004361/split-oblique                        3.731 ms  
+✓ holdout/00004361/fuse-turned-copy                    59.497 ms  
+✓ holdout/00004361/cut-turned-copy                     54.255 ms  
+✓ holdout/00004361/intersect-turned-copy               60.870 ms  
+✗ holdout/00004361/cut-shifted-copy                    18.708 ms  BRepCheck: invalid
+✗ holdout/00004361/cut-12-holes                       149.601 ms  BRepCheck: invalid; mesh not closed
+· holdout/00004361/shell                                          shell: a vertex of the offset is not isolated
+✓ holdout/00004397/import                               0.536 ms  
+✓ holdout/00004397/step-roundtrip                       0.817 ms  
+✓ holdout/00004397/tessellate                           0.514 ms  
+✓ holdout/00004397/split-mid-z                          1.793 ms  
+✓ holdout/00004397/split-oblique                        1.172 ms  
+✓ holdout/00004397/fuse-turned-copy                     3.265 ms  
+✓ holdout/00004397/cut-turned-copy                      2.976 ms  
+✓ holdout/00004397/intersect-turned-copy                1.861 ms  
+✓ holdout/00004397/cut-shifted-copy                     2.666 ms  
+✓ holdout/00004397/cut-12-holes                         5.450 ms  
 · holdout/00004397/fillet                                         blend: the blend runs past a side edge
 · holdout/00004397/chamfer                                        blend: the blend runs past a side edge
-✓ holdout/00004397/shell                                1.314 ms  
+✓ holdout/00004397/shell                                1.425 ms  
 
-lab-native: 849 pass, 70 fail, 244 unsupported, of 1163; wrote /home/user/kernel-lab/bench/results/lab-native-holdout.jsonl
+lab-native: 862 pass, 47 fail, 254 unsupported, of 1163; wrote /tmp/claude-0/s/760722877236/scratchpad/r14-holdout.jsonl

@@ -190,6 +190,15 @@ Order of work:
   where both solve, 2.8x total.
 - Splits through the boolean fallback: both halves from one section (gbool::boolean_pair).
 
+## Holdout, bzk r14 (2026-12-11 evening; aggregates only, never debug holdout cases)
+- `node src/goal.ts results/lab-native-holdout.jsonl results/occt-native-holdout.jsonl`
+  (OCCT holdout baseline: shell re-run with unambiguous picks, mesh re-run fresh).
+- 862 pass / 47 fail / 254 refused of 1163. Keep 626/743 (84 %), beyond 236/420 (56 %),
+  15.0x where both solve, 4.4x total. Wrong: boolean 16, split 8, mesh 7, step 6, cut12 4,
+  import 3, shell 3. Per category total speed: boolean 3.3x, cut12 4.0x, split 3.3x, import
+  9.0x, mesh 9.8x, step 12.3x, shell 16.9x, fillet 38.8x, chamfer 40.3x.
+- Split regression r14 vs r12 (dev): no status change, 1.10x geometric mean.
+
 ## Next
 - Holdout run of bzk (`BENCH_SET=holdout BZK_RUNNER=... node src/run.ts --driver lab-native --out
   results/lab-native-holdout.jsonl`), then `node src/goal.ts` on it: aggregates only.
