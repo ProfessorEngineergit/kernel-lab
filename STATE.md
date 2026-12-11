@@ -253,3 +253,20 @@ Order of work:
   OCCT's own reading); see results.md. Everything else wrong is also wrong for OCCT.
 - Next: boolean total time (18.8 s vs OCCT 33.7 s, 1.8x). Four cut-shifted-copy cases take
   1.1-1.7 s each on the mesh path (coincident faces refused by the exact section).
+
+## 2026-12-11 late: r22 (commit after ff0ef6b)
+- Binary of record: kernel at the latest commit; dev results r22 for boolean/cut12/split, no status change against
+  r19/r20 (boolean 343 pass 7 fail, cut12 93/0, split 184/4).
+- Totals vs native OCCT (dev, same case set as top.js): boolean 2.05x (16.4 s vs 33.7 s), cut12 6.87x, split 4.21x.
+- New since r16: exact plane split on B-spline faces (control-net monotone graphs, gsplit.rs), ruled section by
+  trigonometric coefficients (gxsect.rs ruled_ssi), parallel equal-angle cones as the linear case, precise touching
+  test by golden section on the discriminant, boundary pieces classified at several points.
+- Where boolean time goes (r22, passing cases): exact path 427 cases 4.6 s (about 4x faster than OCCT there);
+  refused by the exact section and done on the mesh path about 170 cases 16 s. Refusal reasons by time: non-analytic
+  faces 4.6 s (42), non-coaxial surfaces of revolution 1.7 s (29), 3047 tangent plane/cylinder 1.6 s, rulings
+  crossing an asymptote 1.3 s (31), 1441 pieces along a face boundary 1.2 s, crossings off the curves 1.1 s (14).
+- Tools (scratch, recreate if lost): per-program first refusal with
+  `BZK_EXACT_ONLY=1 BZK_DEBUG=1 bzk-run ../corpus out.brep < prog.in | grep -m1 "^exact section:"`;
+  pair census with BZK_CENSUS=1.
+- Next: exact section for B-spline faces against analytic faces (needs edge/curve crossings against a parametric
+  surface and a pair-level, not solid-level, refusal), then non-coaxial surfaces of revolution.
