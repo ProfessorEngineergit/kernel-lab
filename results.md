@@ -732,3 +732,20 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
   step: no status change, 26.2x -> 27.6x.
 - Tried and dropped: a Clinger fast path for STEP numbers (bit-identical, tested against the
   standard parser on 200k random decimals): 0.3 % fewer instructions, not worth the code.
+
+## r32: circle and ellipse boundaries of face domains sampled analytically (2026-12-11, kept)
+- The point-in-face domains of the exact section (coarse 2e-4, fine 1e-6 of the model size)
+  sampled every edge by bisection; for circles that is one sin/cos per point and per rejected
+  midpoint. Now the number of equal steps follows from the chord bound (r (1 - cos(h/2)) for a
+  circle, a h^2 / 8 for an ellipse) and the points come by rotation, with the exact angle every
+  64 steps.
+- 890 intersect: 121.8M -> 90.7M instructions; byte-identical results on 60 random boolean
+  programs. Boolean, cut12, split: no status change. The totals barely move: they are set by
+  the mesh path.
+- Full dev run with r31 (all 1371 cases): 1035 pass, 18 fail, 318 refused, the same as r24.
+- Boolean time (r32, BZK_TIME over all programs): exact path 181 cases 1.1 s, failed exact
+  attempts 0.76 s, mesh path 154 cases 13.4 s. Of the mesh cases 108 finish at the first level
+  (3.3 s, about 30 ms each, mostly tessellating both operands), 27 at the second (2.4 s), 19 at
+  the finest (7.7 s). First-level failures by time: a corner the mesh did not resolve 3.0 s,
+  edge-face crossing does not converge 2.8 s, crossing beyond the edge's end 1.7 s, parameter
+  boundary crossing itself in the tessellation 1.5 s, start at a branch point 1.1 s.

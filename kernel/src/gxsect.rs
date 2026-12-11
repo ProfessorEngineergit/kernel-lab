@@ -619,6 +619,11 @@ fn seg_seg(a0: P3, a1: P3, b0: P3, b1: P3) -> f64 {
     dist(add(a0, mul(d1, s)), add(b0, mul(d2, t)))
 }
 
+fn circle_dom() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_CIRCLE_DOM").is_none())
+}
+
 /// A face's boundary, sampled finely, for point-in-face tests.
 struct FDom<'a> {
     /// Where the face comes from, and how finely to sample it when a point is too close to
@@ -672,6 +677,39 @@ fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<
                 }
             };
             let par = |s: f64| if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 - (ed.t1 - ed.t0) * s };
+            let conic = match c {
+                Curve::Circle { ax, r } => Some((ax, *r, *r)),
+                Curve::Ellipse { ax, a, b } => Some((ax, *a, *b)),
+                _ => None,
+            };
+            if let (Some((ax, ra, rb)), true) = (conic, circle_dom()) {
+                // A circle's chord of angle h leaves it by r (1 - cos(h / 2)); an ellipse's by at
+                // most a h^2 / 8 (its second derivative is at most a): as many equal steps as that
+                // bound needs (at least the 8 of the general case), the points by rotation, with
+                // the exact angle every 64 steps.
+                let (t0, t1) = (par(0.0), par(1.0));
+                let h = if ra == rb { 2.0 * (1.0 - 0.5 * defl / ra).clamp(-1.0, 1.0).acos() } else { (4.0 * defl / ra).sqrt() };
+                let n = if h > 0.0 { ((t1 - t0).abs() / h).ceil().clamp(8.0, 8.0 * 65536.0) as usize } else { 8 * 65536 };
+                let dt = (t1 - t0) / n as f64;
+                let (ds, dc) = dt.sin_cos();
+                let (mut sn, mut cs) = (0.0, 1.0);
+                for k in 0..=n {
+                    if k % 64 == 0 {
+                        (sn, cs) = (t0 + dt * k as f64).sin_cos();
+                    }
+                    let q = add(ax.o, add(mul(ax.x, ra * cs), mul(ax.y, rb * sn)));
+                    let q = if k == 0 { c.at(t0) } else if k == n { c.at(t1) } else { q };
+                    if k < n {
+                        poly.push(uv_at(t0 + dt * k as f64)?);
+                    }
+                    p3.push(q);
+                    (sn, cs) = (sn * dc + cs * ds, cs * dc - sn * ds);
+                }
+                if !seam {
+                    pts.push(p3);
+                }
+                continue;
+            }
             let n0 = 8;
             let mut ss: Vec<(f64, P3)> = (0..=n0).map(|k| {
                 let s = k as f64 / n0 as f64;
