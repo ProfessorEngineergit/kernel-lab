@@ -180,6 +180,16 @@ Order of work:
   cases; 3047 cut alone 2.3 s vs 19 ms). Import: five parts take 940 of 1437 ms, mostly
   parameter curves on B-spline faces (stepin base_pc -> geom::pcurve -> invert).
 
+## Mesh baseline corrected (2026-12-11, commit ac54031)
+- OCCT drivers had timed a stored triangulation from the second repetition on (results.md).
+  Re-run with a fresh shape per repetition: OCCT mesh times are 5-7x what was recorded
+  (geometric mean factor 0.15 native dev, 0.19 native holdout, 0.17 occt-wasm dev). Logs:
+  bench/results/occt-*-mesh-fresh.log. Use $S/on2.jsonl-style merges: old OCCT mesh records
+  are wrong.
+- Dev goal report with it (bzk r12): mesh 14.0x where both solve, 10.0x total; ALL 10.6x
+  where both solve, 2.8x total.
+- Splits through the boolean fallback: both halves from one section (gbool::boolean_pair).
+
 ## Next
 - Holdout run of bzk (`BENCH_SET=holdout BZK_RUNNER=... node src/run.ts --driver lab-native --out
   results/lab-native-holdout.jsonl`), then `node src/goal.ts` on it: aggregates only.

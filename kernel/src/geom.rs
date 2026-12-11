@@ -586,6 +586,9 @@ impl Surface {
                     }
                     _ => (finite(du, 0.0), finite(dv, 0.0)),
                 };
+                if std::env::var_os("BZK_COUNT").is_some() {
+                    GRID_SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let m = 24;
                 let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
                 for i in 0..=m {
@@ -601,6 +604,9 @@ impl Surface {
             }
         };
         let (up, vp) = (self.uperiod().is_some(), self.vperiod().is_some());
+        if std::env::var_os("BZK_COUNT").is_some() {
+            INVERTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut uv = start;
         for _ in 0..40 {
             let (s, a, b) = self.d1(uv[0], uv[1]);
@@ -634,6 +640,14 @@ impl Surface {
         uv
     }
 }
+
+fn pc_pole_div() -> usize {
+    static G: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var("BZK_PC_DIV").ok().and_then(|x| x.parse().ok()).unwrap_or(1).max(1))
+}
+
+pub static GRID_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static INVERTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A parameter curve of an edge on a face, in the edge's parameter.
 #[derive(Clone, Debug)]
@@ -686,7 +700,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         _ => ((t1 - t0).abs() / (PI / 8.0)).ceil().max(4.0) as usize,
     }
     .max(match c {
-        Curve::Nurbs(n) => n.pw.len(),
+        Curve::Nurbs(n) => n.pw.len() / pc_pole_div(),
         _ => 0,
     });
     let mut h = inner;
