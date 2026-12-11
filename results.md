@@ -869,3 +869,8 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
   moved to the end gain a turn). Of the 12 programs refused that way, 6 now go exact and pass
   on the bench (630, 1107, 2820 cut-shifted, 1666 x3); 1441 and 2777 now stop at a vertex on
   the other surface / an edge touching it.
+
+### r42 result (closed-branch fix, a5ac540)
+No status change against r41 in boolean, split or cut12 (no new wrong result, no new refusal).
+Totals against native OCCT: boolean 11218 vs 33772 ms = 3.01x (r41 2.74x), split 4.76x, cut12 8.93x.
+Geo mean over cases both pass, r42 over r41: boolean 1.10, split 1.04, cut12 1.07.
