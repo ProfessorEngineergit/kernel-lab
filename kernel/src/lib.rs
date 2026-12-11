@@ -3,6 +3,7 @@
 //! it falls short (see results.md).
 
 pub mod brep;
+pub mod bvh;
 pub mod cbrep;
 pub mod fxhash;
 pub mod gbool;

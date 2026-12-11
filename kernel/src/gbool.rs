@@ -293,53 +293,21 @@ fn intersect_meshes(a: &Side, b: &Side) -> R<(Vec<Pt>, Vec<Seg>)> {
     if (0..3).any(|k| lo[k] > hi[k]) {
         return Ok((Vec::new(), Vec::new()));
     }
-    let mean = ba.iter().chain(bb.iter()).map(|(l, h)| (h[0] - l[0]).max(h[1] - l[1]).max(h[2] - l[2])).sum::<f64>() / (nta + ntb) as f64;
-    let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    let cell = mean.max(ext[0].max(ext[1]).max(ext[2]) / 256.0).max(1e-300);
-    let dims = [0, 1, 2].map(|k| ((ext[k] / cell).floor() as usize + 1).min(512));
-    let range = |l: P3, h: P3| -> Option<[[usize; 2]; 3]> {
-        let mut r = [[0usize; 2]; 3];
-        for k in 0..3 {
-            if h[k] < lo[k] || l[k] > hi[k] {
-                return None;
-            }
-            let i0 = (((l[k] - lo[k]) / cell).floor().max(0.0) as usize).min(dims[k] - 1);
-            let i1 = (((h[k] - lo[k]) / cell).floor().max(0.0) as usize).min(dims[k] - 1);
-            r[k] = [i0, i1];
-        }
-        Some(r)
-    };
-    let mut grid: FxMap<usize, Vec<u32>> = FxMap::default();
-    for (t, &(l, h)) in ba.iter().enumerate() {
-        if let Some(r) = range(l, h) {
-            for i in r[0][0]..=r[0][1] {
-                for j in r[1][0]..=r[1][1] {
-                    for k in r[2][0]..=r[2][1] {
-                        grid.entry((i * dims[1] + j) * dims[2] + k).or_default().push(t as u32);
-                    }
-                }
-            }
-        }
-    }
+    let outside = |l: &P3, h: &P3| (0..3).any(|k| h[k] < lo[k] || l[k] > hi[k]);
+    let tree = crate::bvh::Bvh::new(&ba, |t| !outside(&ba[t].0, &ba[t].1));
     let mut pts: Vec<Pt> = Vec::new();
     let mut ids: FxMap<Key, usize> = FxMap::default();
     let mut segs: Vec<Seg> = Vec::new();
     let mut cand: Vec<u32> = Vec::new();
     for tb in 0..ntb as u32 {
         let (l, h) = bb[tb as usize];
-        let Some(r) = range(l, h) else { continue };
-        cand.clear();
-        for i in r[0][0]..=r[0][1] {
-            for j in r[1][0]..=r[1][1] {
-                for k in r[2][0]..=r[2][1] {
-                    if let Some(v) = grid.get(&((i * dims[1] + j) * dims[2] + k)) {
-                        cand.extend_from_slice(v);
-                    }
-                }
-            }
+        if outside(&l, &h) {
+            continue;
         }
+        cand.clear();
+        tree.query(l, h, &mut cand);
+        // In order, as the sorted list was (crossing ids depend on it).
         cand.sort_unstable();
-        cand.dedup();
         let qb = b.tri(tb);
         let ib = [b.m.idx[3 * tb as usize], b.m.idx[3 * tb as usize + 1], b.m.idx[3 * tb as usize + 2]];
         for &ta in &cand {
@@ -501,6 +469,82 @@ fn curve_surface(c: &Curve, s: &Surface, mut t: f64, mut uv: P2, scale: f64) -> 
         }
     }
     None
+}
+
+/// Point where curve c meets surface s for t between ta and tb, found by bracketing the signed
+/// distance to s (foot points chained from uv) when Newton from the mesh estimate fails. None
+/// unless the distance changes sign exactly once there, clearly.
+fn curve_surface_bracket(c: &Curve, s: &Surface, ta: f64, tb: f64, uv: P2, scale: f64) -> Option<(f64, P2, P3)> {
+    let tol = 1e-9 * scale.max(1.0);
+    let g = |t: f64, h: P2| -> Option<(f64, P2)> {
+        let p = c.at(t);
+        let uv = s.invert(p, Some(h));
+        let q = s.at(uv[0], uv[1]);
+        let n = s.normal(uv[0], uv[1]);
+        let l = len(n);
+        if !(l > 0.0) {
+            return None;
+        }
+        let n = mul(n, 1.0 / l);
+        let r = sub(p, q);
+        let d = dot(r, n);
+        // A foot point that is not one (the projection failed): no signed distance.
+        if len(sub(r, mul(n, d))) > 1e-6 * scale.max(1.0) + 1e-3 * d.abs() {
+            return None;
+        }
+        Some((d, uv))
+    };
+    const N: usize = 32;
+    // Chained from the middle (nearest the estimate) outwards.
+    let tm = 0.5 * (ta + tb);
+    let Some((gm, hm)) = g(tm, uv) else {
+        if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("bracket: no foot point at the middle"); }
+        return None;
+    };
+    let mut vals: Vec<(f64, f64, P2)> = vec![(tm, gm, hm)];
+    for dir in [-1.0, 1.0] {
+        let mut h = hm;
+        for k in 1..=N / 2 {
+            let t = tm + dir * (tb - ta) * 0.5 * k as f64 / (N / 2) as f64;
+            let (v, u) = g(t, h)?;
+            h = u;
+            vals.push((t, v, u));
+        }
+    }
+    vals.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        eprintln!("bracket [{ta}, {tb}]: {:?}", vals.iter().map(|x| format!("{:.3e}", x.1)).collect::<Vec<_>>());
+    }
+    let mut br = None;
+    for w in vals.windows(2) {
+        if w[0].1.abs() < tol || (w[0].1 > 0.0) != (w[1].1 > 0.0) {
+            if br.is_some() {
+                return None;
+            }
+            br = Some((w[0], w[1]));
+        }
+    }
+    let ((mut t0, mut g0, _), (mut t1, _, mut h)) = br?;
+    for _ in 0..80 {
+        let tm = 0.5 * (t0 + t1);
+        let (v, u) = g(tm, h)?;
+        h = u;
+        if (v > 0.0) == (g0 > 0.0) {
+            t0 = tm;
+            g0 = v;
+        } else {
+            t1 = tm;
+        }
+        if (t1 - t0).abs() < 1e-15 * (ta.abs() + tb.abs()).max(1e-300) {
+            break;
+        }
+    }
+    let t = 0.5 * (t0 + t1);
+    let (t, uv, p) = curve_surface(c, s, t, h, scale).unwrap_or_else(|| (t, h, c.at(t)));
+    if dist(p, s.at(uv[0], uv[1])) > tol || t < ta.min(tb) || t > ta.max(tb) {
+        return None;
+    }
+    Some((t, uv, p))
 }
 
 /// Intersection point of two surfaces on the plane through g across direction n.
@@ -1293,7 +1337,18 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
         let tg = t0 + (t1 - t0) * s;
         let face = other.m.tri_face[tri as usize] as usize;
         let uvg = other.uv_in(tri, pt.p);
-        let (t, uv, p) = curve_surface(c, &other.b.faces[face].surf, tg, uvg, scale).ok_or("boolean: edge-face crossing does not converge")?;
+        let osurf = &other.b.faces[face].surf;
+        let near = |x: &(f64, P2, P3)| (x.0 - tg).abs() <= 2.0 * (t1 - t0).abs() + 1e-9;
+        // Newton from the mesh estimate; where it fails or wanders off, the one sign change of
+        // the distance within two mesh segments of the estimate.
+        let (t, uv, p) = match curve_surface(c, osurf, tg, uvg, scale).filter(near) {
+            Some(x) => x,
+            None => {
+                let w = 2.0 * (t1 - t0).abs();
+                let (elo, ehi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+                curve_surface_bracket(c, osurf, (tg - w).max(elo), (tg + w).min(ehi), uvg, scale).ok_or("boolean: edge-face crossing does not converge")?
+            }
+        };
         // The crossing must lie on the edge itself, not on its curve beyond a vertex (the mesh
         // then put it on the wrong side of that vertex).
         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));

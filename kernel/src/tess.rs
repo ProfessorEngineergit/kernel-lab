@@ -256,6 +256,11 @@ fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
     c.min(maxlen)
 }
 
+fn grid_shift() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NOGRIDSHIFT").is_none())
+}
+
 fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
@@ -507,9 +512,10 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                 }
                 // Inserted in the same order as before (u-major): equal Delaunay ties resolve alike.
                 grid_pts.sort_unstable();
+                // A regular grid is cocircular in every cell: the same tiny shift as the boundary's.
                 for uv in grid_pts.into_iter().map(|(iu, iv)| [us[iu], vs[iv]]) {
                     let g = new_point(&mut m, uv);
-                    cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
+                    cdt.insert(TV { p: if grid_shift() { scb(uv, g) } else { sc(uv) }, g }).map_err(|e| format!("tessellate: {e:?}"))?;
                 }
             }
             t_grid = t_face.elapsed().as_secs_f64() * 1e3;

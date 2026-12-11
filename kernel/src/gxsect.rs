@@ -526,6 +526,99 @@ fn edge_box(ed: &crate::gbrep::GEdge) -> Option<(P3, P3)> {
     Some((lo, hi))
 }
 
+/// Kinds of the face pairs whose boxes meet, and what the closed forms say of each (debugging).
+fn census(a: &GBrep, b: &GBrep, tau: f64) {
+    let kind = |s: &Surface| match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cyl(..) => "cyl",
+        Surface::Cone(..) => "cone",
+        Surface::Sphere(..) => "sphere",
+        Surface::Torus(..) => "torus",
+        Surface::Nurbs(_) => "nurbs",
+        Surface::Extrusion(..) => "extrusion",
+        Surface::Revolution(..) => "revolution",
+    };
+    let ba: Vec<(P3, P3)> = (0..a.faces.len()).map(|f| face_box(a, f)).collect();
+    let bb: Vec<(P3, P3)> = (0..b.faces.len()).map(|f| face_box(b, f)).collect();
+    let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+    for fa in 0..a.faces.len() {
+        for fb in 0..b.faces.len() {
+            let (x, y) = (&ba[fa], &bb[fb]);
+            if !(0..3).all(|k| x.0[k] <= y.1[k] && y.0[k] <= x.1[k]) {
+                continue;
+            }
+            let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
+            let (ka, kb) = (kind(sa), kind(sb));
+            let (k1, k2) = if ka <= kb { (ka, kb) } else { (kb, ka) };
+            let r = if implicit(sa, [0.0; 3]).is_none() || implicit(sb, [0.0; 3]).is_none() {
+                "no closed form".to_string()
+            } else {
+                match ssi(sa, sb, tau) {
+                    Ssi::Curves(_) => "curves".to_string(),
+                    Ssi::Unsupported(w) => w.to_string(),
+                }
+            };
+            *seen.entry(format!("{k1}/{k2}: {r}")).or_default() += 1;
+        }
+    }
+    for (k, n) in seen {
+        eprintln!("census {k} x{n}");
+    }
+}
+
+/// Whether the segment p0-p1 stays farther than clr from every boundary polyline of dm.
+fn seg_clear(dm: &FDom, p0: P3, p1: P3, clr: f64) -> bool {
+    let lo = [p0[0].min(p1[0]) - clr, p0[1].min(p1[1]) - clr, p0[2].min(p1[2]) - clr];
+    let hi = [p0[0].max(p1[0]) + clr, p0[1].max(p1[1]) + clr, p0[2].max(p1[2]) + clr];
+    for &(wi, k0, k1, b) in &dm.pbox {
+        if (0..3).any(|d| hi[d] < b[d] || lo[d] > b[d + 3]) {
+            continue;
+        }
+        let w = &dm.pts[wi];
+        for k in k0..k1 {
+            if seg_seg(p0, p1, w[k], w[k + 1]) <= clr {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Distance between segments a0-a1 and b0-b1.
+fn seg_seg(a0: P3, a1: P3, b0: P3, b1: P3) -> f64 {
+    let (d1, d2, r) = (sub(a1, a0), sub(b1, b0), sub(a0, b0));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t);
+    if a <= 1e-300 && e <= 1e-300 {
+        return dist(a0, b0);
+    }
+    if a <= 1e-300 {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = dot(d1, r);
+        if e <= 1e-300 {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = dot(d1, d2);
+            let den = a * e - b * b;
+            let mut s0 = if den > 1e-300 { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+            let mut t0 = (b * s0 + f) / e;
+            if t0 < 0.0 {
+                t0 = 0.0;
+                s0 = (-c / a).clamp(0.0, 1.0);
+            } else if t0 > 1.0 {
+                t0 = 1.0;
+                s0 = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            s = s0;
+            t = t0;
+        }
+    }
+    dist(add(a0, mul(d1, s)), add(b0, mul(d2, t)))
+}
+
 /// A face's boundary, sampled finely, for point-in-face tests.
 struct FDom<'a> {
     /// Where the face comes from, and how finely to sample it when a point is too close to
@@ -728,6 +821,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let ddefl = 1e-6 * scale;
     let cdefl = 2e-4 * scale;
     let solids = [a, b];
+    if std::env::var_os("BZK_CENSUS").is_some() {
+        census(a, b, tau);
+    }
     for g in solids {
         for f in &g.faces {
             if implicit(&f.surf, [0.0; 3]).is_none() {
@@ -764,7 +860,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 // A cylinder or cone against a quadric: by rulings.
                 let ruled = |s: &Surface| matches!(s, Surface::Cyl(..) | Surface::Cone(..));
                 let quad = |s: &Surface| matches!(s, Surface::Plane(..) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..));
-                let swap = if ruled(sa) && quad(sb) { false } else if ruled(sb) && quad(sa) { true } else { return dbg(why) };
+                let swap = if ruled(sa) && quad(sb) { Some(false) } else if ruled(sb) && quad(sa) { Some(true) } else { None };
                 if why.starts_with("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") {
                     return dbg(why);
                 }
@@ -773,10 +869,6 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         doms[s][f] = Some(face_dom(solids[s], f, cdefl, Some(ddefl))?);
                     }
                 }
-                let (rs, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
-                // The face's parameter box from its coarse boundary, widened by that boundary's
-                // error (4 x its deflection, in length along the rulings and in angle by the
-                // smallest radius); the fine boundary where the radius gets small.
                 let pbox = |polys: &Vec<Vec<P2>>| {
                     let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
                     for q in polys.iter().flatten() {
@@ -784,30 +876,100 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     bx
                 };
-                let cb = pbox(&dm.polys);
                 let wpad = 4.0 * cdefl;
-                let rmin = match rs {
-                    Surface::Cyl(_, r) => *r,
-                    Surface::Cone(_, r, al) => (r + (cb[1] - wpad) * al.sin()).abs().min((r + (cb[3] + wpad) * al.sin()).abs()),
-                    _ => 0.0,
-                };
-                let bx = if rmin > 1e-2 * scale {
-                    let upad = if cb[2] - cb[0] > TAU - 1e-9 { 0.0 } else { wpad / rmin };
-                    let ub = if cb[2] - cb[0] + 2.0 * upad >= TAU { [cb[0], cb[0] + TAU] } else { [cb[0] - upad, cb[2] + upad] };
-                    [ub[0], cb[1] - wpad, ub[1], cb[3] + wpad]
-                } else {
-                    pbox(&dm.finest()?.polys)
-                };
-                let pu = 1e-9 * (bx[2] - bx[0]).abs().max(1.0);
-                let bx = [bx[0] - pu, bx[1], bx[2] + pu, bx[3]];
-                let mut cs = ruled_ssi(rs, os, bx, tau, scale).or_else(|| dbg(why))?;
-                if swap {
-                    for c in &mut cs {
-                        for x in &mut c.pts {
-                            std::mem::swap(&mut x.1, &mut x.2);
+                let mut ruled_cs: Option<Vec<Comp>> = None;
+                if let Some(swap) = swap {
+                    let (rs, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
+                    // The face's parameter box from its coarse boundary, widened by that boundary's
+                    // error (4 x its deflection, in length along the rulings and in angle by the
+                    // smallest radius); the fine boundary where the radius gets small.
+                    let cb = pbox(&dm.polys);
+                    let rmin = match rs {
+                        Surface::Cyl(_, r) => *r,
+                        Surface::Cone(_, r, al) => (r + (cb[1] - wpad) * al.sin()).abs().min((r + (cb[3] + wpad) * al.sin()).abs()),
+                        _ => 0.0,
+                    };
+                    let bx = if rmin > 1e-2 * scale {
+                        let upad = if cb[2] - cb[0] > TAU - 1e-9 { 0.0 } else { wpad / rmin };
+                        let ub = if cb[2] - cb[0] + 2.0 * upad >= TAU { [cb[0], cb[0] + TAU] } else { [cb[0] - upad, cb[2] + upad] };
+                        [ub[0], cb[1] - wpad, ub[1], cb[3] + wpad]
+                    } else {
+                        pbox(&dm.finest()?.polys)
+                    };
+                    let pu = 1e-9 * (bx[2] - bx[0]).abs().max(1.0);
+                    let bx = [bx[0] - pu, bx[1], bx[2] + pu, bx[3]];
+                    let rr = ruled_ssi(rs, os, bx, tau, scale);
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("ruled pair {fa}/{fb}: cb {cb:?} bx {bx:?} rmin {rmin}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| x.1), c.pts.last().map(|x| x.1))).collect::<Vec<_>>()));
+                    }
+                    if let Some(mut cs) = rr {
+                        if swap {
+                            for c in &mut cs {
+                                for x in &mut c.pts {
+                                    std::mem::swap(&mut x.1, &mut x.2);
+                                }
+                            }
                         }
+                        ruled_cs = Some(cs);
                     }
                 }
+                let cs = match ruled_cs {
+                    Some(cs) => cs,
+                    None if contour_on() => {
+                        // By contours on one face's parameters against the other's implicit
+                        // function: on the face that is not a plane, else the smaller one.
+                        let size = |s: usize, f: usize| {
+                            let b = &boxes[s][f];
+                            len(sub(b.1, b.0))
+                        };
+                        let pick_b = match (matches!(sa, Surface::Plane(_)), matches!(sb, Surface::Plane(_))) {
+                            (true, false) => true,
+                            (false, true) => false,
+                            _ => size(1, fb) < size(0, fa),
+                        };
+                        let (ps, os, dm) = if pick_b { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
+                        let cb = pbox(&dm.polys);
+                        let (_, lo) = speed_bounds(ps, cb).or_else(|| dbg(why))?;
+                        let per = |k: usize| match ps {
+                            Surface::Plane(_) => false,
+                            Surface::Torus(..) => true,
+                            Surface::Sphere(..) | Surface::Cyl(..) | Surface::Cone(..) => k == 0,
+                            _ => false,
+                        };
+                        let mut bx = [0.0; 4];
+                        let mut full = [false; 2];
+                        for k in 0..2 {
+                            let pad = if lo[k] > 1e-2 * scale.min(1.0) { wpad / lo[k] } else { f64::INFINITY };
+                            if per(k) && (cb[k + 2] - cb[k] + 2.0 * pad >= TAU || !pad.is_finite()) {
+                                bx[k] = cb[k];
+                                bx[k + 2] = cb[k] + TAU;
+                                full[k] = true;
+                            } else if pad.is_finite() {
+                                bx[k] = cb[k] - pad;
+                                bx[k + 2] = cb[k + 2] + pad;
+                            } else {
+                                return dbg("no parameter box for the contour");
+                            }
+                        }
+                        if matches!(ps, Surface::Sphere(..)) {
+                            bx[1] = bx[1].max(-0.5 * std::f64::consts::PI);
+                            bx[3] = bx[3].min(0.5 * std::f64::consts::PI);
+                        }
+                        let mut cs = contour_ssi(ps, os, bx, full[0], full[1], tau, scale).or_else(|| dbg(why))?;
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("contour pair {fa}/{fb} on {}: {ps:?} vs {os:?} cb {cb:?} bx {bx:?} full {full:?}: {:?}", if pick_b { "b" } else { "a" }, cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| if pick_b { x.2 } else { x.1 }), c.pts.last().map(|x| if pick_b { x.2 } else { x.1 }))).collect::<Vec<_>>());
+                        }
+                        if pick_b {
+                            for c in &mut cs {
+                                for x in &mut c.pts {
+                                    std::mem::swap(&mut x.1, &mut x.2);
+                                }
+                            }
+                        }
+                        cs
+                    }
+                    None => return dbg(why),
+                };
                 general = cs;
                 Vec::new()
             }
@@ -1029,6 +1191,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         continue;
                     }
                     if inside_both(at(sm)?.0).or_else(|| dbg("a branch end near a face boundary"))? {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("open end: pair {fa}/{fb} {sa:?} {sb:?} end {:?} first crossing {:?} span {span}", at(se)?.0, evs[k].p);
+                        }
                         return dbg("an open branch ends inside both faces");
                     }
                 }
@@ -1145,6 +1310,258 @@ pub(crate) struct Comp {
     pub closed: bool,
 }
 
+fn contour_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_CONTOUR").is_some())
+}
+
+/// Upper bounds of |S_u| and |S_v| over the parameter box bx, and lower bounds (for widening
+/// a box by a length), for the analytic surfaces.
+fn speed_bounds(s: &Surface, bx: [f64; 4]) -> Option<([f64; 2], [f64; 2])> {
+    let cosmax = |v0: f64, v1: f64| if v1 - v0 >= TAU || (v0 / TAU).floor() != (v1 / TAU).floor() || v0.rem_euclid(TAU) <= 0.0 { 1.0 } else { v0.cos().max(v1.cos()) };
+    let cosmin = |v0: f64, v1: f64| {
+        // Smallest cos over [v0, v1]: -1 if it holds an odd multiple of pi.
+        let k = ((v0 - std::f64::consts::PI) / TAU).ceil();
+        if std::f64::consts::PI + k * TAU <= v1 { -1.0 } else { v0.cos().min(v1.cos()) }
+    };
+    Some(match s {
+        Surface::Plane(_) => ([1.0, 1.0], [1.0, 1.0]),
+        Surface::Cyl(_, r) => ([*r, 1.0], [*r, 1.0]),
+        Surface::Cone(_, r, al) => {
+            let (a, b) = ((r + bx[1] * al.sin()).abs(), (r + bx[3] * al.sin()).abs());
+            // The radius r + v sin(al) passes zero (the apex) inside the box: no lower bound.
+            let lo = if (r + bx[1] * al.sin()) * (r + bx[3] * al.sin()) <= 0.0 { 0.0 } else { a.min(b) };
+            ([a.max(b), 1.0], [lo, 1.0])
+        }
+        Surface::Sphere(_, r) => {
+            let _ = cosmax;
+            let (c0, c1) = (bx[1].cos(), bx[3].cos());
+            let hi = if bx[1] <= 0.0 && bx[3] >= 0.0 { 1.0 } else { c0.max(c1) };
+            ([r * hi.abs(), *r], [r * c0.min(c1).max(0.0), *r])
+        }
+        Surface::Torus(_, rr, r) => {
+            let lo = rr + r * cosmin(bx[1], bx[3]);
+            ([rr + r, *r], [lo.max(0.0), *r])
+        }
+        _ => return None,
+    })
+}
+
+/// Unit gradient of the implicit function of s at p, by central differences.
+fn igrad(s: &Surface, p: P3, h: f64) -> Option<P3> {
+    let mut g = [0.0; 3];
+    for k in 0..3 {
+        let (mut a, mut b) = (p, p);
+        a[k] -= h;
+        b[k] += h;
+        g[k] = (implicit(s, b)? - implicit(s, a)?) / (2.0 * h);
+    }
+    Some(g)
+}
+
+/// The intersection of the analytic surface pa (by its parameters, over the box bx) with the
+/// analytic surface ob (by its implicit function, which is a distance: 1-Lipschitz), as polylines
+/// of points exactly on both. Cells of a quadtree over bx are dropped where |f| at the centre
+/// exceeds the largest distance the surface reaches within the cell, so no part of the curve
+/// is missed; the remaining cells, about h across, each hold one simple arc (checked), whose
+/// ends on cell edges are found by bisection. None where that cannot be established.
+fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool, tau: f64, scale: f64) -> Option<Vec<Comp>> {
+    let (hi, _) = speed_bounds(pa, bx)?;
+    implicit(ob, [0.0; 3])?;
+    let f = |u: f64, v: f64| implicit(ob, pa.at(u, v)).unwrap();
+    let h = 2e-3 * scale;
+    let (wu, wv) = (bx[2] - bx[0], bx[3] - bx[1]);
+    if !(wu > 0.0 && wv > 0.0) {
+        return dbg("an empty parameter box");
+    }
+    let nu = ((hi[0] * wu / h).ceil() as usize).max(1);
+    let nv = ((hi[1] * wv / h).ceil() as usize).max(1);
+    if nu > 1 << 14 || nv > 1 << 14 {
+        return dbg("an intersection too long for the contour grid");
+    }
+    let (du, dv) = (wu / nu as f64, wv / nv as f64);
+    let ui = |i: usize| bx[0] + du * i as f64;
+    let vj = |j: usize| bx[1] + dv * j as f64;
+    // Quadtree over index ranges: the cells that may hold part of the curve.
+    let mut leaves: Vec<(usize, usize)> = Vec::new();
+    let mut stack = vec![(0usize, 0usize, nu, nv)];
+    let mut evals = 0usize;
+    while let Some((i0, j0, i1, j1)) = stack.pop() {
+        let (uc, vc) = (0.5 * (ui(i0) + ui(i1)), 0.5 * (vj(j0) + vj(j1)));
+        let r = 0.5 * (hi[0] * du * (i1 - i0) as f64 + hi[1] * dv * (j1 - j0) as f64);
+        evals += 1;
+        if f(uc, vc).abs() > r * (1.0 + 1e-9) + 4.0 * tau {
+            continue;
+        }
+        if i1 - i0 == 1 && j1 - j0 == 1 {
+            leaves.push((i0, j0));
+            continue;
+        }
+        if evals > 4_000_000 {
+            return dbg("contour grid too large");
+        }
+        let (im, jm) = ((i0 + i1 + 1) / 2, (j0 + j1 + 1) / 2);
+        for (a0, a1) in [(i0, im), (im, i1)] {
+            for (b0, b1) in [(j0, jm), (jm, j1)] {
+                if a1 > a0 && b1 > b0 {
+                    stack.push((a0, b0, a1, b1));
+                }
+            }
+        }
+    }
+    if leaves.is_empty() {
+        return Some(Vec::new());
+    }
+    let wrap_i = |i: usize| if uper && i == nu { 0 } else { i };
+    let wrap_j = |j: usize| if vper && j == nv { 0 } else { j };
+    let mut corner: crate::fxhash::FxMap<(usize, usize), f64> = Default::default();
+    let mut fc = |i: usize, j: usize| -> f64 {
+        let key = (wrap_i(i), wrap_j(j));
+        *corner.entry(key).or_insert_with(|| f(ui(key.0), vj(key.1)))
+    };
+    // Gradient of f in the parameters, by central differences.
+    let fg = |u: f64, v: f64| -> P2 {
+        let (eu, ev) = (1e-6 * du, 1e-6 * dv);
+        [(f(u + eu, v) - f(u - eu, v)) / (2.0 * eu), (f(u, v + ev) - f(u, v - ev)) / (2.0 * ev)]
+    };
+    // Crossings on grid edges: key (dir 0: along u from (i, j); 1: along v), and the point.
+    let mut xs: crate::fxhash::FxMap<(u8, usize, usize), usize> = Default::default();
+    let mut nodes: Vec<(P3, P2)> = Vec::new();
+    let mut links: Vec<Vec<usize>> = Vec::new();
+    let mut border: Vec<bool> = Vec::new();
+    for &(i, j) in &leaves {
+        let c = [fc(i, j), fc(i + 1, j), fc(i + 1, j + 1), fc(i, j + 1)];
+        if c.iter().any(|x| x.abs() <= 4.0 * tau) {
+            return dbg("the intersection passes a contour grid corner");
+        }
+        let (u0, v0, u1, v1) = (ui(i), vj(j), ui(i + 1), vj(j + 1));
+        // The surface's gradient keeps its direction over the cell (no critical point, so no
+        // closed curve or saddle inside it).
+        let gs = [fg(u0, v0), fg(u1, v0), fg(u1, v1), fg(u0, v1), fg(0.5 * (u0 + u1), 0.5 * (v0 + v1))];
+        // Gradient in length units (per unit of parameter, scaled to the cell).
+        let gl: Vec<P2> = gs.iter().map(|g| [g[0] * du, g[1] * dv]).collect();
+        for a in 0..5 {
+            for b in a + 1..5 {
+                let (x, y) = (gl[a], gl[b]);
+                let d = x[0] * y[0] + x[1] * y[1];
+                let n = (x[0].hypot(x[1])) * (y[0].hypot(y[1]));
+                if !(d > 0.5 * n) {
+                    return dbg("the intersection turns within a contour cell");
+                }
+            }
+        }
+        // Edges: (dir, i, j) with ends (corner a, corner b).
+        let edges = [((0u8, i, j), 0usize, 1usize), ((1u8, i + 1, j), 1, 2), ((0u8, i, j + 1), 3, 2), ((1u8, i, j), 0, 3)];
+        let mut here: Vec<usize> = Vec::new();
+        for (key, a, b) in edges {
+            if (c[a] > 0.0) == (c[b] > 0.0) {
+                continue;
+            }
+            let key = (key.0, wrap_i(key.1), wrap_j(key.2));
+            let id = match xs.get(&key) {
+                Some(&id) => id,
+                None => {
+                    // Bisection along the edge.
+                    let (p0, p1) = match key.0 {
+                        0 => ([ui(key.1), vj(key.2)], [ui(key.1) + du, vj(key.2)]),
+                        _ => ([ui(key.1), vj(key.2)], [ui(key.1), vj(key.2) + dv]),
+                    };
+                    let (mut x0, mut x1) = (0.0f64, 1.0f64);
+                    let g0 = f(p0[0], p0[1]) > 0.0;
+                    for _ in 0..64 {
+                        let m = 0.5 * (x0 + x1);
+                        let q = [p0[0] + (p1[0] - p0[0]) * m, p0[1] + (p1[1] - p0[1]) * m];
+                        if (f(q[0], q[1]) > 0.0) == g0 { x0 = m } else { x1 = m }
+                    }
+                    let m = 0.5 * (x0 + x1);
+                    let q = [p0[0] + (p1[0] - p0[0]) * m, p0[1] + (p1[1] - p0[1]) * m];
+                    let p = pa.at(q[0], q[1]);
+                    if implicit(ob, p)?.abs() > 1e3 * tau {
+                        return dbg("a contour crossing off the other surface");
+                    }
+                    // Not where the surfaces nearly touch.
+                    let n = unit(pa.normal(q[0], q[1]));
+                    let g = igrad(ob, p, 1e-7 * scale)?;
+                    let gt = sub(g, mul(n, dot(g, n)));
+                    if len(gt) < 0.05 * len(g) {
+                        return dbg("the surfaces nearly touch along the intersection");
+                    }
+                    let on_border = (key.0 == 0 && !vper && (key.2 == 0 || key.2 == nv)) || (key.0 == 1 && !uper && (key.1 == 0 || key.1 == nu));
+                    nodes.push((p, q));
+                    links.push(Vec::new());
+                    border.push(on_border);
+                    xs.insert(key, nodes.len() - 1);
+                    nodes.len() - 1
+                }
+            };
+            here.push(id);
+        }
+        match here.len() {
+            0 => {}
+            2 => {
+                links[here[0]].push(here[1]);
+                links[here[1]].push(here[0]);
+            }
+            _ => return dbg("an ambiguous contour cell"),
+        }
+    }
+    // Chains: open ones from border nodes, then closed loops.
+    let mut used = vec![false; nodes.len()];
+    let mut comps: Vec<Comp> = Vec::new();
+    for n in 0..nodes.len() {
+        let deg = links[n].len();
+        if deg > 2 || (deg < 2 && !border[n]) || (deg == 0) {
+            return dbg("a contour that does not close");
+        }
+    }
+    let mut order: Vec<usize> = (0..nodes.len()).filter(|&n| links[n].len() == 1).collect();
+    order.extend((0..nodes.len()).filter(|&n| links[n].len() == 2));
+    for start in order {
+        if used[start] {
+            continue;
+        }
+        let mut chain = vec![start];
+        used[start] = true;
+        let mut prev = usize::MAX;
+        let mut cur = start;
+        let mut closed = false;
+        loop {
+            let next = links[cur].iter().copied().find(|&x| x != prev && (!used[x] || (x == start && chain.len() > 2)));
+            let Some(nx) = next else { break };
+            if nx == start {
+                closed = true;
+                break;
+            }
+            used[nx] = true;
+            chain.push(nx);
+            prev = cur;
+            cur = nx;
+        }
+        if !closed && links[cur].len() != 1 {
+            return dbg("a contour that does not close");
+        }
+        // Parameters on pa made continuous across the periods, and on ob chained.
+        let mut pts: Vec<(P3, P2, P2)> = Vec::with_capacity(chain.len());
+        let mut hb: Option<P2> = None;
+        for &k in &chain {
+            let (p, mut q) = nodes[k];
+            if let Some(last) = pts.last() {
+                if uper {
+                    q[0] += TAU * ((last.1[0] - q[0]) / TAU).round();
+                }
+                if vper {
+                    q[1] += TAU * ((last.1[1] - q[1]) / TAU).round();
+                }
+            }
+            let ub = ob.invert(p, hb);
+            hb = Some(ub);
+            pts.push((p, q, ub));
+        }
+        comps.push(Comp { pts, closed });
+    }
+    Some(comps)
+}
+
 /// The ruling of a cylinder or cone at angle u: a point and a direction, with the surface's own
 /// v as the line's parameter.
 fn ruling(s: &Surface, u: f64) -> Option<(P3, P3)> {
@@ -1216,10 +1633,13 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
         let (a, b, c) = coef(u);
         b * b - 4.0 * a * c
     };
+    let linear = matches!(rb, Surface::Plane(_));
     let roots = |u: f64| -> Option<(f64, f64)> {
         let (a, b, c) = coef(u);
         let dd = b * b - 4.0 * a * c;
-        if a == 0.0 {
+        // A plane: linear along every ruling (a is rounding only; the quadratic formula would
+        // then pair the root with a spurious huge one).
+        if a == 0.0 || linear {
             // A plane: one root.
             if b.abs() < 1e-300 {
                 return None;
@@ -1234,7 +1654,6 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
         let (x, y) = (q / a, if q != 0.0 { c / q } else { 0.0 });
         Some((x.min(y), x.max(y)))
     };
-    let linear = matches!(rb, Surface::Plane(_));
     // The quadratic's leading coefficient must keep its sign (else a root passes infinity).
     let n = 512;
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();

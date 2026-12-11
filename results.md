@@ -495,3 +495,27 @@ medians of up to 5 repetitions of the operation alone.
   integration does not converge, so it is no better reference at 1e-6 than the default one.
   check.ts is back to the tight integration for checks of 1e-9 only. 2710/4106/4211 split stay
   failing for both kernels (reference noise at 1.7e-6 and below).
+
+## 2026-12-11: mesh intersection by a bounding-volume tree, and smaller fixes (r12)
+
+- Mesh x mesh candidates came from a uniform grid with cells the size of the *mean* triangle.
+  On coarse meshes long triangles (along cylinder axes) make that mean large: 3047 cut had
+  15 cells for 23 520 triangles, about 1000 triangles per cell, 220 ms. A bounding-volume tree
+  over A's triangle boxes (kernel/src/bvh.rs, median splits, leaves of 4) gives the same
+  candidate set in 17 ms; outputs are byte-identical (checked on 3047). 3047 cut: 2.1 s -> 1.6 s.
+- Interior grid points of the display/boolean mesher get the same 1e-9 parameter-plane shift as
+  the boundary points (a regular grid is cocircular in every cell, which sends spade's
+  in-circle test to its exact path). Small effect on time; kept for consistency.
+- Edge-face crossings on the mesh path: where Newton from the mesh estimate fails or wanders
+  more than two mesh segments away, a bracketed search (one sign change of the signed distance
+  within that window) is tried. On the slowest cases it does not help: their coarse-level
+  failures are real (the coarse meshes cross where the surfaces do not, gaps of 0.02-0.08
+  below the mesh deflection). Kept, harmless.
+- Exact section: a plane tangent to a cylinder no longer refuses when the touching line keeps
+  clear of one face's boundary and lies outside it (the faces cannot meet then).
+- Regression r12 against r11 (boolean, cut12, split, mesh; check of 1e-9 restored): no new
+  failure; 2710 cut-12 FAIL -> refused ("an intersection starts at a branch point"), 3331
+  cut-12 FAIL -> pass; geometric mean 1.07x faster over 708 cases passing in both.
+- Found while building the next step: ruled_ssi against a plane took the smaller root of a
+  quadratic whose leading coefficient is rounding only (~1e-17), which at isolated rulings is a
+  spurious huge root; branches were cut there (163 plane/cone). Now linear against a plane.
