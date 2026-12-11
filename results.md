@@ -720,3 +720,15 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
 - The six mesh failures are tight-volume differences of the import on files whose edges lie up to
   3e-4 off their faces (4211: OCCT's own parameter curve is 8.7e-4 off, bzk's 3.3e-4). The
   reference uses OCCT's projection; the check stays as it is (tools/pcdist measures this).
+
+## r31: parameter-curve fit test by one Gauss-Newton step (2026-12-11, kept)
+- The fit test of a parameter curve asks whether s(q) lies within 1e-7 of the foot point of the
+  curve point. On B-spline, extrusion and revolution surfaces it ran a full Newton projection per
+  test point. One Gauss-Newton step from q (with the projection's handling of a domain bound)
+  gives that distance to a relative error of about |c(t) - s(q)| times the curvature; it decides
+  alone when the distance is below half or above twice the tolerance, otherwise the projection
+  runs as before. Identical output on 4211, ctc_02, ctc_04, ftc_07.
+- ctc_02 import 696M -> 652M instructions. Import category: no status change, 19.4x -> 21.1x;
+  step: no status change, 26.2x -> 27.6x.
+- Tried and dropped: a Clinger fast path for STEP numbers (bit-identical, tested against the
+  standard parser on 200k random decimals): 0.3 % fewer instructions, not worth the code.

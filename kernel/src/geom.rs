@@ -922,6 +922,51 @@ impl Surface {
             }
         }
     }
+    /// The surface point at q, and the distance from it to the foot point of p (the projection of
+    /// p onto the surface, found from q): how far q is from where p projects. Away from `tol`
+    /// (below half or above twice) one Gauss-Newton step from q gives that distance to a relative
+    /// error of about |p - s(q)| times the curvature, which cannot change which side of `tol` it
+    /// is on; near `tol`, at a domain bound or a singular point, the projection is solved fully.
+    pub fn fit_at(&self, p: P3, q: P2, tol: f64) -> (P3, f64) {
+        if let Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..) = self {
+            if fit_fast() {
+                let (s, a, b) = self.d1(q[0], q[1]);
+                let r = sub(p, s);
+                let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+                let det = aa * bb - ab * ab;
+                if det > 1e-12 * aa * bb && det > 0.0 {
+                    let (ra, rb) = (dot(r, a), dot(r, b));
+                    let (mut x, mut y) = ((ra * bb - rb * ab) / det, (aa * rb - ab * ra) / det);
+                    // The first step of invert_numeric_pts, with its handling of a domain bound:
+                    // clamped there, and the step along the other direction alone.
+                    let (du, dv) = self.domain();
+                    let (up, vp) = (self.uperiod().is_some(), self.vperiod().is_some());
+                    let clamp = |t: f64, d: [f64; 2], per: bool| if per || !d[0].is_finite() { t } else { t.clamp(d[0], d[1]) };
+                    let (u1, v1) = (clamp(q[0] + x, du, up), clamp(q[1] + y, dv, vp));
+                    let (cu, cv) = (u1 != q[0] + x, v1 != q[1] + y);
+                    let ok = if cu && cv {
+                        false
+                    } else if cv {
+                        x = clamp(q[0] + ra / aa, du, up) - q[0];
+                        y = v1 - q[1];
+                        true
+                    } else if cu {
+                        x = u1 - q[0];
+                        y = clamp(q[1] + rb / bb, dv, vp) - q[1];
+                        true
+                    } else {
+                        true
+                    };
+                    let step3 = len(add(mul(a, x), mul(b, y)));
+                    if ok && (step3 < 0.5 * tol || step3 > 2.0 * tol) {
+                        return (s, step3);
+                    }
+                }
+            }
+        }
+        let (_, sq, sp) = self.invert_at(p, q);
+        (sq, dist(sq, sp))
+    }
     fn invert_numeric(&self, p: P3, hint: Option<P2>) -> P2 {
         self.invert_numeric_pts(p, hint).0
     }
@@ -1031,6 +1076,11 @@ impl Surface {
     }
 }
 
+fn fit_fast() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_FIT_FAST").is_none())
+}
+
 fn pc_pole_div() -> usize {
     static G: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var("BZK_PC_DIV").ok().and_then(|x| x.parse().ok()).unwrap_or(1).max(1))
@@ -1117,8 +1167,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         let t = t0 + dt * (k as f64 + 0.37) / (2 * n0 + 1) as f64;
         let q = line.at(t);
         let ct = c.at(t);
-        let (_, sq, sp) = s.invert_at(ct, q);
-        let e = dist(sq, sp);
+        let (sq, e) = s.fit_at(ct, q, tol);
         dev = dev.max(dist(sq, ct));
         if e > tol {
             affine = false;
@@ -1201,8 +1250,8 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 // Fit error against the projection of the curve point (the curve itself may lie
                 // off the surface; that distance is the edge's tolerance, not a fit error).
                 let ct = c.at(t);
-                let (_, sq, sp) = s.invert_at(ct, q);
-                worst = worst.max(dist(sq, sp));
+                let (sq, e) = s.fit_at(ct, q, tol);
+                worst = worst.max(e);
                 pdev = pdev.max(dist(sq, ct));
             }
             dev = dev.max(pdev);
