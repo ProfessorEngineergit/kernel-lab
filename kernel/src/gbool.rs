@@ -1758,8 +1758,35 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         let other = solids[1 - s];
         let flip = s == 1 && op == BoolOp::Cut;
         for (fi, f) in g.faces.iter().enumerate() {
-            let mut uses: Vec<Use> = Vec::new();
             let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
+            // A face no intersection curve touches, all of whose edges are kept whole, is the
+            // input face unchanged: its wires carry over edge for edge (no chaining, and no
+            // boundary checks: the input face passed them).
+            if !arcs.iter().any(|x| if s == 0 { x.fa == fi } else { x.fb == fi })
+                && f.wires.iter().flatten().all(|&(e, _)| matches!(pieces[s][e].as_slice(), [(_, _, Some(_))]))
+            {
+                let nf = out.faces.len();
+                let mut ws: Vec<Vec<(usize, bool)>> = Vec::new();
+                for w in &f.wires {
+                    let mut wv = Vec::new();
+                    for &(e, fw) in w {
+                        let id = pieces[s][e][0].2.unwrap();
+                        wv.push((id, fw));
+                        if plane.is_none() && !out.edges[id].pcs.iter().any(|x| x.0 == nf) {
+                            let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == fi).ok_or("boolean: edge without parameter curve on its face")?.clone();
+                            out.edges[id].pcs.push((nf, p1, p2));
+                        }
+                    }
+                    ws.push(wv);
+                }
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol });
+                if std::env::var_os("BZK_DEBUG2").is_some() {
+                    eprintln!("solid {s} face {fi} -> result face {nf} (unchanged)");
+                }
+                forig.push((s, fi));
+                continue;
+            }
+            let mut uses: Vec<Use> = Vec::new();
             for w in &f.wires {
                 for &(e, fw) in w {
                     let ed = &g.edges[e];

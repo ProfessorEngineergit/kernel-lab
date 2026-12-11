@@ -661,3 +661,13 @@ five times faster as well as wider coverage.
   OCCT 1.95× → 2.05×.
 - 1441 still refuses: its pieces run along a face boundary (coincident geometry). 3047: a plane tangent to a cylinder
   with coplanar faces. Coincident pairs occur in only two programs of the corpus (census over all 737).
+
+## 2026-12-11: unchanged faces carried over whole (r23)
+Idea: a face of an input that no intersection curve touches and whose edges are all kept whole is the input face
+itself; its wires are carried over edge for edge instead of chained again from edge uses and checked again for
+self-crossing boundaries (the input face passed those checks).
+- Output byte-identical on the cases compared (2094, 1533, 123, 1876).
+- boolean, cut12, split: no status change, geometric-mean speedup 1.03× over r22. Totals vs native OCCT: boolean
+  2.04×, cut12 7.17×, split 4.29×.
+- Profile of a median exact-path boolean (2094 cut-turned-copy, 2.6 ms, OCCT 7.4 ms): section 48 %, rebuilt faces
+  22 % (boundary self-crossing checks most of it), assemble 21 % (a mesh for the volume signs of several shells).
