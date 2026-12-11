@@ -2480,7 +2480,7 @@ fn cusp_check() -> bool {
 
 fn sliver_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_NO_SLIVER").is_none())
+    *ON.get_or_init(|| std::env::var_os("BZK_SLIVER").is_some())
 }
 
 fn shell_touch_check() -> bool {

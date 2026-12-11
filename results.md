@@ -902,3 +902,14 @@ section branches (DESIGN.md, "Exact section by curve families").
   BRepCheck, every parameter curve within 1e-7 of its edge, volume equal to vol(A) + vol(A - B)
   from the passing cut; OCCT's BRepMesh folds triangles next to a vertex where a 6-degree wedge
   meets a fillet tangentially. Counted as wrong; not yet refused by a principled test.
+
+## r46: torus family, all new checks except the cusp check (2026-12-11)
+Regression against r42 over boolean, split and cut12 (native, 4 cores, other work running).
+- boolean: ftc_06 cut/intersect-turned unsup -> pass, 3435 intersect-turned FAIL -> pass;
+  ftc_06 fuse-turned unsup -> FAIL (the known open case, see r43-r46);
+  444 fuse/cut-turned and 1441 fuse-turned pass -> unsup, all three by the sliver check.
+  Total 12219 ms vs OCCT 33438 ms = 2.74x (r42: 3.01x; geo mean over both passing 0.97, timing noise
+  from builds running alongside).
+- split: 3435 split-oblique unsup -> pass; 4.57x. cut12: no change; 9.10x.
+- Learned: the sliver check caught no wrong result and cost three correct ones: now opt-in
+  (BZK_SLIVER). The vertex-fan and shell-touch checks cost nothing here and stay on.
