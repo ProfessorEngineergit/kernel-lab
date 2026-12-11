@@ -1058,6 +1058,13 @@ fn main() {
     })();
     match result {
         Ok((b, ms, reps)) => {
+            if std::env::var_os("BZK_PRINT_VOL").is_some() {
+                if let Out::G(g) = &b {
+                    let t = std::time::Instant::now();
+                    let v = bzk::gmass::volume_with_scale(g);
+                    eprintln!("gmass volume {:?} in {:.3} ms", v, t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
             std::fs::write(&brep_path, b.to_occt()).unwrap();
             if let (Some(mp), Some(m)) = (args.get(3), MESH.with(|x| x.borrow_mut().take())) {
                 let mut buf: Vec<u8> = Vec::with_capacity(8 + 12 * m.pos.len() + 4 * m.idx.len());

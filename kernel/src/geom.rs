@@ -1101,12 +1101,19 @@ pub enum PCurve {
     /// Cubic C1 Hermite pieces in Bezier form: piece k spans [knots[k], knots[k+1]] with poles
     /// 3k..=3k+3.
     Spline { knots: Vec<f64>, poles: Vec<P2> },
+    /// o + d t + x cos t + y sin t: exact images of circles and ellipses on planes and of plane
+    /// sections of cylinders (u affine, v a sinusoid).
+    Trig { o: P2, d: P2, x: P2, y: P2 },
 }
 
 impl PCurve {
     pub fn at(&self, t: f64) -> P2 {
         match self {
             PCurve::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
+            PCurve::Trig { o, d, x, y } => {
+                let (sn, cs) = t.sin_cos();
+                [o[0] + d[0] * t + x[0] * cs + y[0] * sn, o[1] + d[1] * t + x[1] * cs + y[1] * sn]
+            }
             PCurve::Spline { knots, poles, .. } => {
                 // Piece k covers [knots[k], knots[k+1]] with poles 2k+0..2k+3 as a Bezier segment.
                 let n = knots.len() - 1;
@@ -1125,6 +1132,7 @@ impl PCurve {
     pub fn shifted(&self, du: f64, dv: f64) -> PCurve {
         match self {
             PCurve::Line { o, d } => PCurve::Line { o: [o[0] + du, o[1] + dv], d: *d },
+            PCurve::Trig { o, d, x, y } => PCurve::Trig { o: [o[0] + du, o[1] + dv], d: *d, x: *x, y: *y },
             PCurve::Spline { knots, poles } => PCurve::Spline { knots: knots.clone(), poles: poles.iter().map(|p| [p[0] + du, p[1] + dv]).collect() },
         }
     }
@@ -1134,6 +1142,125 @@ impl PCurve {
 /// the curve and the surface along it (the edge needs at least that tolerance). `tol` is the fit
 /// target; `start` an optional parameter hint at t0.
 pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<P2>) -> (PCurve, f64) {
+    if exact_pc_on() {
+        if let Some(r) = pcurve_exact(c, t0, t1, s, tol, start) {
+            return r;
+        }
+    }
+    pcurve_fit(c, t0, t1, s, tol, start)
+}
+
+fn exact_pc_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EXACT_PC").is_none())
+}
+
+/// Parameter curves that are lines by construction: a line on a plane, a line along a ruling of a
+/// cylinder or cone, a circle about the axis of a surface of revolution (cylinder, cone, sphere,
+/// torus). Checked at three inner points against the curve; None leaves it to the fit.
+fn pcurve_exact(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<P2>) -> Option<(PCurve, f64)> {
+    let dt = t1 - t0;
+    if !(dt.abs() > 0.0) || !dt.is_finite() {
+        return None;
+    }
+    let pc = match (c, s) {
+        (Curve::Line { p, d }, Surface::Plane(a)) => {
+            let q = sub(*p, a.o);
+            PCurve::Line { o: [dot(q, a.x), dot(q, a.y)], d: [dot(*d, a.x), dot(*d, a.y)] }
+        }
+        (Curve::Line { d, .. }, Surface::Cyl(..) | Surface::Cone(..)) => {
+            let inner = s.invert(c.at(t0 + 1e-3 * dt), start);
+            let uv0 = s.invert(c.at(t0), Some(inner));
+            let (_, _, sv) = s.d1(uv0[0], uv0[1]);
+            let lv = len(sv);
+            if !(lv > 0.0) {
+                return None;
+            }
+            let sv = mul(sv, 1.0 / lv);
+            if len(cross(*d, sv)) > 1e-12 {
+                return None;
+            }
+            let k = dot(*d, sv) / lv;
+            PCurve::Line { o: [uv0[0], uv0[1] - k * t0], d: [0.0, k] }
+        }
+        (Curve::Circle { ax, r }, Surface::Cyl(a, _) | Surface::Cone(a, _, _) | Surface::Sphere(a, _) | Surface::Torus(a, _, _)) => {
+            let zz = dot(ax.z, a.z);
+            if zz.abs() < 1.0 - 1e-12 || len(cross(sub(ax.o, a.o), a.z)) > 1e-12 * (1.0 + r) {
+                return None;
+            }
+            let k = if zz > 0.0 { 1.0 } else { -1.0 };
+            let inner = s.invert(c.at(t0 + 1e-3 * dt), start);
+            let uv0 = s.invert(c.at(t0), Some(inner));
+            PCurve::Line { o: [uv0[0] - k * t0, uv0[1]], d: [k, 0.0] }
+        }
+        (Curve::Circle { ax, r }, Surface::Plane(a)) => conic_on_plane(ax, *r, *r, a)?,
+        (Curve::Ellipse { ax, a: ma, b: mb }, Surface::Plane(a)) => conic_on_plane(ax, *ma, *mb, a)?,
+        (Curve::Ellipse { ax, a: ma, b: mb }, Surface::Cyl(a, r)) => {
+            // A plane section of the cylinder: its projection across the axis is the cylinder's
+            // circle, so u turns with t and v is a sinusoid.
+            let (xa, yb) = (mul(ax.x, *ma), mul(ax.y, *mb));
+            let px = [dot(xa, a.x), dot(xa, a.y)];
+            let py = [dot(yb, a.x), dot(yb, a.y)];
+            let c = sub(ax.o, a.o);
+            let off = sub(c, mul(a.z, dot(c, a.z)));
+            let lx = (px[0] * px[0] + px[1] * px[1]).sqrt();
+            let ly = (py[0] * py[0] + py[1] * py[1]).sqrt();
+            let cr = px[0] * py[1] - px[1] * py[0];
+            let e = 1e-12 * (1.0 + r);
+            if (lx - r).abs() > e || (ly - r).abs() > e || (px[0] * py[0] + px[1] * py[1]).abs() > e * r || len(off) > e {
+                return None;
+            }
+            let k = if cr > 0.0 { 1.0 } else { -1.0 };
+            let phi = px[1].atan2(px[0]);
+            // The branch of u nearest the inverted start point.
+            let inner = s.invert(c_at(c_ell(ax, *ma, *mb), t0 + 1e-3 * dt), start);
+            let uv0 = s.invert(c_at(c_ell(ax, *ma, *mb), t0), Some(inner));
+            let u0 = phi + k * t0;
+            let m = ((uv0[0] - u0) / TAU).round();
+            PCurve::Trig { o: [phi + m * TAU, dot(c, a.z)], d: [k, 0.0], x: [0.0, dot(xa, a.z)], y: [0.0, dot(yb, a.z)] }
+        }
+        _ => return None,
+    };
+    // Deviation of the curve from the surface (exactly linear or constant along these curves):
+    // at the ends and three inner points; the parameter line must reproduce the curve there.
+    let mut dev: f64 = 0.0;
+    let mut gap: f64 = 0.0;
+    for f in [0.0, 0.29, 0.5, 0.71, 1.0] {
+        let t = t0 + dt * f;
+        let q = pc.at(t);
+        let ct = c.at(t);
+        let sp = s.at(q[0], q[1]);
+        let (_, su, sv) = s.d1(q[0], q[1]);
+        let n = cross(su, sv);
+        let ln = len(n);
+        if !(ln > 0.0) {
+            return None;
+        }
+        let w = sub(ct, sp);
+        let off = dot(w, n) / ln;
+        dev = dev.max(off.abs());
+        gap = gap.max(len(sub(w, mul(n, off / ln))));
+    }
+    if gap > 0.1 * tol {
+        return None;
+    }
+    Some((pc, dev))
+}
+
+fn c_ell(ax: &Ax, a: f64, b: f64) -> Curve { Curve::Ellipse { ax: *ax, a, b } }
+fn c_at(c: Curve, t: f64) -> P3 { c.at(t) }
+
+/// A circle or ellipse lying in a plane: its image in the plane's coordinates.
+fn conic_on_plane(ax: &Ax, ma: f64, mb: f64, a: &Ax) -> Option<PCurve> {
+    if dot(ax.z, a.z).abs() < 1.0 - 1e-12 {
+        return None;
+    }
+    let q = sub(ax.o, a.o);
+    let (xa, yb) = (mul(ax.x, ma), mul(ax.y, mb));
+    Some(PCurve::Trig { o: [dot(q, a.x), dot(q, a.y)], d: [0.0, 0.0], x: [dot(xa, a.x), dot(xa, a.y)], y: [dot(yb, a.x), dot(yb, a.y)] })
+}
+
+fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<P2>) -> (PCurve, f64) {
     // A first hint from a point just inside, so a singular end point (pole, apex) takes the u of
     // its neighbourhood.
     let inner = s.invert(c.at(t0 + 1e-3 * (t1 - t0)), start);
@@ -1295,10 +1422,34 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
 }
 
 impl PCurve {
+    /// A Trig curve over [t0, t1] as C1 cubic Hermite pieces within about 1e-9 of it (for writing).
+    pub fn trig_spline(&self, t0: f64, t1: f64) -> PCurve {
+        let PCurve::Trig { d, x, y, .. } = self else { return self.clone() };
+        let amp = (x[0] * x[0] + x[1] * x[1]).sqrt() + (y[0] * y[0] + y[1] * y[1]).sqrt();
+        // Cubic Hermite error <= h^4/384 max|f''''|, and |f''''| <= amp.
+        let h = (384.0 * 1e-9 / amp.max(1e-300)).powf(0.25).min(0.25);
+        let n = (((t1 - t0).abs() / h).ceil() as usize).clamp(1, 100_000);
+        let der = |t: f64| {
+            let (sn, cs) = t.sin_cos();
+            [d[0] - x[0] * sn + y[0] * cs, d[1] - x[1] * sn + y[1] * cs]
+        };
+        let knots: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let mut poles = vec![self.at(t0)];
+        for k in 0..n {
+            let (ta, tb) = (knots[k], knots[k + 1]);
+            let (a, b) = (self.at(ta), self.at(tb));
+            let (ma, mb) = (der(ta), der(tb));
+            let hh = (tb - ta) / 3.0;
+            poles.push([a[0] + ma[0] * hh, a[1] + ma[1] * hh]);
+            poles.push([b[0] - mb[0] * hh, b[1] - mb[1] * hh]);
+            poles.push(b);
+        }
+        PCurve::Spline { knots, poles }
+    }
     /// Knots, multiplicities and poles of the C1 cubic B-spline form (for writing).
     pub fn bspline(&self) -> Option<(Vec<f64>, Vec<usize>, Vec<P2>)> {
         match self {
-            PCurve::Line { .. } => None,
+            PCurve::Line { .. } | PCurve::Trig { .. } => None,
             PCurve::Spline { knots, poles } => {
                 let n = knots.len() - 1;
                 let mut ps = vec![poles[0]];

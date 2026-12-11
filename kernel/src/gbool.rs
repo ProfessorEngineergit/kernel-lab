@@ -1412,6 +1412,9 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     let mut last = String::new();
     let mut jittered = !jitter;
     let mut rels = vec![1e-3, 2.5e-4, 6.25e-5];
+    if let Some(r0) = std::env::var("BZK_REL0").ok().and_then(|x| x.parse::<f64>().ok()) {
+        rels = vec![r0, r0 / 4.0, r0 / 16.0];
+    }
     let mut i = 0;
     while i < rels.len() {
         let rel = rels[i];
@@ -2350,6 +2353,33 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
         }
     }
+    // On a periodic surface the steps between uses may jump by a period (same 3D point). A wire
+    // whose jumps do not cancel runs round the surface (a loop round a cylinder or a torus's
+    // tube): it bounds no face alone, and a band between two such loops needs a seam edge.
+    // Refused (BRepCheck finds such a wire not closed).
+    if plane.is_none() && wrap_check() {
+        for w in &wires {
+            let mut net = [0.0f64; 2];
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for i in 0..w.len() {
+                let (u, v) = (&uses[w[i]], &uses[w[(i + 1) % w.len()]]);
+                let (p, q) = (use_at(out, u, plane, 1.0), use_at(out, v, plane, 0.0));
+                for k in 0..2 {
+                    net[k] += q[k] - p[k];
+                    lo[k] = lo[k].min(p[k]).min(q[k]);
+                    hi[k] = hi[k].max(p[k]).max(q[k]);
+                }
+            }
+            // A period jump is as large as the wire's extent in that direction (it spans the
+            // period); gaps within tolerance are tiny against both.
+            if (0..2).any(|k| net[k].abs() > 0.5 * (hi[k] - lo[k]) && net[k].abs() > 1e-6) {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("wrapping wire: surf {:?} net uv jump {net:?} over {lo:?}..{hi:?}", std::mem::discriminant(surf));
+                }
+                return Err("boolean: a face boundary runs round a periodic surface".into());
+            }
+        }
+    }
     // A boundary of two edges with the same ends no farther apart than a few times their
     // tolerance: a sliver within the input's accuracy, whose edges may cross each other.
     for w in &wires {
@@ -2482,6 +2512,24 @@ fn cusp_check() -> bool {
 // pcurve ends a little off their vertex within tolerance) and caught no wrong one with the
 // default settings; confirming on the curves and sparing crossings near a vertex then also spared
 // the one wrong result it had caught (4058 split with BZK_FREEFORM).
+/// Off by default: the dev-set cases it was meant for (results agreeing with OCCT 7.9 whose
+/// BRepMesh mesh folds) have wedges of 1-3 degrees, not zero; a threshold there would refuse
+/// valid thin wedges, which turned copies make everywhere.
+fn exact_sign_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_EXACT_SIGN").is_some())
+}
+
+fn wrap_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_WRAP").is_none())
+}
+
+fn fold_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_FOLD").is_some())
+}
+
 fn pc_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PC_CHECK").is_none())
@@ -2557,6 +2605,7 @@ pub(crate) fn crossing_wire(out: &GBrep) -> Option<usize> {
                 let c = if fw { &pc.1 } else { pc.2.as_ref().unwrap_or(&pc.1) };
                 let n = match c {
                     PCurve::Line { .. } => 1,
+                    PCurve::Trig { o: _, d, .. } => 32 * (1.0 + (ed.t1 - ed.t0).abs() * (1.0 + d[0].abs() + d[1].abs())).ceil() as usize,
                     PCurve::Spline { knots, .. } => 8 * (knots.len() - 1).max(1),
                 };
                 let mut ts: Vec<f64> = (0..=n).map(|i| ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64).collect();
@@ -2729,6 +2778,43 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                         }
                         return Err("boolean: a parameter curve leaves its edge".into());
                     }
+                }
+            }
+        }
+    }
+    // No fold: along an edge between two faces the outward normals are never opposite (the
+    // faces would close a zero-angle wedge, a cusp of solid or of space, a degenerate solid
+    // that a mesh of it folds over). Smooth tangent edges (equal normals) are fine.
+    if fold_check() {
+        for (e, ed) in out.edges.iter().enumerate() {
+            let Some(c) = &ed.curve else { continue };
+            let fs = &uses_of[e];
+            if fs.len() != 2 || fs[0] == fs[1] {
+                continue;
+            }
+            let (fa, fb) = (&out.faces[fs[0]], &out.faces[fs[1]]);
+            let uv_on = |f: &GFace, fi: usize, t: f64, p: P3| -> P2 {
+                match ed.pcs.iter().find(|x| x.0 == fi) {
+                    Some(x) => x.1.at(t),
+                    None => f.surf.invert(p, None),
+                }
+            };
+            for k in 1..8 {
+                let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0;
+                let p = c.at(t);
+                let na = out_normal(fa, uv_on(fa, fs[0], t, p));
+                let nb = out_normal(fb, uv_on(fb, fs[1], t, p));
+                if !(na.iter().chain(nb.iter()).all(|x| x.is_finite())) {
+                    continue;
+                }
+                if std::env::var_os("BZK_DEBUG_FOLD").is_some() && dot(na, nb) < 0.0 {
+                    eprintln!("fold? edge {e} dot {:.9} at {p:?}", dot(na, nb));
+                }
+                if dot(na, nb) < -1.0 + 1e-6 {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("fold: edge {e} at {p:?}, normals {na:?} {nb:?}");
+                    }
+                    return Err("boolean: two faces fold onto each other along an edge".into());
                 }
             }
         }
@@ -2973,7 +3059,43 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         }
         dist(lo, hi)
     };
-    let early = if coarse_shells() {
+    // Exact signs: the shells' volumes from boundary integrals (gmass), where every face is
+    // analytic and every shell's volume is clear of the sum's rounding; only when no shell is a
+    // void (a void's host test needs the meshes below).
+    let exact_signs = if exact_sign_on() {
+        let mut vs = Vec::with_capacity(ns);
+        for c in 0..ns {
+            let mut sum = 0.0;
+            let mut abs = 0.0;
+            let mut ok = true;
+            for &fi in &out.shells[c] {
+                match crate::gmass::face_term(out, fi) {
+                    Some(t) => {
+                        sum += t;
+                        abs += t.abs();
+                    }
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok || !(sum > 1e-6 * abs) {
+                if std::env::var_os("BZK_TIME").is_some() {
+                    eprintln!("exact signs: shell {c} of {ns}: {} sum {sum:e} abs {abs:e}", if ok { "unclear or negative" } else { "a face not analytic" });
+                }
+                vs.clear();
+                break;
+            }
+            vs.push(sum / 3.0);
+        }
+        if vs.len() == ns { Some((vs, Vec::<f64>::new(), vec![Vec::new(); ns])) } else { None }
+    } else {
+        None
+    };
+    let early = if exact_signs.is_some() {
+        exact_signs
+    } else if coarse_shells() {
         let mut left: Vec<usize> = (0..ns).collect();
         let mut vol = vec![0.0; ns];
         let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];

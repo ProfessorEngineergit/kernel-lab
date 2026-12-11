@@ -421,7 +421,7 @@ impl<'a> Imp<'a> {
                 self.vuv.entry((f, ed.v1)).or_insert(b);
             }
             if std::env::var("BZK_DEBUG").is_ok() {
-                let kind = match &r.0 { PCurve::Line { .. } => "line".to_string(), PCurve::Spline { knots, .. } => format!("spline {}", knots.len()) };
+                let kind = match &r.0 { PCurve::Line { .. } => "line".to_string(), PCurve::Trig { .. } => "trig".to_string(), PCurve::Spline { knots, .. } => format!("spline {}", knots.len()) };
                 eprintln!("pcurve e{} f{} {:?} {} dev {:e} curve {:?} us {us:.1}", e, f, std::mem::discriminant(&self.b.faces[f].surf), kind, r.1, ed.curve.as_ref().map(std::mem::discriminant));
             }
             self.pcs.insert((e, f), r);

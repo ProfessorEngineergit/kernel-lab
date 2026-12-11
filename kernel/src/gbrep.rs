@@ -234,6 +234,20 @@ fn write_pcurve(s: &mut String, p: &PCurve, t0: f64, t1: f64) {
                 let _ = writeln!(s, "7 0 0 1 2 2 {:e} {:e} {:e} {:e} {:e} 2 {:e} 2", o[0] + d[0] * a, o[1] + d[1] * a, o[0] + d[0] * b, o[1] + d[1] * b, a, b);
             }
         }
+        PCurve::Trig { o, d, x, y } => {
+            let (lx, ly) = ((x[0] * x[0] + x[1] * x[1]).sqrt(), (y[0] * y[0] + y[1] * y[1]).sqrt());
+            let orth = (x[0] * y[0] + x[1] * y[1]).abs() <= 1e-14 * lx * ly;
+            if d[0] == 0.0 && d[1] == 0.0 && orth && lx > 0.0 && ly > 0.0 && lx >= ly * (1.0 - 1e-14) {
+                let (xd, yd) = ([x[0] / lx, x[1] / lx], [y[0] / ly, y[1] / ly]);
+                if (lx - ly).abs() <= 1e-14 * lx {
+                    let _ = writeln!(s, "2 {:e} {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], xd[0], xd[1], yd[0], yd[1], lx);
+                } else {
+                    let _ = writeln!(s, "3 {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", o[0], o[1], xd[0], xd[1], yd[0], yd[1], lx, ly);
+                }
+            } else {
+                write_pcurve(s, &p.trig_spline(t0, t1), t0, t1);
+            }
+        }
         PCurve::Spline { .. } => {
             let (ks, ms, ps) = p.bspline().unwrap();
             let _ = write!(s, "7 0 0 3 {} {}", ps.len(), ks.len());

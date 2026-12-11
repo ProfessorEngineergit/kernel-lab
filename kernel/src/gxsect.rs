@@ -1942,6 +1942,88 @@ fn recenter_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_RECENTER").is_none())
 }
 
+/// Off by default: with it, 4106 cut-shifted goes exact and gives a face whose boundary crosses
+/// itself 1.1e-4 from a vertex of imprecise input edges, as 256 or 128 uniform samples do; 512
+/// uniform samples happen to refuse there. The breakpoints are right; the result check is not
+/// strong enough yet to rely on.
+fn exact_breaks_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_EXACT_BREAKS").is_some())
+}
+
+/// Roots in [s, e] of f(u) = k0 + k1 cos u + k2 sin u + k3 cos 2u + k4 sin 2u, by subdivision
+/// with certified bounds: no root where |f(mid)| exceeds the slope bound times the half width;
+/// one at most where |f'(mid)| exceeds the curvature bound times the half width (then by
+/// bisection on a sign change). Intervals that stay undecided down to 1e-13 (a double root, a
+/// tangency) give their midpoint.
+pub(crate) fn trig2_roots(k: &[f64; 5], s: f64, e: f64) -> Vec<f64> {
+    let f = |u: f64| {
+        let (sn, cs) = u.sin_cos();
+        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+        k[0] + k[1] * cs + k[2] * sn + k[3] * c2 + k[4] * s2
+    };
+    let df = |u: f64| {
+        let (sn, cs) = u.sin_cos();
+        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+        -k[1] * sn + k[2] * cs - 2.0 * k[3] * s2 + 2.0 * k[4] * c2
+    };
+    let l1 = k[1].abs() + k[2].abs() + 2.0 * (k[3].abs() + k[4].abs());
+    let l2 = k[1].abs() + k[2].abs() + 4.0 * (k[3].abs() + k[4].abs());
+    let mut out = Vec::new();
+    if !(e > s) || l1 == 0.0 {
+        return out;
+    }
+    let mut stack = vec![(s, e, f(s), f(e))];
+    while let Some((a, b, fa, fb)) = stack.pop() {
+        if fa == 0.0 {
+            out.push(a);
+        }
+        let m = 0.5 * (a + b);
+        let h = 0.5 * (b - a);
+        let fm = f(m);
+        if fm.abs() > l1 * h * (1.0 + 1e-12) {
+            continue;
+        }
+        if df(m).abs() > l2 * h * (1.0 + 1e-12) {
+            // Monotone: a root only on a sign change.
+            if (fa < 0.0) != (fb < 0.0) && fb != 0.0 {
+                let (mut x0, mut x1, mut f0) = (a, b, fa);
+                for _ in 0..200 {
+                    let xm = 0.5 * (x0 + x1);
+                    let v = f(xm);
+                    if v == 0.0 {
+                        x0 = xm;
+                        x1 = xm;
+                        break;
+                    }
+                    if (v < 0.0) == (f0 < 0.0) { x0 = xm; f0 = v } else { x1 = xm }
+                    if x1 - x0 < 1e-15 * (1.0 + x0.abs()) {
+                        break;
+                    }
+                }
+                out.push(0.5 * (x0 + x1));
+            }
+            continue;
+        }
+        if b - a < 1e-13 * (1.0 + a.abs()) {
+            out.push(m);
+            continue;
+        }
+        stack.push((m, b, fm, fb));
+        stack.push((a, m, fa, fm));
+    }
+    if (f(e)) == 0.0 {
+        out.push(e);
+    }
+    out.retain(|&x| x >= s && x <= e);
+    out
+}
+
+fn branch_n() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("BZK_BRANCH_N").ok().and_then(|x| x.parse().ok()).unwrap_or(512))
+}
+
 fn rebase_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_REBASE").is_none())
@@ -3049,13 +3131,29 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
             let (p, d) = ruling_sc(ra, sn, cs).unwrap();
             Some(((u, w), add(p, mul(d, w))))
         };
-        let k = (((e - s) / (u1 - u0)) * n as f64).ceil().max(4.0) as usize;
+        // Base samples: uniform, plus (exact_breaks) every u where either root crosses the
+        // face's v range ends w0 or w1 (roots of a trigonometric polynomial of degree 2), so that
+        // between two base samples no root enters or leaves the range: a pair of samples both
+        // beyond one end then holds no piece in the face, however coarse the base.
+        let mut base: Vec<f64> = Vec::new();
+        if exact_breaks_on() {
+            let k = (((e - s) / (u1 - u0)) * 32.0).ceil().max(4.0) as usize;
+            base.extend((0..=k).map(|i| s + (e - s) * i as f64 / k as f64));
+            for wc in [w0, w1] {
+                let q: [f64; 5] = std::array::from_fn(|j| fourier[0][j] * wc * wc + fourier[1][j] * wc + fourier[2][j]);
+                base.extend(trig2_roots(&q, s, e));
+            }
+            base.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            base.dedup_by(|a, b| (*a - *b).abs() <= 1e-15 * (1.0 + b.abs()));
+        } else {
+            let k = (((e - s) / (u1 - u0)) * branch_n() as f64).ceil().max(4.0) as usize;
+            base.extend((0..=k).map(|i| s + (e - s) * i as f64 / k as f64));
+        }
         let mut out: Vec<(f64, f64)> = Vec::new();
         let mut prev: Option<((f64, f64), P3)> = None;
         let mut stack: Vec<(((f64, f64), P3), ((f64, f64), P3), u32)> = Vec::new();
         let mut seg: Vec<(f64, f64)> = Vec::new();
-        for i in 0..=k {
-            let u = s + (e - s) * i as f64 / k as f64;
+        for &u in &base {
             let Some(x) = at(u) else { continue };
             if let Some(pv) = prev {
                 // Refine between pv and x.
@@ -3361,5 +3459,41 @@ impl<'a> RayClass<'a> {
             return Some(count % 2 == 1);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod trig_root_tests {
+    use super::trig2_roots;
+    #[test]
+    fn roots_of_known_polynomials() {
+        // cos u - 0.5: roots pi/3, 5pi/3.
+        let r = trig2_roots(&[-0.5, 1.0, 0.0, 0.0, 0.0], 0.0, std::f64::consts::TAU);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!((r[0] - std::f64::consts::PI / 3.0).abs() < 1e-12);
+        assert!((r[1] - 5.0 * std::f64::consts::PI / 3.0).abs() < 1e-12);
+        // sin 2u + 0.3 cos u: four roots per turn at most; check each is a root.
+        let k = [0.0, 0.3, 0.0, 0.0, 1.0];
+        let r = trig2_roots(&k, -1.0, 6.0);
+        let f = |u: f64| 0.3 * u.cos() + (2.0 * u).sin();
+        assert!(!r.is_empty());
+        for x in &r {
+            assert!(f(*x).abs() < 1e-12, "{x} {}", f(*x));
+        }
+        // Count sign changes on a fine grid and compare.
+        let n = 100000;
+        let mut c = 0;
+        for i in 0..n {
+            let (a, b) = (-1.0 + 7.0 * i as f64 / n as f64, -1.0 + 7.0 * (i + 1) as f64 / n as f64);
+            if (f(a) < 0.0) != (f(b) < 0.0) {
+                c += 1;
+            }
+        }
+        assert_eq!(r.len(), c, "{r:?}");
+        // A double root: 1 - cos u at 0 (touch).
+        let r = trig2_roots(&[1.0, -1.0, 0.0, 0.0, 0.0], -1.0, 1.0);
+        assert!(!r.is_empty() && r.iter().all(|x| x.abs() < 1e-6), "{r:?}");
+        // No root.
+        assert!(trig2_roots(&[2.0, 1.0, 0.0, 0.5, 0.0], 0.0, 6.3).is_empty());
     }
 }

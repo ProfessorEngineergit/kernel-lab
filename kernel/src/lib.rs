@@ -8,6 +8,7 @@ pub mod cbrep;
 pub mod fxhash;
 pub mod gbool;
 pub mod gfamily;
+pub mod gmass;
 pub mod gfree;
 pub mod gfillet;
 pub mod gshell;

@@ -14,8 +14,20 @@ Latest measured (2026-12-11, native, totals over the category vs native OCCT 7.6
   split 4.87x, cut12 9.59x; no status change against r51.
 - Fillet/chamfer (gfillet: curved side edges, curved end faces, 7a11f83): fillet 16.6x, 39/56 of
   OCCT's passes; chamfer 18.6x, 33/46; zero wrong.
-- Switches: BZK_FREEFORM (opt-in), BZK_WIRE_CHECK (opt-in, false positives), BZK_SLIVER (opt-in);
-  on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER, REBASE, PC_CHECK.
+- r55/r57 (exact parameter curves: lines and the new PCurve::Trig for conics, geom.rs
+  pcurve_exact; wrap check in faces_from_uses): no status change in any category against r53.
+  Totals over native OCCT: boolean 3.22x, split 4.85x, cut12 10.2x, import 21.9x, step 28.4x,
+  mesh 21.0x, fillet 17.1x, chamfer 19.6x, shell 36.8x.
+- Holdout h53 (r53 build, aggregates only): keep 85 %, beyond 59 %, 50 wrong (22 boolean), 4.9x
+  total. Wrong results on unseen models are the main open problem (results.md r54-r56).
+- gmass.rs (new): volume from boundary integrals (divergence + Green, closed-form inner integral
+  for plane/cylinder/cone/sphere/torus), matches OCCT's tight volume to 1e-12..1e-15 on most
+  models, 0.07-0.8 ms per model. BZK_PRINT_VOL=1 prints it in bzk-run. BZK_EXACT_SIGN=1 uses it
+  for the boolean's shell signs instead of a mesh (r58 regression pending).
+- Switches: BZK_FREEFORM (opt-in), BZK_WIRE_CHECK (opt-in, false positives), BZK_SLIVER (opt-in),
+  BZK_EXACT_BREAKS (opt-in, 4106), BZK_FOLD (opt-in), BZK_EXACT_SIGN (opt-in), BZK_BRANCH_N;
+  on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER,
+  REBASE, PC_CHECK, EXACT_PC, WRAP.
 Next concrete steps: exact-path refusals by time (3047 coplanar/tangent
 plane-cylinder on a boundary, 1441 unpaired small-cylinder loop, 3815 imprecise input edge,
 ftc_10 / 1356 / 3948 spline faces, 0002 torus-cylinder branch missing); fillets that run past a

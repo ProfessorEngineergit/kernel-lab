@@ -1026,3 +1026,50 @@ the mesh path.
 - r53 (all of the above) against r51: no status change in boolean, split, cut-12. Totals:
   boolean 11595 ms vs OCCT 35457 (3.06x), split 4.87x, cut-12 9.59x (r52 without the line fix:
   boolean 3.15x).
+
+## r54-r56: exact parameter curves, exact branch breakpoints, holdout run h53 (2026-12-11)
+- Holdout (100 unseen models, r53 build, aggregates only): keep 632/743 (85 %, r14: 84 %), beyond
+  249/420 (59 %, r14: 56 %), 50 wrong (r14: 47), total time 4.9x native OCCT (r14: 4.4x); per
+  category total: boolean 3.2x, split 6.5x, cut12 8.3x, import 32.8x, step 36.6x, mesh 15.1x,
+  fillet 26.6x, chamfer 40.0x, shell 17.1x. Wrong results by reason (boolean 22 of 50): BRepCheck
+  invalid 8, mesh self-intersections 5, mesh not manifold 2, mixtures 7. The wrong-result rate on
+  unseen models is the most important open problem.
+- Exact parameter curves (geom.rs pcurve_exact, on; BZK_NO_EXACT_PC=1 off): a line on a plane, a
+  line along a ruling of a cylinder or cone, a circle about the axis of a cylinder, cone, sphere
+  or torus are lines in the parameters; a circle or ellipse in a plane and a plane section
+  (ellipse) of a cylinder are a new exact type PCurve::Trig (o + d t + x cos t + y sin t), written
+  to BREP as a 2D circle or ellipse, else as a fine Hermite B-spline (writing only). Checked at 5
+  points against the curve, else the fit as before. r55 against r53, no status change in any
+  category; totals over native OCCT: import 18.3x -> 21.9x, step 25.3x -> 28.4x, mesh 19.2x ->
+  21.0x, cut12 9.6x -> 10.2x, boolean and split unchanged within noise (the section's own curves
+  are mostly splines).
+- Branch base samples of the ruled section 512 -> 128 (r54, BZK_BRANCH_N): boolean 7 % faster,
+  but 4106 cut-shifted pass -> FAIL (a rebuilt face's boundary crosses itself 1.1e-4 from a vertex
+  of input edges 1.2e-4 off their cylinder). Bisected: 512 refuses (mesh path, valid), 384 and
+  192 valid, 256 and 128 invalid. Not kept.
+- Exact breakpoints (gxsect trig2_roots, opt-in BZK_EXACT_BREAKS=1): the u where either root of a
+  ruling crosses the face's v range ends is a root of a trigonometric polynomial of degree 2;
+  found by certified subdivision (value and slope bounds), added to 32 uniform base samples, so
+  no excursion of a branch into the face can fall between two "away" samples. Same 4106 outcome
+  as 128 samples: the breakpoints are right, the result check is not strong enough. Opt-in until
+  the self-crossing near imprecise vertices is caught or avoided.
+- Dev-set wrong booleans examined: 5 of 7 (163, 1622, 2679 fuse, 3815 cut, ftc_11 cut) are the
+  same B-rep as OCCT 7.9 (occt-wasm) gives (equal face count, volume equal to 1e-6); both fail only
+  the mesh check: BRepMesh's mesh has interior edges used by 4 triangles where a face meets a
+  near-tangent face in a 1-3 degree wedge. A fold check (outward normals opposite along an edge,
+  BZK_FOLD=1, off) does not fire at a principled threshold (the wedges are not zero-angle). Left as
+  counted wrong.
+- ftc_11 intersect-turned (BRepCheck invalid, OCCT 7.9 valid): two torus faces with a wire of two
+  edges that BRepCheck finds not closed in the parameters. Origin: a rebuilt torus face whose wire
+  pairs the seam with a meridian edge of a neighbouring torus. A check for wires whose period jumps
+  do not cancel (gbool wrap_check, on) did not catch it (the jump is in the written curves, not in
+  the uses); open.
+- Wrap check fix: the first threshold (net period jump > 1e-3 of the wire's extent) fired on a
+  wire along one ruling of a cylinder (extent 5e-10 in u): 3435 intersect-turned pass -> FAIL in
+  r56. Now a jump must exceed half the extent and 1e-6. r57 against r53: no status change in
+  boolean, split, cut12 (boolean 3.22x, split 4.85x, cut12 10.2x).
+- gmass.rs: exact volume by boundary integrals (see DESIGN-level note in the file). Checked on
+  imports: ftc_11 5129.386136422678 vs OCCT tight 5129.38613642 (1e-15), ftc_06 3e-12, 2016
+  exact to print precision, ctc_01 1.5e-8 (14642823.717 vs 14642823.503), 4106 3e-8 (its input
+  edges lie 1.4e-4 off their surfaces). Cost 0.07-0.8 ms per model after limiting the
+  quadrature pieces to the angular parameters.
