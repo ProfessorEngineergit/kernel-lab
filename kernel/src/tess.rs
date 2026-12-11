@@ -41,6 +41,20 @@ fn arc_step(r: f64, defl: f64, ang: f64) -> f64 {
 
 /// Parameters along a curve such that chords stay within the deflection and turn by at most the
 /// angle.
+thread_local! {
+    /// Most starting samples of a B-spline edge (before the subdivision by deflection).
+    static NURBS_START: std::cell::Cell<usize> = const { std::cell::Cell::new(64) };
+}
+
+/// Runs f with B-spline edges started from at most n samples (a coarse mesh whose deflection
+/// alone matters, as for the signs of a boolean's shells).
+pub fn with_nurbs_start<T>(n: usize, f: impl FnOnce() -> T) -> T {
+    let old = NURBS_START.with(|c| c.replace(n));
+    let r = f();
+    NURBS_START.with(|c| c.set(old));
+    r
+}
+
 fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
     let uniform = |n: usize| (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect::<Vec<_>>();
     match c {
@@ -51,7 +65,7 @@ fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
             // Two samples per span to start, at most 64 (an intersection edge has hundreds of
             // short spans; the subdivision below adds what the deflection needs).
             let spans = n.pw.len().saturating_sub(n.kn.deg).max(1);
-            let mut ts = uniform((2 * spans).min(64));
+            let mut ts = uniform((2 * spans).min(NURBS_START.with(|c| c.get())));
             let mut out = vec![t0];
             let mut stack: Vec<(f64, f64, usize)> = Vec::new();
             for w in ts.windows(2).rev() {
@@ -178,6 +192,24 @@ fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
 }
 
 /// Inner faces of the triangulation inside the constrained boundary (odd crossing depth).
+fn row_buckets() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ROW_BUCKETS").is_none())
+}
+
+// Off: either changes the triangulation (not only in ties, it seems) and so the mesh path's
+// results; on 3815 cut-shifted that let a result through whose face BRepCheck finds
+// self-intersecting at a corner (results.md, r39).
+fn bulk_cdt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_BULK").is_some())
+}
+
+fn frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_FRAME").is_some())
+}
+
 fn inside_faces(cdt: &Cdt) -> Vec<bool> {
     // Depth = fewest constraint edges crossed from outside; inside where odd. A 0-1 breadth-first
     // search (crossing a constraint costs 1, others 0) settles each face once.
@@ -579,24 +611,91 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             let b = ((h >> 16) & 0xFFFF) as f64 / 65535.0 - 0.5;
             Point2::new(flush(p[0] * su + a * eps), flush(p[1] * sv + b * eps))
         };
-        let mut cdt = Cdt::new();
+        let mut cdt;
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
-        for poly in &polys {
-            let mut hs = Vec::with_capacity(poly.len());
-            for &(uv, g) in poly {
-                hs.push(cdt.insert(TV { p: scb(uv, g), g }).map_err(|e| format!("tessellate: {e:?}"))?);
-            }
-            handles.push(hs);
-        }
-        for hs in &handles {
-            for k in 0..hs.len() {
-                let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
-                if a != b2 && !cdt.can_add_constraint(a, b2) {
-                    *bad = Some(fi);
-                    return Err("tessellate: boundary crosses itself in parameter space".into());
+        if bulk_cdt() {
+            // All boundary points and segments at once (spade's bulk load: sorted insertion, no
+            // walks along the hull); a point repeated in the parameter plane (a pole) is one
+            // vertex, the last one's mesh point, as incremental insertion would keep.
+            let mut verts: Vec<TV> = Vec::new();
+            let mut at: crate::fxhash::FxMap<(u64, u64), usize> = Default::default();
+            for poly in &polys {
+                let mut hs = Vec::with_capacity(poly.len());
+                for &(uv, g) in poly {
+                    let p = scb(uv, g);
+                    let key = (p.x.to_bits(), p.y.to_bits());
+                    let i = match at.get(&key) {
+                        Some(&i) => {
+                            verts[i].g = g;
+                            i
+                        }
+                        None => {
+                            verts.push(TV { p, g });
+                            at.insert(key, verts.len() - 1);
+                            verts.len() - 1
+                        }
+                    };
+                    hs.push(FixedVertexHandle::from_index(i));
                 }
-                if a != b2 {
-                    cdt.add_constraint(a, b2);
+                handles.push(hs);
+            }
+            let mut edges: Vec<[usize; 2]> = Vec::new();
+            for hs in &handles {
+                for k in 0..hs.len() {
+                    let (a, b2) = (hs[k].index(), hs[(k + 1) % hs.len()].index());
+                    if a != b2 {
+                        edges.push([a, b2]);
+                    }
+                }
+            }
+            let nv = verts.len();
+            let mut conflict = false;
+            cdt = Cdt::try_bulk_load_cdt(verts, edges, |_| conflict = true).map_err(|e| format!("tessellate: {e:?}"))?;
+            if conflict || cdt.num_vertices() != nv {
+                *bad = Some(fi);
+                return Err("tessellate: boundary crosses itself in parameter space".into());
+            }
+        } else {
+            cdt = Cdt::new();
+            if frame() {
+                // A frame round all points first: a boundary inserted point after point otherwise
+                // grows the convex hull at nearly every point, each insertion walking the hull.
+                // The frame lies outside every constraint loop, so the faces inside are the same.
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for poly in &polys {
+                    for &(uv, _) in poly {
+                        let q = [uv[0] * su, uv[1] * sv];
+                        for k in 0..2 {
+                            lo[k] = lo[k].min(q[k]);
+                            hi[k] = hi[k].max(q[k]);
+                        }
+                    }
+                }
+                if lo[0].is_finite() && lo[1].is_finite() {
+                    let w = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-12);
+                    let (x0, y0, x1, y1) = (lo[0] - w, lo[1] - w, hi[0] + w, hi[1] + w);
+                    for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                        cdt.insert(TV { p: Point2::new(flush(x), flush(y)), g: u32::MAX }).map_err(|e| format!("tessellate: {e:?}"))?;
+                    }
+                }
+            }
+            for poly in &polys {
+                let mut hs = Vec::with_capacity(poly.len());
+                for &(uv, g) in poly {
+                    hs.push(cdt.insert(TV { p: scb(uv, g), g }).map_err(|e| format!("tessellate: {e:?}"))?);
+                }
+                handles.push(hs);
+            }
+            for hs in &handles {
+                for k in 0..hs.len() {
+                    let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
+                    if a != b2 && !cdt.can_add_constraint(a, b2) {
+                        *bad = Some(fi);
+                        return Err("tessellate: boundary crosses itself in parameter space".into());
+                    }
+                    if a != b2 {
+                        cdt.add_constraint(a, b2);
+                    }
                 }
             }
         }
@@ -644,22 +743,58 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
                 // Row by row (the same tests as point_in and a scan of all segments, without the
                 // cost per point): the boundary's crossings of the row, and the segments near it.
                 let mut grid_pts: Vec<(usize, usize)> = Vec::new();
+                // Each segment listed at the rows it can matter to (spans the row, or comes
+                // within keep of it): the same segments the scans below would find, by row.
+                let seg_at: Vec<(u32, u32)> = uvpolys.iter().enumerate().flat_map(|(pi, p)| (0..p.len()).map(move |i| (pi as u32, i as u32))).collect();
+                let rows_of: Vec<Vec<u32>> = if row_buckets() {
+                    let mut rb: Vec<Vec<u32>> = vec![Vec::new(); vs.len()];
+                    let nvs = vs.len();
+                    for (k, (a, b)) in segs.iter().enumerate() {
+                        let (y0, y1) = (a[1].min(b[1]) - keep, a[1].max(b[1]) + keep);
+                        // Rows v = vs[i]; vs is increasing: those with y0 < v*sv < y1, found by
+                        // binary search (a margin of one row each way, the tests below decide).
+                        let i0 = vs.partition_point(|&v| v * sv <= y0).saturating_sub(1);
+                        let i1 = (vs.partition_point(|&v| v * sv < y1) + 1).min(nvs);
+                        for i in i0..i1 {
+                            rb[i].push(k as u32);
+                        }
+                    }
+                    rb
+                } else {
+                    Vec::new()
+                };
                 for (iv, &v) in vs.iter().enumerate() {
                     let mut xs: Vec<f64> = Vec::new();
-                    for poly in &uvpolys {
-                        let n = poly.len();
-                        let mut j = n - 1;
-                        for i in 0..n {
-                            let (a, b) = (poly[i], poly[j]);
+                    let sv_ = v * sv;
+                    let near: Vec<(P2, P2)> = if row_buckets() {
+                        // Crossings from the unscaled polygons (the same arithmetic as the full
+                        // scan: segment k joins poly[i] and poly[i + 1], which the scan takes
+                        // as (a, b) = (poly[i + 1], poly[i])).
+                        for &k in &rows_of[iv] {
+                            let (pi, i) = seg_at[k as usize];
+                            let poly = &uvpolys[pi as usize];
+                            let n = poly.len();
+                            let (a, b) = (poly[(i as usize + 1) % n], poly[i as usize]);
                             if (a[1] > v) != (b[1] > v) {
                                 xs.push((b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]) + a[0]);
                             }
-                            j = i;
                         }
-                    }
+                        rows_of[iv].iter().map(|&k| segs[k as usize]).filter(|(a, b)| a[1].min(b[1]) - keep < sv_ && a[1].max(b[1]) + keep > sv_).collect()
+                    } else {
+                        for poly in &uvpolys {
+                            let n = poly.len();
+                            let mut j = n - 1;
+                            for i in 0..n {
+                                let (a, b) = (poly[i], poly[j]);
+                                if (a[1] > v) != (b[1] > v) {
+                                    xs.push((b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]) + a[0]);
+                                }
+                                j = i;
+                            }
+                        }
+                        segs.iter().filter(|(a, b)| a[1].min(b[1]) - keep < sv_ && a[1].max(b[1]) + keep > sv_).copied().collect()
+                    };
                     xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                    let sv_ = v * sv;
-                    let near: Vec<(P2, P2)> = segs.iter().filter(|(a, b)| a[1].min(b[1]) - keep < sv_ && a[1].max(b[1]) + keep > sv_).copied().collect();
                     for (iu, &u) in us.iter().enumerate() {
                         // Inside: an odd number of crossings right of u (strictly greater).
                         let k = xs.partition_point(|&x| x <= u);
@@ -805,9 +940,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
                     m.tri_uv.push([uv(0), uv(1), uv(2)]);
                 }
             }
-            if labels {
-                m.tri_face.push(fi as u32);
-            }
+            m.tri_face.push(fi as u32);
         }
         if dbg {
             eprintln!("tess face {fi} tris<{} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", m.idx.len() / 3, std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);

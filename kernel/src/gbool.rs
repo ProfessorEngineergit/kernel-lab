@@ -209,6 +209,91 @@ struct Side<'a> {
     b: &'a GBrep,
     m: Mesh,
     edge_tris: FxMap<(u32, u32), [u32; 2]>,
+    /// Per ray direction of inside_tris, the triangles by cells of their projection (on demand).
+    rays: [std::cell::OnceCell<RayGrid>; 4],
+}
+
+/// Triangles projected along a direction onto a 2D grid: the triangles a ray along that
+/// direction from a point can hit are among those of the point's cell.
+struct RayGrid {
+    tris: Vec<[P3; 3]>,
+    ex: P3,
+    ey: P3,
+    lo: [f64; 2],
+    cell: f64,
+    n: [usize; 2],
+    start: Vec<u32>,
+    items: Vec<u32>,
+}
+
+const RAY_DIRS: [[f64; 3]; 4] = [[0.5773, 0.5774, 0.5776], [-0.31, 0.83, 0.46], [0.71, -0.12, -0.69], [0.09, -0.97, 0.21]];
+
+impl RayGrid {
+    fn new(tris: Vec<[P3; 3]>, d: P3) -> RayGrid {
+        let h = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let ex = unit(cross(d, h));
+        let ey = cross(d, ex);
+        let pr = |p: P3| [dot(p, ex), dot(p, ey)];
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut bbs: Vec<[f64; 4]> = Vec::with_capacity(tris.len());
+        for t in &tris {
+            let q = t.map(pr);
+            let b = [q[0][0].min(q[1][0]).min(q[2][0]), q[0][1].min(q[1][1]).min(q[2][1]), q[0][0].max(q[1][0]).max(q[2][0]), q[0][1].max(q[1][1]).max(q[2][1])];
+            lo = [lo[0].min(b[0]), lo[1].min(b[1])];
+            hi = [hi[0].max(b[2]), hi[1].max(b[3])];
+            bbs.push(b);
+        }
+        let w = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-300);
+        let k = ((tris.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        let cell = w / k as f64 * (1.0 + 1e-9);
+        let n = [(((hi[0] - lo[0]) / cell) as usize + 1).min(1024), (((hi[1] - lo[1]) / cell) as usize + 1).min(1024)];
+        // Boxes widened well beyond the hit test's tolerances.
+        let pad = 1e-6 * w;
+        let range = |b: &[f64; 4]| {
+            let c = |x: f64, o: f64, m: usize| (((x - o) / cell).floor().max(0.0) as usize).min(m - 1);
+            (c(b[0] - pad, lo[0], n[0]), c(b[1] - pad, lo[1], n[1]), c(b[2] + pad, lo[0], n[0]), c(b[3] + pad, lo[1], n[1]))
+        };
+        let mut count = vec![0u32; n[0] * n[1] + 1];
+        for b in &bbs {
+            let (i0, j0, i1, j1) = range(b);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    count[j * n[0] + i + 1] += 1;
+                }
+            }
+        }
+        for k in 1..count.len() {
+            count[k] += count[k - 1];
+        }
+        let start = count.clone();
+        let mut fill = count;
+        let mut items = vec![0u32; *start.last().unwrap() as usize];
+        for (t, b) in bbs.iter().enumerate() {
+            let (i0, j0, i1, j1) = range(b);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let c = j * n[0] + i;
+                    items[fill[c] as usize] = t as u32;
+                    fill[c] += 1;
+                }
+            }
+        }
+        RayGrid { tris, ex, ey, lo, cell, n, start, items }
+    }
+    /// The triangles whose projection can hold that of p (none for a point off the grid).
+    fn cand(&self, p: P3) -> &[u32] {
+        let q = [dot(p, self.ex), dot(p, self.ey)];
+        let (x, y) = ((q[0] - self.lo[0]) / self.cell, (q[1] - self.lo[1]) / self.cell);
+        // Off the grid by more than the padding: no triangle's projection holds the point.
+        let w = self.cell * 1e-3;
+        if !(x >= -w && y >= -w) || x >= self.n[0] as f64 + w || y >= self.n[1] as f64 + w {
+            return &[];
+        }
+        let (i, j) = ((x.max(0.0) as usize).min(self.n[0] - 1), (y.max(0.0) as usize).min(self.n[1] - 1));
+        let c = j * self.n[0] + i;
+        &self.items[self.start[c] as usize..self.start[c + 1] as usize]
+    }
 }
 
 fn side<'a>(b: &'a GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> R<Side<'a>> {
@@ -230,7 +315,7 @@ fn side<'a>(b: &'a GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3
     if count.values().any(|&n| n != 2) {
         return Err("boolean: input mesh is not a closed manifold".into());
     }
-    Ok(Side { b, m, edge_tris })
+    Ok(Side { b, m, edge_tris, rays: Default::default() })
 }
 
 impl Side<'_> {
@@ -1101,12 +1186,95 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
 
 /// Ray parity of point p against a closed mesh (retries other directions near degeneracies).
 fn inside_mesh(s: &Side, p: P3) -> R<bool> {
-    let tris: Vec<[P3; 3]> = (0..s.m.idx.len() as u32 / 3).map(|t| s.tri(t)).collect();
-    inside_tris(&tris, p)
+    if !ray_grid() {
+        let tris: Vec<[P3; 3]> = (0..s.m.idx.len() as u32 / 3).map(|t| s.tri(t)).collect();
+        return inside_tris(&tris, p);
+    }
+    let all = || -> Vec<[P3; 3]> { (0..s.m.idx.len() as u32 / 3).map(|t| s.tri(t)).collect() };
+    'dir: for (k, d) in RAY_DIRS.iter().enumerate() {
+        let d = unit(*d);
+        let g = s.rays[k].get_or_init(|| RayGrid::new(all(), d));
+        let mut n = 0;
+        for &t in g.cand(p) {
+            match ray_hit(&g.tris[t as usize], p, d) {
+                Hit::No => {}
+                Hit::Yes => n += 1,
+                Hit::Edge => continue 'dir,
+            }
+        }
+        return Ok(n % 2 == 1);
+    }
+    Err("boolean: point classification is ambiguous".into())
+}
+
+/// Distance from p to the triangle t.
+fn point_tri_dist(p: P3, t: &[P3; 3]) -> f64 {
+    let [a, b, c] = *t;
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let n = cross(ab, ac);
+    let nn = dot(n, n);
+    if nn > 0.0 {
+        // Inside the prism over the triangle: the distance to its plane.
+        let w = dot(cross(ab, ap), n) / nn;
+        let v = dot(cross(ap, ac), n) / nn;
+        if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+            return dot(ap, n).abs() / nn.sqrt();
+        }
+    }
+    let seg = |x: P3, y: P3| {
+        let xy = sub(y, x);
+        let l2 = dot(xy, xy);
+        let s = if l2 > 0.0 { (dot(sub(p, x), xy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        dist(p, add(x, mul(xy, s)))
+    };
+    seg(a, b).min(seg(b, c)).min(seg(c, a))
+}
+
+fn coarse_shells() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_COARSE_SHELLS").is_none())
+}
+
+fn ray_grid() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_RAY_GRID").is_none())
+}
+
+enum Hit {
+    No,
+    Yes,
+    Edge,
+}
+
+/// The ray from p along unit d against one triangle: the test of inside_tris.
+fn ray_hit(t: &[P3; 3], p: P3, d: P3) -> Hit {
+    let [a, b, c] = *t;
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let h = cross(d, e2);
+    let det = dot(e1, h);
+    let sc = len(e1) * len(e2);
+    if det.abs() < 1e-12 * sc {
+        return Hit::No;
+    }
+    let f = 1.0 / det;
+    let sv = sub(p, a);
+    let u = f * dot(sv, h);
+    let q = cross(sv, e1);
+    let v = f * dot(d, q);
+    let w = f * dot(e2, q);
+    let eps = 1e-9;
+    if w < -eps * sc.sqrt() || u < -eps || v < -eps || u + v > 1.0 + eps {
+        return Hit::No;
+    }
+    if u < eps || v < eps || u + v > 1.0 - eps || w.abs() < eps * sc.sqrt() {
+        return Hit::Edge;
+    }
+    Hit::Yes
 }
 
 fn inside_tris(tris: &[[P3; 3]], p: P3) -> R<bool> {
-    let dirs = [[0.5773, 0.5774, 0.5776], [-0.31, 0.83, 0.46], [0.71, -0.12, -0.69], [0.09, -0.97, 0.21]];
+    let dirs = RAY_DIRS;
     'dir: for d in dirs {
         let d = unit(d);
         let mut n = 0;
@@ -1373,6 +1541,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     let mut msides: [Option<Side>; 2] = [None, None];
     let mut rays: [Option<Option<crate::gxsect::RayClass>>; 2] = [None, None];
     let xs = if exact { crate::gxsect::section(a, b, scale) } else { None };
+    let touches = if xs.is_some() { crate::gxsect::take_touches() } else { Vec::new() };
     if exact && xs.is_none() {
         return Err("boolean: no exact section".into());
     }
@@ -1674,6 +1843,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     let (out0, eorig0, arcs0) = (out, eorig, arcs);
     let mut results: Vec<GBrep> = Vec::with_capacity(ops.len());
     for &op in ops {
+    forig.clear();
     let mut out = out0.clone();
     let mut eorig = eorig0.clone();
     let arcs = &arcs0;
@@ -1798,6 +1968,26 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     }
 
     lap("edge pieces");
+    // A new vertex is where its edges meet: its tolerance covers how far their ends lie from it
+    // (an event merged from two crossings, or a curve whose end was solved to a looser
+    // accuracy). Bounded by a millionth of the size: a larger gap is not one vertex.
+    let mut is_ev = vec![false; out.verts.len()];
+    for x in evv.values() {
+        is_ev[x.v] = true;
+    }
+    for e in 0..out.edges.len() {
+        let Some(c) = out.edges[e].curve.as_ref() else { continue };
+        let (t0, t1, v0, v1) = (out.edges[e].t0, out.edges[e].t1, out.edges[e].v0, out.edges[e].v1);
+        for (t, v) in [(t0, v0), (t1, v1)] {
+            if !is_ev[v] {
+                continue;
+            }
+            let g = dist(c.at(t), out.verts[v].p);
+            if g > out.verts[v].tol && g < 1e-6 * scale {
+                out.verts[v].tol = 1.01 * g;
+            }
+        }
+    }
     // Faces: kept pieces of the old wires plus the new edges, chained in parameter space.
     let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
     for s in 0..2 {
@@ -1927,6 +2117,32 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         }
     }
     lap("faces");
+    // Faces that touched along a line (no curve between them): a result keeping both there
+    // would be two parts joined along that line.
+    if !touches.is_empty() {
+        if forig.len() != out.faces.len() {
+            return Err("boolean: face origins lost".into());
+        }
+        for &(fa, fb, p) in &touches {
+            let kept = |s: usize, f: usize| -> Option<bool> {
+                let mut any = false;
+                for fi in 0..out.faces.len() {
+                    if forig[fi] == (s, f) {
+                        match crate::gxsect::face_holds(&out, fi, p, scale) {
+                            Some(true) => any = true,
+                            Some(false) => {}
+                            None => return None,
+                        }
+                    }
+                }
+                Some(any)
+            };
+            match (kept(0, fa), kept(1, fb)) {
+                (Some(false), _) | (_, Some(false)) => {}
+                _ => return Err("boolean: faces touching along a line both kept".into()),
+            }
+        }
+    }
     assemble(&mut out, defl)?;
     lap("assemble");
     out.fix_tolerances();
@@ -2109,6 +2325,11 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             let d = match plane { Some(_) => ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt(), None => dist(surf.at(p[0], p[1]), surf.at(q[0], q[1])) };
             let t = out.verts[u.v1].tol.max(out.edges[u.e].tol).max(out.edges[v.e].tol);
             if d > 2.0 * t + 1e-9 * scale {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    let end3 = |us: &Use, s: f64| { let re = &out.edges[us.e]; let t = if us.fw { re.t0 + (re.t1 - re.t0) * s } else { re.t1 - (re.t1 - re.t0) * s }; re.curve.as_ref().map(|c| c.at(t)) };
+                    let vp = out.verts[u.v1].p;
+                    eprintln!("misses vertex: surf {:?} e{}->e{} v{} d {d:e} tol {t:e} 3d gaps {:?} {:?}", std::mem::discriminant(surf), u.e, v.e, u.v1, end3(u, 1.0).map(|x| dist(x, vp)), end3(v, 0.0).map(|x| dist(x, vp)));
+                }
                 return Err("boolean: a face boundary misses a vertex".into());
             }
         }
@@ -2177,6 +2398,24 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         if polys_cross(&polys) {
             return Err("boolean: a rebuilt face's boundary crosses itself".into());
         }
+        if fine_wire() {
+            // The same test on 128 samples per edge use; crossings within a vertex's
+            // tolerance of a vertex of the face are where edges meet.
+            let at3 = |q: P2| match plane { Some(ax) => add(add(ax.o, mul(ax.x, q[0])), mul(ax.y, q[1])), None => surf.at(q[0], q[1]) };
+            let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..128).map(move |k| (u, k as f64 / 128.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
+            let refs: Vec<&Vec<P2>> = fine.iter().collect();
+            for x in poly_crossings(&refs, false) {
+                let p = at3(x);
+                let near = grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol.max(1e-9 * scale));
+                if !near {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let dv = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| dist(p, out.verts[uses[u].v1].p)).fold(f64::INFINITY, f64::min);
+                        eprintln!("fine wire crossing at {p:?}, {dv:e} from the nearest vertex");
+                    }
+                    return Err("boolean: a rebuilt face's boundary crosses itself (fine)".into());
+                }
+            }
+        }
         if grp.len() > 1 && wires_touch(out, &grp.iter().map(|&wi| wires[wi].iter().map(|&u| uses[u].e).collect()).collect::<Vec<Vec<usize>>>(), scale) {
             return Err("boolean: two boundaries of a rebuilt face touch".into());
         }
@@ -2202,6 +2441,20 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 
 /// Shells (faces connected through shared edges, every edge used exactly twice) and solids
 /// (shells of positive volume, each with the shells of negative volume inside it).
+// Off: a coarser sign mesh (8 starting samples per B-spline edge) no longer fails on the
+// broken level-1 result of 4058 intersect-turned (a face of five intersection edges of
+// tolerance up to 3e-3 whose wire crosses itself), which the full labelled mesh happened to
+// refuse; the result then went through invalid (results.md, r40).
+fn fine_wire() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
+}
+
+fn sign_display() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_SIGN_COARSE").is_some())
+}
+
 pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
     let mut fwd = vec![0i32; out.edges.len()];
@@ -2277,7 +2530,104 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         }
         Ok((vol, area, tris))
     };
-    let coarse = shell_vols(4.0 * defl).ok().filter(|(v, a, _)| (0..ns).all(|c| v[c] > 6.0 * a[c] * defl));
+    // Shell by shell, first at a deflection set by the size alone, then four times finer, down
+    // to four times the level's: a shell whose volume clearly exceeds that mesh's error is
+    // settled (a mesh of only the shells not yet settled). Only when all are, with no void, is
+    // this used; else the level's meshes below decide as before.
+    let size = {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in &out.verts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.p[k]);
+                hi[k] = hi[k].max(v.p[k]);
+            }
+        }
+        dist(lo, hi)
+    };
+    let early = if coarse_shells() {
+        let mut left: Vec<usize> = (0..ns).collect();
+        let mut vol = vec![0.0; ns];
+        let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
+        let mut used = vec![0.0; ns];
+        let mut d = 2e-3 * size;
+        let mut last = false;
+        while !left.is_empty() && !last {
+            // The last mesh is the level's own: there every sign is taken, as below.
+            if d <= 4.0 * defl {
+                d = defl;
+                last = true;
+            }
+            let mut sub_b = GBrep { verts: out.verts.clone(), edges: out.edges.clone(), faces: Vec::new(), shells: Vec::new(), solids: Vec::new() };
+            let mut owner: Vec<usize> = Vec::new();
+            // Parameter curves are keyed by face index: renumber them for the sub-B-rep.
+            let mut new_of = vec![usize::MAX; out.faces.len()];
+            for &c in &left {
+                for &f in &out.shells[c] {
+                    new_of[f] = sub_b.faces.len();
+                    sub_b.faces.push(out.faces[f].clone());
+                    owner.push(c);
+                }
+            }
+            for e in sub_b.edges.iter_mut() {
+                e.pcs.retain(|x| new_of[x.0] != usize::MAX);
+                for x in e.pcs.iter_mut() {
+                    x.0 = new_of[x.0];
+                }
+            }
+            let tq = std::time::Instant::now();
+            // The display mesh is cheaper; where it fails (a boundary crossing itself at this
+            // coarse sampling), the labelled one, which resamples such faces.
+            // The labelled mesh, as before: its failure on a broken result face is a check (a
+            // display mesh let 4058 intersect-turned through invalid). B-spline edges start
+            // from 8 samples instead of 64: only this mesh's deflection matters here.
+            let mm = if sign_display() {
+                crate::tess::with_nurbs_start(8, || tessellate_labeled(&sub_b, d, 0.5, f64::INFINITY, None))
+            } else {
+                tessellate_labeled(&sub_b, d, 0.5, f64::INFINITY, None)
+            };
+            let Ok(m) = mm else { break };
+            if std::env::var_os("BZK_TIME").is_some() {
+                eprintln!("shell signs at {d:e}: {} shells {} faces {} triangles {:.2} ms", left.len(), sub_b.faces.len(), m.idx.len() / 3, tq.elapsed().as_secs_f64() * 1e3);
+            }
+            let mut v = vec![0.0; ns];
+            let mut a = vec![0.0; ns];
+            let mut ts: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
+            for t in 0..m.idx.len() / 3 {
+                let c = owner[m.tri_face[t] as usize];
+                let q = [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
+                v[c] += dot(q[0], cross(q[1], q[2])) / 6.0;
+                a[c] += 0.5 * len(cross(sub(q[1], q[0]), sub(q[2], q[0])));
+                ts[c].push(q);
+            }
+            left.retain(|&c| {
+                if last || v[c].abs() > 1.5 * a[c] * d {
+                    vol[c] = v[c];
+                    used[c] = d;
+                    tris[c] = std::mem::take(&mut ts[c]);
+                    false
+                } else {
+                    true
+                }
+            });
+            d *= 0.25;
+        }
+        // A void's point test on these meshes holds where the point is farther from each
+        // possible host's mesh than twice its deflection (the faces lie within it).
+        let voids_ok = left.is_empty()
+            && (0..ns).filter(|&c| vol[c] < 0.0).all(|c| {
+                let f = out.shells[c][0];
+                let p = out.verts[out.edges[out.faces[f].wires[0][0].0].v0].p;
+                (0..ns).filter(|&h| vol[h] > 0.0).all(|h| tris[h].iter().all(|t| point_tri_dist(p, t) > 2.0 * used[h]))
+            });
+        if voids_ok { Some((vol, Vec::<f64>::new(), tris)) } else { None }
+    } else {
+        None
+    };
+    if std::env::var_os("BZK_TIME").is_some() {
+        eprintln!("assemble: {ns} shells, early sign {}", early.is_some());
+    }
+    let coarse = early.or_else(|| shell_vols(4.0 * defl).ok().filter(|(v, a, _)| (0..ns).all(|c| v[c] > 6.0 * a[c] * defl)));
     let (vol, _, tris) = match coarse {
         Some(x) => x,
         None => shell_vols(defl)?,

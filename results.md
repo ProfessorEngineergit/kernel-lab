@@ -780,3 +780,81 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
 - Also tried, kept off: a faster contour section (coarse cells first, Illinois roots, dense
   samples by projection; BZK_CONTOUR=1) and local mesh refinement at the place where the first
   mesh level fails (BZK_SPOTS=1). Both under test.
+
+## r35-r39: boolean speed, more programs on the exact path (2026-12-11 evening)
+- r35 (commit c6405fe), local refinement at the place where the first mesh level fails
+  (BZK_SPOTS=1): full boolean run, one status change (3435 intersect FAIL -> pass), geometric
+  mean 0.96x, 163 169 -> 38 ms, 3815 363 -> 118 ms, but corner failures (2185, 2364, 3904,
+  ftc_10) are never fixed by it and other cases get slower. Kept off.
+- Tried and reverted: a "band" mesh (fine only near the level-1 crossings): 55k instead of
+  102k triangles on ftc_10, but the centroid refinement made it 2-3x slower.
+- Contour section for non-coaxial surfaces of revolution (BZK_CONTOUR=1) re-measured on the 35
+  programs refused for that reason: 10 now exact, 10 "crossings do not pair", 4 "turns within
+  a cell", others. Net time about even (3570 25 -> 5 ms, 3815 gets 30 ms slower), and on the
+  bench it makes a new wrong result: 1622 cut-turned (mesh not manifold). Stays off.
+- r36, kept: (1) point-in-mesh tests of the mesh path by a ray grid per direction (triangles
+  projected to a 2D cell grid, the same hit test): identical output, ftc_10 1298 -> 956 ms;
+  (2) shell signs of a multi-shell result decided shell by shell on meshes of only the shells
+  still open, coarse first (2e-3 of the size, then 4x finer), the last at the level's own
+  deflection; a void's point test accepted only where the point is farther from every host
+  mesh than twice its deflection, else the old path. Parameter curves are keyed by face index,
+  so the sub-B-rep renumbers them (the first try failed on that). ftc_10 -> 827 ms, identical
+  output; (3) a plane tangent to a cylinder is skipped when the tangent ruling is farther than
+  the boundary sampling band from both faces' boundaries. No status change in boolean or split.
+- r37, kept: (1) an event vertex's tolerance covers the distance from it to the ends of its
+  edges (an event merged from two crossings, or a curve end solved more loosely), bounded by
+  1e-6 of the size. 8 programs refused with "a face boundary misses a vertex" (gaps 8e-7 to
+  3.5e-6 against a tolerance of 1e-7) now go exact: 1569 cut/fuse/intersect-turned 400-600 ms
+  -> 22-39 ms, all 9 valid on the bench. (2) a point clearly outside one face decides "not in
+  both" without the other face's classification. Regression: 590 cut-shifted and 2464 split-mid-z
+  unsupported -> pass, no other change. Boolean total 2.33x (r34 2.20x), cut12 8.3x.
+- r38, kept: a ruled surface's section with a quadric whose leading coefficient changes sign
+  (a ruling parallel to an asymptote: one root passes infinity) is split at those rulings
+  (bisection on the exact trigonometric coefficient), each range solved alone and the branches
+  joined where the finite root meets (u shifted by whole turns). Of 39 programs refused that way
+  11 now go exact; the rest stop at later refusals. Regression: no status change; boolean total
+  2.56x, cut12 8.7x, split 4.5x.
+- Where the boolean time goes (r38, cases with a time): the mesh path's final level 10.6 s of
+  about 14 s (meshing both solids about two thirds of it, mesh-mesh crossings one fifth),
+  failed coarser levels 1.5 s, the exact path 2.1 s. 3047, 1441 and ftc_10 alone 3.1 s.
+- r39: (1) the CDT got a frame round all points before the boundary: inserted point after
+  point, a boundary grew the convex hull at nearly every point (spade's
+  insert_outside_of_convex_hull was 36 % of meshing on 3047; side meshes 11.6G -> 6.3G
+  instructions, 3047 1586 -> 1239 ms). (2) grid rows take the boundary segments from per-row
+  buckets instead of scanning all (identical output). (3) the shell-sign meshes are display
+  meshes (labelled only where that fails) with B-spline edges started from 8 samples instead
+  of 64: 1441 cut-turned sign mesh 51598 -> 13732 triangles, 204 -> 53 ms, identical output.
+  Regression: boolean total 2.95x, but two new wrong results (3815 and 4106 cut-shifted,
+  BRepCheck invalid: a cylinder face's wire self-intersecting near a corner where a level-1
+  intersection edge of tolerance 2.9e-4 meets a ruling) and 1441 fuse-turned pass -> refused;
+  display meshes slower (mesh geometric mean 0.77x). Cause: the frame. The triangulation it
+  gives differs beyond ties, and the mesh path's level-1 result on 3815 is then invalid: a
+  latent bug that the old triangulation hides. spade's bulk load of the boundary (also no
+  hull walks, 2185 fuse-turned 2267M -> 1844M instructions) shows the same 3815 failure.
+- Tried for that bug, removed: a finer check where a new edge meets another at a vertex
+  (samples at 2^-j of the ends): it finds the crossing (7.5e-5 from the vertex, vertex
+  tolerance 1e-7), but then refuses 3815 at every level and 2820 cut-shifted too; growing the
+  vertex's tolerance to the crossing instead (within the edges' tolerance) leaves 3815 invalid
+  for BRepCheck. Frame and bulk load stay in the code, off (BZK_FRAME=1, BZK_BULK=1).
+- r40 regression: one new wrong result, 4058 intersect-turned (refused before, now BRepCheck
+  invalid). Cause: the cheaper shell-sign mesh (r39 (3)). The level-1 result has a face of five
+  intersection edges of tolerance up to 3e-3 whose wire crosses itself; the full labelled mesh
+  of the result failed on it ("intersection curve lost between samples") and so refused the
+  level, a check by accident; the display mesh, and the labelled one with 8 starting samples
+  per B-spline edge, do not. Sign meshes are back to the labelled mesh with 64 starting
+  samples (BZK_SIGN_COARSE=1 for the cheaper one). Latent bug noted: a level-1 result face can
+  have a self-crossing wire that no explicit check catches.
+- Display meshing r38 vs r40/r41 re-timed twice on the mesh category: 19.6x/19.9x vs
+  19.4x/19.8x over OCCT, no difference (the 0.89 geometric mean was noise).
+- Tried, off (BZK_TOUCH=1): a plane tangent to a cylinder along a ruling inside both faces taken
+  as a touch without a curve, the result refused where it keeps both faces at a point of the
+  line. 3047 cut-shifted does not reach it: its tangent line is also an edge of the cylinder
+  face (the fillet meets a plane coincident with the other solid's plane), and no other corpus
+  case has that refusal, so it is untested.
+- r40: r39 without the frame, plus a tight classification for pieces of the exact section too
+  near both faces' boundaries for the size-based margin (1e-5 of the size): a second domain of
+  the face sampled to a tenth of a margin set by the face's own accuracy (largest of 1e-6 of
+  the size, twice its edges' and vertices' tolerance, three times the measured deviation of its
+  parameter curves from its 3D boundary). 1441 cut-shifted then gets past that piece and stops
+  at a closed branch whose two crossings pair wrongly (both pieces inside both faces: a crossing
+  is missing there).

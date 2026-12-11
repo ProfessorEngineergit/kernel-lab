@@ -301,3 +301,28 @@ Order of work:
   (890: section 16 ms for 18 arcs before r32).
 - Six mesh wrong results: import volume vs OCCT's projection on files whose edges lie up to
   3e-4 off their faces (bench/tools/pcdist); check unchanged.
+
+## 2026-12-11 evening: r35-r41 (boolean speed)
+- Kept in the default build (r41): ray grid for point-in-mesh tests; shell signs decided shell
+  by shell on meshes of the open shells (coarse first); plane-cylinder tangent pairs skipped
+  when the ruling misses a face; event vertex tolerance covers its edges' ends (8 programs from
+  the mesh path to the exact path, 1569 400-600 ms -> 22-39 ms); "outside one face" decides
+  before the other face's classification; ruled/quadric sections split at rulings parallel to
+  an asymptote (11 more exact programs); per-row segment buckets for grid points; a tight
+  classification (margin from the face's own tolerances and measured parameter-curve
+  deviation) for pieces too near both boundaries.
+- Off (env switch, with the reason in the code): CDT frame (BZK_FRAME), spade bulk load
+  (BZK_BULK), cheaper sign mesh (BZK_SIGN_COARSE), contour section (BZK_CONTOUR), local
+  refinement (BZK_SPOTS), tangent touch (BZK_TOUCH). Frame, bulk load and the cheaper sign
+  mesh each let a latent mesh-path bug through (3815, 4106 cut-shifted; 4058 intersect-turned):
+  level-1 results whose faces have self-crossing wires near intersection edges of large
+  tolerance (up to 3e-3), caught today only by accident (the result's labelled mesh failing).
+- r38 numbers (boolean total over native OCCT): 2.56x (r34 2.20x), cut12 8.7x, split 4.5x.
+  r41 regression running at the time of writing (see results.md).
+- Next: (1) an explicit check for those level-1 results (wire self-crossing of rebuilt faces
+  with intersection edges, or a tolerance bound on new edges per level), then frame + bulk
+  load (5-20 % of meshing) can go on; (2) more programs on the exact path: two crossings at one
+  point (intersection through a face vertex, 1832), crossing off the curves (2185: nearly
+  parallel cylinders, a branch narrower in u than the 512 samples), closed branch with a
+  missing crossing (1441 cut-shifted), coincident faces (3047 cut-shifted); (3) B-spline faces
+  in the exact section (47 programs, the largest refusal by time).

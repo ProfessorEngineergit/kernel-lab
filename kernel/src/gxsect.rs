@@ -377,6 +377,31 @@ fn pair_analytic() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_ALL_ANALYTIC").is_none())
 }
 
+fn tight_cls() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TIGHT").is_none())
+}
+
+fn tangent_miss() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TANGENT_MISS").is_none())
+}
+
+/// Distance between the segment a-b and the line through p along unit d.
+fn seg_line_dist(a: P3, b: P3, p: P3, d: P3) -> f64 {
+    // Components across the line: the segment's distance to the line is that of its projection
+    // onto the plane normal to d to the point p there.
+    let perp = |x: P3| {
+        let q = sub(x, p);
+        sub(q, mul(d, dot(q, d)))
+    };
+    let (qa, qb) = (perp(a), perp(b));
+    let ab = sub(qb, qa);
+    let l2 = dot(ab, ab);
+    let t = if l2 > 0.0 { (-dot(qa, ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    len(add(qa, mul(ab, t)))
+}
+
 fn far_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_FAR_SKIP").is_none())
@@ -704,6 +729,10 @@ struct FDom<'a> {
     src: Option<(&'a GBrep, usize, f64)>,
     band: f64,
     fine: std::cell::OnceCell<Option<Box<FDom<'a>>>>,
+    /// A still finer domain with its margin, for points the fine one leaves undecided.
+    tight: std::cell::OnceCell<Option<(Box<FDom<'a>>, f64)>>,
+    /// Measured deviation of the parameter polygon from the 3D boundary (0 if not measured).
+    dev: f64,
     polys: Vec<Vec<P2>>,
     /// Boundary polylines per edge use in 3D, without seams (the face lies on both sides).
     pts: Vec<Vec<P3>>,
@@ -715,7 +744,14 @@ struct FDom<'a> {
 }
 
 fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<FDom<'a>> {
+    face_dom_m(g, f, defl, fine, false)
+}
+
+/// As face_dom; with `measure`, also how far the parameter polygon's points lie from the 3D
+/// boundary samples (the parameter curves' deviation, which a tight margin must cover).
+fn face_dom_m<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>, measure: bool) -> Option<FDom<'a>> {
     let face = &g.faces[f];
+    let mut dev: f64 = 0.0;
     let mut polys = Vec::new();
     let mut pts = Vec::new();
     for w in &face.wires {
@@ -773,7 +809,11 @@ fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<
                     let q = add(ax.o, add(mul(ax.x, ra * cs), mul(ax.y, rb * sn)));
                     let q = if k == 0 { c.at(t0) } else if k == n { c.at(t1) } else { q };
                     if k < n {
-                        poly.push(uv_at(t0 + dt * k as f64)?);
+                        let uv = uv_at(t0 + dt * k as f64)?;
+                        if measure {
+                            dev = dev.max(dist(face.surf.at(uv[0], uv[1]), q));
+                        }
+                        poly.push(uv);
                     }
                     p3.push(q);
                     (sn, cs) = (sn * dc + cs * ds, cs * dc - sn * ds);
@@ -803,7 +843,11 @@ fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<
             }
             for (k, &(s, p)) in out.iter().enumerate() {
                 if k + 1 < out.len() {
-                    poly.push(uv_at(par(s))?);
+                    let uv = uv_at(par(s))?;
+                    if measure {
+                        dev = dev.max(dist(face.surf.at(uv[0], uv[1]), p));
+                    }
+                    poly.push(uv);
                 }
                 p3.push(p);
             }
@@ -854,7 +898,7 @@ fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<
             k = e;
         }
     }
-    Some(FDom { src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), polys, pts, period, pbox, ubox })
+    Some(FDom { src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), tight: std::cell::OnceCell::new(), dev, polys, pts, period, pbox, ubox })
 }
 
 impl<'a> FDom<'a> {
@@ -877,6 +921,30 @@ impl<'a> FDom<'a> {
             return Some(r);
         }
         self.finest()?.classify_here(s, p, margin)
+    }
+
+    /// As classify, with a margin set by the face's own accuracy instead of the size: the
+    /// largest of 1e-6 of the size, twice the tolerance of its edges and vertices, and three
+    /// times the measured deviation of its parameter curves; on a boundary sampled to a tenth
+    /// of that margin. None where that cannot be built or the point is within the margin.
+    fn classify_tight(&self, s: &Surface, p: P3, scale: f64) -> Option<(bool, P2)> {
+        let (g, f, _) = self.src?;
+        let t = self.tight.get_or_init(|| {
+            let face = &g.faces[f];
+            let mut mt: f64 = 0.0;
+            for w in &face.wires {
+                for &(e, _) in w {
+                    let ed = &g.edges[e];
+                    mt = mt.max(ed.tol).max(g.verts[ed.v0].tol).max(g.verts[ed.v1].tol);
+                }
+            }
+            let m0 = (1e-6 * scale).max(2.0 * mt);
+            let d = face_dom_m(g, f, 0.1 * m0, None, true)?;
+            let m = m0.max(3.0 * d.dev);
+            Some((Box::new(d), m))
+        });
+        let (d, m) = t.as_ref()?;
+        d.classify_here(s, p, *m)
     }
 
     fn classify_here(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
@@ -925,8 +993,33 @@ impl<'a> FDom<'a> {
     }
 }
 
+thread_local! {
+    /// Face pairs (of a, of b) of the last section that touch along a line without crossing,
+    /// with a point of that line inside both.
+    static TOUCHES: std::cell::RefCell<Vec<(usize, usize, P3)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The touching face pairs the last section found (see TOUCHES).
+pub(crate) fn take_touches() -> Vec<(usize, usize, P3)> {
+    TOUCHES.with(|t| std::mem::take(&mut *t.borrow_mut()))
+}
+
+// Off: no corpus case reaches it (3047's tangent line is also an edge of the cylinder face, a
+// coincident-face case), so it is untested against the checker.
+fn tangent_touch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_TOUCH").is_some())
+}
+
+/// Whether face f of g holds p (on its surface): None within 1e-5 of the size of its boundary.
+pub(crate) fn face_holds(g: &GBrep, f: usize, p: P3, scale: f64) -> Option<bool> {
+    let dm = face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?;
+    dm.classify(&g.faces[f].surf, p, 1e-5 * scale).map(|r| r.0)
+}
+
 /// The exact section of solids a and b, or None where it cannot be decided exactly.
 pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)> {
+    TOUCHES.with(|t| t.borrow_mut().clear());
     let tau = 1e-9 * scale.max(1.0);
     let margin = 1e-5 * scale;
     let ddefl = 1e-6 * scale;
@@ -978,6 +1071,63 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 let ruled = |s: &Surface| matches!(s, Surface::Cyl(..) | Surface::Cone(..));
                 let quad = |s: &Surface| matches!(s, Surface::Plane(..) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..));
                 let swap = if ruled(sa) && quad(sb) { Some(false) } else if ruled(sb) && quad(sa) { Some(true) } else { None };
+                // A plane tangent to a cylinder touches it along one ruling: no contact when
+                // that line misses either face. A bounded face holding a point of the line also
+                // holds where the line leaves it, on its boundary; so a boundary farther from the
+                // line than its sampling error (both faces' coarse domains) settles it.
+                if why == "plane tangent to a cylinder" && tangent_miss() {
+                    let (pl, ax) = match (sa, sb) {
+                        (Surface::Plane(p), Surface::Cyl(a, _)) | (Surface::Cyl(a, _), Surface::Plane(p)) => (*p, *a),
+                        _ => unreachable!(),
+                    };
+                    let d = dot(sub(ax.o, pl.o), pl.z);
+                    let lp = sub(ax.o, mul(pl.z, d));
+                    for (s, f) in [(0usize, fa), (1, fb)] {
+                        if doms[s][f].is_none() {
+                            doms[s][f] = Some(face_dom(solids[s], f, cdefl, Some(ddefl))?);
+                        }
+                    }
+                    let band = 4.0 * cdefl + margin;
+                    let miss = |dm: &FDom| dm.pts.iter().all(|w| w.windows(2).all(|x| seg_line_dist(x[0], x[1], lp, ax.z) > band));
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let md = |dm: &FDom| dm.pts.iter().flat_map(|w| w.windows(2).map(|x| seg_line_dist(x[0], x[1], lp, ax.z))).fold(f64::INFINITY, f64::min);
+                        eprintln!("tangent pair {fa}/{fb}: line {lp:?} dir {:?}, boundary to line a {:e} b {:e}, band {band:e}", ax.z, md(doms[0][fa].as_ref().unwrap()), md(doms[1][fb].as_ref().unwrap()));
+                    }
+                    if miss(doms[0][fa].as_ref().unwrap()) || miss(doms[1][fb].as_ref().unwrap()) {
+                        continue;
+                    }
+                    // The line runs in both faces: a contact along it that separates no region
+                    // of either face (each stays on one side of the other). No curve; the
+                    // boolean then refuses a result that keeps both faces there (two parts
+                    // joined along a line).
+                    if tangent_touch() {
+                        let (da, db) = (doms[0][fa].as_ref().unwrap(), doms[1][fb].as_ref().unwrap());
+                        // A point of the line inside both faces, over the span of their boundaries.
+                        let mut lo = f64::INFINITY;
+                        let mut hi = f64::NEG_INFINITY;
+                        for dm in [da, db] {
+                            for q in dm.pts.iter().flatten() {
+                                let t = dot(sub(*q, lp), ax.z);
+                                lo = lo.min(t);
+                                hi = hi.max(t);
+                            }
+                        }
+                        let mut found = None;
+                        if lo < hi {
+                            for k in 1..64 {
+                                let p = add(lp, mul(ax.z, lo + (hi - lo) * k as f64 / 64.0));
+                                if da.classify(sa, p, margin).map(|r| r.0) == Some(true) && db.classify(sb, p, margin).map(|r| r.0) == Some(true) {
+                                    found = Some(p);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(p) = found {
+                            TOUCHES.with(|t| t.borrow_mut().push((fa, fb, p)));
+                            continue;
+                        }
+                    }
+                }
                 if why.starts_with("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") {
                     return dbg(why);
                 }
@@ -1196,10 +1346,18 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             on[ci].push((t, k));
         }
         let (da, db) = (doms[0][fa].as_ref().unwrap(), doms[1][fb].as_ref().unwrap());
+        // Clearly outside one face decides, however near the other's boundary.
         let inside_both = |p: P3| -> Option<bool> {
-            let x = da.classify(sa, p, margin)?.0;
-            let y = db.classify(sb, p, margin)?.0;
-            Some(x && y)
+            let x = da.classify(sa, p, margin).map(|r| r.0);
+            if x == Some(false) {
+                return Some(false);
+            }
+            let y = db.classify(sb, p, margin).map(|r| r.0);
+            match (x, y) {
+                (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
         };
         // Whether a piece between consecutive crossings lies inside both faces: the whole piece
         // is on one side, so where its middle is too near a boundary to decide, other points of
@@ -1216,6 +1374,33 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     res = Some(x);
                 }
+            }
+            if res.is_none() && tight_cls() {
+                // Too near the boundaries for the size's margin: the faces' own accuracy.
+                let tb = |p: P3| -> Option<bool> {
+                    let x = da.classify_tight(sa, p, scale).map(|r| r.0);
+                    if x == Some(false) {
+                        return Some(false);
+                    }
+                    let y = db.classify_tight(sb, p, scale).map(|r| r.0);
+                    match (x, y) {
+                        (_, Some(false)) => Some(false),
+                        (Some(true), Some(true)) => Some(true),
+                        _ => None,
+                    }
+                };
+                for k in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875] {
+                    if let Some(x) = tb(f(t0 + (t1 - t0) * k)?) {
+                        if res.is_some_and(|r| r != x) {
+                            return None;
+                        }
+                        res = Some(x);
+                    }
+                }
+            }
+            if res.is_none() && std::env::var_os("BZK_DEBUG").is_some() {
+                let p = f(0.5 * (t0 + t1))?;
+                eprintln!("piece undecided: faces {fa}/{fb} t {t0}..{t1} mid {p:?} ends {:?} {:?} cls {:?} {:?} margin {margin:e}", f(t0), f(t1), da.classify(sa, p, margin).map(|r| r.0), db.classify(sb, p, margin).map(|r| r.0));
             }
             res
         };
@@ -1238,6 +1423,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let span = if c.closed { m as f64 } else { (m - 1) as f64 };
             for w in list.windows(2) {
                 if (w[1].0 - w[0].0).abs() < 1e-9 {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let (x, y) = (&evs[w[0].1], &evs[w[1].1]);
+                        eprintln!("two at one: pair {fa}/{fb} t {} {}: side {} edge {} p {:?} / side {} edge {} p {:?}", w[0].0, w[1].0, x.side, x.edge, x.p, y.side, y.edge, y.p);
+                    }
                     return dbg("two crossings at one point");
                 }
             }
@@ -1349,6 +1538,15 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
             if (0..n).any(|i| used[i] != want(list[i].1)) {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("unpaired: pair {fa}/{fb} closed {} span {span}: {:?}", c.closed, (0..n).map(|i| (list[i].0, evs[list[i].1].side, evs[list[i].1].edge, used[i], want(list[i].1), evs[list[i].1].p)).collect::<Vec<_>>());
+                    for i in 0..mi {
+                        let (t0, _) = list[i];
+                        let t1 = if c.closed && i + 1 == n { list[0].0 + span } else { list[(i + 1) % n].0 };
+                        let pm = at(0.5 * (t0 + t1)).map(|x| x.0);
+                        eprintln!("  piece {i}: {t0}..{t1} mid {pm:?} cls {:?} {:?} tight {:?} {:?}", pm.and_then(|p| da.classify(sa, p, margin).map(|r| r.0)), pm.and_then(|p| db.classify(sb, p, margin).map(|r| r.0)), pm.and_then(|p| da.classify_tight(sa, p, scale).map(|r| r.0)), pm.and_then(|p| db.classify_tight(sb, p, scale).map(|r| r.0)));
+                    }
+                }
                 return dbg("crossings do not pair along a general branch");
             }
         }
@@ -1971,9 +2169,84 @@ fn on_nappe(s: &Surface, p: P3, tau: f64) -> bool {
 /// ruling touches rb). Every component inside the box is found: a closed one spans an interval
 /// of u where the discriminant is positive, bounded by its sign changes. None for a touching
 /// ruling or a near-double root the samples cannot separate.
+fn asym_split() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ASYM_SPLIT").is_none())
+}
+
 fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> Option<Vec<Comp>> {
-    let full = bx[2] - bx[0] > TAU - 1e-9;
-    let (u0, u1) = if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) };
+    ruled_ssi_in(ra, rb, bx, None, tau, scale)
+}
+
+/// Joins open branches that end where another starts (the pieces of a branch split where a
+/// ruling runs parallel to an asymptote), shifting u by whole turns to keep it continuous.
+fn join_comps(mut cs: Vec<Comp>, eps: f64) -> Vec<Comp> {
+    let mut out: Vec<Comp> = Vec::new();
+    while let Some(mut c) = cs.pop() {
+        if c.closed {
+            out.push(c);
+            continue;
+        }
+        loop {
+            let (f, l) = (c.pts[0].0, c.pts.last().unwrap().0);
+            let mut hit = None;
+            for (j, o) in cs.iter().enumerate() {
+                if o.closed {
+                    continue;
+                }
+                let (of, ol) = (o.pts[0].0, o.pts.last().unwrap().0);
+                if dist(l, of) < eps {
+                    hit = Some((j, false, false));
+                } else if dist(l, ol) < eps {
+                    hit = Some((j, true, false));
+                } else if dist(f, ol) < eps {
+                    hit = Some((j, false, true));
+                } else if dist(f, of) < eps {
+                    hit = Some((j, true, true));
+                }
+                if hit.is_some() {
+                    break;
+                }
+            }
+            let Some((j, rev, front)) = hit else { break };
+            let mut o = cs.swap_remove(j);
+            if rev {
+                o.pts.reverse();
+            }
+            if front {
+                // o ends where c starts.
+                let k = ((c.pts[0].1[0] - o.pts.last().unwrap().1[0]) / TAU).round() * TAU;
+                for x in &mut o.pts {
+                    x.1[0] += k;
+                }
+                o.pts.pop();
+                o.pts.extend(c.pts.drain(..));
+                c = o;
+            } else {
+                let k = ((c.pts.last().unwrap().1[0] - o.pts[0].1[0]) / TAU).round() * TAU;
+                for x in &mut o.pts {
+                    x.1[0] += k;
+                }
+                c.pts.extend(o.pts.drain(1..));
+            }
+        }
+        if c.pts.len() > 2 && dist(c.pts[0].0, c.pts.last().unwrap().0) < eps {
+            c.pts.pop();
+            c.closed = true;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The section of ruled ra with quadric rb over bx; with `urange` = Some((u0, u1)), only over that
+/// range of u, whose ends are rulings parallel to an asymptote of rb (not refused there).
+fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f64)>, tau: f64, scale: f64) -> Option<Vec<Comp>> {
+    let full = urange.is_none() && bx[2] - bx[0] > TAU - 1e-9;
+    let (u0, u1) = match urange {
+        Some(r) => r,
+        None => if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) },
+    };
     let (w0, w1) = (bx[1], bx[3]);
     // Roots of the ruling at u: (lower, upper) where the discriminant is positive.
     let coef_direct = |u: f64| -> (f64, f64, f64) {
@@ -2047,17 +2320,67 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
     let n = 512;
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();
     let mut a_sign = 0.0;
-    for &u in &us {
+    let mut a_zeros: Vec<f64> = Vec::new();
+    for (i, &u) in us.iter().enumerate() {
         let a = coef(u).0;
         if !linear {
+            if urange.is_some() && (i == 0 || i == n) {
+                continue;
+            }
             if a.abs() < 1e-9 {
                 return dbg("a ruling parallel to the other surface's asymptote");
             }
             if a_sign != 0.0 && a.signum() != a_sign {
-                return dbg("rulings cross the other surface's asymptote");
+                if urange.is_some() || !asym_split() {
+                    return dbg("rulings cross the other surface's asymptote");
+                }
+                // The ruling where a vanishes, by bisection: there one root passes infinity.
+                let (mut x0, mut x1) = (us[i - 1], u);
+                for _ in 0..200 {
+                    let m = 0.5 * (x0 + x1);
+                    if (coef(m).0 > 0.0) == (a_sign > 0.0) { x0 = m } else { x1 = m }
+                    if x1 - x0 < 1e-15 * (1.0 + x0.abs()) {
+                        break;
+                    }
+                }
+                a_zeros.push(0.5 * (x0 + x1));
             }
             a_sign = a.signum();
         }
+    }
+    if !a_zeros.is_empty() {
+        // Between those rulings the roots keep their order: each range alone, the branches
+        // then joined where the finite root crosses from one range to the next.
+        let mut cuts = a_zeros.clone();
+        let mut ranges: Vec<(f64, f64)> = Vec::new();
+        if full {
+            for k in 0..cuts.len() {
+                let (s, e) = (cuts[k], if k + 1 < cuts.len() { cuts[k + 1] } else { cuts[0] + TAU });
+                ranges.push((s, e));
+            }
+        } else {
+            cuts.insert(0, u0);
+            cuts.push(u1);
+            for k in 0..cuts.len() - 1 {
+                ranges.push((cuts[k], cuts[k + 1]));
+            }
+        }
+        let mut all: Vec<Comp> = Vec::new();
+        for (k, &(s, e)) in ranges.iter().enumerate() {
+            // Only the ends at a vanishing a are exempt from the test.
+            let exempt_lo = full || k > 0;
+            let exempt_hi = full || k + 1 < ranges.len();
+            if !(exempt_lo && exempt_hi) {
+                // A range ending at the face's own end: test that end as usual.
+                let end = if exempt_lo { e } else { s };
+                let a = coef(end).0;
+                if a.abs() < 1e-9 {
+                    return dbg("a ruling parallel to the other surface's asymptote");
+                }
+            }
+            all.extend(ruled_ssi_in(ra, rb, bx, Some((s, e)), tau, scale)?);
+        }
+        return Some(join_comps(all, 1e-9 * scale.max(1.0)));
     }
     let ds: Vec<f64> = us.iter().map(|&u| if linear { 1.0 } else { disc(u) }).collect();
     // Scale of the discriminant, for the touching test.
