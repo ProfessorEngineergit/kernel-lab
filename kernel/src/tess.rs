@@ -146,9 +146,12 @@ fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
 
 /// Inner faces of the triangulation inside the constrained boundary (odd crossing depth).
 fn inside_faces(cdt: &Cdt) -> Vec<bool> {
+    // Depth = fewest constraint edges crossed from outside; inside where odd. A 0-1 breadth-first
+    // search (crossing a constraint costs 1, others 0) settles each face once.
     let n = cdt.num_all_faces();
     let mut depth: Vec<i32> = vec![-1; n];
-    let mut queue: Vec<usize> = Vec::new();
+    let mut done: Vec<bool> = vec![false; n];
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
     // Faces next to the outer face start at depth 0 or 1.
     for e in cdt.convex_hull() {
         let inner = e.rev().face();
@@ -157,24 +160,28 @@ fn inside_faces(cdt: &Cdt) -> Vec<bool> {
             let d = if e.is_constraint_edge() { 1 } else { 0 };
             if depth[i] < 0 || d < depth[i] {
                 depth[i] = d;
-                queue.push(i);
+                if d == 0 { queue.push_front(i) } else { queue.push_back(i) }
             }
         }
     }
-    let faces: Vec<_> = cdt.inner_faces().collect();
     let mut by_index = vec![None; n];
-    for f in &faces {
-        by_index[f.fix().index()] = Some(*f);
+    for f in cdt.inner_faces() {
+        by_index[f.fix().index()] = Some(f);
     }
-    while let Some(i) = queue.pop() {
+    while let Some(i) = queue.pop_front() {
+        if done[i] {
+            continue;
+        }
+        done[i] = true;
         let f = by_index[i].unwrap();
         for e in f.adjacent_edges() {
             if let Some(g) = e.rev().face().as_inner() {
                 let j = g.fix().index();
-                let d = depth[i] + if e.is_constraint_edge() { 1 } else { 0 };
-                if depth[j] < 0 || d < depth[j] {
+                let w = if e.is_constraint_edge() { 1 } else { 0 };
+                let d = depth[i] + w;
+                if !done[j] && (depth[j] < 0 || d < depth[j]) {
                     depth[j] = d;
-                    queue.push(j);
+                    if w == 0 { queue.push_front(j) } else { queue.push_back(j) }
                 }
             }
         }
@@ -226,6 +233,10 @@ pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
 /// along the rulings is exact however long, so only the general cap (maxlen) limits it.
 /// Measured (booleans, 12 holes, splits; 583 cases): 3 -> unlimited is 1.32x faster, 8 more
 /// pass, 2 fewer, none wrong. BZK_CYL_ASPECT overrides it for experiments.
+fn row_aspect() -> f64 {
+    std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0)
+}
+
 fn cyl_aspect() -> f64 {
     std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY)
 }
@@ -411,9 +422,28 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             m.pos.push(surf.at(uv[0], uv[1]));
             (m.pos.len() - 1) as u32
         };
+        let t_bnd = t_face.elapsed().as_secs_f64() * 1e3;
+        let mut t_grid = 0.0;
+        let mut t_ref = 0.0;
         if plane.is_none() {
             // Interior grid, kept off the boundary.
             let (mut du, mut dv) = steps(surf, bb, defl, ang);
+            if !labels {
+                // Display meshes: rows along the rulings of a cylinder or cone too, a few arc
+                // steps apart; without them the boundary fans to a single middle row and the
+                // refinement below repairs it centroid by centroid (thousands of points).
+                // At most 16 such rows: a thin long pin needs no more.
+                let a = row_aspect();
+                let floor = (bb[3] - bb[1]) / 16.0;
+                match surf {
+                    Surface::Cyl(_, r) => dv = dv.min((a * r * du).max(floor)),
+                    Surface::Cone(_, r, al) => {
+                        let rmax = (r + bb[1] * al.sin()).abs().max((r + bb[3] * al.sin()).abs());
+                        dv = dv.min((a * rmax * du).max(floor));
+                    }
+                    _ => {}
+                }
+            }
             if labels {
                 let cap = fcap[fi];
                 du = du.min(cap / su);
@@ -467,10 +497,15 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                     cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
                 }
             }
+            t_grid = t_face.elapsed().as_secs_f64() * 1e3;
             // Refinement: split triangles whose centre leaves the surface by more than the
             // deflection.
+            let (mut t_in, mut t_chk, mut t_ins) = (0.0, 0.0, 0.0);
             for _round in 0..10 {
+                let tq = std::time::Instant::now();
                 let inside = inside_faces(&cdt);
+                t_in += tq.elapsed().as_secs_f64() * 1e3;
+                let tq = std::time::Instant::now();
                 let mut adds: Vec<P2> = Vec::new();
                 for fh in cdt.inner_faces() {
                     if !inside[fh.fix().index()] {
@@ -489,14 +524,24 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                         adds.push(cuv);
                     }
                 }
+                t_chk += tq.elapsed().as_secs_f64() * 1e3;
+                if dbg {
+                    eprintln!("  face {fi} refine round {_round}: {} adds", adds.len());
+                }
                 if adds.is_empty() {
                     break;
                 }
+                let tq = std::time::Instant::now();
                 for uv in adds {
                     let g = new_point(&mut m, uv);
                     cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
                 }
+                t_ins += tq.elapsed().as_secs_f64() * 1e3;
             }
+            if dbg {
+                eprintln!("  face {fi} refine: inside {t_in:.2} ms, check {t_chk:.2} ms, insert {t_ins:.2} ms");
+            }
+            t_ref = t_face.elapsed().as_secs_f64() * 1e3;
         }
         let inside = inside_faces(&cdt);
         for fh in cdt.inner_faces() {
@@ -525,7 +570,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             }
         }
         if dbg {
-            eprintln!("tess face {fi} {:?}: {} points, {:.2} ms", std::mem::discriminant(surf), m.pos.len() - n_before, t_face.elapsed().as_secs_f64() * 1e3);
+            eprintln!("tess face {fi} {:?}: {} points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", std::mem::discriminant(surf), m.pos.len() - n_before, t_face.elapsed().as_secs_f64() * 1e3);
         }
     }
     Ok(m)

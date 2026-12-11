@@ -415,3 +415,16 @@ medians of up to 5 repetitions of the operation alone.
   3331, 4058, 4211. 1486: bzk's four cone faces are exact quarter cones (area 0.27768); OCCT
   trims them by the file's edges, which run up to ~1e-4 off the rulings (areas 0.277597 and
   0.277929); the file is imprecise there, bzk follows its surfaces, OCCT its edges.
+
+## Display mesher: 0-1 BFS depth and rows on ruled faces (2026-12-11)
+- Idea: (a) `inside_faces` relaxed depths with a stack and revisited triangles many times; a 0-1
+  BFS gives the same minimal depth parity once per triangle. (b) Cylinders and cones had one grid
+  row in the middle; the boundary fanned to it and the centroid refinement repaired it point by
+  point (7666 points on 1002 face 0). Display meshes now get rows a few arc steps apart
+  (BZK_ROW_ASPECT, 8), at most 16 rows per face (without the cap a thin long pin made thousands:
+  2862 went 6 ms -> 590 ms).
+- Reliability: mesh category unchanged, 93 pass / 6 fail / 6 refused, no status change.
+- Speed (A/B in one session, same load): geometric mean 1.00x, total time 833 -> 535 ms;
+  1002 236 -> 55 ms, 1569 26 -> 11 ms; small faces get slower (821 0.2 -> 0.7 ms).
+- Learned: the geometric mean is decided by the many small parts, where the mesher's fixed cost
+  per face dominates; that is the next target for mesh speed, not the big faces.
