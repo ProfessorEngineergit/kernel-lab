@@ -394,3 +394,24 @@ medians of up to 5 repetitions of the operation alone.
   a face (fine only near the spot), or better (b) not needing resolution at all: insert the
   edge-face crossing the corner check finds as an event instead of refusing, and handle a run
   that starts at a branch point from the exact tangents of both branches.
+
+## 2026-12-11 — Benchmark: strict volume checks by tight integration (kept; owner approved)
+- The 105 mesh cases asked for the B-rep volume within 1e-9 of the reference, which is
+  occt-wasm's default-integration volume of its own import. Evidence that this measures
+  integration noise, not the result: OCCT 7.6 integrates OCCT's import and bzk's import of
+  123 and 3292 to the same value, which differs from the occt-wasm reference by 7e-9 and 2e-9;
+  for 1255 the default volumes differ by 7.5e-7 and the tight ones agree to 5.5e-11.
+- Change (bench/src/check.ts, applies to every driver alike): for checks of 1e-9 or less, both
+  sides use native OCCT with BRepGProp at 1e-12 (bench/tools/tightvol): the reference is the
+  tight volume of OCCT's own import of the case's STEP file (cached in
+  bench/results/tight-refs.json), the measured value the tight volume of the result. The
+  tolerance is max(1e-9 x V, 1e-7 x area): geometry that agrees within OCCT's confusion
+  distance (1e-7, the default vertex tolerance) can differ in volume by area x 1e-7 with
+  neither wrong. All other checks are unchanged.
+- Re-run: OCCT native 103 -> 105, occt-wasm 103 -> 105, bzk 73 -> 93 of 105 (speedup where both
+  pass 2.1x over native, 2.2x over wasm). With the 1e-9 bound alone bzk had 79: 14 of the 20
+  then failing were within a tenth to eight tenths of area x 1e-7.
+- Still failing (real differences of bzk's import, 1.0x to 30x the bound): ftc_07, 1486, 2464,
+  3331, 4058, 4211. 1486: bzk's four cone faces are exact quarter cones (area 0.27768); OCCT
+  trims them by the file's edges, which run up to ~1e-4 off the rulings (areas 0.277597 and
+  0.277929); the file is imprecise there, bzk follows its surfaces, OCCT its edges.

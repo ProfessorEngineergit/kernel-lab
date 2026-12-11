@@ -54,11 +54,12 @@
 | split | 210 | 180 | 190 | 190 | 8.4x (178) | 9.7x (178) |
 | import | 111 | 101 | 105 | 105 | 23.2x (99) | 21.7x (99) |
 | step | 105 | 98 | 104 | 105 | 30.0x (97) | 25.5x (98) |
-| mesh | 105 | 73 | 103 | 103 | 2.6x (73) | 2.7x (73) |
+| mesh | 105 | 93 | 105 | 105 | 2.1x (93) | 2.2x (93) |
 | fillet | 71 | 30 | 49 | 49 | 51.7x (30) | 64.6x (30) |
 | chamfer | 71 | 30 | 43 | 43 | 45.8x (30) | 69.1x (30) |
 | shell | 105 | 20 | 29 | 29 | 47.9x (19) | 63.7x (19) |
-| ALL | 1302 | 943 | 773 | 1088 | | |
+| ALL | 1302 | 963 | 775 | 1090 | | |
+- mesh row: tight-integration volume check (results.md 2026-12-11), all three drivers re-run.
 - boolean, cut12, split rows: re-run after the unlimited cylinder aspect (results.md).
 - 1302 cases: the blend fix (results.md) dropped 8 fillet/chamfer cases of models with no convex
   edge left. bzk wrong where occt-wasm is right: 31 (25 mesh, mostly the 1e-9 reference-volume

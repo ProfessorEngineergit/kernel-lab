@@ -1,13 +1,55 @@
 /**
  * One checker for every kernel. A result arrives as OCCT BREP text; it is read into OCCT (the
  * wasm build) only to measure it: solids, B-rep validity (BRepCheck), exact volume and area
- * (GProp), and a fine tessellation that is checked without OCCT: closed, manifold, oriented,
+ * (GProp; for 1e-9 volume checks a tight native integration, see tightVolumes), and a fine tessellation that is checked without OCCT: closed, manifold, oriented,
  * no self-intersections, genus, mesh volume close to the B-rep volume.
  */
 import { OcctKernel } from 'occt-wasm';
 import type { Case } from './program.ts';
 import type { RunOutcome } from './driver.ts';
 import { analyseMesh, type MeshReport } from './mesh.ts';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const CORPUS = resolve(import.meta.dirname, '../../corpus');
+const TIGHTVOL = resolve(import.meta.dirname, '../tools/tightvol');
+const TIGHT_CACHE = resolve(import.meta.dirname, '../results/tight-refs.json');
+
+/**
+ * Volumes with a tight integration (native OCCT, BRepGProp at 1e-12), for the volume checks
+ * that ask for 1e-9: OCCT's default integration differs by up to ~1e-6 between OCCT versions
+ * and between two representations of the same part (results.md 2026-12-11), so at 1e-9 it
+ * measures integration noise rather than the result. Both sides of such a check use this: the
+ * reference is the tight volume of OCCT's own import of the case's STEP file, the measured
+ * value the tight volume of the result, the same for every driver.
+ */
+function tightVolumes(paths: string[]): number[] {
+  if (!existsSync(TIGHTVOL)) throw new Error('bench/tools/tightvol missing: run bench/tools/build.sh');
+  const r = spawnSync(TIGHTVOL, paths, { encoding: 'utf8', timeout: 600000 });
+  const vs = r.stdout.trim().split('\n').map((l) => Number(l.split(' ')[0]));
+  if (vs.length !== paths.length) throw new Error(`tightvol: ${r.stderr}`);
+  return vs;
+}
+let tightRefs: Record<string, number> | undefined;
+function tightRef(file: string): number {
+  tightRefs ??= existsSync(TIGHT_CACHE) ? JSON.parse(readFileSync(TIGHT_CACHE, 'utf8')) : {};
+  if (tightRefs![file] === undefined) {
+    tightRefs![file] = tightVolumes([resolve(CORPUS, file)])[0]!;
+    writeFileSync(TIGHT_CACHE, JSON.stringify(tightRefs, null, 1) + '\n');
+  }
+  return tightRefs![file]!;
+}
+function tightOfBrep(brep: string): number {
+  mkdirSync('/dev/shm/bench-tight', { recursive: true });
+  const p = `/dev/shm/bench-tight/${process.pid}.brep`;
+  writeFileSync(p, brep);
+  try {
+    return tightVolumes([p])[0]!;
+  } finally {
+    rmSync(p, { force: true });
+  }
+}
 
 export interface Verdict {
   pass: boolean;
@@ -64,7 +106,17 @@ export class Checker {
       // Faces per solid, summed: a face two solids share (a split) counts for each.
       v.faces = solids.reduce((n, s) => n + k.getSubShapes(s, 'face').length, 0);
       for (const s of solids) if (!(k.getVolume(s) > 0)) reasons.push('a solid with non-positive volume');
-      if (e.volume !== undefined) {
+      const first = c.steps[0];
+      if (e.volume !== undefined && (e.volumeTol ?? 1e-6) <= 1e-9 && first?.op === 'import') {
+        // Strict check: tight integration on both sides (see tightVolumes).
+        const ref = tightRef(first.file);
+        const got = tightOfBrep(out.brep);
+        // Two representations whose geometry agrees within OCCT's confusion distance (1e-7, the
+        // default vertex tolerance) may differ in volume by up to area x 1e-7 with neither
+        // wrong; a strict check cannot ask for less (results.md 2026-12-11).
+        const tol = Math.max(e.volumeTol! * Math.abs(ref), 1e-7 * v.area);
+        if (!(Math.abs(got - ref) <= tol)) reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
+      } else if (e.volume !== undefined) {
         const tol = (e.volumeTol ?? 1e-6) * Math.abs(e.volume);
         if (!(Math.abs(v.volume - e.volume) <= tol)) reasons.push(`volume ${v.volume} != ${e.volume}`);
       }
