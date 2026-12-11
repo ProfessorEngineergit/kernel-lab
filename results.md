@@ -634,3 +634,15 @@ refused as before (Zero::General).
 - Split total vs native OCCT: 1378 ms vs 5820 ms = 4.22× (r19: 3.71×). Booleans and cut12 do not use this path.
 Learned: control-net certification is cheap and sound; the next step for 3948 would be subdividing the face at knots
 until each piece is monotone.
+
+## 2026-12-11: ruled section by Fourier coefficients (r21)
+Idea: a cylinder or cone ruling meets a quadric where a quadratic a(u) w² + b(u) w + c(u) vanishes. The ruling's
+point and direction are linear in (1, cos u, sin u), so a, b, c are trigonometric polynomials of degree 2: five
+coefficients each, exact from eight samples. Every later evaluation costs one sincos and 15 multiplications instead
+of a ruling, three quadric evaluations and two sincos. Branch samples also carry their point, so the refinement test
+no longer recomputes it, and the refinement buffers are reused.
+- boolean, cut12, split (759 cases): no status change; geometric-mean speedup over r20 1.08×.
+- Totals vs native OCCT: boolean 1.81× → 1.95×, cut12 6.26× → 6.86×, split 4.33×.
+- 1876 cut-turned-copy 86 → 54 ms; the rest there is the fixed 512-sample grid per branch (380 samples a branch).
+Learned: the exact path itself is only about 4× faster than native OCCT on the cases it takes; 20× needs it about
+five times faster as well as wider coverage.

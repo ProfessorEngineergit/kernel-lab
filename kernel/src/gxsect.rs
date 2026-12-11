@@ -1574,13 +1574,19 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
 /// The ruling of a cylinder or cone at angle u: a point and a direction, with the surface's own
 /// v as the line's parameter.
 fn ruling(s: &Surface, u: f64) -> Option<(P3, P3)> {
+    let (sn, cs) = u.sin_cos();
+    ruling_sc(s, sn, cs)
+}
+
+/// The ruling at the angle with sine sn and cosine cs.
+fn ruling_sc(s: &Surface, sn: f64, cs: f64) -> Option<(P3, P3)> {
     match s {
         Surface::Cyl(a, r) => {
-            let e = add(mul(a.x, u.cos()), mul(a.y, u.sin()));
+            let e = add(mul(a.x, cs), mul(a.y, sn));
             Some((add(a.o, mul(e, *r)), a.z))
         }
         Surface::Cone(a, r, al) => {
-            let e = add(mul(a.x, u.cos()), mul(a.y, u.sin()));
+            let e = add(mul(a.x, cs), mul(a.y, sn));
             let (sa, ca) = al.sin_cos();
             Some((add(a.o, mul(e, *r)), add(mul(e, sa), mul(a.z, ca))))
         }
@@ -1631,20 +1637,49 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
     let (u0, u1) = if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) };
     let (w0, w1) = (bx[1], bx[3]);
     // Roots of the ruling at u: (lower, upper) where the discriminant is positive.
-    let coef = |u: f64| -> (f64, f64, f64) {
+    let coef_direct = |u: f64| -> (f64, f64, f64) {
         let (p, d) = ruling(ra, u).unwrap();
         let c = quadric(rb, p).unwrap();
         let fp = quadric(rb, add(p, d)).unwrap();
         let fm = quadric(rb, sub(p, d)).unwrap();
         (0.5 * (fp + fm) - c, 0.5 * (fp - fm), c)
     };
+    // The ruling's point and direction are linear in (1, cos u, sin u) and rb is a quadric, so
+    // a, b and c are trigonometric polynomials of degree 2 in u: their five coefficients each,
+    // exact from eight samples (a discrete Fourier transform aliases only degree 6 and up).
+    let fourier: [[f64; 5]; 3] = {
+        let mut k = [[0.0; 5]; 3];
+        for i in 0..8 {
+            let t = TAU * i as f64 / 8.0;
+            let (sn, cs) = t.sin_cos();
+            let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+            let v = coef_direct(t);
+            for (j, x) in [v.0, v.1, v.2].into_iter().enumerate() {
+                k[j][0] += x / 8.0;
+                k[j][1] += x * cs / 4.0;
+                k[j][2] += x * sn / 4.0;
+                k[j][3] += x * c2 / 4.0;
+                k[j][4] += x * s2 / 4.0;
+            }
+        }
+        k
+    };
+    let coef_sc = |sn: f64, cs: f64| -> (f64, f64, f64) {
+        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+        let e = |k: &[f64; 5]| k[0] + k[1] * cs + k[2] * sn + k[3] * c2 + k[4] * s2;
+        (e(&fourier[0]), e(&fourier[1]), e(&fourier[2]))
+    };
+    let coef = |u: f64| -> (f64, f64, f64) {
+        let (sn, cs) = u.sin_cos();
+        coef_sc(sn, cs)
+    };
     let disc = |u: f64| {
         let (a, b, c) = coef(u);
         b * b - 4.0 * a * c
     };
     let linear = matches!(rb, Surface::Plane(_));
-    let roots = |u: f64| -> Option<(f64, f64)> {
-        let (a, b, c) = coef(u);
+    let roots_sc = |sn: f64, cs: f64| -> Option<(f64, f64)> {
+        let (a, b, c) = coef_sc(sn, cs);
         let dd = b * b - 4.0 * a * c;
         // A plane: linear along every ruling (a is rounding only; the quadratic formula would
         // then pair the root with a spurious huge one).
@@ -1662,6 +1697,10 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
         let q = -0.5 * (b + b.signum() * dd.sqrt());
         let (x, y) = (q / a, if q != 0.0 { c / q } else { 0.0 });
         Some((x.min(y), x.max(y)))
+    };
+    let roots = |u: f64| -> Option<(f64, f64)> {
+        let (sn, cs) = u.sin_cos();
+        roots_sc(sn, cs)
     };
     // The quadratic's leading coefficient must keep its sign (else a root passes infinity).
     let n = 512;
@@ -1734,39 +1773,46 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
     };
     // Samples of one root branch over [s, e], refined until neighbours are hmax apart.
     let branch = |s: f64, e: f64, upper: bool| -> Option<Vec<(f64, f64)>> {
-        let at = |u: f64| -> Option<(f64, f64)> {
-            let (lo, hi) = roots(u)?;
-            Some((u, if upper { hi } else { lo }))
+        // A sample: (u, w) and its point.
+        let at = |u: f64| -> Option<((f64, f64), P3)> {
+            let (sn, cs) = u.sin_cos();
+            let (lo, hi) = roots_sc(sn, cs)?;
+            let w = if upper { hi } else { lo };
+            let (p, d) = ruling_sc(ra, sn, cs).unwrap();
+            Some(((u, w), add(p, mul(d, w))))
         };
         let k = (((e - s) / (u1 - u0)) * n as f64).ceil().max(4.0) as usize;
         let mut out: Vec<(f64, f64)> = Vec::new();
-        let mut prev: Option<(f64, f64)> = None;
+        let mut prev: Option<((f64, f64), P3)> = None;
+        let mut stack: Vec<(((f64, f64), P3), ((f64, f64), P3), u32)> = Vec::new();
+        let mut seg: Vec<(f64, f64)> = Vec::new();
         for i in 0..=k {
             let u = s + (e - s) * i as f64 / k as f64;
             let Some(x) = at(u) else { continue };
             if let Some(pv) = prev {
                 // Refine between pv and x.
-                let mut stack = vec![(pv, x, 0u32)];
-                let mut seg: Vec<(f64, f64)> = Vec::new();
+                stack.clear();
+                seg.clear();
+                stack.push((pv, x, 0u32));
                 while let Some((a, b, dpt)) = stack.pop() {
                     // Only where the branch can be in the face: both ends beyond the same end of
                     // the face's v range need no detail (that part is cut off below).
-                    let away = (a.1 < w0 && b.1 < w0) || (a.1 > w1 && b.1 > w1);
-                    if !away && dpt < 30 && dist(point(a.0, a.1), point(b.0, b.1)) > hmax {
+                    let away = (a.0 .1 < w0 && b.0 .1 < w0) || (a.0 .1 > w1 && b.0 .1 > w1);
+                    if !away && dpt < 30 && dist(a.1, b.1) > hmax {
                         if out.len() + seg.len() + stack.len() > 200_000 {
                             return dbg("an intersection branch too long to sample");
                         }
-                        if let Some(m) = at(0.5 * (a.0 + b.0)) {
+                        if let Some(m) = at(0.5 * (a.0 .0 + b.0 .0)) {
                             stack.push((m, b, dpt + 1));
                             stack.push((a, m, dpt + 1));
                             continue;
                         }
                     }
-                    seg.push(b);
+                    seg.push(b.0);
                 }
-                out.extend(seg);
+                out.extend(seg.iter().copied());
             } else {
-                out.push(x);
+                out.push(x.0);
             }
             prev = Some(x);
         }
