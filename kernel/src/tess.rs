@@ -1,0 +1,598 @@
+//! Display meshing of a `GBrep`: edges are sampled once (shared by both faces, so the mesh is
+//! watertight), each face is triangulated in its parameter space by a constrained Delaunay
+//! triangulation (spade, MIT/Apache-2.0) in a locally isometric scaling, then refined where the
+//! triangles leave the surface by more than the deflection.
+
+use crate::gbrep::*;
+use crate::geom::*;
+use spade::handles::FixedVertexHandle;
+use spade::{ConstrainedDelaunayTriangulation, HasPosition, Point2, Triangulation};
+
+#[derive(Clone, Copy, Debug)]
+struct TV {
+    p: Point2<f64>,
+    g: u32,
+}
+impl HasPosition for TV {
+    type Scalar = f64;
+    fn position(&self) -> Point2<f64> { self.p }
+}
+type Cdt = ConstrainedDelaunayTriangulation<TV>;
+
+#[derive(Default)]
+pub struct Mesh {
+    pub pos: Vec<P3>,
+    pub idx: Vec<u32>,
+    /// With labels only: the face of each triangle, its corners' parameters on that face, and
+    /// for each mesh segment on a B-rep edge (key: smaller index, larger index) the edge and the
+    /// edge parameters at both ends (u32::MAX when two edges claim the segment).
+    pub tri_face: Vec<u32>,
+    pub tri_uv: Vec<[P2; 3]>,
+    pub seg_edge: crate::fxhash::FxMap<(u32, u32), (u32, f64, f64)>,
+}
+
+fn arc_step(r: f64, defl: f64, ang: f64) -> f64 {
+    if r <= defl {
+        return ang;
+    }
+    let c = (1.0 - defl / r).clamp(-1.0, 1.0);
+    (2.0 * c.acos()).min(ang).max(1e-4)
+}
+
+/// Parameters along a curve such that chords stay within the deflection and turn by at most the
+/// angle.
+fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
+    let uniform = |n: usize| (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect::<Vec<_>>();
+    match c {
+        Curve::Line { .. } => vec![t0, t1],
+        Curve::Circle { r, .. } => uniform(((t1 - t0) / arc_step(*r, defl, ang)).ceil().max(1.0) as usize),
+        Curve::Ellipse { a, b, .. } => uniform(((t1 - t0) / arc_step(b * b / a, defl, ang)).ceil().max(1.0) as usize),
+        Curve::Nurbs(n) => {
+            // Two samples per span to start, at most 64 (an intersection edge has hundreds of
+            // short spans; the subdivision below adds what the deflection needs).
+            let spans = n.pw.len().saturating_sub(n.kn.deg).max(1);
+            let mut ts = uniform((2 * spans).min(64));
+            let mut out = vec![t0];
+            let mut stack: Vec<(f64, f64, usize)> = Vec::new();
+            for w in ts.windows(2).rev() {
+                stack.push((w[0], w[1], 0));
+            }
+            while let Some((a, b, d)) = stack.pop() {
+                let (pa, da) = c.d1(a);
+                let (pb, db) = c.d1(b);
+                let m = 0.5 * (a + b);
+                let pm = c.at(m);
+                let chord = sub(pb, pa);
+                let cl = len(chord);
+                let off = if cl > 0.0 { len(cross(sub(pm, pa), chord)) / cl } else { dist(pm, pa) };
+                let turn = {
+                    let (la, lb) = (len(da), len(db));
+                    if la > 0.0 && lb > 0.0 { (dot(da, db) / (la * lb)).clamp(-1.0, 1.0).acos() } else { 0.0 }
+                };
+                if d < 14 && (off > defl || turn > ang) {
+                    stack.push((m, b, d + 1));
+                    stack.push((a, m, d + 1));
+                } else {
+                    out.push(b);
+                }
+            }
+            ts.clear();
+            out
+        }
+    }
+}
+
+/// Approximate scale of the parameters (lengths per unit u and v) over a face.
+fn scales(s: &Surface, bb: [f64; 4]) -> (f64, f64) {
+    let mut su: f64 = 0.0;
+    let mut sv: f64 = 0.0;
+    let mut n = 0.0;
+    for i in 0..3 {
+        for j in 0..3 {
+            let u = bb[0] + (bb[2] - bb[0]) * (0.25 + 0.25 * i as f64);
+            let v = bb[1] + (bb[3] - bb[1]) * (0.25 + 0.25 * j as f64);
+            let (_, a, b) = s.d1(u, v);
+            su += len(a);
+            sv += len(b);
+            n += 1.0;
+        }
+    }
+    ((su / n).max(1e-9), (sv / n).max(1e-9))
+}
+
+/// Grid steps in u and v for the initial interior points (from curvature of the iso-lines).
+fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
+    let big = f64::INFINITY;
+    match s {
+        Surface::Plane(_) => (big, big),
+        Surface::Cyl(_, r) => (arc_step(*r, defl, ang), big),
+        Surface::Cone(_, r, a) => {
+            let rmax = (r + bb[1] * a.sin()).abs().max((r + bb[3] * a.sin()).abs());
+            (arc_step(rmax, defl, ang), big)
+        }
+        Surface::Sphere(_, r) => (arc_step(*r, defl, ang), arc_step(*r, defl, ang)),
+        Surface::Torus(_, rr, r) => (arc_step(rr + r, defl, ang), arc_step(*r, defl, ang)),
+        Surface::Revolution(..) => (arc_step(scales(s, bb).0, defl, ang), (bb[3] - bb[1]) / 8.0),
+        Surface::Extrusion(..) => ((bb[2] - bb[0]) / 8.0, big),
+        Surface::Nurbs(n) => {
+            let su = n.ku.n().saturating_sub(n.ku.deg).max(1) * 2;
+            let sv = n.kv.n().saturating_sub(n.kv.deg).max(1) * 2;
+            ((bb[2] - bb[0]) / su as f64, (bb[3] - bb[1]) / sv as f64)
+        }
+    }
+}
+
+fn point_in(polys: &[Vec<P2>], p: P2) -> bool {
+    let mut inside = false;
+    for poly in polys {
+        let n = poly.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[j]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
+            }
+            j = i;
+        }
+    }
+    inside
+}
+
+fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if l2 > 0.0 { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let d = [a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1]];
+    (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+/// Inner faces of the triangulation inside the constrained boundary (odd crossing depth).
+fn inside_faces(cdt: &Cdt) -> Vec<bool> {
+    // Depth = fewest constraint edges crossed from outside; inside where odd. A 0-1 breadth-first
+    // search (crossing a constraint costs 1, others 0) settles each face once.
+    let n = cdt.num_all_faces();
+    let mut depth: Vec<i32> = vec![-1; n];
+    let mut done: Vec<bool> = vec![false; n];
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    // Faces next to the outer face start at depth 0 or 1.
+    for e in cdt.convex_hull() {
+        let inner = e.rev().face();
+        if let Some(f) = inner.as_inner() {
+            let i = f.fix().index();
+            let d = if e.is_constraint_edge() { 1 } else { 0 };
+            if depth[i] < 0 || d < depth[i] {
+                depth[i] = d;
+                if d == 0 { queue.push_front(i) } else { queue.push_back(i) }
+            }
+        }
+    }
+    let mut by_index = vec![None; n];
+    for f in cdt.inner_faces() {
+        by_index[f.fix().index()] = Some(f);
+    }
+    while let Some(i) = queue.pop_front() {
+        if done[i] {
+            continue;
+        }
+        done[i] = true;
+        let f = by_index[i].unwrap();
+        for e in f.adjacent_edges() {
+            if let Some(g) = e.rev().face().as_inner() {
+                let j = g.fix().index();
+                let w = if e.is_constraint_edge() { 1 } else { 0 };
+                let d = depth[i] + w;
+                if !done[j] && (depth[j] < 0 || d < depth[j]) {
+                    depth[j] = d;
+                    if w == 0 { queue.push_front(j) } else { queue.push_back(j) }
+                }
+            }
+        }
+    }
+    depth.into_iter().map(|d| d >= 0 && d % 2 == 1).collect()
+}
+
+pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
+    mesh(b, defl, ang, false, f64::INFINITY, None)
+}
+
+/// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
+/// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
+/// mesh's crossings with another mesh follow the true intersection closely.
+pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+    mesh(b, defl, ang, true, maxlen, region)
+}
+
+/// A box around a face: its edges' samples, grown by how far the surface can bulge past them.
+pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
+    let f = &b.faces[fi];
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut put = |p: P3| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    };
+    for &(e, _) in f.wires.iter().flatten() {
+        let ed = &b.edges[e];
+        put(b.verts[ed.v0].p);
+        if let Some(c) = &ed.curve {
+            for k in 0..=16 {
+                put(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0));
+            }
+        }
+    }
+    let grow = match &f.surf {
+        Surface::Plane(_) => 0.0,
+        Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
+        Surface::Torus(_, a, r) => a + r,
+        _ => f64::INFINITY,
+    };
+    (lo.map(|x| x - grow), hi.map(|x| x + grow))
+}
+
+/// Longest triangle side on a cylinder or cone over its arc step. Both are ruled: a triangle
+/// along the rulings is exact however long, so only the general cap (maxlen) limits it.
+/// Measured (booleans, 12 holes, splits; 583 cases): 3 -> unlimited is 1.32x faster, 8 more
+/// pass, 2 fewer, none wrong. BZK_CYL_ASPECT overrides it for experiments.
+fn row_aspect() -> f64 {
+    std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0)
+}
+
+fn cyl_aspect() -> f64 {
+    std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY)
+}
+
+/// Longest triangle side wanted on a face (curved faces: a few curvature steps).
+fn face_cap(s: &Surface, defl: f64, ang: f64, maxlen: f64) -> f64 {
+    let c = match s {
+        Surface::Plane(_) => f64::INFINITY,
+        Surface::Cyl(_, r) => cyl_aspect() * r * arc_step(*r, defl, ang),
+        Surface::Cone(_, r, _) => cyl_aspect() * r.abs().max(defl) * arc_step(r.abs().max(defl), defl, ang),
+        Surface::Sphere(_, r) => 3.0 * r * arc_step(*r, defl, ang),
+        Surface::Torus(_, _, r) => 3.0 * r * arc_step(*r, defl, ang),
+        _ => maxlen,
+    };
+    c.min(maxlen)
+}
+
+fn grid_shift() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NOGRIDSHIFT").is_none())
+}
+
+fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+    let mut m = Mesh::default();
+    m.pos.extend(b.verts.iter().map(|v| v.p));
+    // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
+    // every region box (the other solid's faces) need no cap: no intersection runs on them.
+    let fcap: Vec<f64> = b
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| {
+            if !labels {
+                return f64::INFINITY;
+            }
+            if let Some(boxes) = region {
+                let (lo, hi) = face_box(b, fi);
+                if !boxes.iter().any(|(rl, rh)| (0..3).all(|k| hi[k] >= rl[k] && lo[k] <= rh[k])) {
+                    return f64::INFINITY;
+                }
+            }
+            face_cap(&f.surf, defl, ang, maxlen)
+        })
+        .collect();
+    // Per edge, the shortest triangle side wanted on its faces (labelled meshes only).
+    let mut ecap = vec![f64::INFINITY; b.edges.len()];
+    if labels {
+        for (fi, f) in b.faces.iter().enumerate() {
+            let c = fcap[fi];
+            for &(e, _) in f.wires.iter().flatten() {
+                ecap[e] = ecap[e].min(c);
+            }
+        }
+    }
+    // Edge samples: parameters and mesh indices.
+    let mut es: Vec<(Vec<f64>, Vec<u32>)> = Vec::with_capacity(b.edges.len());
+    for (ei, e) in b.edges.iter().enumerate() {
+        let ts = match &e.curve {
+            Some(c) if ecap[ei].is_finite() => {
+                // Subdivide each sampled interval to the faces' wanted length.
+                let base = sample(c, e.t0, e.t1, defl, ang);
+                let mut ts = vec![base[0]];
+                for w in base.windows(2) {
+                    let l = dist(c.at(w[0]), c.at(w[1]));
+                    let n = (l / ecap[ei]).ceil().clamp(1.0, 1000.0) as usize;
+                    for k in 1..=n {
+                        ts.push(w[0] + (w[1] - w[0]) * k as f64 / n as f64);
+                    }
+                }
+                ts
+            }
+            Some(c) => sample(c, e.t0, e.t1, defl, ang),
+            None => {
+                let n = ((e.t1 - e.t0) / ang).ceil().max(1.0) as usize;
+                (0..=n).map(|i| e.t0 + (e.t1 - e.t0) * i as f64 / n as f64).collect()
+            }
+        };
+        let mut gi = Vec::with_capacity(ts.len());
+        for (k, &t) in ts.iter().enumerate() {
+            if k == 0 {
+                gi.push(e.v0 as u32);
+            } else if k == ts.len() - 1 {
+                gi.push(e.v1 as u32);
+            } else {
+                match &e.curve {
+                    Some(c) => {
+                        m.pos.push(c.at(t));
+                        gi.push((m.pos.len() - 1) as u32);
+                    }
+                    None => gi.push(e.v0 as u32),
+                }
+            }
+        }
+        if labels {
+            for k in 1..ts.len() {
+                let (a, c) = (gi[k - 1], gi[k]);
+                if a == c {
+                    continue;
+                }
+                let key = if a < c { (a, c, ts[k - 1], ts[k]) } else { (c, a, ts[k], ts[k - 1]) };
+                let ei = es.len() as u32;
+                m.seg_edge
+                    .entry((key.0, key.1))
+                    .and_modify(|v| if v.0 != ei { v.0 = u32::MAX })
+                    .or_insert((ei, key.2, key.3));
+            }
+        }
+        es.push((ts, gi));
+    }
+    let dbg = std::env::var_os("BZK_DEBUG_TESS").is_some();
+    for (fi, f) in b.faces.iter().enumerate() {
+        let t_face = std::time::Instant::now();
+        let n_before = m.pos.len();
+        let surf = &f.surf;
+        let plane = if let Surface::Plane(a) = surf { Some(*a) } else { None };
+        // Boundary polygons in parameter space with mesh indices.
+        let mut polys: Vec<Vec<(P2, u32)>> = Vec::with_capacity(f.wires.len());
+        for w in &f.wires {
+            let mut poly: Vec<(P2, u32)> = Vec::new();
+            for &(e, fw) in w {
+                let ed = &b.edges[e];
+                let (ts, gi) = &es[e];
+                let pc = match plane {
+                    Some(_) => None,
+                    None => {
+                        let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("tessellate: missing parameter curve")?;
+                        Some(if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 })
+                    }
+                };
+                let n = ts.len();
+                for k in 0..n {
+                    let j = if fw { k } else { n - 1 - k };
+                    if k == 0 && !poly.is_empty() {
+                        continue;
+                    }
+                    let uv = match (pc, plane) {
+                        (Some(pc), _) => pc.at(ts[j]),
+                        (None, Some(a)) => {
+                            let q = sub(m.pos[gi[j] as usize], a.o);
+                            [dot(q, a.x), dot(q, a.y)]
+                        }
+                        _ => unreachable!(),
+                    };
+                    poly.push((uv, gi[j]));
+                }
+            }
+            // The last point closes onto the first.
+            if poly.len() > 1 && poly.last().unwrap().1 == poly[0].1 {
+                poly.pop();
+            }
+            if poly.len() >= 2 {
+                polys.push(poly);
+            }
+        }
+        if polys.is_empty() {
+            continue;
+        }
+        let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for p in polys.iter().flatten() {
+            bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
+        }
+        let (su, sv) = if plane.is_some() { (1.0, 1.0) } else { scales(surf, bb) };
+        // spade refuses coordinates below about 1e-43 in magnitude (other than zero).
+        let flush = |x: f64| if x.abs() < 1e-30 { 0.0 } else { x };
+        let sc = |p: P2| Point2::new(flush(p[0] * su), flush(p[1] * sv));
+        // Boundary points on a circle are exactly cocircular, which sends the in-circle tests
+        // to their slow exact path; a fixed shift of 1e-9 of the face's size per mesh vertex
+        // (only in this face's parameter plane: the 3D points are unchanged) avoids that.
+        let eps = 1e-9 * ((bb[2] - bb[0]) * su).abs().max(((bb[3] - bb[1]) * sv).abs());
+        // The shift depends on the parameters only, so points that coincide there (a pole, a
+        // seam's two copies of a vertex) still coincide.
+        let scb = |p: P2, _g: u32| {
+            let h = (p[0].to_bits() ^ p[1].to_bits().rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let h = h ^ (h >> 31);
+            let a = (h & 0xFFFF) as f64 / 65535.0 - 0.5;
+            let b = ((h >> 16) & 0xFFFF) as f64 / 65535.0 - 0.5;
+            Point2::new(flush(p[0] * su + a * eps), flush(p[1] * sv + b * eps))
+        };
+        let mut cdt = Cdt::new();
+        let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
+        for poly in &polys {
+            let mut hs = Vec::with_capacity(poly.len());
+            for &(uv, g) in poly {
+                hs.push(cdt.insert(TV { p: scb(uv, g), g }).map_err(|e| format!("tessellate: {e:?}"))?);
+            }
+            handles.push(hs);
+        }
+        for hs in &handles {
+            for k in 0..hs.len() {
+                let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
+                if a != b2 && !cdt.can_add_constraint(a, b2) {
+                    return Err("tessellate: boundary crosses itself in parameter space".into());
+                }
+                if a != b2 {
+                    cdt.add_constraint(a, b2);
+                }
+            }
+        }
+        let uvpolys: Vec<Vec<P2>> = polys.iter().map(|p| p.iter().map(|x| x.0).collect()).collect();
+        let new_point = |m: &mut Mesh, uv: P2| -> u32 {
+            m.pos.push(surf.at(uv[0], uv[1]));
+            (m.pos.len() - 1) as u32
+        };
+        let t_bnd = t_face.elapsed().as_secs_f64() * 1e3;
+        let mut t_grid = 0.0;
+        let mut t_ref = 0.0;
+        if plane.is_none() {
+            // Interior grid, kept off the boundary.
+            let (mut du, mut dv) = steps(surf, bb, defl, ang);
+            if !labels {
+                // Display meshes: rows along the rulings of a cylinder or cone too, a few arc
+                // steps apart; without them the boundary fans to a single middle row and the
+                // refinement below repairs it centroid by centroid (thousands of points).
+                // At most 16 such rows: a thin long pin needs no more.
+                let a = row_aspect();
+                let floor = (bb[3] - bb[1]) / 16.0;
+                match surf {
+                    Surface::Cyl(_, r) => dv = dv.min((a * r * du).max(floor)),
+                    Surface::Cone(_, r, al) => {
+                        let rmax = (r + bb[1] * al.sin()).abs().max((r + bb[3] * al.sin()).abs());
+                        dv = dv.min((a * rmax * du).max(floor));
+                    }
+                    _ => {}
+                }
+            }
+            if labels {
+                let cap = fcap[fi];
+                du = du.min(cap / su);
+                dv = dv.min(cap / sv);
+            }
+            let nu = if du.is_finite() { ((bb[2] - bb[0]) / du).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            let nv = if dv.is_finite() { ((bb[3] - bb[1]) / dv).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            if nu > 1 || nv > 1 {
+                let (gu, gv) = ((bb[2] - bb[0]) / nu as f64, (bb[3] - bb[1]) / nv as f64);
+                let us: Vec<f64> = if nu > 1 { (1..nu).map(|i| bb[0] + gu * i as f64).collect() } else { vec![0.5 * (bb[0] + bb[2])] };
+                let vs: Vec<f64> = if nv > 1 { (1..nv).map(|j| bb[1] + gv * j as f64).collect() } else { vec![0.5 * (bb[1] + bb[3])] };
+                let keep = 0.3 * (if nu > 1 { gu * su } else { f64::INFINITY }).min(if nv > 1 { gv * sv } else { f64::INFINITY });
+                // Boundary segments in scaled coordinates, bucketed by v for the distance test.
+                let segs: Vec<(P2, P2)> = uvpolys.iter().flat_map(|p| (0..p.len()).map(move |k| ([p[k][0] * su, p[k][1] * sv], [p[(k + 1) % p.len()][0] * su, p[(k + 1) % p.len()][1] * sv]))).collect();
+                // Row by row (the same tests as point_in and a scan of all segments, without the
+                // cost per point): the boundary's crossings of the row, and the segments near it.
+                let mut grid_pts: Vec<(usize, usize)> = Vec::new();
+                for (iv, &v) in vs.iter().enumerate() {
+                    let mut xs: Vec<f64> = Vec::new();
+                    for poly in &uvpolys {
+                        let n = poly.len();
+                        let mut j = n - 1;
+                        for i in 0..n {
+                            let (a, b) = (poly[i], poly[j]);
+                            if (a[1] > v) != (b[1] > v) {
+                                xs.push((b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]) + a[0]);
+                            }
+                            j = i;
+                        }
+                    }
+                    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let sv_ = v * sv;
+                    let near: Vec<(P2, P2)> = segs.iter().filter(|(a, b)| a[1].min(b[1]) - keep < sv_ && a[1].max(b[1]) + keep > sv_).copied().collect();
+                    for (iu, &u) in us.iter().enumerate() {
+                        // Inside: an odd number of crossings right of u (strictly greater).
+                        let k = xs.partition_point(|&x| x <= u);
+                        if (xs.len() - k) % 2 == 0 {
+                            continue;
+                        }
+                        let s = [u * su, sv_];
+                        if near.iter().any(|&(a, b)| seg_dist(s, a, b) < keep) {
+                            continue;
+                        }
+                        grid_pts.push((iu, iv));
+                    }
+                }
+                // Inserted in the same order as before (u-major): equal Delaunay ties resolve alike.
+                grid_pts.sort_unstable();
+                // A regular grid is cocircular in every cell: the same tiny shift as the boundary's.
+                for uv in grid_pts.into_iter().map(|(iu, iv)| [us[iu], vs[iv]]) {
+                    let g = new_point(&mut m, uv);
+                    cdt.insert(TV { p: if grid_shift() { scb(uv, g) } else { sc(uv) }, g }).map_err(|e| format!("tessellate: {e:?}"))?;
+                }
+            }
+            t_grid = t_face.elapsed().as_secs_f64() * 1e3;
+            // Refinement: split triangles whose centre leaves the surface by more than the
+            // deflection.
+            let (mut t_in, mut t_chk, mut t_ins) = (0.0, 0.0, 0.0);
+            for _round in 0..10 {
+                let tq = std::time::Instant::now();
+                let inside = inside_faces(&cdt);
+                t_in += tq.elapsed().as_secs_f64() * 1e3;
+                let tq = std::time::Instant::now();
+                let mut adds: Vec<P2> = Vec::new();
+                for fh in cdt.inner_faces() {
+                    if !inside[fh.fix().index()] {
+                        continue;
+                    }
+                    let vs = fh.vertices();
+                    let p: Vec<P3> = vs.iter().map(|v| m.pos[v.data().g as usize]).collect();
+                    let c3 = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
+                    let cuv = {
+                        let q = vs.iter().fold([0.0, 0.0], |a, v| [a[0] + v.position().x, a[1] + v.position().y]);
+                        [q[0] / 3.0 / su, q[1] / 3.0 / sv]
+                    };
+                    let s3 = surf.at(cuv[0], cuv[1]);
+                    if dist(s3, c3) > defl {
+                        // Not on a constraint edge: the centroid is strictly inside the triangle.
+                        adds.push(cuv);
+                    }
+                }
+                t_chk += tq.elapsed().as_secs_f64() * 1e3;
+                if dbg {
+                    eprintln!("  face {fi} refine round {_round}: {} adds", adds.len());
+                }
+                if adds.is_empty() {
+                    break;
+                }
+                let tq = std::time::Instant::now();
+                for uv in adds {
+                    let g = new_point(&mut m, uv);
+                    cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?;
+                }
+                t_ins += tq.elapsed().as_secs_f64() * 1e3;
+            }
+            if dbg {
+                eprintln!("  face {fi} refine: inside {t_in:.2} ms, check {t_chk:.2} ms, insert {t_ins:.2} ms");
+            }
+            t_ref = t_face.elapsed().as_secs_f64() * 1e3;
+        }
+        let inside = inside_faces(&cdt);
+        for fh in cdt.inner_faces() {
+            if !inside[fh.fix().index()] {
+                continue;
+            }
+            let v = fh.vertices();
+            let (a, b2, c) = (v[0].data().g, v[1].data().g, v[2].data().g);
+            if a == b2 || b2 == c || a == c {
+                continue;
+            }
+            let uv = |k: usize| [v[k].position().x / su, v[k].position().y / sv];
+            if f.rev {
+                m.idx.extend_from_slice(&[a, c, b2]);
+                if labels {
+                    m.tri_uv.push([uv(0), uv(2), uv(1)]);
+                }
+            } else {
+                m.idx.extend_from_slice(&[a, b2, c]);
+                if labels {
+                    m.tri_uv.push([uv(0), uv(1), uv(2)]);
+                }
+            }
+            if labels {
+                m.tri_face.push(fi as u32);
+            }
+        }
+        if dbg {
+            eprintln!("tess face {fi} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    Ok(m)
+}

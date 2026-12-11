@@ -1,0 +1,163 @@
+nist/nist_ctc_01_asme1_rd: 21937 ms, raycast error 1.8e-4
+nist/nist_ctc_03_asme1_rc: 27308 ms, raycast error 1.4e-3
+nist/nist_ftc_06_asme1_rd: 41034 ms, raycast error 1.4e-4
+nist/nist_ftc_07_asme1_rd: 99127 ms, raycast error 3.7e-4
+nist/nist_ftc_08_asme1_rc: 53010 ms, raycast error 4.4e-4
+stopping: more models to do
+nist/nist_ftc_09_asme1_rd: 53061 ms, raycast error 1.3e-4
+nist/nist_ftc_10_asme1_rb: 57645 ms, raycast error 5.0e-5
+nist/nist_ftc_11_asme1_rb: 18677 ms, raycast error 6.1e-4
+abc/00000002: 28001 ms, raycast error 5.6e-4
+abc/00000065: 24543 ms, raycast error 1.1e-4
+abc/00000123: 13892 ms, raycast error 3.9e-4
+abc/00000163: 20359 ms, raycast error 2.4e-4
+abc/00000220: 97785 ms, raycast error 4.1e-4
+stopping: more models to do
+abc/00000268: 23892 ms, raycast error 5.0e-5
+abc/00000307: 23061 ms, raycast error 2.3e-3
+abc/00000346: 24964 ms, raycast error 2.1e-4
+abc/00000386: 15487 ms, raycast error 5.6e-4
+abc/00000444: 21019 ms, raycast error 7.5e-5
+abc/00000525: 12164 ms, raycast error 1.5e-4
+abc/00000590: 199676 ms, raycast error 1.8e-4
+abc/00000630: 20740 ms, raycast error 1.6e-7
+stopping: more models to do
+abc/00000694: 12439 ms, raycast error 0.0e+0
+abc/00000746: 38474 ms, raycast error 4.7e-4
+abc/00000785: 54448 ms, raycast error 1.5e-3
+abc/00000821: 84146 ms, raycast error 5.1e-4
+abc/00000858: 11964 ms, raycast error 3.9e-5
+abc/00000890: 11187 ms, raycast error 2.1e-4
+abc/00000953: 37041 ms, raycast error 2.6e-4
+abc/00001002: 74632 ms, raycast error 1.0e-4
+stopping: more models to do
+abc/00001034: 12483 ms, raycast error 1.1e-16
+abc/00001107: 13036 ms, raycast error 5.4e-4
+abc/00001171: 7824 ms, raycast error 1.2e-16
+abc/00001255: 7871 ms, raycast error 1.5e-4
+abc/00001313: 14228 ms, raycast error 1.6e-4
+abc/00001356: 53733 ms, raycast error 3.5e-4
+abc/00001402: 37907 ms, raycast error 3.1e-5
+stopping: more models to do
+abc/00001441: 41367 ms, raycast error 2.6e-4
+abc/00001486: 89574 ms, raycast error 1.7e-4
+abc/00001533: 34759 ms, raycast error 4.7e-4
+abc/00001569: 60012 ms, raycast error 1.8e-4
+abc/00001622: 23011 ms, raycast error 4.9e-4
+abc/00001666: 14552 ms, raycast error 6.5e-4
+abc/00001703: 15662 ms, raycast error 1.8e-3
+abc/00001744: 15714 ms, raycast error 6.2e-5
+stopping: more models to do
+abc/00001792: 11282 ms, raycast error 9.5e-5
+abc/00001832: 20128 ms, raycast error 1.8e-4
+abc/00001876: 13014 ms, raycast error 3.6e-4
+abc/00001973: 28315 ms, raycast error 3.2e-4
+abc/00002016: 27862 ms, raycast error 6.5e-4
+abc/00002052: 19017 ms, raycast error 3.6e-4
+abc/00002094: 14181 ms, raycast error 2.0e-4
+stopping: more models to do
+abc/00002139: 42864 ms, raycast error 3.8e-6
+abc/00002185: 12099 ms, raycast error 1.9e-4
+abc/00002223: 6808 ms, raycast error 1.4e-4
+abc/00002259: 20992 ms, raycast error 3.8e-4
+abc/00002293: 39749 ms, raycast error 1.2e-4
+abc/00002326: 18596 ms, raycast error 1.1e-3
+abc/00002364: 15524 ms, raycast error 2.3e-4
+abc/00002407: 17372 ms, raycast error 4.3e-4
+stopping: more models to do
+abc/00002464: 15710 ms, raycast error 1.7e-4
+abc/00002512: 13891 ms, raycast error 9.2e-5
+abc/00002554: 20337 ms, raycast error 1.9e-5
+abc/00002593: 16271 ms, raycast error 4.8e-4
+abc/00002634: 21385 ms, raycast error 8.3e-5
+abc/00002679: 21566 ms, raycast error 2.7e-4
+abc/00002710: 29731 ms, raycast error 7.3e-4
+abc/00002743: 9251 ms, raycast error 2.0e-7
+stopping: more models to do
+abc/00002777: 18885 ms, raycast error 5.1e-4
+abc/00002820: 31926 ms, raycast error 1.5e-4
+
+<--- Last few GCs --->
+
+[15909:0x352cc000]   275894 ms: Scavenge 7693.5 (8208.8) -> 7693.4 (8224.8) MB, pooled: 10 MB, 43.45 / 0.00 ms  (average mu = 0.295, current mu = 0.186) allocation failure; 
+[15909:0x352cc000]   276553 ms: Mark-Compact 7693.5 (8224.8) -> 7682.6 (8203.8) MB, pooled: 31 MB, 658.60 / 0.00 ms  (average mu = 0.307, current mu = 0.321) allocation failure; scavenge might not succeed
+
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x578312c node::OOMErrorHandler(char const*, v8::OOMDetails const&) [node]
+ 2: 0x59af9e8 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [node]
+ 3: 0x5b313e5  [node]
+ 4: 0x4630cd8  [node]
+ 5: 0x4630775  [node]
+ 6: 0x40ee577  [node]
+Aborted
+
+<--- Last few GCs --->
+
+[19902:0x1d388000]   171167 ms: Mark-Compact 7620.9 (8239.5) -> 7600.4 (8226.3) MB, pooled: 14 MB, 628.45 / 0.00 ms  (average mu = 0.217, current mu = 0.083) allocation failure; scavenge might not succeed
+[19902:0x1d388000]   172707 ms: Mark-Compact 7616.2 (8226.3) -> 7605.3 (8244.0) MB, pooled: 18 MB, 1536.68 / 0.00 ms  (average mu = 0.075, current mu = 0.002) allocation failure; scavenge might not succeed
+
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x578312c node::OOMErrorHandler(char const*, v8::OOMDetails const&) [node]
+ 2: 0x59af9e8 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [node]
+ 3: 0x5b313e5  [node]
+ 4: 0x40ee3a3 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [node]
+ 5: 0x40675f6 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType, v8::internal::AllocationOrigin, v8::internal::AllocationAlignment) [node]
+ 6: 0x40f7f7a v8::internal::Runtime_AllocateInYoungGeneration(int, unsigned long*, v8::internal::Isolate*) [node]
+ 7: 0x7fc18bfd36b6 
+Aborted
+abc/00002862: 25825 ms, raycast error 8.4e-5
+abc/00002920: 11303 ms, raycast error 1.8e-4
+abc/00002964: 4234 ms, raycast error 5.4e-4
+abc/00003008: 4859 ms, raycast error 1.5e-4
+stopping: more models to do
+abc/00003047: 19532 ms, raycast error 1.2e-4
+abc/00003083: 6571 ms, raycast error 3.9e-4
+abc/00003134: 10259 ms, raycast error 1.1e-4
+abc/00003185: 10732 ms, raycast error 4.5e-5
+stopping: more models to do
+abc/00003215: 6462 ms, raycast error 1.1e-5
+abc/00003253: 9027 ms, raycast error 1.0e-3
+abc/00003292: 5447 ms, raycast error 3.5e-4
+abc/00003331: 5812 ms, raycast error 6.4e-4
+stopping: more models to do
+abc/00003369: 4807 ms, raycast error 2.0e-4
+abc/00003400: 5705 ms, raycast error 3.2e-5
+abc/00003435: 5934 ms, raycast error 5.8e-4
+abc/00003475: 23126 ms, raycast error 1.6e-3
+stopping: more models to do
+abc/00003531: 5482 ms, raycast error 2.5e-4
+abc/00003570: 5929 ms, raycast error 2.4e-4
+abc/00003607: 6458 ms, raycast error 4.7e-4
+abc/00003641: 6935 ms, raycast error 4.6e-4
+stopping: more models to do
+abc/00003683: 3980 ms, raycast error 9.5e-8
+abc/00003728: 10444 ms, raycast error 5.7e-5
+abc/00003772: 6556 ms, raycast error 2.6e-5
+abc/00003815: 11409 ms, raycast error 1.7e-4
+stopping: more models to do
+abc/00003856: 7954 ms, raycast error 7.9e-5
+abc/00003904: 11566 ms, raycast error 1.1e-4
+abc/00003948: 13485 ms, raycast error 9.3e-4
+abc/00004003: 7313 ms, raycast error 1.3e-4
+stopping: more models to do
+abc/00004058: 9209 ms, raycast error 3.4e-4
+abc/00004106: 7100 ms, raycast error 3.3e-4
+abc/00004135: 9909 ms, raycast error 1.3e-3
+abc/00004211: 12900 ms, raycast error 2.7e-4
+stopping: more models to do
+abc/00004250: 8178 ms, raycast error 5.6e-4
+abc/00004314: 23373 ms, raycast error 1.6e-4
+abc/00004346: 8233 ms, raycast error 1.6e-4
+stopping: more models to do
+abc/00004375: 7106 ms, raycast error 3.8e-4
+1310 cases from 105 models; 6 skipped

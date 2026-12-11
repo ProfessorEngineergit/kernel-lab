@@ -1,0 +1,123 @@
+//! Primitive solids as general B-reps (box, cylinder) and joining B-reps, so that operations on
+//! general B-reps can take them as tools (split by a half-space, holes cut at once).
+
+use crate::fxhash::FxMap;
+use crate::gbrep::*;
+use crate::geom::*;
+
+const TOL: f64 = 1e-7;
+
+/// A box: corner o, right-handed orthonormal axes, extents.
+pub fn box_brep(o: P3, ex: P3, ey: P3, ez: P3, l: [f64; 3]) -> GBrep {
+    let mut g = GBrep::default();
+    let corner = |i: usize, j: usize, k: usize| add(o, add(add(mul(ex, l[0] * i as f64), mul(ey, l[1] * j as f64)), mul(ez, l[2] * k as f64)));
+    for k in 0..2 {
+        for j in 0..2 {
+            for i in 0..2 {
+                g.verts.push(GVert { p: corner(i, j, k), tol: TOL });
+            }
+        }
+    }
+    let vid = |i: usize, j: usize, k: usize| i + 2 * j + 4 * k;
+    let mut edges: FxMap<(usize, usize), usize> = FxMap::default();
+    // Faces: outward normal and corners counter-clockwise seen from outside.
+    let faces: [(P3, [usize; 4]); 6] = [
+        (mul(ez, -1.0), [vid(0, 0, 0), vid(0, 1, 0), vid(1, 1, 0), vid(1, 0, 0)]),
+        (ez, [vid(0, 0, 1), vid(1, 0, 1), vid(1, 1, 1), vid(0, 1, 1)]),
+        (mul(ey, -1.0), [vid(0, 0, 0), vid(1, 0, 0), vid(1, 0, 1), vid(0, 0, 1)]),
+        (ey, [vid(0, 1, 0), vid(0, 1, 1), vid(1, 1, 1), vid(1, 1, 0)]),
+        (mul(ex, -1.0), [vid(0, 0, 0), vid(0, 0, 1), vid(0, 1, 1), vid(0, 1, 0)]),
+        (ex, [vid(1, 0, 0), vid(1, 1, 0), vid(1, 1, 1), vid(1, 0, 1)]),
+    ];
+    for (n, c) in faces {
+        let mut w = Vec::new();
+        for k in 0..4 {
+            let (a, b) = (c[k], c[(k + 1) % 4]);
+            let key = (a.min(b), a.max(b));
+            let e = *edges.entry(key).or_insert_with(|| {
+                let (p, q) = (g.verts[key.0].p, g.verts[key.1].p);
+                g.edges.push(GEdge { curve: Some(Curve::Line { p, d: unit(sub(q, p)) }), t0: 0.0, t1: dist(p, q), v0: key.0, v1: key.1, tol: TOL, pcs: Vec::new() });
+                g.edges.len() - 1
+            });
+            w.push((e, a == key.0));
+        }
+        let x = unit(sub(g.verts[c[1]].p, g.verts[c[0]].p));
+        g.faces.push(GFace { surf: Surface::Plane(Ax::new(g.verts[c[0]].p, n, Some(x))), rev: false, wires: vec![w], tol: TOL });
+    }
+    g.shells.push((0..6).collect());
+    g.solids.push(vec![0]);
+    g
+}
+
+/// A cylinder on a base circle (centre, unit axis, radius) of height h, the seam along x.
+pub fn cylinder_brep(base: P3, axis: P3, x: P3, r: f64, h: f64) -> GBrep {
+    let ax = Ax::new(base, axis, Some(x));
+    let top = add(base, mul(ax.z, h));
+    let mut g = GBrep::default();
+    g.verts.push(GVert { p: add(base, mul(ax.x, r)), tol: TOL });
+    g.verts.push(GVert { p: add(top, mul(ax.x, r)), tol: TOL });
+    let tau = std::f64::consts::TAU;
+    let ax_top = Ax { o: top, ..ax };
+    // Edges: bottom circle, top circle, seam.
+    g.edges.push(GEdge { curve: Some(Curve::Circle { ax, r }), t0: 0.0, t1: tau, v0: 0, v1: 0, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, 0.0], d: [1.0, 0.0] }, None)] });
+    g.edges.push(GEdge { curve: Some(Curve::Circle { ax: ax_top, r }), t0: 0.0, t1: tau, v0: 1, v1: 1, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, h], d: [1.0, 0.0] }, None)] });
+    g.edges.push(GEdge {
+        curve: Some(Curve::Line { p: g.verts[0].p, d: ax.z }),
+        t0: 0.0,
+        t1: h,
+        v0: 0,
+        v1: 1,
+        tol: TOL,
+        // Forward use at u = 2π (going up), reversed use at u = 0.
+        pcs: vec![(0, PCurve::Line { o: [tau, 0.0], d: [0.0, 1.0] }, Some(PCurve::Line { o: [0.0, 0.0], d: [0.0, 1.0] }))],
+    });
+    // Lateral face: rectangle [0, 2π] x [0, h], counter-clockwise.
+    g.faces.push(GFace { surf: Surface::Cyl(ax, r), rev: false, wires: vec![vec![(0, true), (2, true), (1, false), (2, false)]], tol: TOL });
+    // Bottom disc faces -axis (the circle reversed), top disc faces +axis.
+    g.faces.push(GFace { surf: Surface::Plane(Ax::new(base, mul(ax.z, -1.0), Some(ax.x))), rev: false, wires: vec![vec![(0, false)]], tol: TOL });
+    g.faces.push(GFace { surf: Surface::Plane(Ax::new(top, ax.z, Some(ax.x))), rev: false, wires: vec![vec![(1, true)]], tol: TOL });
+    g.shells.push(vec![0, 1, 2]);
+    g.solids.push(vec![0]);
+    g
+}
+
+/// Both B-reps in one (their solids side by side).
+pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
+    let mut g = a.clone();
+    let (nv, ne, nf, ns) = (a.verts.len(), a.edges.len(), a.faces.len(), a.shells.len());
+    g.verts.extend(b.verts.iter().cloned());
+    g.edges.extend(b.edges.iter().map(|e| {
+        let mut e = e.clone();
+        e.v0 += nv;
+        e.v1 += nv;
+        for pc in &mut e.pcs {
+            pc.0 += nf;
+        }
+        e
+    }));
+    g.faces.extend(b.faces.iter().map(|f| {
+        let mut f = f.clone();
+        for w in &mut f.wires {
+            for u in w {
+                u.0 += ne;
+            }
+        }
+        f
+    }));
+    g.shells.extend(b.shells.iter().map(|s| s.iter().map(|x| x + nf).collect()));
+    g.solids.extend(b.solids.iter().map(|s| s.iter().map(|x| x + ns).collect()));
+    g
+}
+
+/// Corners of a B-rep's vertex box.
+pub fn bbox(g: &GBrep) -> (P3, P3) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in &g.verts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v.p[k]);
+            hi[k] = hi[k].max(v.p[k]);
+        }
+    }
+    (lo, hi)
+}

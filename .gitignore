@@ -4,3 +4,16 @@ build/
 corpus/*/
 *.step
 *.stp
+bench/results/*.jsonl
+kernel/target/
+bench/occt-native/runner
+bench/cases/corpus-parts/
+bench/tools/facevol
+bench/tools/topo
+bench/tools/meshedges
+bench/tools/brepcheck
+bench/tools/badface
+bench/tools/shells
+bench/tools/wiredist
+bench/tools/shellcontact
+bench/cases/*-parts/

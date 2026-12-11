@@ -1,0 +1,19 @@
+/** The kernel under test (kernel/, Rust). Native: a process per case, same protocol as OCCT native. */
+import { resolve } from 'node:path';
+import { OcctNativeDriver } from './occt-native.ts';
+
+export class LabDriver extends OcctNativeDriver {
+  override readonly name: string;
+  constructor(kind: 'native' | 'wasm') {
+    super();
+    if (kind === 'wasm') {
+      this.name = 'lab-wasm';
+      this.runner = process.execPath;
+      this.prefix = [resolve(import.meta.dirname, 'wasi-run.mjs'), resolve(import.meta.dirname, '../../../kernel/target/wasm32-wasip1/release/bzk-run.wasm')];
+    } else {
+      this.name = 'lab-native';
+      // BZK_RUNNER: another build of the runner (development).
+      this.runner = process.env.BZK_RUNNER ?? resolve(import.meta.dirname, '../../../kernel/target/release/bzk-run');
+    }
+  }
+}

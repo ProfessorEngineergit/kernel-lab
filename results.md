@@ -1,4 +1,521 @@
 # Results
 
-One line per experiment: date, idea, reliability, speedup over OCCT, kept or not, what was learned.
+One entry per experiment: date, idea, reliability, speedup over OCCT, kept or not, what was learned.
+Speedups are geometric means of (OCCT time / bzk time) over cases both get right; times are
+medians of up to 5 repetitions of the operation alone.
 
+## 2026-12-06 — Baselines (constructed cases, 69)
+- occt-wasm 5.25.1 (OCCT 8 dev, wasm, single thread): 64 pass, 3 fail, 2 unsupported (no
+  per-face offset in that build). Fails: `fillet/eats-top-face` (refuses), `shell/rounded-box-t4-r3`
+  (refuses: shell thicker than fillet), `split/cylinder-through-axis` (9 faces: lateral face split at
+  its seam).
+- occt-native 7.6.3 (Ubuntu package): 66 pass, same 3 fails.
+- Harness notes: OCCT reuses a triangulation stored in BREP text, so the checker meshes a copy;
+  ray-cast reference volumes need ~768² rays per axis on thin parts (error 1e-2 at 256², 1e-3 at 768²).
+  NIST CTC-02 as read by OCCT has a face overlapping another (fails the input check): only its
+  import case is kept.
+
+## 2026-12-06 — Prototype 1: planar booleans by per-face 2D overlay (kept, for now)
+- Idea: for each face of A, the part inside B is the face ∩ (B's cross-section in that face's
+  plane). Cross-sections at the plane shifted ±1e-12·size sort out coplanar contact (same/opposite
+  side) without special cases. 2D overlays with i_overlay (MIT/Apache-2.0) on one fixed 10 nm grid;
+  B-rep rebuilt by welding (5e-8 mm), T-junction splitting, and pairing half-edges around each edge
+  (so solids touching along an edge come out as two solids).
+- Planar only (line profiles, boxes, transforms, booleans, split). 15/15 supported constructed
+  cases pass, including coplanar faces, flush pockets, 1e-5 slivers, edge contact, plane through
+  edges.
+- Speed, native bzk vs native OCCT 7.6: booleans 14.6x (8 cases), split 5.2x (3).
+  vs OCCT wasm: 18.5x and 8.3x — but bzk was native there; wasm vs wasm still to measure.
+- Learned: welding tolerance must sit above the 2D snapping grid; the overlay library's adaptive
+  scale made snapping depend on the size of the clip polygons (a huge split tool gave 1e-7 slivers);
+  one fixed grid for the whole model fixed it. Weak spot: still tolerances (weld, grid), and no
+  curves at all.
+
+## 2026-12-06 — Prototype 1 in WebAssembly (wasm32-wasip1 + simd128, Node/V8)
+- Same 15/15 pass in wasm. Against occt-wasm: booleans 2.9x, split 1.1x (wasm vs wasm). bzk in
+  wasm is ~6-10x slower than bzk native, a much bigger gap than OCCT's (~1.3x): the overlay
+  library's allocation and hashing, and i64/i128 arithmetic, are slow in wasm.
+- Tried: (a) skip faces whose box is clear of the other solid (keep/drop decided without overlay),
+  (b) a 32-bit overlay grid scaled per boolean (2^29/(3·extent)), (c) weld tolerance 4e-9·size.
+  Result 8/15: (b) snaps to ~1e-7 mm on a 20 mm part, coarser than the weld tolerance; vertices of
+  adjacent faces no longer meet (non-manifold/open edges) and a 1e-5 sliver loses 1e-6 of volume.
+  (b) and (c) dropped. (a) kept: 15/15, booleans 3.8x over occt-wasm, 15.4x native over native.
+- Learned: 32-bit integer coordinates are not enough for a 10 nm grid on real part sizes. The
+  remaining wasm cost has to go by cutting work (fewer overlays, less allocation), not precision.
+
+## 2026-12-06 — Honest timing, then the B-rep assembly hot spot (kept)
+- Timing fix: the timed work now includes building the final B-rep (it had been left out, which
+  flattered bzk; OCCT's time always included its topology).
+- Profile (callgrind, box union): 94% of the time in `assemble`, 6% in the boolean. The T-junction
+  search walked every grid cell (size/64) in an edge's box: a diagonal edge visited up to 66³
+  cells, each through SipHash. Replaced by vertices sorted along the axis in which the edge is
+  shortest (binary search for candidates) and a multiply-rotate hasher for integer keys.
+- Box union 0.52 → 0.047 ms, rotated-box octagon 0.90 → 0.046 ms (warm, 2000 reps).
+- 15/15 still pass in both builds. Booleans 25.5x over occt-wasm (wasm vs wasm), split 13.4x;
+  native vs native 77x and 30.6x. Planar cases only (8 boolean, 3 split): curved cases are all
+  still unsupported, so these factors say nothing yet about the corpus.
+- Learned: measure before optimising; the expensive part was bookkeeping, not geometry.
+
+## 2026-12-06 — What is published about Parasolid's speed (research, no measurement)
+- No controlled public timing comparison of Parasolid with OCCT or ACIS was found. Siemens'
+  release posts (v30.1–v39.0, blogs.sw.siemens.com/plm-components) describe speedups only
+  qualitatively (caching, multithreading, incremental faceting). Evidence on OCCT vs Parasolid is
+  anecdotal: an OCCT forum user called a 1-2 s flange boolean with fillets "not as fast as
+  Parasolid" (dev.opencascade.org); Hacker News reports (2016, OCCT 6.9/7.0) call OCCT booleans
+  slow and error-prone; OCCT's own profiling put 89% of boolean time in intersection
+  (opencascade.blogspot.com, 2008).
+- Consequence for this project: the only measurable target is a factor over OCCT. As a working
+  assumption, Parasolid is faster than OCCT by an unknown factor, plausibly small integers on
+  typical parts; so we aim for ≥10x over OCCT at equal or better reliability in every category,
+  which leaves margin for that unknown. This is a target, not a claim.
+- Added 2026-12-10 (from the project owner, secondary summary, no primary measurements): the
+  Parasolid licence is said to forbid publishing head-to-head timings; industry lore puts
+  Parasolid at "2x to 10x+" faster than OCCT on complex B-rep work (booleans 3-10x, blends and
+  shelling much more) and more robust on near-tangent, coincident and sliver cases; default
+  linear tolerance 1e-8 vs OCCT's 1e-7; analytic/procedural intersection curves instead of dense
+  B-spline approximations; fine-grained multithreading. Unverified, so it only sharpens the
+  target: >=10x over OCCT stays the working goal, with reliability on tangent/coincident cases
+  as the place to beat OCCT. Ideas taken from it: exact analytic intersection curves where both
+  surfaces are elementary (plane/plane, plane/cylinder, coaxial cases), threads per face pair.
+
+## 2026-12-06 — Prototype 2: prisms with exact arcs (kept)
+- Idea: most sketch-and-extrude parts are prisms: a stack of slabs [z0, z1] × 2D region bounded by
+  lines and circular arcs, in a frame. Booleans of prisms with parallel axes (planar solids are
+  converted when all their faces are across or along the axis) are 2D booleans per slab; caps come
+  from differences of neighbouring slabs, walls are extruded segments (planes, cylinders).
+- 2D booleans with exact arcs: every circle becomes the same regular 256-gon at fixed angles of
+  the frame (coincident circles give identical chords, arc ends are projected onto the polygon);
+  i_overlay gives the topology; each output edge is traced back to its line or circle through a
+  grid over the input polygon edges; runs on one carrier become one segment; vertices between
+  carriers are input endpoints or exact line/circle intersections. Non-zero fill on oriented
+  regions makes "cut 12 tools" one boolean per slab.
+- New B-rep (cbrep): planes and cylinders, line and circle edges, weld + T-junctions along lines
+  and arcs + pairing (arcs keyed by canonical direction and midpoint) + OCCT BREP text with
+  parameter lines on cylinders and two-curve seams.
+- Constructed cases: 29 pass, 0 fail, 40 unsupported (was 15). New passes include holes, slots,
+  rounded rectangles, coaxial coincident cylinders, stepped shaft, 12 holes (separate and
+  overlapping), a cylinder tangent to a face, and split/cylinder-through-axis (both OCCT builds fail
+  that one).
+- Speed, geometric mean over cases both pass: wasm vs occt-wasm 11.8x (28 cases; boolean 15.1x,
+  cut12 12.0x, extrude 9.6x, split 16.2x, transform 4.6x); native vs occt-native 22.6x (boolean
+  46.8x). Ring of 12 overlapping holes: 2 ms vs OCCT 120 ms native.
+- Two profiling fixes on the way: cutMany as one boolean (12-hole plate 27.5 → 8.5 ms), and edge-index
+  cells sized from the mean edge length instead of the model (8.5 → 1.5 ms for the 12-hole plate).
+- Limits: only prisms along one axis (cross cylinders, revolve, fillets, ... unsupported); the
+  256-gon decides topology, so contacts closer than its sag (7.5e-5·r) can be misjudged.
+
+## 2026-12-06 — Hybrid driver: bzk first, OCCT for what bzk does not support
+- `hybrid-native` / `hybrid-wasm`: a case bzk reports unsupported goes to OCCT; every other bzk
+  outcome stands. Fallback time is OCCT's alone.
+- Constructed: hybrid-native 67/69 (occt-native 66/69), geometric-mean speedup 4.3x over all 65
+  cases both pass; hybrid-wasm 65/69 (occt-wasm 64/69), 3.2x over 63. The factor rises with every
+  class bzk covers itself (OCCT-handled cases count as 1x).
+
+## 2026-12-06 — Solids of revolution (kept)
+- Idea: a full-turn solid is a region in the (r, h) half-plane; booleans of solids sharing an
+  axis line are 2D booleans of their regions (same exact-arc machinery as prisms). Each profile
+  segment turns into one face whose parameter domain is a rectangle, so the builder hands the
+  B-rep its parameter lines (u along circles, v along the seam) and its poles (degenerate edges):
+  planes (discs, rings), cylinders, cones, spheres, tori, written as OCCT elementary surfaces.
+- Also: spheres take any axis through their centre (two spheres use the line through both);
+  a box acts as a stack of discs within the other solid's radius for intersect/cut when its side
+  faces stay outside that radius (sphere ∩ slab); coaxial circle lofts are cones; a sweep along a
+  straight line across the profile is an extrusion; disc/ring prisms convert to revolutions and
+  plane/cylinder-only revolutions to prisms. Profiles of separate circles skip the overlay.
+- Constructed: 38 pass, 0 fail, 31 unsupported (was 29). New: revolve ring/on-axis/torus/cone tip,
+  loft cone-frustum/three-circles, sweep/line, sphere-slab, sphere-minus-sphere.
+- Speed (geometric mean over cases both pass): wasm vs occt-wasm 14.8x (37 cases); native vs
+  occt-native 35.7x (37). Hybrid (bzk + OCCT fallback): native 67/69 vs 66/69 at 8.3x over all
+  65 cases both pass; wasm 65/69 vs 64/69 at 5.1x over 63.
+
+## 2026-12-06 — Fillet, chamfer, shell, offset, remove as 2D edits (kept)
+- Idea: on a prism, an edge along the axis is a corner of the 2D region; on a solid of
+  revolution, a circular edge is a corner of the (r, h) profile. Fillet/chamfer = round/bevel that
+  corner (the setbacks must fit the segments, else the request is refused: fillet/too-big).
+  A box takes the picked edge's direction as its prism axis. Shell with an open cap = full slab of
+  thickness t plus (region − region eroded by t); erosion offsets lines, shrinks arcs (they vanish
+  at r ≤ t, giving sharp inner corners), rounds concave corners. Offset of a cap moves the slab
+  end; offset of a wall shifts a line (neighbours re-trimmed) or changes a circle's radius. Remove
+  of a hole drops its loop; remove of a round restores the corner.
+- Constructed: 52 pass, 0 fail, 17 unsupported (was 38). bzk passes fillet/eats-top-face,
+  shell/rounded-box-t4-r3 and split/cylinder-through-axis, which OCCT fails, and both offset cases,
+  which occt-wasm does not support.
+- Hybrid (bzk + OCCT fallback): 69/69 native and wasm (OCCT alone 66/69 and 64/69).
+  Speed over cases both pass: lab-wasm 14.4x over occt-wasm (46 cases), lab-native 40.2x (48);
+  hybrid-wasm 6.8x (63), hybrid-native 14.1x (65). Timings taken while the corpus generator ran in
+  the background (noisier, likely pessimistic for both sides).
+- Still unsupported: 3D blends (fillet/chamfer of edges in several directions, boss root, hole
+  edge), partial and helical revolve, smooth/ruled polygon lofts, sweep along a curve, cross
+  cylinders, sphere touching a box, draft, taper, spline profiles.
+
+## 2026-12-06 — General B-rep: STEP import, STEP export, tessellation (kept)
+- Idea: a general B-rep (gbrep.rs) with OCCT's parametrisations (plane, cylinder, cone, sphere,
+  torus, B-spline, extrusion, revolution surfaces; line, circle, ellipse, B-spline curves), read
+  straight from STEP Part 21 (step.rs, stepin.rs), written as OCCT BREP text, STEP AP214
+  (stepout.rs) and a watertight display mesh (tess.rs, constrained Delaunay in UV with spade 2.15,
+  MIT/Apache-2.0). Parameter curves: exact lines where the curve is affine in UV, else C1 cubic
+  Hermite pieces refined against the projection of the 3D curve.
+- Import check (bench/src/try-import.ts: native BRepCheck, then the shared checker, volume
+  against OCCT's import of the same file to 1e-6): 97 of 111 corpus models valid, 2 volume
+  differences, 12 refused as unsupported (6 parameter-space wire gaps, 4 closed non-periodic
+  B-spline faces crossed at their seam, 1 offset surface; none wrong silently).
+- The two volume differences are OCCT's: on NIST ctc_02 OCCT's own parameter curves lie up to
+  0.094 mm off its B-spline faces (its edge tolerance grows to 9.4e-2) where ours stay within
+  1.7e-5 mm, so OCCT's face areas differ by 1e-4 and its volume by 6e-6. (4058: 3e-6, not yet
+  traced.) NIST ctc_02, 04, 05 also carry open construction surfaces beside the solid, which
+  OCCT's import keeps (the corpus gate refuses those imports); the reference is now the solid's
+  volume.
+- Lessons: (1) many STEP B-spline edges lie up to 5e-3 mm off their faces; fitting the parameter
+  curve to the 3D curve itself never converges, fitting to its projection does (error measured
+  against the projection, derivatives by central differences of projections). (2) Poles and
+  apexes need degenerate edges in the right place and edges split at the pole; seams of closed
+  faces go through the widest free gap between the face's own vertices, toward the face.
+  (3) Plane edges need a tolerance covering their distance to the plane.
+- Speed, native, NIST ctc_01: import 7.4 ms vs OCCT 120 ms (16x), STEP roundtrip 6.0 ms vs 417 ms
+  (70x), tessellate 9.3 ms vs 21 ms (2.3x). ctc_02 import 124 ms vs 739 ms (6x; 80 % in parameter
+  curves, NURBS evaluation dominates).
+
+## 2026-12-10 — Booleans on general B-reps: topology from a mesh, geometry exact (kept)
+- Idea (DESIGN.md, gbool.rs): intersect labelled tessellations of both solids with exact
+  orient3d predicates (robust 1.2, MIT/Apache-2.0); the crossing loops give the topology (which
+  faces meet, where edges pierce faces). Every event is then solved exactly (edge-face Newton),
+  every run between events traced exactly on both surfaces (marching with chord/tangent
+  agreement), stored as C1 cubic B-splines with parameter curves on both faces. Exact checks
+  refuse wherever mesh and exact topology could differ (traced curve leaving its face, a corner
+  the mesh did not resolve, crossings beyond an edge's end); refused attempts retry on meshes
+  4x and 16x finer, then return "unsupported" so the hybrid gives the case to OCCT.
+- Split = common + cut with a half-space box; 12 holes = one cut with the merged disjoint tools.
+- Boolean category (fuse/cut/intersect of turned and shifted copies of every corpus model),
+  first full pass: 254 pass, 11 fail, 173 unsupported of 438. Of the 156 non-passing cases (other
+  than STEP import gaps), after two fixes: 78 pass, 15 fail, 63 unsupported.
+  Fixes: (1) edge tolerance from the curve/parameter-curve deviation sampled 15 times per piece
+  instead of 3 (2464: BRepCheck InvalidCurveOnSurface); (2) face boundary polygons sampled
+  adaptively to defl/2 instead of 24 points per edge (a circle of radius 41 sagged 0.34 mm, so
+  correct curves were refused as leaving their face).
+- Every remaining fail checked so far is a case OCCT 7.6 native also gets wrong (163, 346, 1622,
+  2679, 2820, 3435, 3815, ftc_06, ftc_11: OCCT with wrong volume or error; ours mostly with the
+  right volume but a checker mesh that is not manifold). 2679: a real 0.013 mm^3 lens-shaped void
+  between a cylinder and an almost tangent plane; OCCT's mesher folds at its thin tip.
+- Speed, native: ctc_01 fuse/cut/intersect turned copies 18-24 ms (OCCT native: error on all
+  four, occt-wasm 1652 ms for the one it does); 12 holes in ctc_01 38 ms vs OCCT 119 ms;
+  ctc_03 12 holes: unsupported (tangent intersection), OCCT 1713 ms.
+- Lessons: the mesh is a good oracle for topology only where it resolves the geometry; every
+  place it may not (corners, tangencies, sagging boundaries) needs an exact check that refuses,
+  and refusal plus a finer retry is cheap compared to a wrong answer.
+
+## 2026-12-10 — Tessellate-case volumes: the reference is the inaccurate side (finding, no change)
+- 22 of the 25 `tessellate` fails are B-rep volume differences of 1e-9 to 1e-8 relative
+  (`volumeTol` 1e-9). abc/00000123 is a plain cylinder, r = 41.1521582 mm, h = 25.4 mm:
+  exact volume pi r^2 h = 135135.3037709806. bzk's B-rep, measured by the checker (occt-wasm):
+  135135.30377098054. Corpus reference (occt-wasm's volume of its own STEP import):
+  135135.3027947387, off by 7e-9. OCCT 7.6 native gives the exact value for both its own import
+  and bzk's. occt-wasm gives the reference value for OCCT 7.6's BREP of the same solid (a
+  RectangularTrimmedSurface cylinder), so its default volume integration depends on the
+  representation at this level.
+- Writing exact plane parameter curves into bzk's BREP (as OCCT does) changes none of these
+  volumes (kept: it is OCCT's usual form).
+- Not changed: the references and the tolerance stay as generated (rule: no baseline changes).
+  To decide with the owner: recompute every volume reference and every checked volume with an
+  accurate integration (the same for all drivers), or keep the cases as they are.
+- abc/00001486 is different: bzk's import differs from OCCT 7.6's by 9e-7 (adaptive
+  integration on both); a real import difference still to trace.
+
+## 2026-12-10 — Coarser cylinder meshes and a shifted grid for boolean meshes (not kept)
+- Idea: the labelled mesh costs ~92% of a boolean's time; cylinders were meshed with a length
+  cap of 3x the arc step along the axis. `BZK_CYL_ASPECT=12` cuts 1533's 12 holes from 640 ms
+  to 119 ms.
+- Measured on nist + abc/00000-01999 booleans, split and cut12 (335 cases, native):
+  aspect 3: 230 pass, 6 fail, 99 unsupported; aspect 12: 229 / 5 / 101; 1.40x faster on the 228
+  both pass. 65 and 386 cut-12 turned unsupported at 12: a row of mesh vertices fell exactly on
+  the model's plane z=0 (holes centred on it), an exact zero the mesh cannot decide.
+- Shifting the interior grid of boolean meshes by an irrational fraction of a step fixed those
+  two, but over the 335 cases it gave 226 / 9 / 100 at aspect 3 (1832 turned copies pass ->
+  BRepCheck invalid; 346, 1569 cut12, 1973 turned unsupported "branch point").
+- Not kept: default stays aspect 3 without shift. Lesson: the mesh-guided boolean's outcome
+  moves with mesh details in about 3% of cases both ways, and 1832 shows a wrong result can
+  hide behind a mesh that happens to work. Exact topology decisions (no mesh oracle) are the
+  way to reliability; first for splits by a plane (gsplit).
+
+## 2026-12-10 — Exact plane split (gsplit.rs, kept)
+- Idea: a split by a plane needs no mesh oracle. The sign of h(p) = (p - o).n decides every
+  vertex (below / on / above within one tolerance), edges are cut at analytic roots (line,
+  circle, ellipse; bisection on B-splines), and on a face the zero set of h is a set of
+  iso-parameter lines (plane/plane; cylinder, cone, sphere, torus, revolution with axis along
+  n; cylinder, cone and extrusion parallel to the plane; a plane holding a cone's axis) or a
+  graph v = f(u) (oblique cylinder, cone, extrusion; fitted as C1 cubic B-spline to 1e-7 with
+  its parameter curve). The face's boundary meets each line at events (crossing vertices,
+  vertices on the plane, runs of boundary on the plane); ordered along the line, each crossing
+  says from the boundary's direction whether the face lies before or after it, so the arcs
+  inside the face follow without parity or any mesh. Faces, edges and vertices on the plane are
+  exact: a face on the plane goes to the part its material is in; an edge on the plane bounds
+  the cut face exactly when the solid's wedge at the edge holds the plane's direction on that
+  side. The mesh-guided boolean stays as the fallback inside bzk where gsplit refuses.
+- Reliability, split category (214 cases incl. constructed; OCCT 7.6 native 190/210):
+  before 113 pass / 3 fail / 98 unsupported; gsplit v1 (iso-lines) 163 / 3 / 48; with graphs
+  177 / 3 / 34; with exact event parameters, nearest-line assignment and cone generators
+  183 / 4 / 27. No case went from pass to fail or unsupported at any step.
+- The one new fail (abc/00004106 split-oblique, volume +4.3e-6 relative, tolerance 1e-6) is a
+  case OCCT also fails the same way: same 3 solids, 29 faces and area 203.4738, OCCT volume
+  +2.3e-6.
+- Speed: split 7.0x faster than OCCT 7.6 native (geometric mean over the 177 cases both pass;
+  mid-z splits typically 0.1-2 ms vs OCCT 6 ms).
+- Left: 14 cases fail in STEP import (wire not closed in parameter space, offset surfaces,
+  poles); 6 need general intersection curves (sphere, torus, revolution, B-spline faces
+  crossed obliquely); a few tangencies (apex on the plane, edge touching the plane).
+- Lesson: exact topology from signs and analytic roots is both more reliable and much faster
+  than the mesh oracle; the same idea extends to booleans where one operand's faces are planes
+  (cut12's cylinders against planar faces, box tools).
+
+## 2026-12-10 — Closed B-spline surfaces as periodic in STEP import (kept)
+- Idea: B-spline surfaces closed in u or v (lofted tubes, revolved splines) are evaluated with
+  wrap-around; a face's seam sits at the domain start and its pcurves move into the domain by
+  whole periods, or the face is refused when it straddles the closure.
+- Full corpus (abc + nist): 74 cases from unsupported to pass, 3 to fail, none from pass to fail.
+  Two of the new fails fail in OCCT the same way (split-oblique 4106 and 4211); the third is
+  4211 tessellate, volume 5.8e-8 relative off the OCCT reference at a 1e-9 tolerance (the open
+  reference-volume question).
+
+## 2026-12-10 — Corpus fix: fillet and chamfer picks took concave edges
+- The generator's convexity probe (a point just inside along the bisector of the outward normals
+  must be material) holds at concave edges too. 16 of 75 models had a concave edge among the
+  picks with an expected volume for a convex blend: no correct kernel could pass them.
+- Fix: also require the two points beyond one face's plane and behind the other's to be outside.
+  Only fillet and chamfer cases were rebuilt (`gen-corpus --blends`); the other 1160 cases are
+  byte-identical. 4 models lost their blend cases (no convex edge left), 12 got new picks.
+- Both OCCT baselines rerun on the new cases: fillet 56/79 (was 41/75), chamfer 46/74 (was 36/75).
+
+## 2026-12-10 — Exact fillet and chamfer of straight edges between planes (gfillet.rs, kept)
+- Idea: most picked edges are straight convex edges between two planes with planar end faces.
+  There the blend is exact: a cylinder of radius r (or a chamfer plane) tangent to both faces,
+  the side edges trimmed where the tangent lines meet them, circle or ellipse cuts in the end
+  faces. No mesh, no tracing.
+- Bugs found on the way: the blend face's edge uses must be opposite to the neighbour's as seen
+  from the oriented faces (a reversed neighbour flips the stored flag); the fillet cylinder's
+  frame must turn from the first tangent line to the second; the ellipse frame must be
+  right-handed (the curve is written out with z and x only, OCCT derives y); pcurves must stay
+  on the near side of the cylinder seam.
+- Safety: a blend that removes part of a face holding another edge (a hole close to the edge)
+  or overlaps another blend in a face is refused; this turned the last wrong result
+  (2820 chamfer through a hole) into a refusal.
+- Corpus (abc + nist): fillet 30/71, chamfer 30/71, no wrong result; OCCT 49/71 and 43/71.
+  Speed where both pass: fillet 51.7x over OCCT native, 64.6x over occt-wasm; chamfer 45.8x
+  and 69.1x (typically 0.1-2 ms vs 10-100 ms).
+- Open: 26 cases whose edge runs tangentially into a rounded corner. A CAD fillet follows the
+  tangent chain, the corpus reference assumes the single edge; OCCT fails 18 of the 26. The
+  reference for these needs a decision (see STATE.md); bzk refuses them meanwhile.
+
+## 2026-12-10 — Exact shell by face offsets (gshell.rs, kept)
+- Idea: hollowing is an offset, and offsets of planes, cylinders, cones, spheres and tori are
+  the same kinds of surface. Move every kept face inward by t, keep the opened faces, solve the
+  vertices on the moved faces, refit the edges (lines, coaxial circles) and build the result
+  directly: the solid's faces, the inner offset turned inside out, the rim in each opened face.
+  No boolean, no mesh. Concave edges get the rolling ball OCCT's default join puts there:
+  a cylinder (straight edge), a torus ring (closed circle round a boss), a ball at a corner of
+  three concave edges.
+- Every change of topology the offset would need is refused: an edge that shrinks or turns,
+  wires of a face that meet, a rim that is not a ring, a face that vanishes.
+- Steps (shell category, abc + nist + constructed, 109 cases): 13 pass (convex and tangent
+  edges only) -> 15 (cylinders at concave edges) -> 18 (torus rings) -> 22 (outer wire found
+  by orientation) -> 23 (corner balls) -> 24 (vertices on tangent circles and coplanar
+  neighbours). No wrong result at any step.
+- Corpus (abc + nist): 20/105 vs OCCT 29/105 (OCCT native and occt-wasm); 47.9x faster than
+  OCCT native, 63.7x than occt-wasm, where both pass. bzk passes one OCCT fails.
+- Learned: the face pick must follow the same rule as the baseline (distance between shapes);
+  31 picks fall in holes and are ambiguous for both. Offsets must be checked at the surface
+  point, not on the edge (STEP edges sit within tolerance of their faces).
+
+## 2026-12-10 — STEP import: B-spline faces with a pole, sloppy wire junctions (not kept)
+- Idea 1 (poles): four models (307, 1216, 1920, 4286) are refused because an edge reaching a
+  collapsed boundary line of a B-spline surface gets no parameter curve. At the pole the
+  Jacobian solve gives a derivative of 1e9..1e14 and the end point takes an arbitrary
+  parameter along the collapsed line. Tried: take the free parameter from the neighbouring
+  sample, difference instead of the Jacobian where one derivative vanishes, and a degenerate
+  edge along the collapsed line between the two uses meeting there (only when the whole line
+  collapses, not at a seam).
+- Result: 307 imports and round-trips correctly (also cut-shifted and 12 holes pass), but
+  bzk's own display mesh of 307 is not manifold at the pole (8 edges, each used four times
+  around the pole vertex), and 1920 imports to a B-rep that OCCT 7.6 meshes cleanly but
+  occt-wasm meshes with folds in the eight pole faces (the checker uses occt-wasm). Two new
+  wrong results against four new passes: reverted. The diff is kept outside the repository;
+  the next attempt must first make bzk's mesher handle a degenerate edge on a spline face
+  (the CDT fan from the boundary point next to the pole) and find what occt-wasm needs.
+- Also tried and reverted: counting only the fit error beyond the curve's own distance from
+  the surface (1216, 4286 then import to non-manifold meshes), and one-sided differences at a
+  clamped boundary (1920 the same). Loosening the fit check lets bad parameter curves through.
+- Idea 2 (sloppy junctions): 2326 and ctc_05 refuse "wire not closed" because their edge
+  curves end up to 5e-3 from their vertices (declared uncertainty 1e-17). Allowing a junction
+  gap up to twice the edges' own end gaps imports both, but 2326's round-trip, tessellate,
+  oblique split and intersect then fail on volume or manifoldness and ctc_05 is BRepCheck
+  invalid (OCCT itself fails ctc_05). Reverted: such files need real tolerance growth (vertex
+  and edge tolerances that every later operation respects), not a looser closure test.
+- Also reverted: splitting pinched vertices after a boolean (gbool assemble): no case changed
+  status (boolean category, 438 cases), so it does not explain 3435 or 346.
+- Tools kept: bench/tools/meshedges (OCCT 7.6 mesh edges not shared by two triangles, with
+  faces), bench/src/meshedges.ts (the same with occt-wasm, as the checker meshes),
+  bench/src/meshfile.ts (a runner's display mesh: report and bad edges).
+
+## 2026-12-10 — Boolean meshes: no aspect cap on cylinders and cones (kept)
+- Profile of 1533 cut-12-holes (590 ms): ~90% in the labelled tessellation, of which the 12
+  tool cylinders took ~43 ms each (9975 points apiece): rows along the axis were capped at
+  3x the arc step. A cylinder or cone is ruled, so a triangle along the rulings is exact at
+  any length; only the general cap (50 x deflection) should limit it.
+- Aspect 3 -> 12 -> 30 -> unlimited on cut12: 1.25x, 1.19x, 1.11x faster at each step, more
+  cases passing each time. Over booleans, 12 holes and splits (583 cases where both pass):
+  unlimited is 1.32x faster than 3; same-case passes boolean 322 -> 324, cut12 83 -> 87,
+  split 180 -> 180 (8 gained, 2 refused now: 65 and 2185 cut12), no new wrong result.
+  1533 cut-12-holes: 590 ms -> 26 ms (OCCT native 18.6 ms, occt-wasm 17.1 ms).
+- Speedup where both pass (abc + nist): boolean 2.6x over OCCT native (41 cases) / 3.9x over
+  occt-wasm (307); cut12 2.2x / 2.3x (was 0.9x / 1.0x); split 8.4x / 9.7x (was 6.5x / 7.4x).
+- Retry on degenerate mesh contact: once, at resolution x 0.8173 (no shared sample
+  positions). For many-tool cuts it gains 3 cases (386, 2259, 2634 at aspect 12). For the
+  split fallback it turned 4058 split-mid-z from a refusal into a wrong result (a section face
+  with a wrong trim at that resolution: a latent boolean bug, kept as a repro in STATE.md), so
+  the retry is used only for many-tool cuts, where every tool is meshed at that resolution.
+  The split's half-space box keeps its two triangles per face whatever the resolution.
+- Also: the fine-mesh region is now the union of the other solid's face boxes rather than one
+  box round it all; no measurable change on 1533 (the holes run through large faces), kept as
+  the tighter rule.
+
+## 2026-12-10 — Booleans: local mesh refinement at the failure spot (not kept)
+- Observation: the slowest both-pass booleans (3047, 2777, 2185, 1569: 0.06x-0.27x of
+  occt-wasm) all fail at rel 1e-3 and 2.5e-4 and pass only at 6.25e-5, so both solids are
+  meshed three times, the last 16x finer. Reasons at the coarse levels: "an intersection
+  passes a corner the mesh did not resolve", "starts at a branch point", "edge-face crossing
+  does not converge / moved away from its mesh estimate".
+- Tried: record where the failure happens and refine only the faces whose box comes within
+  2% of the size of that spot (per-face deflection factor 1/4 per round, edges take their
+  finest face's factor), before the global chain.
+- Result on 3047 cut-12-holes (one rep): base 101 ms, local 1/4 214 ms, local 1/16 778 ms
+  per round, while the global 2.5e-4 round costs 227 ms: the faces near the spot are the
+  large faces holding the holes, so a per-face refinement refines nearly as much as the
+  global one, and the branch-point refusal stays at every resolution. Total 3.8 s vs 1.2 s:
+  reverted.
+- Learned: the cost is in re-meshing large faces; the useful fixes are (a) a size field inside
+  a face (fine only near the spot), or better (b) not needing resolution at all: insert the
+  edge-face crossing the corner check finds as an event instead of refusing, and handle a run
+  that starts at a branch point from the exact tangents of both branches.
+
+## 2026-12-11 — Benchmark: strict volume checks by tight integration (kept; owner approved)
+- The 105 mesh cases asked for the B-rep volume within 1e-9 of the reference, which is
+  occt-wasm's default-integration volume of its own import. Evidence that this measures
+  integration noise, not the result: OCCT 7.6 integrates OCCT's import and bzk's import of
+  123 and 3292 to the same value, which differs from the occt-wasm reference by 7e-9 and 2e-9;
+  for 1255 the default volumes differ by 7.5e-7 and the tight ones agree to 5.5e-11.
+- Change (bench/src/check.ts, applies to every driver alike): for checks of 1e-9 or less, both
+  sides use native OCCT with BRepGProp at 1e-12 (bench/tools/tightvol): the reference is the
+  tight volume of OCCT's own import of the case's STEP file (cached in
+  bench/results/tight-refs.json), the measured value the tight volume of the result. The
+  tolerance is max(1e-9 x V, 1e-7 x area): geometry that agrees within OCCT's confusion
+  distance (1e-7, the default vertex tolerance) can differ in volume by area x 1e-7 with
+  neither wrong. All other checks are unchanged.
+- Re-run: OCCT native 103 -> 105, occt-wasm 103 -> 105, bzk 73 -> 93 of 105 (speedup where both
+  pass 2.1x over native, 2.2x over wasm). With the 1e-9 bound alone bzk had 79: 14 of the 20
+  then failing were within a tenth to eight tenths of area x 1e-7.
+- Still failing (real differences of bzk's import, 1.0x to 30x the bound): ftc_07, 1486, 2464,
+  3331, 4058, 4211. 1486: bzk's four cone faces are exact quarter cones (area 0.27768); OCCT
+  trims them by the file's edges, which run up to ~1e-4 off the rulings (areas 0.277597 and
+  0.277929); the file is imprecise there, bzk follows its surfaces, OCCT its edges.
+
+## Display mesher: 0-1 BFS depth and rows on ruled faces (2026-12-11)
+- Idea: (a) `inside_faces` relaxed depths with a stack and revisited triangles many times; a 0-1
+  BFS gives the same minimal depth parity once per triangle. (b) Cylinders and cones had one grid
+  row in the middle; the boundary fanned to it and the centroid refinement repaired it point by
+  point (7666 points on 1002 face 0). Display meshes now get rows a few arc steps apart
+  (BZK_ROW_ASPECT, 8), at most 16 rows per face (without the cap a thin long pin made thousands:
+  2862 went 6 ms -> 590 ms).
+- Reliability: mesh category unchanged, 93 pass / 6 fail / 6 refused, no status change.
+- Speed (A/B in one session, same load): geometric mean 1.00x, total time 833 -> 535 ms;
+  1002 236 -> 55 ms, 1569 26 -> 11 ms; small faces get slower (821 0.2 -> 0.7 ms).
+- Learned: the geometric mean is decided by the many small parts, where the mesher's fixed cost
+  per face dominates; that is the next target for mesh speed, not the big faces.
+
+## Exact section before the mesh path (2026-12-11)
+- Idea: for analytic faces, find the section in closed form (or along the rulings of a cylinder
+  or cone for a quadric partner) instead of meshing both solids (DESIGN.md, "Exact section
+  before the mesh"). The mesh path stays as the fallback.
+- Coverage (exact section alone, all 734 boolean/cut12/split programs): 263 at the first try with
+  closed forms only; 281 with rulings; 387 after (a) cutting a ruled branch at its exact exit
+  from the face's v range (it was cut at the last sample inside, up to 1 % of the model away,
+  so the crossings there found no branch) and (b) skipping the "branch ends inside both faces"
+  test where the branch ends at its crossing. Main refusals left: a face that is not analytic 82,
+  surfaces of revolution not coaxial 38, two roots of an edge between samples 32.
+- Bugs found on the way, each by the harness:
+  - Parameter curves of exact arcs were made without a start hint and landed one turn off the
+    face's own range on cylinders (wire not closed, face unorientable: 1402, 3215, 3400, 3607,
+    2554, 3134, 1002). Fixed: hints walked from the arc's middle (inside both faces), general
+    branches shifted by whole turns to the face's range.
+  - Input edges lie off their surfaces by up to their tolerance (2464: the cylinder/sphere edge
+    is on the cylinder, 1.8e-4 off the sphere), so the exact circle missed the vertex: faces with
+    gaps, volume off by 1e-6. Fixed: where an end misses its vertex by more than 1e-7 x size, the
+    arc is built from exact samples of the curve that end at the vertices.
+  - Ruled branches near an asymptote were refined to 2^30 points (ftc_06: 90 s and the memory
+    limit). Fixed: no refinement where both ends are beyond the face's v range, and a bound of
+    200 000 samples (refused beyond).
+- Wrong results removed (all now refused): ftc_06 fuse and 0002 cut-shifted (the two-way start
+  at a branch point accepted a trace along near-tangent surfaces: now refused when the normals'
+  cross product is below 0.15); 2820 fuse/cut/intersect (two edges of a lens-shaped face crossed
+  within 1/1000 of their length of a vertex, between the 16 samples per edge of the crossing
+  test: two-edge boundaries are now sampled finely near the ends).
+- Tried and dropped: (a) the same fine test on every boundary: imprecise ABC input crosses
+  itself near vertices within a few times its edge tolerance in faces BRepCheck accepts (2820
+  cut-shifted and cut-12 were refused); (b) growing a vertex's tolerance to cover a crossing
+  within its edges' tolerance: 2820 intersect then gave an invalid result.
+- Speed of the exact section (same day): it was slower than the mesh path on the cases it
+  covers (geometric mean 0.75x; 1876 cut-shifted 9 ms -> 145 ms) because every face boundary was
+  sampled at 1e-6 x size and searched linearly, and every edge was sampled up to 2048 times per
+  face pair. Coarse domains first (fine only near a boundary), box runs, and edge sampling
+  refined only where |g(a)| + |g(b)| is below the interval's arc length (the implicit functions
+  are distance-like) brought 1876 to 34 ms, results equal to the last bit (volumes identical);
+  over the corpus 1.39x over the first exact build, 1.07x over the mesh-only baseline, no
+  status change.
+
+## Holdout set, first run, and a broken shell pick (2026-12-11)
+- First bzk run on the 100 held-out models (never looked at; aggregates only), against native
+  OCCT on the same cases: keeps 616 of the 732 OCCT solves (84 %), solves 233 of the 431 OCCT
+  failures (54 %), 11.3x geometric mean where both solve, 3.9x total time; 70 counted wrong, 25
+  of them shell.
+- The shell "wrongs" were no results at all: `error: ambiguous pick` in both kernels (OCCT
+  native 27 times on the holdout set, 29 on the ABC part of the corpus). The generator picked
+  the face to open with its centre of mass projected onto it, which lands on the edge of a
+  central hole: the case names no face. Fixed in bench/src/gen-corpus.ts (`shellPick`: the
+  centre if it is clear of every other face by 1e-3 of the diagonal, else the centroid of the
+  face's largest mesh triangle that is), applied to the existing case files with
+  `--shell-picks`: 40 shell cases of the corpus and 34 of the holdout set changed, nothing
+  else (checked case by case). Thickness and checks are unchanged. Every driver re-runs the
+  shell category on the new picks.
+- Volume checks of 1e-6 (split, STEP round trip) were made against OCCT's default integration
+  of the occt-wasm import: on 2710 split bzk and native OCCT agree to 1e-11 and both "fail" by
+  1.7e-6 against it (also 4106, 4211). The tight integration used for the 1e-9 mesh checks now
+  applies to every volume check of 1e-6 or less (bench/src/check.ts), for every driver alike;
+  all drivers re-run split and step.
+- Not kept, same day: the tight integration for the 1e-6 checks. On 1255 split (bzk and native
+  OCCT give the same pieces: default volumes agree to 6e-9, areas to 1e-8) BRepGProp at 1e-12
+  gives 37524.45 summed per solid and 37525.79 for the compound, both "error 2e-13", against
+  37527.38 for the input: on this part (surfaces of linear extrusion over B-splines) the tight
+  integration does not converge, so it is no better reference at 1e-6 than the default one.
+  check.ts is back to the tight integration for checks of 1e-9 only. 2710/4106/4211 split stay
+  failing for both kernels (reference noise at 1.7e-6 and below).
+
+## 2026-12-11: mesh intersection by a bounding-volume tree, and smaller fixes (r12)
+
+- Mesh x mesh candidates came from a uniform grid with cells the size of the *mean* triangle.
+  On coarse meshes long triangles (along cylinder axes) make that mean large: 3047 cut had
+  15 cells for 23 520 triangles, about 1000 triangles per cell, 220 ms. A bounding-volume tree
+  over A's triangle boxes (kernel/src/bvh.rs, median splits, leaves of 4) gives the same
+  candidate set in 17 ms; outputs are byte-identical (checked on 3047). 3047 cut: 2.1 s -> 1.6 s.
+- Interior grid points of the display/boolean mesher get the same 1e-9 parameter-plane shift as
+  the boundary points (a regular grid is cocircular in every cell, which sends spade's
+  in-circle test to its exact path). Small effect on time; kept for consistency.
+- Edge-face crossings on the mesh path: where Newton from the mesh estimate fails or wanders
+  more than two mesh segments away, a bracketed search (one sign change of the signed distance
+  within that window) is tried. On the slowest cases it does not help: their coarse-level
+  failures are real (the coarse meshes cross where the surfaces do not, gaps of 0.02-0.08
+  below the mesh deflection). Kept, harmless.
+- Exact section: a plane tangent to a cylinder no longer refuses when the touching line keeps
+  clear of one face's boundary and lies outside it (the faces cannot meet then).
+- Regression r12 against r11 (boolean, cut12, split, mesh; check of 1e-9 restored): no new
+  failure; 2710 cut-12 FAIL -> refused ("an intersection starts at a branch point"), 3331
+  cut-12 FAIL -> pass; geometric mean 1.07x faster over 708 cases passing in both.
+- Found while building the next step: ruled_ssi against a plane took the smaller root of a
+  quadratic whose leading coefficient is rounding only (~1e-17), which at isolated rulings is a
+  spurious huge root; branches were cut there (163 plane/cone). Now linear against a plane.
