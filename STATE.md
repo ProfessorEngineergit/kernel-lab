@@ -9,13 +9,14 @@ missing features, phase 3 reliability, phase 4 speed.
 Latest measured (2026-12-11, native, totals over the category vs native OCCT 7.6):
 - r51 (gxsect: two-at-one along arc length, implicit separation of face pairs): boolean 2.84x,
   split 4.86x, cut12 9.86x; no pass lost against r50, ftc_06 split-oblique unsup -> pass.
-- r52 running/next to check: + finer branch samples on small radii, Newton polish of ruling
-  samples, ruled surface frame moved to the face (models with frames 5e5 away: 953, 4346 exact).
+- r53 (+ finer branch samples on small radii, Newton polish of ruling samples, ruled surface
+  frame moved to the face, lines based next to the faces, pcurve deviation check): boolean 3.06x,
+  split 4.87x, cut12 9.59x; no status change against r51.
 - Fillet/chamfer (gfillet: curved side edges, curved end faces, 7a11f83): fillet 16.6x, 39/56 of
   OCCT's passes; chamfer 18.6x, 33/46; zero wrong.
 - Switches: BZK_FREEFORM (opt-in), BZK_WIRE_CHECK (opt-in, false positives), BZK_SLIVER (opt-in);
-  on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER.
-Next concrete steps: commit r52 if clean; exact-path refusals by time (3047 coplanar/tangent
+  on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER, REBASE, PC_CHECK.
+Next concrete steps: exact-path refusals by time (3047 coplanar/tangent
 plane-cylinder on a boundary, 1441 unpaired small-cylinder loop, 3815 imprecise input edge,
 ftc_10 / 1356 / 3948 spline faces, 0002 torus-cylinder branch missing); fillets that run past a
 side edge (the side edge leaves the vertex backwards: reflex corner of the blended face).

@@ -2482,6 +2482,11 @@ fn cusp_check() -> bool {
 // pcurve ends a little off their vertex within tolerance) and caught no wrong one with the
 // default settings; confirming on the curves and sparing crossings near a vertex then also spared
 // the one wrong result it had caught (4058 split with BZK_FREEFORM).
+fn pc_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_PC_CHECK").is_none())
+}
+
 fn wire_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_WIRE_CHECK").is_some())
@@ -2703,6 +2708,29 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         }
         if u.len() == 2 && fwd[e] != 0 {
             return Err("boolean: result faces disagree in orientation along an edge".into());
+        }
+    }
+    // Every parameter curve within its edge's tolerance of the edge's curve (sampled).
+    if pc_check() {
+        for (e, ed) in out.edges.iter().enumerate() {
+            let Some(c) = &ed.curve else { continue };
+            for (fi, p1, p2) in &ed.pcs {
+                let sf = &out.faces[*fi].surf;
+                for pc in std::iter::once(p1).chain(p2.iter()) {
+                    let mut dev: f64 = 0.0;
+                    for k in 0..=16 {
+                        let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0;
+                        let uv = pc.at(t);
+                        dev = dev.max(dist(c.at(t), sf.at(uv[0], uv[1])));
+                    }
+                    if dev > 2.0 * ed.tol {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("pcurve off: edge {e} face {fi} dev {dev:e} tol {:e} curve {c:?}", ed.tol);
+                        }
+                        return Err("boolean: a parameter curve leaves its edge".into());
+                    }
+                }
+            }
         }
     }
     // No face's boundary crosses itself in its parameters (sampled parameter curves; two uses

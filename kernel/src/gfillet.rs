@@ -415,7 +415,12 @@ fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f
                 }
                 a = (x, fx);
             }
-            let ((mut x0, _), (mut x1, _)) = br.ok_or("blend: the blend runs past a side edge")?;
+            let Some(((mut x0, _), (mut x1, _))) = br else {
+                if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+                    eprintln!("run past (curved): side edge near {near} far {far} t {t} f(far) {}", f(far));
+                }
+                return Err("blend: the blend runs past a side edge".into());
+            };
             for _ in 0..200 {
                 let m = 0.5 * (x0 + x1);
                 if m == x0 || m == x1 {
@@ -431,6 +436,9 @@ fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f
         }
     };
     if !(s > t0 && s < t1) || (s - far).abs() < 1e-6 * (t1 - t0) || (s - near).abs() < 1e-9 * (t1 - t0) {
+        if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+            eprintln!("run past: side edge {a} {:?} near {near} far {far} s {s} t {t} faces {:?}", std::mem::discriminant(c), edge_uses(g, a).iter().map(|u| (u.0, std::mem::discriminant(&g.faces[u.0].surf))).collect::<Vec<_>>());
+        }
         return Err("blend: the blend runs past a side edge".into());
     }
     Ok(s)

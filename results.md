@@ -990,3 +990,39 @@ the mesh path.
   blend eats the side face), "an end of the edge does not join exactly three edges" (2223, 2364,
   4314), "two blends overlap in a face" (346, ftc_07: blended edges meeting at a face), 2820.
 
+
+## 2026-12-11: exact section, more pairs and cheaper pairs (gxsect.rs), r50-r53
+
+- r50 (wire check off): against r46 no status change except 444 fuse/cut and 1441 fuse
+  unsup -> pass; boolean 2.61x, split 4.3x, cut-12 8.9x (with load).
+- Two crossings at one point: the test compared parameter gaps with 1e4 tau, but the parameter of
+  a circle or ellipse is an angle (on an ellipse of 173 the gap 0.005 is 0.86 in length). Now the
+  gap times the curve's speed. 15 of the 22 programs refused for it run exact (ctc_01, 444, 2016,
+  2364, 3728 x3 each), e.g. 444 cut-turned 21 -> 6 ms.
+- Separation of face pairs: the implicit forms grow no faster than the distance, so a face whose
+  box centre lies farther from the other surface than 1.1 x the half diagonal (the box is from 17
+  samples per edge; a full circle bulges 1.4 % past it) cannot meet it. ctc_01 cut-turned 51 ->
+  32 ms, cut-shifted 39 -> 17 ms, 2016 31 -> 22 ms (612 face pairs went through the ruled
+  intersection there, most of them meeting nowhere).
+- r51 (both): boolean 2.84x, split 4.86x, cut-12 9.86x; no pass lost, ftc_06 split-oblique
+  unsup -> pass.
+- Branch samples on small radii: at most a quarter of the smaller radius apart (a cylinder of
+  0.112 in a part of size 30 got 9 samples round its loop). Did not settle 1441 (its crossings
+  still do not pair).
+- Ruling samples off the surfaces (12 programs): the cylinder's frame lay 5e5 along its axis from
+  the face (v range -500006..-500000), and the quadratic along the rulings lost its digits there.
+  The cylinder or cone is now cut in a frame moved to the face (same surface, v shifted), and
+  samples are polished by Newton steps along the ruling. 953 x4, 4346 x4 and 4106 intersect run
+  exact (5-25 ms).
+- r52 found one wrong result from it: 4346 cut-shifted, OCCT check "InvalidCurveOnSurface" on a
+  line edge. The plane-cylinder intersection lines were based at the cylinder's frame origin, 5e5
+  away, so the result's edges carried parameters of 5e5. Lines are now based next to the faces;
+  the result is valid. Also added: every parameter curve of a result edge within twice the edge's
+  tolerance of its 3D curve (17 samples), else refused (did not fire on 4346: the cause was not a
+  deviation our samples see).
+- Tried and dropped: an input edge's measured distance from its own faces as its tolerance in the
+  crossing-off test (3815): the edge lies on its faces; the crossing is off the curve because the
+  two surfaces are nearly tangent there.
+- r53 (all of the above) against r51: no status change in boolean, split, cut-12. Totals:
+  boolean 11595 ms vs OCCT 35457 (3.06x), split 4.87x, cut-12 9.59x (r52 without the line fix:
+  boolean 3.15x).

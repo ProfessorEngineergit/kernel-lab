@@ -1127,6 +1127,21 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
         let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
+        // The implicit forms grow no faster than the distance: a face's box whose centre lies
+        // farther from the other surface than the box's half diagonal holds no point of it, and
+        // the pair meets nowhere (no edge of either face crosses the other face either).
+        if sep_on() {
+            let clear = |bx: &(P3, P3), s: &Surface| -> bool {
+                // The box is from 17 samples per edge: a curved edge can bulge past it by a
+                // few percent of the box (a full circle: 1.4 % of the diagonal), so 10 % spare.
+                let c = mul(add(bx.0, bx.1), 0.5);
+                let h = 0.5 * dist(bx.0, bx.1);
+                implicit(s, c).is_some_and(|v| v.abs() > 1.1 * h + 1e3 * tau + pad)
+            };
+            if clear(&boxes[0][fa], sb) || clear(&boxes[1][fb], sa) {
+                continue;
+            }
+        }
         let (na, nb) = (implicit(sa, [0.0; 3]).is_none(), implicit(sb, [0.0; 3]).is_none());
         // One parametric surface against an analytic one: by contours on the parametric one.
         let free = na != nb && freeform_on();
@@ -1241,7 +1256,21 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     };
                     let pu = 1e-9 * (bx[2] - bx[0]).abs().max(1.0);
                     let bx = [bx[0] - pu, bx[1], bx[2] + pu, bx[3]];
-                    let rr = ruled_ssi(rs, os, bx, tau, scale);
+                    // A frame far from the face (its v range at 5e5 in some files) costs the
+                    // quadratic its digits: the surface is cut in a frame moved to the face.
+                    let wm = 0.5 * (bx[1] + bx[3]);
+                    let shifted = if recenter_on() && wm.abs() > 4.0 * (bx[3] - bx[1]).abs() + 1e-3 * scale { shift_v(rs, wm) } else { None };
+                    let rr = match &shifted {
+                        Some(rs2) => ruled_ssi(rs2, os, [bx[0], bx[1] - wm, bx[2], bx[3] - wm], tau, scale).map(|mut cs| {
+                            for c in &mut cs {
+                                for x in &mut c.pts {
+                                    x.1[1] += wm;
+                                }
+                            }
+                            cs
+                        }),
+                        None => ruled_ssi(rs, os, bx, tau, scale),
+                    };
                     if std::env::var_os("BZK_DEBUG").is_some() {
                         eprintln!("ruled pair {fa}/{fb}: cb {cb:?} bx {bx:?} rmin {rmin}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| x.1), c.pts.last().map(|x| x.1))).collect::<Vec<_>>()));
                     }
@@ -1510,6 +1539,20 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         here.dedup();
         // Each event on exactly one curve of the pair (analytic ones first, then the general
         // branches, as indices curves.len()..).
+        // A line's base point taken next to the faces (a line from a surface frame far away
+        // carries parameters of 5e5 into the result's edges).
+        let curves: Vec<Curve> = if rebase_on() {
+            let c0 = mul(add(boxes[0][fa].0, boxes[0][fa].1), 0.5);
+            curves
+                .into_iter()
+                .map(|c| match c {
+                    Curve::Line { p, d } => Curve::Line { p: add(p, mul(d, dot(sub(c0, p), d))), d },
+                    c => c,
+                })
+                .collect()
+        } else {
+            curves
+        };
         let nc = curves.len();
         let mut on: Vec<Vec<(f64, usize)>> = vec![Vec::new(); nc + general.len()];
         for &k in &here {
@@ -1769,7 +1812,14 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let list = &mut on[ci];
             list.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
             for w in list.windows(2) {
-                if (w[1].0 - w[0].0).abs() < 1e4 * tau {
+                // Apart by less than 1e4 tau along the curve (the parameter of a circle or
+                // ellipse is an angle: scaled by the curve's speed there).
+                let near = if two_at_len() {
+                    (w[1].0 - w[0].0).abs() * len(c.d1(0.5 * (w[0].0 + w[1].0)).1) < 1e4 * tau
+                } else {
+                    (w[1].0 - w[0].0).abs() < 1e4 * tau
+                };
+                if near {
                     if std::env::var_os("BZK_DEBUG").is_some() {
                         let (x, y) = (&evs[w[0].1], &evs[w[1].1]);
                         eprintln!("two at one (curve): pair {fa}/{fb} {c:?} t {} {}: side {} edge {} p {:?} / side {} edge {} p {:?}", w[0].0, w[1].0, x.side, x.edge, x.p, y.side, y.edge, y.p);
@@ -1875,6 +1925,46 @@ pub(crate) struct Comp {
 fn torus_v_fix() -> bool {
     static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *C.get_or_init(|| std::env::var_os("BZK_NO_TORUS_V").is_none())
+}
+
+/// The cylinder or cone with its frame moved by v0 along its parameter v (same points; new
+/// v = old v - v0).
+fn shift_v(s: &Surface, v0: f64) -> Option<Surface> {
+    match s {
+        Surface::Cyl(a, r) => Some(Surface::Cyl(Ax { o: add(a.o, mul(a.z, v0)), ..*a }, *r)),
+        Surface::Cone(a, r, al) => Some(Surface::Cone(Ax { o: add(a.o, mul(a.z, v0 * al.cos())), ..*a }, r + v0 * al.sin(), *al)),
+        _ => None,
+    }
+}
+
+fn recenter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_RECENTER").is_none())
+}
+
+fn rebase_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_REBASE").is_none())
+}
+
+fn polish_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_POLISH").is_none())
+}
+
+fn small_r_step() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SMALL_R").is_none())
+}
+
+fn sep_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SEP").is_none())
+}
+
+fn two_at_len() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TWO_AT_LEN").is_none())
 }
 
 fn touch_far() -> bool {
@@ -2931,7 +3021,20 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     if std::env::var_os("BZK_DEBUG_RULED").is_some() {
         eprintln!("ruled ivs: u {u0}..{u1} full {full} w {w0}..{w1} linear {linear}: {ivs:?} wrap_all {wrap_all}");
     }
-    let hmax = 0.01 * scale;
+    // Samples at most 1 % of the size apart, and a quarter of the smaller radius where a
+    // surface curves tightly (a small cylinder's whole loop is shorter than 1 % of the size).
+    let hmax = if small_r_step() {
+        let rad = |s: &Surface| -> f64 {
+            match s {
+                Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
+                Surface::Cone(_, r, al) => (r + w0 * al.sin()).abs().max((r + w1 * al.sin()).abs()),
+                _ => f64::INFINITY,
+            }
+        };
+        (0.01 * scale).min(0.25 * rad(ra).min(rad(rb))).max(1e-6 * scale)
+    } else {
+        0.01 * scale
+    };
     let point = |u: f64, w: f64| -> P3 {
         let (p, d) = ruling(ra, u).unwrap();
         add(p, mul(d, w))
@@ -3099,6 +3202,37 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     for c in &mut out {
         let mut hint: Option<P2> = None;
         for x in &mut c.pts {
+            // Near a double root the quadratic's roots lose half their digits: polish along the
+            // ruling (a few Newton steps on the other surface's implicit form).
+            if polish_on() && implicit(rb, x.0)?.abs() > 1e2 * tau {
+                if let Some((p, d)) = ruling(ra, x.1[0]) {
+                    let f = |w: f64| implicit(rb, add(p, mul(d, w))).unwrap_or(f64::NAN);
+                    let mut w = x.1[1];
+                    let h = 1e-7 * scale.max(1e-3);
+                    for _ in 0..8 {
+                        let fw = f(w);
+                        if !(fw.abs() > 1e-2 * tau) {
+                            break;
+                        }
+                        let df = (f(w + h) - f(w - h)) / (2.0 * h);
+                        if !(df.abs() > 1e-6) {
+                            break;
+                        }
+                        let step = fw / df;
+                        if !(step.abs() < 1e-3 * scale) {
+                            break;
+                        }
+                        w -= step;
+                    }
+                    if f(w).abs() < implicit(rb, x.0)?.abs() {
+                        x.1[1] = w;
+                        x.0 = add(p, mul(d, w));
+                    }
+                }
+            }
+            if std::env::var_os("BZK_DEBUG").is_some() && (implicit(rb, x.0)?.abs() > 1e4 * tau || implicit(ra, x.0)?.abs() > 1e4 * tau) {
+                eprintln!("ruling sample off: rb {:e} ra {:e} tau {tau:e} uw {:?}", implicit(rb, x.0)?, implicit(ra, x.0)?, x.1);
+            }
             if implicit(rb, x.0)?.abs() > 1e4 * tau || implicit(ra, x.0)?.abs() > 1e4 * tau {
                 return dbg("a ruling sample off the surfaces");
             }
