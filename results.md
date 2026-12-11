@@ -576,3 +576,20 @@ medians of up to 5 repetitions of the operation alone.
   kernel closes those gaps; the references are OCCT's own reading at 1e-6 (roundtrip) and
   1e-7 x area (tight). Not changed: noted as a limit of the reference, the cases stay counted
   as wrong for bzk.
+
+## 2026-12-11: point inversion on B-spline surfaces (r16)
+
+- Profile of the slow STEP imports: 92 % of 4211's import in `Surface::invert` on NURBS.
+  Newton averaged 27.7 iterations per inversion: when the nearest point lies on the domain
+  boundary the step is clamped every time, the unclamped step never shrinks, and the loop ran
+  to its limit of 40. Now the step at a bound continues along the boundary alone, and
+  convergence is judged on the step actually taken: 657 473 -> 60 253 iterations for 23 514
+  inversions (4211).
+- `pcurve`: the surface-Jacobian derivative of each sample point was recomputed for every
+  point in every refinement round (two inversions per point where the curve is off the
+  surface); now computed once per point. Output byte-identical (ctc_02).
+- NURBS evaluation: basis without bounds checks (same arithmetic, byte-identical), tensor sum
+  per row (different summation order).
+- Instructions for ctc_02's import 1.90e9 -> 1.42e9. Import category total 1437 -> 818 ms
+  before the last two changes (OCCT native 7050 ms: 4.9x -> 8.6x); r16 vs r14 on all 1371
+  dev cases: no status change, geometric mean speed-up import 1.26x, step 1.08x, mesh 1.10x.

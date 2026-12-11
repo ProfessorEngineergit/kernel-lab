@@ -126,6 +126,49 @@ impl Knots {
     fn basis(&self, t: f64, out: &mut [f64; 16], dout: &mut [f64; 16]) -> usize {
         let p = self.deg;
         let s = self.span(t);
+        if p == 0 || p > 15 {
+            return self.basis_slow(t, s, out, dout);
+        }
+        // The 2p knots around the span: kk[m] = k[s + 1 - p + m], m in 0..2p.
+        let mut kk = [0.0f64; 32];
+        kk[..2 * p].copy_from_slice(&self.k[s + 1 - p..s + 1 + p]);
+        let mut n = [0.0f64; 16];
+        let mut left = [0.0f64; 16];
+        let mut right = [0.0f64; 16];
+        let mut prev = [0.0f64; 16];
+        n[0] = 1.0;
+        for j in 1..=p {
+            // k[s + 1 - j] = kk[p - j]; k[s + j] = kk[p - 1 + j].
+            left[j] = t - kk[p - j];
+            right[j] = kk[p - 1 + j] - t;
+            if j == p {
+                prev = n;
+            }
+            let mut saved = 0.0;
+            for r in 0..j {
+                let den = right[r + 1] + left[j - r];
+                let tmp = if den != 0.0 { n[r] / den } else { 0.0 };
+                n[r] = saved + right[r + 1] * tmp;
+                saved = left[j - r] * tmp;
+            }
+            n[j] = saved;
+        }
+        *out = n;
+        // N'_{i,p} = p (N_{i,p-1}/(k[i+p]-k[i]) - N_{i+1,p-1}/(k[i+p+1]-k[i+1])), i = s-p+r:
+        // k[i] = kk[r - 1], k[i+p] = kk[r + p - 1] (r >= 1); k[i+1] = kk[r], k[i+p+1] = kk[r + p].
+        let pf = p as f64;
+        let mut lastq = 0.0;
+        for r in 0..p {
+            let db = kk[r + p] - kk[r];
+            let q = if db != 0.0 { prev[r] / db } else { 0.0 };
+            dout[r] = pf * (lastq - q);
+            lastq = q;
+        }
+        dout[p] = pf * lastq;
+        s
+    }
+    fn basis_slow(&self, t: f64, s: usize, out: &mut [f64; 16], dout: &mut [f64; 16]) -> usize {
+        let p = self.deg;
         let k = &self.k;
         // Triangular table of degree-(p-1) functions, then degree p and derivatives.
         let mut n = [0.0f64; 16];
@@ -153,7 +196,6 @@ impl Knots {
             dout[0] = 0.0;
             return s;
         }
-        // N'_{i,p} = p (N_{i,p-1}/(k[i+p]-k[i]) - N_{i+1,p-1}/(k[i+p+1]-k[i+1])), i = s-p+r.
         for r in 0..=p {
             let i = s - p + r;
             let a = if r >= 1 { prev[r - 1] } else { 0.0 };
@@ -258,15 +300,20 @@ impl NurbsS {
         let mut sv_ = [0.0; 4];
         for a in 0..=pu {
             let i = su - pu + a;
-            for b in 0..=pv {
-                let j = sv - pv + b;
-                let q = self.pw[i * nv + j];
-                let (w0, wu, wv) = (bu[a] * bv[b], du[a] * bv[b], bu[a] * dv[b]);
+            let row = &self.pw[i * nv + sv - pv..=i * nv + sv];
+            // Per row the v sums (value and v-derivative), then weighted by the u functions.
+            let mut r0 = [0.0; 4];
+            let mut rv = [0.0; 4];
+            for (b, q) in row.iter().enumerate() {
                 for k in 0..4 {
-                    s[k] += w0 * q[k];
-                    su_[k] += wu * q[k];
-                    sv_[k] += wv * q[k];
+                    r0[k] += bv[b] * q[k];
+                    rv[k] += dv[b] * q[k];
                 }
+            }
+            for k in 0..4 {
+                s[k] += bu[a] * r0[k];
+                su_[k] += du[a] * r0[k];
+                sv_[k] += bu[a] * rv[k];
             }
         }
         let w = s[3];
@@ -586,7 +633,7 @@ impl Surface {
                     }
                     _ => (finite(du, 0.0), finite(dv, 0.0)),
                 };
-                if std::env::var_os("BZK_COUNT").is_some() {
+                if count_on() {
                     GRID_SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 let m = 24;
@@ -604,11 +651,14 @@ impl Surface {
             }
         };
         let (up, vp) = (self.uperiod().is_some(), self.vperiod().is_some());
-        if std::env::var_os("BZK_COUNT").is_some() {
+        if count_on() {
             INVERTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let mut uv = start;
-        for _ in 0..40 {
+        for _it in 0..40 {
+            if count_on() {
+                ITERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let (s, a, b) = self.d1(uv[0], uv[1]);
             let r = sub(p, s);
             let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
@@ -623,16 +673,40 @@ impl Surface {
             } else {
                 (0.0, 0.0)
             };
+            let old = uv;
             uv[0] += x;
             uv[1] += y;
+            let mut cu = false;
+            let mut cv = false;
             if !up && du[0].is_finite() {
-                uv[0] = clampd(uv[0], du);
+                let c = clampd(uv[0], du);
+                cu = c != uv[0];
+                uv[0] = c;
             }
             if !vp && dv[0].is_finite() {
-                uv[1] = clampd(uv[1], dv);
+                let c = clampd(uv[1], dv);
+                cv = c != uv[1];
+                uv[1] = c;
             }
-            // Converged when the step moves the surface point by less than 1e-11 (mm).
+            // At a domain bound the step along the other direction alone (the nearest point on
+            // the boundary curve).
+            if cv && !cu && aa > 0.0 {
+                uv[0] = old[0] + ra / aa;
+                if !up && du[0].is_finite() {
+                    uv[0] = clampd(uv[0], du);
+                }
+            } else if cu && !cv && bb > 0.0 {
+                uv[1] = old[1] + rb / bb;
+                if !vp && dv[0].is_finite() {
+                    uv[1] = clampd(uv[1], dv);
+                }
+            }
+            // Converged when the step taken moves the surface point by less than 1e-11 (mm).
+            let (x, y) = (uv[0] - old[0], uv[1] - old[1]);
             let step3 = len(add(mul(a, x), mul(b, y)));
+            if _it >= 37 && std::env::var_os("BZK_DBGINV").is_some() {
+                eprintln!("inv it {} uv {:?} step {:?} step3 {:e} r {:e} dom {:?} {:?}", _it, uv, [x, y], step3, len(r), du, dv);
+            }
             if step3 < 1e-11 || x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
                 break;
             }
@@ -648,6 +722,11 @@ fn pc_pole_div() -> usize {
 
 pub static GRID_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub static INVERTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static ITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn count_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_COUNT").is_some())
+}
 
 /// A parameter curve of an edge on a face, in the edge's parameter.
 #[derive(Clone, Debug)]
@@ -756,7 +835,9 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         Some([(ra * bb - rb * ab) / det, (aa * rb - ab * ra) / det])
     };
     let mut pts: Vec<(f64, P2)> = ts.into_iter().zip(uvs).collect();
-    let build = |pts: &[(f64, P2)]| -> PCurve {
+    // Surface-Jacobian derivative per point, computed once (it depends on the point alone).
+    let mut ders: Vec<Option<P2>> = pts.iter().map(|&(t, uv)| deriv(t, uv)).collect();
+    let build = |pts: &[(f64, P2)], ders: &[Option<P2>]| -> PCurve {
         let n = pts.len();
         let mut m: Vec<P2> = Vec::with_capacity(n);
         for i in 0..n {
@@ -766,7 +847,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 let (tb, b) = pts[i1];
                 [(b[0] - a[0]) / (tb - ta), (b[1] - a[1]) / (tb - ta)]
             };
-            m.push(deriv(pts[i].0, pts[i].1).unwrap_or_else(fd));
+            m.push(ders[i].unwrap_or_else(fd));
         }
         // Bezier form: 3 poles per piece plus the last end point.
         let mut bez = vec![pts[0].1];
@@ -780,7 +861,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         }
         PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: bez }
     };
-    let mut pc = build(&pts);
+    let mut pc = build(&pts, &ders);
     let mut fit: f64 = 0.0;
     // Per piece: checked already (its worst fit error and deviation), or to be checked.
     let mut known: Vec<Option<(f64, f64)>> = vec![None; pts.len() - 1];
@@ -826,6 +907,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             let t = 0.5 * (ta + tb);
             let uv = uv_of(t, a);
             pts.insert(i + 1, (t, uv));
+            ders.insert(i + 1, deriv(t, uv));
             known[i] = None;
             known.insert(i + 1, None);
             // Neighbours may take differenced derivatives from the new point.
@@ -836,7 +918,7 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 known[i + 2] = None;
             }
         }
-        pc = build(&pts);
+        pc = build(&pts, &ders);
     }
     // A curve that cannot be followed in parameter space (through a pole, across a seam of a
     // closed non-periodic surface) has no usable parameter curve.

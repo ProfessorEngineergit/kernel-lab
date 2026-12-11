@@ -1074,7 +1074,7 @@ fn main() {
                 std::fs::write(mp, buf).unwrap();
             }
             if std::env::var_os("BZK_COUNT").is_some() {
-                eprintln!("count: {} grid searches, {} inversions", bzk::geom::GRID_SEARCHES.load(std::sync::atomic::Ordering::Relaxed), bzk::geom::INVERTS.load(std::sync::atomic::Ordering::Relaxed));
+                eprintln!("count: {} grid searches, {} inversions, {} newton iterations", bzk::geom::GRID_SEARCHES.load(std::sync::atomic::Ordering::Relaxed), bzk::geom::INVERTS.load(std::sync::atomic::Ordering::Relaxed), bzk::geom::ITERS.load(std::sync::atomic::Ordering::Relaxed));
             }
             println!("ok {ms:.6} {reps}");
         }
