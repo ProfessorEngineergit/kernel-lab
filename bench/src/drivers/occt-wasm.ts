@@ -38,8 +38,13 @@ export class OcctWasmDriver implements Driver {
       const times: number[] = [];
       let result: H | null = null;
       let spent = 0;
+      // A tessellation is stored on the shape and later calls return it at once: every
+      // repetition meshes a copy without one (made outside the timing).
+      const meshStep = !timedAll && c.steps[last]!.op === 'tessellate' ? (c.steps[last] as { shape: number }).shape : -1;
+      const meshInput = meshStep >= 0 ? shapes[meshStep]! : null;
       for (let rep = 0; rep < opts.maxReps; rep++) {
         const inner = k.checkpoint();
+        if (meshInput !== null) shapes[meshStep] = k.copy(meshInput);
         const t0 = performance.now();
         if (timedAll) {
           for (let i = 0; i <= last; i++) shapes[i] = exec(i);

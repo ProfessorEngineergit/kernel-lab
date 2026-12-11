@@ -1077,10 +1077,22 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 /// shares no sample positions with the first (for tools that are all meshed at that resolution,
 /// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
 pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
+    boolean_with_ops(a, b, &[op], jitter).map(|mut v| v.remove(0))
+}
+
+/// Two booleans of the same pair (the two halves of a split, say) from one section.
+pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)> {
+    let mut v = boolean_with_ops(a, b, &ops, false)?;
+    let y = v.pop().unwrap();
+    let x = v.pop().unwrap();
+    Ok((x, y))
+}
+
+fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<GBrep>> {
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
-        let r = boolean_at(a, b, op, 1e-3, true);
+        let r = boolean_ops(a, b, op, 1e-3, true);
         if std::env::var_os("BZK_TIME").is_some() {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
@@ -1104,7 +1116,7 @@ pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> 
         let rel = rels[i];
         i += 1;
         let t0 = std::time::Instant::now();
-        let r = boolean_at(a, b, op, rel, false);
+        let r = boolean_ops(a, b, op, rel, false);
         if std::env::var_os("BZK_TIME").is_some() {
             eprintln!("bool rel {rel}: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
@@ -1136,6 +1148,12 @@ pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> 
 }
 
 fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
+    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0))
+}
+
+/// The boolean of a and b for each of ops: the section and the face pieces once, then each
+/// result's selection and assembly.
+fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<GBrep>> {
     // Mesh resolution relative to the parts' size.
     let bbox = |g: &GBrep| {
         let mut lo = [f64::INFINITY; 3];
@@ -1504,6 +1522,12 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
     msides = [Some(sa), Some(sb)];
     }
     lap("events and traces");
+    let (out0, eorig0, arcs0) = (out, eorig, arcs);
+    let mut results: Vec<GBrep> = Vec::with_capacity(ops.len());
+    for &op in ops {
+    let mut out = out0.clone();
+    let mut eorig = eorig0.clone();
+    let arcs = &arcs0;
     // Edge pieces and their state against the other solid.
     let keep_out = [op != BoolOp::Common, op == BoolOp::Fuse];
     let solids = [a, b];
@@ -1730,7 +1754,9 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
     assemble(&mut out, defl)?;
     lap("assemble");
     out.fix_tolerances();
-    Ok(out)
+    results.push(out);
+    }
+    Ok(results)
 }
 
 pub(crate) fn local2(ax: &Ax, p: P3) -> P2 {

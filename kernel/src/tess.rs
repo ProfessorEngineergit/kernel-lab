@@ -101,6 +101,11 @@ fn scales(s: &Surface, bb: [f64; 4]) -> (f64, f64) {
 }
 
 /// Grid steps in u and v for the initial interior points (from curvature of the iso-lines).
+fn nurbs_per_span() -> usize {
+    static G: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var("BZK_NURBS_PER_SPAN").ok().and_then(|x| x.parse().ok()).unwrap_or(2))
+}
+
 fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
     let big = f64::INFINITY;
     match s {
@@ -115,8 +120,9 @@ fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
         Surface::Revolution(..) => (arc_step(scales(s, bb).0, defl, ang), (bb[3] - bb[1]) / 8.0),
         Surface::Extrusion(..) => ((bb[2] - bb[0]) / 8.0, big),
         Surface::Nurbs(n) => {
-            let su = n.ku.n().saturating_sub(n.ku.deg).max(1) * 2;
-            let sv = n.kv.n().saturating_sub(n.kv.deg).max(1) * 2;
+            let per = nurbs_per_span();
+            let su = n.ku.n().saturating_sub(n.ku.deg).max(1) * per;
+            let sv = n.kv.n().saturating_sub(n.kv.deg).max(1) * per;
             ((bb[2] - bb[0]) / su as f64, (bb[3] - bb[1]) / sv as f64)
         }
     }

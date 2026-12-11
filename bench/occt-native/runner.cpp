@@ -486,7 +486,11 @@ int main(int argc, char** argv) {
     std::vector<double> times;
     double spent = 0;
     TopoDS_Shape result;
+    // A tessellation is stored on the shape and BRepMesh_IncrementalMesh then returns at once:
+    // every repetition meshes a shape without one (cleaned outside the timing).
+    bool mesh_step = !all && steps[last].rfind("tessellate", 0) == 0;
     for (int rep = 0; rep < maxReps; rep++) {
+      if (mesh_step) for (auto& sh : c.shapes) if (!sh.IsNull()) BRepTools::Clean(sh);
       auto t0 = std::chrono::steady_clock::now();
       if (all) { for (int i = 0; i <= last; i++) c.shapes[i] = runStep(steps[i], c, corpus); result = c.shapes[last]; }
       else result = runStep(steps[last], c, corpus);

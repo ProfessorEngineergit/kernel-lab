@@ -278,8 +278,12 @@ fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
     let q = sub(c, mul(n, dot(sub(c, o), n)));
     let corner = sub(sub(q, mul(x, 2.0 * d)), mul(y, 2.0 * d));
     let half = bzk::gprim::box_brep(corner, x, y, n, [4.0 * d, 4.0 * d, h]);
-    let above = boolean(g, &half, BoolOp::Common).map_err(Fail::Unsupported)?;
-    let below = boolean(g, &half, BoolOp::Cut).map_err(Fail::Unsupported)?;
+    // Both halves from one section.
+    let (above, below) = if std::env::var_os("BZK_SPLIT_TWICE").is_some() {
+        (boolean(g, &half, BoolOp::Common).map_err(Fail::Unsupported)?, boolean(g, &half, BoolOp::Cut).map_err(Fail::Unsupported)?)
+    } else {
+        bzk::gbool::boolean_pair(g, &half, [BoolOp::Common, BoolOp::Cut]).map_err(Fail::Unsupported)?
+    };
     Ok(Shape::G(bzk::gprim::merge(&above, &below)))
 }
 

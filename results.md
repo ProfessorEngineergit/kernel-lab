@@ -519,3 +519,21 @@ medians of up to 5 repetitions of the operation alone.
 - Found while building the next step: ruled_ssi against a plane took the smaller root of a
   quadratic whose leading coefficient is rounding only (~1e-17), which at isolated rulings is a
   spurious huge root; branches were cut there (163 plane/cone). Now linear against a plane.
+
+## 2026-12-11: the OCCT tessellation baseline timed a stored mesh (fixed)
+
+- Both OCCT drivers timed `tessellate` by meshing the same shape in every repetition. OCCT stores
+  the triangulation on the shape, and BRepMesh_IncrementalMesh returns at once when one of that
+  deflection is there: the first repetition meshes, the next ones only read it back, and the
+  median reported that. 3948 (0.05 mm, 0.3 rad): native 3.2 ms recorded, a real meshing
+  608-860 ms; occt-wasm 2.7 ms recorded, 768 ms first call, 5.7 ms second call, 678 ms on a copy.
+  bzk meshes from scratch in every repetition, so the mesh category compared a full meshing
+  with a cache lookup.
+- Fix: every repetition meshes a shape without a stored triangulation, prepared outside the
+  timing (native: BRepTools::Clean on the step's shapes; occt-wasm: `copy` of the input, which
+  drops the mesh). No other step is affected (no other operation reuses stored results).
+  The mesh category is re-run for both OCCT drivers on both sets; the old numbers are wrong
+  and are not used any more.
+- Splits through the boolean fallback compute both halves from one section
+  (`gbool::boolean_pair`): ftc_10 split-oblique 343 ms -> 189 ms, output byte-identical
+  (BZK_SPLIT_TWICE=1 gives the old way).
