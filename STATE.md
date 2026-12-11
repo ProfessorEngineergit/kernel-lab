@@ -164,6 +164,22 @@ Order of work:
   than 2t whose walls are not neighbours); the benchmark's self-intersection check covers the
   corpus, the kernel itself does not yet.
 
+## 2026-12-11 afternoon: r12/r13
+- Mesh x mesh candidates now come from a bounding-volume tree (kernel/src/bvh.rs): coarse
+  levels with long triangles were quadratic in the old uniform grid (3047: 220 ms -> 17 ms).
+- r12 regression vs r11 (boolean/cut12/split/mesh, 1e-9-only tight check): no new failure,
+  2710 cut12 FAIL -> refused, 3331 cut12 FAIL -> pass, 1.07x geometric mean.
+- r13 (commit 8ae5ef9): contour section for analytic pairs that have no closed form and are
+  not ruled-vs-quadric (torus pairs: 121 of the 347 programs the exact section refuses are
+  blocked only by those). `contour_ssi` in gxsect.rs: quadtree on one face's parameters, cells
+  dropped by |f(centre)| > speed bound x half-size (f the other surface's distance function,
+  1-Lipschitz), leaves ~2e-3 x size each checked for one simple arc. OFF by default; on with
+  BZK_CONTOUR=1 until a regression run shows no new wrong result. First try: 9 of 40 torus
+  programs exact; 163 cut-shifted exact in 18 ms. Also fixed ruled_ssi against planes.
+- Total time is dominated by mesh-path outliers (boolean: bzk 23.3 s vs OCCT 33.7 s over 438
+  cases; 3047 cut alone 2.3 s vs 19 ms). Import: five parts take 940 of 1437 ms, mostly
+  parameter curves on B-spline faces (stepin base_pc -> geom::pcurve -> invert).
+
 ## Next
 - Holdout run of bzk (`BENCH_SET=holdout BZK_RUNNER=... node src/run.ts --driver lab-native --out
   results/lab-native-holdout.jsonl`), then `node src/goal.ts` on it: aggregates only.
