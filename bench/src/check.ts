@@ -1,7 +1,7 @@
 /**
  * One checker for every kernel. A result arrives as OCCT BREP text; it is read into OCCT (the
  * wasm build) only to measure it: solids, B-rep validity (BRepCheck), exact volume and area
- * (GProp; for volume checks of 1e-6 or tighter a tight native integration, see tightVolumes), and a fine tessellation that is checked without OCCT: closed, manifold, oriented,
+ * (GProp; for 1e-9 volume checks a tight native integration, see tightVolumes), and a fine tessellation that is checked without OCCT: closed, manifold, oriented,
  * no self-intersections, genus, mesh volume close to the B-rep volume.
  */
 import { OcctKernel } from 'occt-wasm';
@@ -18,9 +18,9 @@ const TIGHT_CACHE = resolve(import.meta.dirname, '../results/tight-refs.json');
 
 /**
  * Volumes with a tight integration (native OCCT, BRepGProp at 1e-12), for the volume checks
- * that ask for 1e-6 or less: OCCT's default integration differs by up to ~1e-6 between OCCT
- * versions and between two representations of the same part (results.md 2026-12-11), so at
- * that level it measures integration noise rather than the result. Both sides of such a check use this: the
+ * that ask for 1e-9: OCCT's default integration differs by up to ~1e-6 between OCCT versions
+ * and between two representations of the same part (results.md 2026-12-11), so at 1e-9 it
+ * measures integration noise rather than the result. Both sides of such a check use this: the
  * reference is the tight volume of OCCT's own import of the case's STEP file, the measured
  * value the tight volume of the result, the same for every driver.
  */
@@ -107,10 +107,7 @@ export class Checker {
       v.faces = solids.reduce((n, s) => n + k.getSubShapes(s, 'face').length, 0);
       for (const s of solids) if (!(k.getVolume(s) > 0)) reasons.push('a solid with non-positive volume');
       const first = c.steps[0];
-      // Checks of 1e-6 or tighter use the tight integration on both sides: OCCT's default
-      // integration differs by up to ~1e-6 between OCCT versions and representations of one
-      // part (results.md 2026-12-11), so a 1e-6 check against it measures integration noise.
-      if (e.volume !== undefined && (e.volumeTol ?? 1e-6) <= 1e-6 && first?.op === 'import') {
+      if (e.volume !== undefined && (e.volumeTol ?? 1e-6) <= 1e-9 && first?.op === 'import') {
         // Strict check: tight integration on both sides (see tightVolumes).
         const ref = tightRef(first.file);
         const got = tightOfBrep(out.brep);

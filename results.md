@@ -488,3 +488,10 @@ medians of up to 5 repetitions of the operation alone.
   1.7e-6 against it (also 4106, 4211). The tight integration used for the 1e-9 mesh checks now
   applies to every volume check of 1e-6 or less (bench/src/check.ts), for every driver alike;
   all drivers re-run split and step.
+- Not kept, same day: the tight integration for the 1e-6 checks. On 1255 split (bzk and native
+  OCCT give the same pieces: default volumes agree to 6e-9, areas to 1e-8) BRepGProp at 1e-12
+  gives 37524.45 summed per solid and 37525.79 for the compound, both "error 2e-13", against
+  37527.38 for the input: on this part (surfaces of linear extrusion over B-splines) the tight
+  integration does not converge, so it is no better reference at 1e-6 than the default one.
+  check.ts is back to the tight integration for checks of 1e-9 only. 2710/4106/4211 split stay
+  failing for both kernels (reference noise at 1.7e-6 and below).
