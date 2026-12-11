@@ -93,6 +93,23 @@ First goal report (2026-12-11, bzk best of full4 + boolean re-run + tight mesh r
 | step | 97/104 | 1/1 | 1 | 6 | 30.0x | 11.4x |
 | ALL | 654/783 | 310/563 | 24 | 358 | 8.4x | 1.8x |
 
+## Exact section (kernel/src/gxsect.rs, 2026-12-11)
+- Booleans first try the section without any mesh (DESIGN.md "Exact section before the mesh");
+  the mesh path runs when it refuses. Covers 387 + ~10 of the 734 boolean/cut12/split programs
+  (exact-only statistics: `BZK_DEBUG=1 BZK_EXACT_ONLY=1 bzk-run ... < prog`).
+- Regression r9 against yesterday's boolean baseline (boolean 438, cut12 107, split 214):
+  343/93/183 pass, 7/2/5 fail (all failing before too), 88/12/26 refused; vs yesterday +12
+  pass, 3 wrong now refused, 4 correct now refused (3331 cut/intersect-turned, 4346 cut-12:
+  near-vertex crossing of a two-edge boundary; 1622 split-mid-z). Geometric mean 1.07x over
+  yesterday (1.39x over the first exact build): the exact path is not yet clearly faster than
+  the coarse mesh path where that works.
+- Speed so far: face domains coarse first (2e-4 x size, fine 1e-6 only near a boundary), box
+  runs of 32 segments for boundary tests, edge-root sampling refined only where the distance
+  bound allows a root, only the other solid meshed for point classification.
+- Env: BZK_NOEXACT (mesh path only), BZK_EXACT_ONLY, BZK_TIME (also counts pairs and root
+  searches), BZK_DEBUG_X (arc offsets), BZK_NOBRANCH2.
+- Holdout: OCCT native baseline done (bench/results/occt-native-holdout.log, 732 of 1163 pass).
+
 ## Goal now: a standalone kernel (no OCCT fallback)
 The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
 more. OCCT stays only as the measure and, until then, as the hybrid fallback. A category drops
@@ -144,6 +161,14 @@ Order of work:
   corpus, the kernel itself does not yet.
 
 ## Next
+- Holdout run of bzk (`BENCH_SET=holdout BZK_RUNNER=... node src/run.ts --driver lab-native --out
+  results/lab-native-holdout.jsonl`), then `node src/goal.ts` on it: aggregates only.
+- Exact section speed: on 1876 it still costs 27 ms (mesh path 9 ms): 597 face pairs, 2424 edge
+  root searches. Ideas: pair culling by tight face boxes (cylinder boxes are grown by r), skip
+  pairs whose curves miss both faces' boxes before searching edges; edge pieces and assemble
+  take as long as the section on 268.
+- Exact section coverage: B-spline faces (82 programs), non-coaxial surfaces of revolution
+  (38), rulings crossing an asymptote (21).
 - Booleans wrong where occt-wasm is right (4): 3435 intersect (two edges of one solid closer
   than float32, the checker's welded mesh pinches there: a sliver bzk makes and OCCT does
   not), 346 cut-turned (a curved face pokes 2e-3 through a slanted plane: the intersection

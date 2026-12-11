@@ -1166,7 +1166,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
     let mut forig: Vec<(usize, usize)> = Vec::new();
     // The two solids' meshes: made by the mesh-based section, else only if a vertex needs a
     // point test.
-    let mut msides: Option<(Side, Side)> = None;
+    let mut msides: [Option<Side>; 2] = [None, None];
     let xs = if exact { crate::gxsect::section(a, b, scale) } else { None };
     if exact && xs.is_none() {
         return Err("boolean: no exact section".into());
@@ -1445,7 +1445,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
         arcs.push(Arc { e: out.edges.len() - 1, fa: r.fa, fb: r.fb, pa: xe.pa, pb: xe.pb });
     }
 
-    msides = Some((sa, sb));
+    msides = [Some(sa), Some(sb)];
     }
     lap("events and traces");
     // Edge pieces and their state against the other solid.
@@ -1514,11 +1514,11 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
                 None => break,
                 Some(v) => {
                     let used = solids[s].edges.iter().any(|e| e.v0 == v || e.v1 == v);
-                    if used && msides.is_none() {
-                        msides = Some((side(a, defl, 0.25, 50.0 * defl, None)?, side(b, defl, 0.25, 50.0 * defl, None)?));
+                    // Only the other solid's mesh is needed (made once, on demand).
+                    if used && msides[1 - s].is_none() {
+                        msides[1 - s] = Some(side(solids[1 - s], defl, 0.25, 50.0 * defl, None)?);
                     }
-                    let other = msides.as_ref().map(|m| if s == 0 { &m.1 } else { &m.0 });
-                    vst[s][v] = if !used { St::Out } else if inside_mesh(other.unwrap(), solids[s].verts[v].p)? { St::In } else { St::Out };
+                    vst[s][v] = if !used { St::Out } else if inside_mesh(msides[1 - s].as_ref().unwrap(), solids[s].verts[v].p)? { St::In } else { St::Out };
                 }
             }
         }

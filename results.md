@@ -460,3 +460,11 @@ medians of up to 5 repetitions of the operation alone.
   itself near vertices within a few times its edge tolerance in faces BRepCheck accepts (2820
   cut-shifted and cut-12 were refused); (b) growing a vertex's tolerance to cover a crossing
   within its edges' tolerance: 2820 intersect then gave an invalid result.
+- Speed of the exact section (same day): it was slower than the mesh path on the cases it
+  covers (geometric mean 0.75x; 1876 cut-shifted 9 ms -> 145 ms) because every face boundary was
+  sampled at 1e-6 x size and searched linearly, and every edge was sampled up to 2048 times per
+  face pair. Coarse domains first (fine only near a boundary), box runs, and edge sampling
+  refined only where |g(a)| + |g(b)| is below the interval's arc length (the implicit functions
+  are distance-like) brought 1876 to 34 ms, results equal to the last bit (volumes identical);
+  over the corpus 1.39x over the first exact build, 1.07x over the mesh-only baseline, no
+  status change.

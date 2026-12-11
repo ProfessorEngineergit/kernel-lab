@@ -371,15 +371,48 @@ fn curve_param(c: &Curve, p: P3) -> Option<f64> {
 /// Roots of the surface's implicit function along an edge, strictly inside its parameter range.
 /// None where the edge touches the surface without crossing, crosses it at or near an end, or
 /// lies on it.
+pub static ROOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<f64>> {
+    ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let g = |t: f64| implicit(s, c.at(t)).unwrap();
     let n = match c {
         Curve::Line { .. } => 32,
         Curve::Circle { .. } | Curve::Ellipse { .. } => 64,
         Curve::Nurbs(nb) => (8 * nb.pw.len()).clamp(64, 2048),
     };
-    let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
-    let gs: Vec<f64> = ts.iter().map(|&t| g(t)).collect();
+    // Samples at the spacing (t1 - t0) / n only where a root is possible: the implicit
+    // functions change no faster than distance (gradient of length 1), so an interval whose end
+    // values have one sign and |g(a)| + |g(b)| above its arc length (bounded by its length in t
+    // times 1.5 the largest speed at its ends and middle) holds no root.
+    let speed = |t: f64| len(c.d1(t).1);
+    let fine = (t1 - t0) / n as f64;
+    let mut ts: Vec<f64> = Vec::with_capacity(64);
+    let mut gs: Vec<f64> = Vec::with_capacity(64);
+    let n0 = n.min(16);
+    let mut stack: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let top: Vec<f64> = (0..=n0).map(|i| t0 + (t1 - t0) * i as f64 / n0 as f64).collect();
+    let gtop: Vec<f64> = top.iter().map(|&t| g(t)).collect();
+    for i in (0..n0).rev() {
+        stack.push((top[i], top[i + 1], gtop[i], gtop[i + 1]));
+    }
+    ts.push(t0);
+    gs.push(gtop[0]);
+    while let Some((a, b, ga, gb)) = stack.pop() {
+        let w = b - a;
+        let clear = (ga < 0.0) == (gb < 0.0) && ga.abs() + gb.abs() > 1.5 * w * speed(a).max(speed(b)).max(speed(0.5 * (a + b)));
+        if clear || w <= fine * 1.000001 {
+            ts.push(b);
+            gs.push(gb);
+            continue;
+        }
+        let k = ((w / fine).round() as usize).clamp(2, 8);
+        let sub: Vec<f64> = (0..=k).map(|j| if j == k { b } else { a + w * j as f64 / k as f64 }).collect();
+        let gsub: Vec<f64> = sub.iter().enumerate().map(|(j, &t)| if j == 0 { ga } else if j == k { gb } else { g(t) }).collect();
+        for j in (0..k).rev() {
+            stack.push((sub[j], sub[j + 1], gsub[j], gsub[j + 1]));
+        }
+    }
+    let n = ts.len() - 1;
     if gs[0].abs() < 1e3 * tau || gs[n].abs() < 1e3 * tau {
         return dbg("an edge ends on the other surface");
     }
@@ -463,15 +496,54 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
     Some(roots)
 }
 
+/// A box holding the edge (conservative: a whole circle, the control polygon of a spline).
+fn edge_box(ed: &crate::gbrep::GEdge) -> Option<(P3, P3)> {
+    let c = ed.curve.as_ref()?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut put = |p: P3, r: f64| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k] - r);
+            hi[k] = hi[k].max(p[k] + r);
+        }
+    };
+    match c {
+        Curve::Line { .. } => {
+            put(c.at(ed.t0), 0.0);
+            put(c.at(ed.t1), 0.0);
+        }
+        Curve::Circle { ax, r } => put(ax.o, *r),
+        Curve::Ellipse { ax, a, .. } => put(ax.o, *a),
+        Curve::Nurbs(nb) => {
+            for q in &nb.pw {
+                if q[3] <= 0.0 {
+                    return None;
+                }
+                put([q[0] / q[3], q[1] / q[3], q[2] / q[3]], 0.0);
+            }
+        }
+    }
+    Some((lo, hi))
+}
+
 /// A face's boundary, sampled finely, for point-in-face tests.
-struct FDom {
+struct FDom<'a> {
+    /// Where the face comes from, and how finely to sample it when a point is too close to
+    /// this (coarser) boundary to decide: the finer domain is made then, once.
+    src: Option<(&'a GBrep, usize, f64)>,
+    band: f64,
+    fine: std::cell::OnceCell<Option<Box<FDom<'a>>>>,
     polys: Vec<Vec<P2>>,
     /// Boundary polylines per edge use in 3D, without seams (the face lies on both sides).
     pts: Vec<Vec<P3>>,
     period: Option<f64>,
+    /// Runs of boundary segments with their boxes: (polyline, first point, last point, box).
+    pbox: Vec<(usize, usize, usize, [f64; 6])>,
+    /// Runs of parameter polygon segments (i-1, i) for i in first..end, with their boxes.
+    ubox: Vec<(usize, usize, usize, [f64; 4])>,
 }
 
-fn face_dom(g: &GBrep, f: usize, defl: f64) -> Option<FDom> {
+fn face_dom<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>) -> Option<FDom<'a>> {
     let face = &g.faces[f];
     let mut polys = Vec::new();
     let mut pts = Vec::new();
@@ -543,29 +615,73 @@ fn face_dom(g: &GBrep, f: usize, defl: f64) -> Option<FDom> {
         Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..) => Some(TAU),
         _ => None,
     };
-    Some(FDom { polys, pts, period })
-}
-
-fn point_in(poly: &[P2], p: P2) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[j]);
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-            inside = !inside;
+    // Boxes of runs of 32 segments, so tests skip most of a long boundary.
+    const RUN: usize = 32;
+    let mut pbox = Vec::new();
+    for (wi, w) in pts.iter().enumerate() {
+        let mut k = 0;
+        while k + 1 < w.len() {
+            let e = (k + RUN).min(w.len() - 1);
+            let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for q in &w[k..=e] {
+                for d in 0..3 {
+                    b[d] = b[d].min(q[d]);
+                    b[d + 3] = b[d + 3].max(q[d]);
+                }
+            }
+            pbox.push((wi, k, e, b));
+            k = e;
         }
-        j = i;
     }
-    inside
+    let mut ubox = Vec::new();
+    for (pi, poly) in polys.iter().enumerate() {
+        let n = poly.len();
+        let mut k = 0;
+        while k < n {
+            let e = (k + RUN).min(n);
+            // Segments (i-1, i) for i in k..e (i-1 wrapping).
+            let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for i in k..e {
+                for q in [poly[i], poly[(i + n - 1) % n]] {
+                    b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+                }
+            }
+            ubox.push((pi, k, e, b));
+            k = e;
+        }
+    }
+    Some(FDom { src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), polys, pts, period, pbox, ubox })
 }
 
-impl FDom {
+impl<'a> FDom<'a> {
+    /// The finely sampled domain (this one if it is fine already).
+    fn finest(&self) -> Option<&FDom<'a>> {
+        match self.src {
+            None => Some(self),
+            Some((g, f, d)) => self.fine.get_or_init(|| face_dom(g, f, d, None).map(Box::new)).as_deref(),
+        }
+    }
+
     /// Whether p (on the face's surface) lies inside the face; None within `margin` of its
-    /// boundary. Also the point's parameters, in the range of the boundary's.
+    /// boundary. Also the point's parameters, in the range of the boundary's. Decided on the
+    /// coarse boundary when p is clear of it, else on the fine one.
     fn classify(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
-        for w in &self.pts {
-            for k in 0..w.len().saturating_sub(1) {
+        if self.src.is_none() {
+            return self.classify_here(s, p, margin);
+        }
+        if let Some(r) = self.classify_here(s, p, margin + self.band) {
+            return Some(r);
+        }
+        self.finest()?.classify_here(s, p, margin)
+    }
+
+    fn classify_here(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
+        for &(wi, k0, k1, b) in &self.pbox {
+            if (0..3).any(|d| p[d] < b[d] - margin || p[d] > b[d + 3] + margin) {
+                continue;
+            }
+            let w = &self.pts[wi];
+            for k in k0..k1 {
                 let (a, b) = (w[k], w[k + 1]);
                 let ab = sub(b, a);
                 let l2 = dot(ab, ab);
@@ -580,7 +696,22 @@ impl FDom {
         let mut first = None;
         for &k in ks {
             let q = [uv[0] + k * self.period.unwrap_or(0.0), uv[1]];
-            let inside = self.polys.iter().filter(|poly| point_in(poly, q)).count() % 2 == 1;
+            // Parity of crossings of the ray from q towards +u (the rule of point_in), over the
+            // runs whose box the ray meets.
+            let mut inside = false;
+            for &(pi, k0, k1, b) in &self.ubox {
+                if q[1] < b[1] || q[1] > b[3] || q[0] > b[2] {
+                    continue;
+                }
+                let poly = &self.polys[pi];
+                let n = poly.len();
+                for i in k0..k1 {
+                    let (a, bb) = (poly[i], poly[(i + n - 1) % n]);
+                    if (a[1] > q[1]) != (bb[1] > q[1]) && q[0] < (bb[0] - a[0]) * (q[1] - a[1]) / (bb[1] - a[1]) + a[0] {
+                        inside = !inside;
+                    }
+                }
+            }
             if inside {
                 return Some((true, q));
             }
@@ -595,6 +726,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let tau = 1e-9 * scale.max(1.0);
     let margin = 1e-5 * scale;
     let ddefl = 1e-6 * scale;
+    let cdefl = 2e-4 * scale;
     let solids = [a, b];
     for g in solids {
         for f in &g.faces {
@@ -638,12 +770,12 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 }
                 for (s, f) in [(0usize, fa), (1, fb)] {
                     if doms[s][f].is_none() {
-                        doms[s][f] = Some(face_dom(solids[s], f, ddefl)?);
+                        doms[s][f] = Some(face_dom(solids[s], f, cdefl, Some(ddefl))?);
                     }
                 }
                 let (rs, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
                 let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-                for q in dm.polys.iter().flatten() {
+                for q in dm.finest()?.polys.iter().flatten() {
                     bx = [bx[0].min(q[0]), bx[1].min(q[1]), bx[2].max(q[0]), bx[3].max(q[1])];
                 }
                 let pu = 1e-9 * (bx[2] - bx[0]).abs().max(1.0);
@@ -677,7 +809,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         }
         for (s, f) in [(0usize, fa), (1, fb)] {
             if doms[s][f].is_none() {
-                doms[s][f] = Some(face_dom(solids[s], f, ddefl)?);
+                doms[s][f] = Some(face_dom(solids[s], f, cdefl, Some(ddefl))?);
             }
         }
         // Events on this pair: edges of fa through fb, edges of fb through fa.
@@ -691,7 +823,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 if !ev_of.contains_key(&key) {
                     let ed = &g.edges[e];
                     let mut list = Vec::new();
-                    if let Some(c) = &ed.curve {
+                    // An edge whose box misses the other face's box has no crossing inside it.
+                    let away = edge_box(ed).map_or(false, |bx| !meet(&bx, &boxes[1 - s as usize][of]));
+                    if let (false, Some(c)) = (away, &ed.curve) {
                         for t in edge_roots(c, ed.t0, ed.t1, osurf, tau)? {
                             let p = c.at(t);
                             let (inside, uv) = doms[1 - s as usize][of].as_ref().unwrap().classify(osurf, p, margin).or_else(|| dbg("an edge crosses near the boundary of a face"))?;
@@ -958,6 +1092,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 return dbg("crossings do not pair along an intersection curve");
             }
         }
+    }
+    if std::env::var_os("BZK_TIME").is_some() {
+        eprintln!("section: {} pairs, {} edge root searches, {} events, {} arcs", pairs.len(), ROOTS.load(std::sync::atomic::Ordering::Relaxed), evs.len(), arcs.len());
     }
     if std::env::var_os("BZK_DEBUG_X").is_some() {
         for (i, x) in arcs.iter().enumerate() {
