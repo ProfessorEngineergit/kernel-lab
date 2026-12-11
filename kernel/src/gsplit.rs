@@ -168,6 +168,10 @@ enum Graph {
     Cone { h0: f64, r: f64, sa: f64, ca: f64, a: f64, bx: f64, by: f64 },
     /// Extrusion along d of a curve c: h = h(c(u)) + v dn.
     Ext { c: Box<Curve>, o: P3, n: P3, dn: f64 },
+    /// B-spline surface whose h is strictly monotone in v over its whole domain (certified
+    /// from the control net: every v-difference of the control values has sign `sv`).
+    /// With `t` (transposed) the roles of u and v swap: the zero set is u = f(v), s = v.
+    Nurbs { s: Box<NurbsS>, o: P3, n: P3, sv: f64, t: bool },
 }
 
 impl Graph {
@@ -190,6 +194,47 @@ impl Graph {
                 let (p, dp) = c.d1(u);
                 (-dot(sub(p, *o), *n) / dn, -dot(dp, *n) / dn)
             }
+            Graph::Nurbs { s, o, n, sv, t } => {
+                // The one root of h(u, .) on the v domain (of h(., v) on the u domain when
+                // transposed): bisection on the sign, Newton steps where they stay inside the
+                // bracket. Returns (root, d root / d s).
+                let (mut a, mut b) = if *t { s.ku.domain() } else { s.kv.domain() };
+                let h = |v: f64| {
+                    let (p, su, svv) = if *t { let (p, a1, b1) = s.d1(v, u); (p, b1, a1) } else { s.d1(u, v) };
+                    (dot(sub(p, *o), *n), dot(su, *n), dot(svv, *n))
+                };
+                let (ha, _, _) = h(a);
+                let (hb, _, _) = h(b);
+                if ha * sv > 0.0 {
+                    // h > 0 (in the increasing sense) on the whole v range: no root; the
+                    // nearest end.
+                    return (a, 0.0);
+                }
+                if hb * sv < 0.0 {
+                    return (b, 0.0);
+                }
+                let mut v = if (hb - ha).abs() > 0.0 { (a - ha * (b - a) / (hb - ha)).clamp(a, b) } else { 0.5 * (a + b) };
+                for _ in 0..200 {
+                    let (hv, hu, hd) = h(v);
+                    if hv == 0.0 {
+                        return (v, if hd != 0.0 { -hu / hd } else { 0.0 });
+                    }
+                    if (hv > 0.0) == (*sv > 0.0) {
+                        b = v;
+                    } else {
+                        a = v;
+                    }
+                    let nv = if hd != 0.0 { v - hv / hd } else { f64::NAN };
+                    let nv = if nv > a && nv < b { nv } else { 0.5 * (a + b) };
+                    if (nv - v).abs() <= 1e-15 * (1.0 + v.abs()) || b - a <= 1e-15 * (1.0 + v.abs()) {
+                        v = nv;
+                        break;
+                    }
+                    v = nv;
+                }
+                let (_, hu, hd) = h(v);
+                (v, if hd != 0.0 { -hu / hd } else { 0.0 })
+            }
         }
     }
     /// Sign of dh/dv at u (where the graph is finite).
@@ -197,6 +242,7 @@ impl Graph {
         match self {
             Graph::Cyl { a, .. } => Ok(a.signum()),
             Graph::Ext { dn, .. } => Ok(dn.signum()),
+            Graph::Nurbs { sv, .. } => Ok(*sv),
             Graph::Cone { sa, ca, a, bx, by, .. } => {
                 let m = sa.abs() * bx.hypot(*by) + (a * ca).abs();
                 let den = sa * (bx * u.cos() + by * u.sin()) + a * ca;
@@ -207,11 +253,36 @@ impl Graph {
             }
         }
     }
+    /// u = f(v) rather than v = f(u).
+    fn trans(&self) -> bool {
+        matches!(self, Graph::Nurbs { t: true, .. })
+    }
+    /// The surface parameters of the graph point at s.
+    fn uv(&self, s: f64) -> (P2, P2) {
+        let (x, dx) = self.f(s);
+        if self.trans() { ([x, s], [dx, 1.0]) } else { ([s, x], [1.0, dx]) }
+    }
+    /// The side vector (toward h > 0) in the surface parameters at s.
+    fn pvec(&self, s: f64) -> R<P2> {
+        let p = self.pside(s)?;
+        Ok(if self.trans() { [p, 0.0] } else { [0.0, p] })
+    }
+    /// Distance of uv from the graph, in its own direction.
+    fn offset(&self, q: P2) -> f64 {
+        if self.trans() {
+            let (x, dx) = self.f(q[1]);
+            (q[0] - x).abs() / (1.0 + dx.abs())
+        } else {
+            let (x, dx) = self.f(q[0]);
+            (q[1] - x).abs() / (1.0 + dx.abs())
+        }
+    }
     /// Sign of dh/dv over [u0, u1], if it is the same everywhere and far from zero.
     fn side(&self, u0: f64, u1: f64) -> Option<f64> {
         match self {
             Graph::Cyl { a, .. } => Some(a.signum()),
             Graph::Ext { dn, .. } => Some(dn.signum()),
+            Graph::Nurbs { sv, .. } => Some(*sv),
             Graph::Cone { sa, ca, a, bx, by, .. } => {
                 let m = sa.abs() * bx.hypot(*by) + (a * ca).abs();
                 let mut sg = 0.0;
@@ -291,6 +362,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
     };
     let graph = |g: Graph| -> Zero {
         // The side vector is taken along the graph where it is needed (p_at).
+        if g.trans() {
+            let sd = g.side(vr.0, vr.1).unwrap_or(0.0);
+            return Zero::Lines(vec![Iso { o: [0.0, 0.0], d: [0.0, 1.0], p: [sd, 0.0], kind: IsoKind::Graph(g) }]);
+        }
         let sd = g.side(ur.0, ur.1).unwrap_or(0.0);
         Zero::Lines(vec![Iso { o: [0.0, 0.0], d: [1.0, 0.0], p: [0.0, sd], kind: IsoKind::Graph(g) }])
     };
@@ -403,8 +478,94 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
             }
         },
         Surface::Extrusion(c, d) if dot(*d, n).abs() > 1e-3 => graph(Graph::Ext { c: c.clone(), o: pl.o, n, dn: dot(*d, n) }),
+        Surface::Nurbs(ns) => nurbs_zero(ns, pl, tau).map(graph).unwrap_or_else(|z| z),
         _ => Zero::General,
     })
+}
+
+/// The zero set of h on a B-spline surface, from its control net: h is a convex combination of
+/// the control points' values n.(P - o), so one sign there is that sign everywhere; and h = 0
+/// exactly where the numerator H = sum w N N n.(P - o) is, whose v-derivative has the control
+/// values (c[i][j+1] - c[i][j]) / (knot span) (positive factors dropped): one strict sign
+/// there makes h strictly monotone in v, so its zero set is a single graph v = f(u).
+fn nurbs_zero(ns: &NurbsS, pl: &Pl, tau: f64) -> Result<Graph, Zero> {
+    if std::env::var_os("BZK_NO_NURBS_SPLIT").is_some() {
+        return Err(Zero::General);
+    }
+    let nv = ns.kv.n();
+    let nu = ns.ku.n();
+    let c: Vec<f64> = ns.pw.iter().map(|q| pl.n[0] * q[0] + pl.n[1] * q[1] + pl.n[2] * q[2] - q[3] * dot(pl.o, pl.n)).collect();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (k, q) in ns.pw.iter().enumerate() {
+        let x = c[k] / q[3];
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    if lo > tau {
+        return Err(Zero::Side(1));
+    }
+    if hi < -tau {
+        return Err(Zero::Side(-1));
+    }
+    let cmax = c.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(1e-300);
+    // Monotone in u (all u-differences of one strict sign): u = f(v).
+    let mono_u = || -> f64 {
+        let pu = ns.ku.deg;
+        let mut su = 0.0;
+        for i in 0..nu - 1 {
+            let span = ns.ku.k[i + pu + 1] - ns.ku.k[i + 1];
+            if !(span > 0.0) {
+                continue;
+            }
+            for j in 0..nv {
+                let d = (c[(i + 1) * nv + j] - c[i * nv + j]) / span;
+                if d.abs() <= 1e-9 * cmax || (su != 0.0 && d.signum() != su) {
+                    return 0.0;
+                }
+                su = d.signum();
+            }
+        }
+        su
+    };
+    let p = ns.kv.deg;
+    let mut sg = 0.0;
+    for i in 0..nu {
+        for j in 0..nv - 1 {
+            let span = ns.kv.k[j + p + 1] - ns.kv.k[j + 1];
+            if !(span > 0.0) {
+                continue;
+            }
+            let d = (c[i * nv + j + 1] - c[i * nv + j]) / span;
+            if d.abs() <= 1e-9 * cmax || (sg != 0.0 && d.signum() != sg) {
+                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    // Also whether u would do.
+                    let pu = ns.ku.deg;
+                    let mut su = 0.0;
+                    let mut uok = true;
+                    for i in 0..nu - 1 {
+                        for j in 0..nv {
+                            let span = ns.ku.k[i + pu + 1] - ns.ku.k[i + 1];
+                            if !(span > 0.0) { continue; }
+                            let d = (c[(i + 1) * nv + j] - c[i * nv + j]) / span;
+                            if d.abs() <= 1e-9 * cmax || (su != 0.0 && d.signum() != su) { uok = false; }
+                            su = d.signum();
+                        }
+                    }
+                    eprintln!("nurbs zero: not monotone in v (poles {nu}x{nv}, degrees {}x{}, values {lo:e}..{hi:e}); monotone in u: {uok}", ns.ku.deg, ns.kv.deg);
+                }
+                let su = mono_u();
+                if su != 0.0 && !ns.uclosed {
+                    return Ok(Graph::Nurbs { s: Box::new(ns.clone()), o: pl.o, n: pl.n, sv: su, t: true });
+                }
+                return Err(Zero::General);
+            }
+            sg = d.signum();
+        }
+    }
+    if sg == 0.0 || ns.vclosed {
+        return Err(Zero::General);
+    }
+    Ok(Graph::Nurbs { s: Box::new(ns.clone()), o: pl.o, n: pl.n, sv: sg, t: false })
 }
 
 /// The 3D curve of an iso-line, with parameter s along it (o + s * d in the face's parameters).
@@ -459,9 +620,9 @@ fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
 /// within tol of the exact curve. (3D curve, parameter curve, deviation found.)
 fn graph_edge(s: &Surface, g: &Graph, u0: f64, u1: f64, tol: f64) -> R<(Curve, PCurve, f64)> {
     let exact = |u: f64| -> (P3, P3, P2, P2) {
-        let (v, dv) = g.f(u);
-        let (p, su, sv) = s.d1(u, v);
-        (p, add(su, mul(sv, dv)), [u, v], [1.0, dv])
+        let (q, dq) = g.uv(u);
+        let (p, su, sv) = s.d1(q[0], q[1]);
+        (p, add(mul(su, dq[0]), mul(sv, dq[1])), q, dq)
     };
     if g.side(u0, u1).is_none() {
         return Err("split: an intersection curve on a cone runs near infinity".into());
@@ -820,17 +981,14 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                 let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
                 let utol = 1e-6 * ext;
                 let offset = |l: &Iso, q: P2| match &l.kind {
-                    IsoKind::Graph(gr) => {
-                        let (v, dv) = gr.f(q[0]);
-                        (q[1] - v).abs() / (1.0 + dv.abs())
-                    }
+                    IsoKind::Graph(gr) => gr.offset(q),
                     _ => (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs(),
                 };
                 let on_line = |l: &Iso, q: P2| offset(l, q) <= utol;
                 // The side of h > 0 next to a line, at s (a graph's can change along it).
                 let p_at = |l: &Iso, s: f64| -> R<P2> {
                     match &l.kind {
-                        IsoKind::Graph(gr) => Ok([0.0, gr.pside(s)?]),
+                        IsoKind::Graph(gr) => gr.pvec(s),
                         _ => Ok(l.p),
                     }
                 };
@@ -882,7 +1040,7 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
                                     eprintln!("face {fi} {:?}: events along line o {:?} d {:?} p {:?}:", std::mem::discriminant(&f.surf), l.o, l.d, l.p);
                                     for e in &events {
                                         let off = match &l.kind {
-                                            IsoKind::Graph(gr) => e.uva[1] - gr.f(e.uva[0]).0,
+                                            IsoKind::Graph(gr) => gr.offset(e.uva),
                                             _ => dot2([e.uva[0] - l.o[0], e.uva[1] - l.o[1]], l.p),
                                         };
                                         eprintln!("  event v {} {} uv {:?} off {off:e} (utol {utol:e}) h {:e} surf dist {:e} tol {:e}", e.va, e.vb, e.uva, pl.h(vp[e.va].0), dist(f.surf.at(e.uva[0], e.uva[1]), vp[e.va].0), vp[e.va].1);

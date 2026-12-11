@@ -621,3 +621,16 @@ medians of up to 5 repetitions of the operation alone.
 - 2862 cut-12-holes 355 -> 165 ms. r19 vs r17 on boolean, cut12, split: no status change,
   geometric mean 1.09x; totals vs OCCT native: boolean 1.81x, cut12 6.26x (was 5.46x),
   split 3.71x (was 2.48x).
+
+## 2026-12-11: exact plane split on B-spline faces (r20)
+Idea: the plane split refused every B-spline face. The signed distance of a NURBS surface to a plane is again a rational
+B-spline with control values c_i = n·(P_i) − n·o. If all control values of a face have one sign, the face lies on one
+side. If the control-net differences along v have one sign in every knot span, the zero set is a single graph v = f(u)
+(and with u-differences, a transposed graph u = f(v)); f is found per sample by bisection plus Newton. Anything else is
+refused as before (Zero::General).
+- Split category, dev set (214 cases): no status change (184 pass, 4 fail, 26 unsupported, as r19).
+- 1356 split-oblique 219 → 82 ms (exact path instead of the mesh boolean). 3948 is still refused (not monotone in
+  either direction, 50×34 poles).
+- Split total vs native OCCT: 1378 ms vs 5820 ms = 4.22× (r19: 3.71×). Booleans and cut12 do not use this path.
+Learned: control-net certification is cheap and sound; the next step for 3948 would be subdividing the face at knots
+until each piece is monotone.
