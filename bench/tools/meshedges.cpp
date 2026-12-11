@@ -53,7 +53,8 @@ int main(int argc, char** argv) {
     if (ok) continue;
     if (bad++ < 30) {
       auto& p = pos[k.first];
-      std::cout << "edge at " << p[0] << " " << p[1] << " " << p[2] << " uses";
+      auto& q = pos[k.second];
+      std::cout << "edge at " << p[0] << " " << p[1] << " " << p[2] << " to " << q[0] << " " << q[1] << " " << q[2] << " uses";
       for (auto& [f, dir] : v) std::cout << " f" << f << (dir > 0 ? "+" : "-");
       std::cout << "\n";
     }

@@ -41,7 +41,7 @@ pub(crate) struct XArc {
     pub hint: (P2, P2),
 }
 
-fn dbg<T>(why: &str) -> Option<T> {
+pub(crate) fn dbg<T>(why: &str) -> Option<T> {
     if std::env::var_os("BZK_DEBUG").is_some() {
         eprintln!("exact section: {why}");
     }
@@ -49,7 +49,7 @@ fn dbg<T>(why: &str) -> Option<T> {
 }
 
 /// Implicit function of an analytic surface: zero on it, about the distance near it.
-fn implicit(s: &Surface, p: P3) -> Option<f64> {
+pub(crate) fn implicit(s: &Surface, p: P3) -> Option<f64> {
     Some(match s {
         Surface::Plane(a) => dot(sub(p, a.o), a.z),
         Surface::Cyl(a, r) => {
@@ -968,7 +968,15 @@ impl<'a> FDom<'a> {
                 }
             }
         }
-        let uv = s.invert(p, None);
+        let mut uv = s.invert(p, None);
+        // A torus is periodic in v as well: v into the turn that starts at the boundary's
+        // lowest v (a point below it is outside either way).
+        if matches!(s, Surface::Torus(..)) && torus_v_fix() {
+            let vmin = self.ubox.iter().fold(f64::INFINITY, |m, x| m.min(x.3[1]));
+            if vmin.is_finite() {
+                uv[1] = vmin + (uv[1] - vmin).rem_euclid(TAU);
+            }
+        }
         let ks: &[f64] = if self.period.is_some() { &[0.0, -1.0, 1.0] } else { &[0.0] };
         let mut first = None;
         for &k in ks {
@@ -1184,6 +1192,52 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                         ruled_cs = Some(cs);
                     }
+                }
+                // A torus against a plane, quadric or torus: by the torus's meridian circles.
+                if ruled_cs.is_none() && family_on() {
+                    let tor = |s: &Surface| matches!(s, Surface::Torus(..));
+                    let other = |s: &Surface| matches!(s, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..));
+                    let tswap = if tor(sa) && other(sb) { Some(false) } else if tor(sb) && other(sa) { Some(true) } else { None };
+                    if let Some(swap) = tswap {
+                        let (ts, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
+                        let Surface::Torus(_, rr, r) = ts else { unreachable!() };
+                        // The face's parameter box from its coarse boundary, widened by that
+                        // boundary's error in angle (by the smallest radius in u, the tube's in v).
+                        let cb = pbox(&dm.polys);
+                        let (upad, vpad) = (wpad / (rr - r).max(1e-300), wpad / r);
+                        let ub = if cb[2] - cb[0] + 2.0 * upad >= TAU { [cb[0], cb[0] + TAU] } else { [cb[0] - upad, cb[2] + upad] };
+                        let vb = if cb[3] - cb[1] + 2.0 * vpad >= TAU { [cb[1], cb[1] + TAU] } else { [cb[1] - vpad, cb[3] + vpad] };
+                        // Each implicit function here is a signed distance (Lipschitz 1): a face
+                        // box whose centre is farther from the other surface than its half
+                        // diagonal holds no point of it, so no curve.
+                        let apart = |s: usize, f: usize, other: &Surface| {
+                            let b = &boxes[s][f];
+                            let c = mul(add(b.0, b.1), 0.5);
+                            implicit(other, c).map_or(false, |d| d.abs() > 0.5 * len(sub(b.1, b.0)) + 1e3 * tau)
+                        };
+                        let rr = if apart(0, fa, sb) || apart(1, fb, sa) {
+                            Some(Vec::new())
+                        } else {
+                            crate::gfamily::torus_ssi(ts, os, [ub[0], vb[0], ub[1], vb[1]], tau, scale)
+                        };
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("torus pair {fa}/{fb}: cb {cb:?} other {os:?}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>()));
+                        }
+                        if let Some(mut cs) = rr {
+                            if swap {
+                                for c in &mut cs {
+                                    for x in &mut c.pts {
+                                        std::mem::swap(&mut x.1, &mut x.2);
+                                    }
+                                }
+                            }
+                            ruled_cs = Some(cs);
+                        }
+                    }
+                }
+                if ruled_cs.is_none() && std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+                    let k = |s: &Surface| match s { Surface::Plane(_) => "plane", Surface::Cyl(..) => "cyl", Surface::Cone(..) => "cone", Surface::Sphere(..) => "sphere", Surface::Torus(..) => "torus", Surface::Nurbs(_) => "nurbs", Surface::Extrusion(..) => "extr", Surface::Revolution(..) => "rev" };
+                    eprintln!("pair refused: {} {} ({why}) ruled_tried {}", k(sa), k(sb), swap.is_some());
                 }
                 let cs = match ruled_cs {
                     Some(cs) => cs,
@@ -1544,11 +1598,19 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             };
             if (0..n).any(|i| used[i] != want(list[i].1)) {
                 if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
+                    if std::env::var_os("BZK_DEBUG_POLY").is_some() {
+                        eprintln!("poly b: {:?}", db.polys);
+                    }
+                    for (nm, dm) in [("a", da), ("b", db)] {
+                        eprintln!("unpaired dom {nm}: {:?}", dm.polys.iter().map(|q| (q.len(), q.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, x| [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[0]), b[3].max(x[1])]))).collect::<Vec<_>>());
+                    }
                     eprintln!("unpaired: pair {fa}/{fb} closed {} span {span}: {:?}", c.closed, (0..n).map(|i| (list[i].0, evs[list[i].1].side, evs[list[i].1].edge, used[i], want(list[i].1), evs[list[i].1].p)).collect::<Vec<_>>());
                     for i in 0..mi {
                         let (t0, _) = list[i];
                         let t1 = if c.closed && i + 1 == n { list[0].0 + span } else { list[(i + 1) % n].0 };
                         let pm = at(0.5 * (t0 + t1)).map(|x| x.0);
+                        eprintln!("  piece {i} uv: {:?} {:?}", pm.and_then(|p| da.classify(sa, p, margin)), pm.and_then(|p| db.classify(sb, p, margin)));
                         eprintln!("  piece {i}: {t0}..{t1} mid {pm:?} cls {:?} {:?} tight {:?} {:?}", pm.and_then(|p| da.classify(sa, p, margin).map(|r| r.0)), pm.and_then(|p| db.classify(sb, p, margin).map(|r| r.0)), pm.and_then(|p| da.classify_tight(sa, p, scale).map(|r| r.0)), pm.and_then(|p| db.classify_tight(sb, p, scale).map(|r| r.0)));
                     }
                 }
@@ -1656,6 +1718,16 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
 pub(crate) struct Comp {
     pub pts: Vec<(P3, P2, P2)>,
     pub closed: bool,
+}
+
+fn torus_v_fix() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_TORUS_V").is_none())
+}
+
+fn family_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_FAMILY").is_none())
 }
 
 fn contour_on() -> bool {
@@ -2161,7 +2233,7 @@ fn quadric(s: &Surface, p: P3) -> Option<f64> {
 }
 
 /// Whether a point of a cone lies on the face's nappe (radius r + h tan(al) not negative).
-fn on_nappe(s: &Surface, p: P3, tau: f64) -> bool {
+pub(crate) fn on_nappe(s: &Surface, p: P3, tau: f64) -> bool {
     match s {
         Surface::Cone(a, r, al) => r + dot(sub(p, a.o), a.z) * al.tan() > -tau,
         _ => true,

@@ -2087,6 +2087,17 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         }
     }
 
+    if let Ok(q) = std::env::var("BZK_DEBUG_NEAR") {
+        let q: Vec<f64> = q.split(',').map(|x| x.parse().unwrap()).collect();
+        let c = [q[0], q[1], q[2]];
+        for (e, ed) in out.edges.iter().enumerate() {
+            if dist(out.verts[ed.v0].p, c) < q[3] && dist(out.verts[ed.v1].p, c) < q[3] {
+                let fs: Vec<(usize, (usize, usize))> = out.faces.iter().enumerate().filter(|f| f.1.wires.iter().flatten().any(|x| x.0 == e)).map(|f| (f.0, forig[f.0])).collect();
+                let tg = ed.curve.as_ref().map(|c| (unit(c.d1(ed.t0).1), unit(c.d1(ed.t1).1)));
+                eprintln!("near edge {e}: v {} {} arc {:?} orig {:?} faces {fs:?} tangents {tg:?}", ed.v0, ed.v1, arcs.iter().find(|x| x.e == e).map(|x| (x.fa, x.fb)), eorig[e]);
+            }
+        }
+    }
     if std::env::var_os("BZK_DEBUG").is_some() {
         let mut uses_of: Vec<Vec<usize>> = vec![Vec::new(); out.edges.len()];
         for (fi, f) in out.faces.iter().enumerate() {
@@ -2450,6 +2461,26 @@ fn fine_wire() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
 }
 
+fn vertex_fan_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_VERTEX_FAN").is_none())
+}
+
+fn cusp_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CUSP").is_none())
+}
+
+fn sliver_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SLIVER").is_none())
+}
+
+fn shell_touch_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SHELL_TOUCH").is_none())
+}
+
 fn sign_display() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_SIGN_COARSE").is_some())
@@ -2476,6 +2507,145 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         }
         if u.len() == 2 && fwd[e] != 0 {
             return Err("boolean: result faces disagree in orientation along an edge".into());
+        }
+    }
+    // Every vertex a manifold one: the faces round it form one fan (the corners of the faces'
+    // wires there link its edge ends into a single cycle). Two fans meeting at a point (parts
+    // touching at a vertex) are refused.
+    if vertex_fan_check() {
+        let nv = out.verts.len();
+        // Nodes: (edge, end) as 2 e + end.
+        let mut parent: Vec<usize> = (0..2 * out.edges.len()).collect();
+        fn find(p: &mut Vec<usize>, x: usize) -> usize {
+            let mut r = x;
+            while p[r] != r {
+                r = p[r];
+            }
+            let mut y = x;
+            while p[y] != r {
+                let n = p[y];
+                p[y] = r;
+                y = n;
+            }
+            r
+        }
+        let mut skip = vec![false; nv];
+        for ed in &out.edges {
+            if ed.curve.is_none() {
+                skip[ed.v0] = true;
+                skip[ed.v1] = true;
+            }
+        }
+        for f in &out.faces {
+            for w in &f.wires {
+                let n = w.len();
+                for i in 0..n {
+                    let (e0, f0) = w[i];
+                    let (e1, f1) = w[(i + 1) % n];
+                    let a = 2 * e0 + if f0 { 1 } else { 0 };
+                    let b = 2 * e1 + if f1 { 0 } else { 1 };
+                    let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                    parent[ra] = rb;
+                }
+            }
+        }
+        let mut fan: Vec<usize> = vec![usize::MAX; nv];
+        for (e, ed) in out.edges.iter().enumerate() {
+            for (end, v) in [(0usize, ed.v0), (1, ed.v1)] {
+                if skip[v] {
+                    continue;
+                }
+                let r = find(&mut parent, 2 * e + end);
+                if fan[v] == usize::MAX {
+                    fan[v] = r;
+                } else if fan[v] != r {
+                    return Err("boolean: parts of the result touch at a vertex".into());
+                }
+            }
+        }
+    }
+    // A cusp: consecutive edges of a wire leaving their vertex in the same direction (a
+    // corner of zero angle, as where an intersection curve runs off tangent to another at an
+    // event). Valid, but its two edges stay closer than any mesh resolves near the vertex.
+    if cusp_check() {
+        for f in &out.faces {
+            for w in &f.wires {
+                let n = w.len();
+                if n < 2 {
+                    continue;
+                }
+                for i in 0..n {
+                    let (e0, f0) = w[i];
+                    let (e1, f1) = w[(i + 1) % n];
+                    let (a, b) = (&out.edges[e0], &out.edges[e1]);
+                    let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
+                    if e0 == e1 {
+                        continue;
+                    }
+                    // Direction of travel into the vertex along e0, and out of it along e1.
+                    let tin = if f0 { ca.d1(a.t1).1 } else { mul(ca.d1(a.t0).1, -1.0) };
+                    let tout = if f1 { cb.d1(b.t0).1 } else { mul(cb.d1(b.t1).1, -1.0) };
+                    let (li, lo) = (len(tin), len(tout));
+                    if li < 1e-12 || lo < 1e-12 {
+                        continue;
+                    }
+                    if dot(tin, tout) / (li * lo) < -0.99996 {
+                        return Err("boolean: a face corner of zero angle".into());
+                    }
+                }
+            }
+        }
+    }
+    // A sliver: two edges of one face with the same ends running closer than 1e-4 of the
+    // size everywhere (a face thinner than any mesh of it resolves). Refused.
+    if sliver_check() {
+        let size = {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for v in &out.verts {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v.p[k]);
+                    hi[k] = hi[k].max(v.p[k]);
+                }
+            }
+            dist(lo, hi)
+        };
+        let pts = |e: usize, n: usize| -> Vec<P3> {
+            let ed = &out.edges[e];
+            match &ed.curve {
+                Some(c) => (0..=n).map(|i| c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64)).collect(),
+                None => Vec::new(),
+            }
+        };
+        for f in &out.faces {
+            let es: Vec<usize> = f.wires.iter().flatten().map(|x| x.0).collect();
+            for i in 0..es.len() {
+                for j in i + 1..es.len() {
+                    let (a, b) = (&out.edges[es[i]], &out.edges[es[j]]);
+                    if es[i] == es[j] || a.curve.is_none() || b.curve.is_none() {
+                        continue;
+                    }
+                    if !((a.v0 == b.v0 && a.v1 == b.v1) || (a.v0 == b.v1 && a.v1 == b.v0)) || a.v0 == a.v1 {
+                        continue;
+                    }
+                    let pb = pts(es[j], 64);
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let dmax = pts(es[i], 8)[1..8].iter().map(|p| pb.iter().map(|q| dist(*p, *q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+                        eprintln!("same-end edges {} {}: max gap ~{dmax} size {size}", es[i], es[j]);
+                    }
+                    let near = pts(es[i], 8)[1..8].iter().all(|p| {
+                        pb.windows(2).any(|w| {
+                            let ab = sub(w[1], w[0]);
+                            let l2 = dot(ab, ab);
+                            let t = if l2 > 0.0 { (dot(sub(*p, w[0]), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                            dist(*p, add(w[0], mul(ab, t))) < 1e-4 * size
+                        })
+                    });
+                    if near {
+                        return Err("boolean: a sliver face between two nearly coincident edges".into());
+                    }
+                }
+            }
         }
     }
     out.shells.clear();
@@ -2512,6 +2682,62 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         return Ok(());
     }
     let ns = out.shells.len();
+    // Shells must not touch: a vertex of one at a vertex of another (within their tolerances)
+    // marks a contact (as where a cavity meets the outer skin along an edge), which no
+    // manifold solid has.
+    if shell_touch_check() {
+        let mut owner: Vec<usize> = vec![usize::MAX; out.verts.len()];
+        for (c, sh) in out.shells.iter().enumerate() {
+            for &f in sh {
+                for w in &out.faces[f].wires {
+                    for &(e, _) in w {
+                        let ed = &out.edges[e];
+                        owner[ed.v0] = c;
+                        owner[ed.v1] = c;
+                    }
+                }
+            }
+        }
+        let vs: Vec<usize> = (0..out.verts.len()).filter(|&v| owner[v] != usize::MAX).collect();
+        if let Ok(q) = std::env::var("BZK_DEBUG_NEAR") {
+            let q: Vec<f64> = q.split(',').map(|x| x.parse().unwrap()).collect();
+            for &v in &vs {
+                let d = dist(out.verts[v].p, [q[0], q[1], q[2]]);
+                if d < q[3] {
+                    eprintln!("near: vert {v} shell {} p {:?} tol {} d {d}", owner[v], out.verts[v].p, out.verts[v].tol);
+                }
+            }
+            for (c, sh) in out.shells.iter().enumerate() {
+                eprintln!("near: shell {c} faces {}", sh.len());
+            }
+        }
+        let size = {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for &v in &vs {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(out.verts[v].p[k]);
+                    hi[k] = hi[k].max(out.verts[v].p[k]);
+                }
+            }
+            dist(lo, hi)
+        };
+        let mut sorted = vs.clone();
+        sorted.sort_by(|&a, &b| out.verts[a].p[0].partial_cmp(&out.verts[b].p[0]).unwrap());
+        let maxtol = vs.iter().map(|&v| out.verts[v].tol).fold(0.0, f64::max);
+        let reach = 2.0 * maxtol + 1e-7 * size;
+        for i in 0..sorted.len() {
+            let a = sorted[i];
+            for &b in &sorted[i + 1..] {
+                if out.verts[b].p[0] - out.verts[a].p[0] > reach {
+                    break;
+                }
+                if owner[a] != owner[b] && dist(out.verts[a].p, out.verts[b].p) <= out.verts[a].tol + out.verts[b].tol + 1e-7 * size {
+                    return Err("boolean: two shells of the result touch".into());
+                }
+            }
+        }
+    }
     // The signs of the shells' volumes, from a mesh: first one four times coarser, which decides
     // where each volume clearly exceeds that mesh's error (within 4 defl of the faces, so 4 defl
     // times the area; with half that again as margin) and no shell is a void (a void's point
