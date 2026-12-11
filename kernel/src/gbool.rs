@@ -109,12 +109,49 @@ fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
                 continue;
             }
             let reach = spacing(a).max(spacing(b));
+            // Sample boxes further apart than `reach`: no sample pair comes closer, skip as the
+            // full search below would.
+            let bx = |v: &[(usize, f64, P3)]| {
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for x in v {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(x.2[k]);
+                        hi[k] = hi[k].max(x.2[k]);
+                    }
+                }
+                (lo, hi)
+            };
+            let ((la, ha), (lb, hb)) = (bx(a), bx(b));
+            let gap2: f64 = (0..3).map(|k| (la[k] - hb[k]).max(lb[k] - ha[k]).max(0.0).powi(2)).sum();
+            if gap2.sqrt() > reach {
+                continue;
+            }
+            // Closest sample pair; b's samples in runs of one edge, each run skipped where its
+            // box is no closer than the best pair so far (the same pair as a full search).
+            let mut runs: Vec<(usize, usize, P3, P3)> = Vec::new();
+            let mut k0 = 0;
+            while k0 < b.len() {
+                let mut k1 = k0 + 1;
+                while k1 < b.len() && b[k1].0 == b[k0].0 && k1 - k0 < 64 {
+                    k1 += 1;
+                }
+                let (lo, hi) = bx(&b[k0..k1]);
+                runs.push((k0, k1, lo, hi));
+                k0 = k1;
+            }
             let mut best = (f64::INFINITY, 0, 0);
             for (ia, x) in a.iter().enumerate() {
-                for (ib, y) in b.iter().enumerate() {
-                    let d = dist(x.2, y.2);
-                    if d < best.0 {
-                        best = (d, ia, ib);
+                for &(k0, k1, lo, hi) in &runs {
+                    let g2: f64 = (0..3).map(|k| (lo[k] - x.2[k]).max(x.2[k] - hi[k]).max(0.0).powi(2)).sum();
+                    if g2.sqrt() >= best.0 {
+                        continue;
+                    }
+                    for ib in k0..k1 {
+                        let d = dist(x.2, b[ib].2);
+                        if d < best.0 {
+                            best = (d, ia, ib);
+                        }
                     }
                 }
             }
@@ -898,6 +935,47 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     // good to its tolerance only, which can exceed the fit tolerance: refinement next to such a
     // sample would then never converge). The ends are vertices and stay.
     let n_in = xs.len();
+    // Dense samples (over 64: the exact section samples at its own step) are thinned first: a sample is
+    // dropped where the cubic Hermite piece between the kept neighbours passes it within half
+    // the fit tolerance. The refinement below still checks every piece against the surfaces.
+    if xs.len() > 64 && std::env::var_os("BZK_NOTHIN").is_none() {
+        let mut cum = vec![0.0];
+        for w in xs.windows(2) {
+            cum.push(cum.last().unwrap() + dist(w[0].p, w[1].p));
+        }
+        let fits = |i: usize, j: usize| -> bool {
+            let h = cum[j] - cum[i];
+            if !(h > 0.0) {
+                return false;
+            }
+            let (a, b) = (&xs[i], &xs[j]);
+            // The 3D piece and both parameter pieces (through their surfaces) pass every
+            // dropped sample.
+            let (da0, da1, db0, db1) = (duv(fa, a.ua, a.d), duv(fa, b.ua, b.d), duv(fb, a.ub, a.d), duv(fb, b.ub, b.d));
+            (i + 1..j).all(|k| {
+                let sk = (cum[k] - cum[i]) / h;
+                let qa = hermite2(a.ua, da0, b.ua, da1, h, sk);
+                let qb = hermite2(a.ub, db0, b.ub, db1, h, sk);
+                dist(hermite3(a.p, a.d, b.p, b.d, h, sk), xs[k].p) <= 0.5 * tol
+                    && dist(fa.at(qa[0], qa[1]), xs[k].p) <= 0.5 * tol
+                    && dist(fb.at(qb[0], qb[1]), xs[k].p) <= 0.5 * tol
+            })
+        };
+        let mut keep = vec![0usize];
+        let mut i = 0;
+        let n = xs.len();
+        while i < n - 1 {
+            let mut j = i + 1;
+            while j + 1 < n && fits(i, j + 1) {
+                j += 1;
+            }
+            keep.push(j);
+            i = j;
+        }
+        if keep.len() < n {
+            xs = keep.iter().map(|&k| xs[k]).collect();
+        }
+    }
     if std::env::var_os("BZK_NOPOLISH").is_none() {
         let n = xs.len();
         for k in 1..n.saturating_sub(1) {
@@ -1003,6 +1081,9 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             let qb = hermite2(a.ub, ea, b.ub, eb, h, s);
             dev = dev.max(dist(c, fa.at(qa[0], qa[1]))).max(dist(c, fb.at(qb[0], qb[1])));
         }
+    }
+    if std::env::var_os("BZK_EDGESTAT").is_some() && dev > 1e-6 {
+        eprintln!("build_edge dev {dev:e}: {n_in} samples in, {n} pieces, surfaces {:?} / {:?}", std::mem::discriminant(fa), std::mem::discriminant(fb));
     }
     let mut bp: Vec<P3> = vec![p3[0]];
     for k in 0..n {

@@ -605,3 +605,19 @@ medians of up to 5 repetitions of the operation alone.
   (`surf_surf`, the same one that makes inserted points); ends (vertices) stay.
   590 cut-12-holes 1220 -> 74 ms. Regression on boolean, cut12 and split (759 cases): no
   status change; cut12 total 5096 -> 3818 ms (OCCT native 20833 ms: 4.1x -> 5.5x).
+
+## 2026-12-11: dense section samples thinned; wire-touch search pruned (r19)
+
+- Exact-section edges arrive with one sample per ruling step (2862 cut-12-holes: 79 620
+  samples for 168 edges). Before fitting, a sample is dropped where the cubic Hermite piece
+  between the kept neighbours passes it within half the fit tolerance, in 3D and through both
+  parameter curves; then interior samples are polished and refined as before. Only for edges
+  with more than 64 samples: thinning the short edges (5 samples) of 4106 intersect-turned-copy
+  and cut-shifted-copy changed a piece count near a cone apex and made BRepCheck call a wire
+  self-intersecting (r18: two pass -> FAIL). That case's edges deviate 7e-5 from their surfaces
+  either way; it is valid by margin, not by construction (noted for later).
+- `wires_touch` compared every boundary sample of two wires with every other (quadratic in
+  the holes of a face); now skipped by box distance (identical output).
+- 2862 cut-12-holes 355 -> 165 ms. r19 vs r17 on boolean, cut12, split: no status change,
+  geometric mean 1.09x; totals vs OCCT native: boolean 1.81x, cut12 6.26x (was 5.46x),
+  split 3.71x (was 2.48x).
