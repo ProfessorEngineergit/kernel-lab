@@ -280,3 +280,24 @@ Order of work:
   keep only 61-67 % of OCCT's solved cases).
 - Next: boolean exact path itself (median 2.6 ms vs OCCT 7.4 ms: section 48 %, boundary checks 22 %, volume-sign mesh
   21 %); torus pairs (23 programs need torus/torus); B-spline faces in the exact section.
+
+## 2026-12-11 night: r28-r32 (latest commit e8801f0)
+- Goal table on r31 full dev run (all 1371 cases, no status change against r24): speed total
+  vs native OCCT: mesh 20.4x (dedicated run r29: 21.0x), import 19.6x (dedicated r31: 21.1x),
+  step 25.8x, fillet 30.3x, chamfer 26.1x, shell 34.4x, split 4.6x, cut12 7.4x, boolean 2.2x.
+  Speed goal met: mesh, import (thin margin, timing noise ~5 %), step, fillet, chamfer, shell.
+- What made mesh and import fast: tess.rs refinement tests only triangles at new points and
+  inserts in Hilbert order; display meshes of cylinders/cones stretch the grid along the axis;
+  NurbsS::at without derivatives; STEP parser interns names; pcurve fit test by one
+  Gauss-Newton step (Surface::fit_at).
+- Boolean time is the mesh path: 154 programs 13.4 s of 17 s (exact path 181 programs 1.1 s).
+  Refusal reasons of the exact section weighted by mesh time: non-analytic faces 2.8 s,
+  non-coaxial revolution pairs 1.8 s, plane tangent to a cylinder (3047) 1.4 s, rulings across
+  an asymptote 1.3 s, face boundary misses a vertex 1.2 s, crossing off the curves 1.0 s,
+  piece near a face boundary (1441) 0.9 s. Mesh-path first-level failures: results.md r32.
+- Next: (1) more programs on the exact path, largest time first; (2) mesh-path first level
+  succeeding more often (tessellation "boundary crosses itself in parameter space" at coarse
+  level: refine the boundary sampling locally instead of failing); (3) the exact path itself
+  (890: section 16 ms for 18 arcs before r32).
+- Six mesh wrong results: import volume vs OCCT's projection on files whose edges lie up to
+  3e-4 off their faces (bench/tools/pcdist); check unchanged.
