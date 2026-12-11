@@ -241,6 +241,16 @@ pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
 /// along the rulings is exact however long, so only the general cap (maxlen) limits it.
 /// Measured (booleans, 12 holes, splits; 583 cases): 3 -> unlimited is 1.32x faster, 8 more
 /// pass, 2 fewer, none wrong. BZK_CYL_ASPECT overrides it for experiments.
+fn aniso_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_ANISO").is_none())
+}
+
+fn max_rows() -> f64 {
+    static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var("BZK_MAX_ROWS").ok().and_then(|x| x.parse().ok()).unwrap_or(16.0))
+}
+
 fn row_aspect() -> f64 {
     std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0)
 }
@@ -407,6 +417,30 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
         }
         let (su, sv) = if plane.is_some() { (1.0, 1.0) } else { scales(surf, bb) };
+        // Display meshes of a cylinder or cone: a triangle's deflection depends on its span in u
+        // alone (the surface is straight along v), so the triangulation works where a grid cell
+        // (one arc step by one row, as made below) is square: v compressed by the rows' aspect.
+        // (An affine map of the parameter plane: the boundary and its constraints are kept.)
+        let sv = if !labels && aniso_on() {
+            let (du, _) = steps(surf, bb, defl, ang);
+            let rows = |rr: f64| (row_aspect() * rr * du).max((bb[3] - bb[1]) / max_rows());
+            match surf {
+                Surface::Cyl(_, r) if du.is_finite() => sv * (su * du / (sv * rows(*r))).min(1.0),
+                // Only a cone band whose radius changes little: near the apex the u lines converge,
+                // and long rows there fold over each other (ctc_01, a flat cone down to its apex).
+                Surface::Cone(_, r, al) if du.is_finite() => {
+                    let (r0, r1) = (r + bb[1] * al.sin(), r + bb[3] * al.sin());
+                    if r0 * r1 > 0.0 && r0.abs().min(r1.abs()) >= 0.5 * r0.abs().max(r1.abs()) {
+                        sv * (su * du / (sv * rows(r0.abs().max(r1.abs())))).min(1.0)
+                    } else {
+                        sv
+                    }
+                }
+                _ => sv,
+            }
+        } else {
+            sv
+        };
         // spade refuses coordinates below about 1e-43 in magnitude (other than zero).
         let flush = |x: f64| if x.abs() < 1e-30 { 0.0 } else { x };
         let sc = |p: P2| Point2::new(flush(p[0] * su), flush(p[1] * sv));
@@ -460,7 +494,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                 // refinement below repairs it centroid by centroid (thousands of points).
                 // At most 16 such rows: a thin long pin needs no more.
                 let a = row_aspect();
-                let floor = (bb[3] - bb[1]) / 16.0;
+                let floor = (bb[3] - bb[1]) / max_rows();
                 match surf {
                     Surface::Cyl(_, r) => dv = dv.min((a * r * du).max(floor)),
                     Surface::Cone(_, r, al) => {
@@ -516,6 +550,9 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                         grid_pts.push((iu, iv));
                     }
                 }
+                if dbg {
+                    eprintln!("  face {fi} grid: bb {bb:?} su {su:e} sv {sv:e} du {du:e} dv {dv:e} nu {nu} nv {nv} keep {keep:e}: {} points", grid_pts.len());
+                }
                 // Inserted in the same order as before (u-major): equal Delaunay ties resolve alike.
                 grid_pts.sort_unstable();
                 // A regular grid is cocircular in every cell: the same tiny shift as the boundary's.
@@ -547,6 +584,10 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                     };
                     let s3 = surf.at(cuv[0], cuv[1]);
                     if dist(s3, c3) > defl {
+                        if dbg && _round == 0 && adds.len() < 6 {
+                            let uvs: Vec<[f64; 2]> = vs.iter().map(|v| [v.position().x / su, v.position().y / sv]).collect();
+                            eprintln!("    bad tri {uvs:?} dev {:e}", dist(s3, c3));
+                        }
                         // Not on a constraint edge: the centroid is strictly inside the triangle.
                         adds.push(cuv);
                     }
@@ -597,7 +638,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             }
         }
         if dbg {
-            eprintln!("tess face {fi} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
+            eprintln!("tess face {fi} tris<{} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", m.idx.len() / 3, std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
         }
     }
     Ok(m)

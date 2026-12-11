@@ -693,3 +693,13 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
 - ctc_02 import 536 M instructions (was 695 M); whole run 881 -> 716 M.
 - import, step, mesh: no status change; geometric mean 1.05x over r25. Totals vs native OCCT: import 18.1x,
   step 25.1x, mesh 13.4x.
+
+## r28: anisotropic grid for display meshes of cylinders and cones (2026-12-11)
+- Idea: on a cylinder a triangle's deflection depends only on its span in u, so the grid can be
+  stretched along the axis (row aspect 8, at most 16 rows). Cones only when the radius changes by
+  less than a factor 2 over the face: on ctc_01 a flat cone that reaches its apex folded
+  (2 display-mesh self-intersections), so that case is excluded.
+- Mesh category (105 cases): no status change against r27. Total 13.4x -> 15.4x over native OCCT,
+  geometric mean of the per-case speedup x1.11. 1002: 439M -> 214M instructions.
+- Learned: the deflection bound alone does not keep a surface mesh free of self-intersections
+  where parameter lines converge.
