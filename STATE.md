@@ -270,3 +270,13 @@ Order of work:
   pair census with BZK_CENSUS=1.
 - Next: exact section for B-spline faces against analytic faces (needs edge/curve crossings against a parametric
   surface and a pair-level, not solid-level, refusal), then non-coaxial surfaces of revolution.
+
+## 2026-12-11 night: r25
+- NURBS surfaces and curves evaluate by per-span polynomials (geom.rs PatchCache / SpanCache; BZK_NO_PATCH=1 for the
+  old way). Full dev run r24: no status change against r16. Totals vs native OCCT (goal.ts, dev):
+  import 16.0x, step 22.6x (goal speed met), mesh 13.4x, fillet 26.9x, chamfer 23.1x, shell 32.7x, split 4.5x,
+  cut12 7.5x, boolean 2.2x; all categories 4.1x.
+- Speed goal still missed: boolean, cut12, split, import, mesh. Coverage goal missed everywhere (fillet/chamfer/shell
+  keep only 61-67 % of OCCT's solved cases).
+- Next: boolean exact path itself (median 2.6 ms vs OCCT 7.4 ms: section 48 %, boundary checks 22 %, volume-sign mesh
+  21 %); torus pairs (23 programs need torus/torus); B-spline faces in the exact section.

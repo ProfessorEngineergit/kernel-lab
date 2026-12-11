@@ -671,3 +671,16 @@ self-crossing boundaries (the input face passed those checks).
   2.04×, cut12 7.17×, split 4.29×.
 - Profile of a median exact-path boolean (2094 cut-turned-copy, 2.6 ms, OCCT 7.4 ms): section 48 %, rebuilt faces
   22 % (boundary self-crossing checks most of it), assemble 21 % (a mesh for the volume signs of several shells).
+
+## 2026-12-11: NURBS evaluation by polynomial pieces (r24 surfaces, r25 curves)
+Idea: point inversion and parameter curves evaluate B-spline surfaces hundreds of thousands of times per import
+(ctc_02: 852k surface evaluations, half the import time in the basis functions). Each pair of knot spans is now
+turned once, on first use, into a polynomial in (u - uc, v - vc) about the spans' midpoints (Taylor coefficients of
+the basis functions from their derivatives of all orders, The NURBS Book A2.3); evaluation with both first
+derivatives is then Horner's rule. Curves get the same per knot span. The basis-function evaluation stays as the
+reference (BZK_NO_PATCH=1) and for degree 0 or above 15; BZK_PATCHCHECK=1 compares both on a grid per surface.
+- Agreement with the basis functions: points 1e-15, derivatives up to 4e-14 relative to the surface size.
+- Full dev run r24 (surfaces): no status change against r16 (1035 pass, 18 fail, 318 refused). Totals vs native
+  OCCT: import 10.3x -> 13.8x, step 16.3x -> 20.3x, mesh 11.4x -> 13.3x, boolean 2.2x.
+- r25 (curves too), import/step/mesh: no status change; import 16.0x, step 22.6x, mesh 13.4x.
+  ctc_02 import 149 -> 91 ms, 1356 111 -> 65 ms.

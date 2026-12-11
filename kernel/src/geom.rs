@@ -167,6 +167,72 @@ impl Knots {
         dout[p] = pf * lastq;
         s
     }
+    /// Taylor coefficients at t of the p+1 basis functions nonzero on span s (deg <= 15):
+    /// tc[k][r] is the coefficient of (x - t)^k of function s - p + r (derivatives of all orders
+    /// up to p by the triangular table of The NURBS Book, algorithm A2.3, divided by k!).
+    fn taylor(&self, s: usize, t: f64) -> [[f64; 16]; 16] {
+        let p = self.deg;
+        let k = &self.k;
+        let mut ndu = [[0.0f64; 16]; 16];
+        let mut left = [0.0f64; 16];
+        let mut right = [0.0f64; 16];
+        ndu[0][0] = 1.0;
+        for j in 1..=p {
+            left[j] = t - k[s + 1 - j];
+            right[j] = k[s + j] - t;
+            let mut saved = 0.0;
+            for r in 0..j {
+                ndu[j][r] = right[r + 1] + left[j - r];
+                let tmp = ndu[r][j - 1] / ndu[j][r];
+                ndu[r][j] = saved + right[r + 1] * tmp;
+                saved = left[j - r] * tmp;
+            }
+            ndu[j][j] = saved;
+        }
+        let mut ders = [[0.0f64; 16]; 16];
+        for j in 0..=p {
+            ders[0][j] = ndu[j][p];
+        }
+        let pi = p as i64;
+        for r in 0..=pi {
+            let mut a = [[0.0f64; 16]; 2];
+            let (mut s1, mut s2) = (0usize, 1usize);
+            a[0][0] = 1.0;
+            for kk in 1..=pi {
+                let mut d = 0.0;
+                let rk = r - kk;
+                let pk = pi - kk;
+                if r >= kk {
+                    a[s2][0] = a[s1][0] / ndu[(pk + 1) as usize][rk as usize];
+                    d = a[s2][0] * ndu[rk as usize][pk as usize];
+                }
+                let j1 = if rk >= -1 { 1 } else { -rk };
+                let j2 = if r - 1 <= pk { kk - 1 } else { pi - r };
+                for j in j1..=j2 {
+                    let (ju, rkj) = (j as usize, (rk + j) as usize);
+                    a[s2][ju] = (a[s1][ju] - a[s1][ju - 1]) / ndu[(pk + 1) as usize][rkj];
+                    d += a[s2][ju] * ndu[rkj][pk as usize];
+                }
+                if r <= pk {
+                    a[s2][kk as usize] = -a[s1][(kk - 1) as usize] / ndu[(pk + 1) as usize][r as usize];
+                    d += a[s2][kk as usize] * ndu[r as usize][pk as usize];
+                }
+                ders[kk as usize][r as usize] = d;
+                std::mem::swap(&mut s1, &mut s2);
+            }
+        }
+        // ders[k] * p!/(p-k)!, then / k!.
+        let mut f = p as f64;
+        let mut fact = 1.0;
+        for kk in 1..=p {
+            fact *= kk as f64;
+            for j in 0..=p {
+                ders[kk][j] *= f / fact;
+            }
+            f *= (p - kk) as f64;
+        }
+        ders
+    }
     fn basis_slow(&self, t: f64, s: usize, out: &mut [f64; 16], dout: &mut [f64; 16]) -> usize {
         let p = self.deg;
         let k = &self.k;
@@ -214,6 +280,33 @@ pub struct Nurbs {
     pub kn: Knots,
     pub pw: Vec<[f64; 4]>,
     pub rational: bool,
+    /// Polynomial form per knot span, made on first use.
+    pub spans: SpanCache,
+}
+
+/// The homogeneous curve on one knot span as a polynomial in t - tc (the span's midpoint).
+#[derive(Debug)]
+pub struct SpanPoly {
+    tc: f64,
+    c: Vec<[f64; 4]>,
+}
+
+/// Lazily made span polynomials (a clone starts empty: it may get other poles).
+#[derive(Default)]
+pub struct SpanCache {
+    cells: std::sync::OnceLock<Vec<std::sync::OnceLock<Box<SpanPoly>>>>,
+}
+
+impl Clone for SpanCache {
+    fn clone(&self) -> Self {
+        SpanCache::default()
+    }
+}
+
+impl std::fmt::Debug for SpanCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpanCache")
+    }
 }
 
 impl Nurbs {
@@ -222,9 +315,45 @@ impl Nurbs {
             let w = weights.map(|w| w[i]).unwrap_or(1.0);
             [p[0] * w, p[1] * w, p[2] * w, w]
         });
-        Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: pw.collect(), rational: weights.map_or(false, |w| w.iter().any(|x| (x - w[0]).abs() > 1e-15)) }
+        Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: pw.collect(), rational: weights.map_or(false, |w| w.iter().any(|x| (x - w[0]).abs() > 1e-15)), spans: SpanCache::default() }
     }
     pub fn d1(&self, t: f64) -> (P3, P3) {
+        let p = self.kn.deg;
+        if p == 0 || p > 15 || !patches_on() {
+            return self.d1_deboor(t);
+        }
+        let sp = self.kn.span(t);
+        let cells = self.spans.cells.get_or_init(|| (0..self.kn.k.len()).map(|_| std::sync::OnceLock::new()).collect());
+        let poly = cells[sp].get_or_init(|| {
+            let tc = 0.5 * (self.kn.k[sp] + self.kn.k[sp + 1]);
+            let tt = self.kn.taylor(sp, tc);
+            let mut c = vec![[0.0f64; 4]; p + 1];
+            for r in 0..=p {
+                let q = self.pw[sp - p + r];
+                for a in 0..=p {
+                    for k in 0..4 {
+                        c[a][k] += tt[a][r] * q[k];
+                    }
+                }
+            }
+            Box::new(SpanPoly { tc, c })
+        });
+        let x = t - poly.tc;
+        let mut c = poly.c[p];
+        let mut dc = [0.0f64; 4];
+        for a in (0..p).rev() {
+            for k in 0..4 {
+                dc[k] = dc[k] * x + c[k];
+                c[k] = c[k] * x + poly.c[a][k];
+            }
+        }
+        let w = c[3];
+        let pt = [c[0] / w, c[1] / w, c[2] / w];
+        let dv = [(dc[0] - dc[3] * pt[0]) / w, (dc[1] - dc[3] * pt[1]) / w, (dc[2] - dc[3] * pt[2]) / w];
+        (pt, dv)
+    }
+    /// Evaluation by the basis functions (reference for the span polynomials; any degree).
+    pub fn d1_deboor(&self, t: f64) -> (P3, P3) {
         let mut b = [0.0; 16];
         let mut d = [0.0; 16];
         let s = self.kn.basis(t, &mut b, &mut d);
@@ -260,12 +389,46 @@ pub struct NurbsS {
     /// periodic: parameters beyond the domain wrap around.
     pub uclosed: bool,
     pub vclosed: bool,
+    /// Polynomial form per pair of knot spans, made on first use.
+    pub patches: PatchCache,
+}
+
+/// The homogeneous surface on one pair of knot spans as a polynomial in (u - uc, v - vc), the
+/// spans' midpoints: c[a * (pv + 1) + b] is the coefficient of x^a y^b.
+#[derive(Debug)]
+pub struct Patch {
+    uc: f64,
+    vc: f64,
+    c: Vec<[f64; 4]>,
+}
+
+/// Lazily made patches (a clone starts empty: it may get other poles).
+#[derive(Default)]
+pub struct PatchCache {
+    cells: std::sync::OnceLock<Vec<std::sync::OnceLock<Box<Patch>>>>,
+}
+
+impl Clone for PatchCache {
+    fn clone(&self) -> Self {
+        PatchCache::default()
+    }
+}
+
+impl std::fmt::Debug for PatchCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PatchCache")
+    }
+}
+
+fn patches_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_PATCH").is_none())
 }
 
 impl NurbsS {
     /// A surface with its closed directions found (ends within tol of each other).
     pub fn new(ku: Knots, kv: Knots, pw: Vec<[f64; 4]>, rational: bool, tol: f64) -> NurbsS {
-        let mut s = NurbsS { ku, kv, pw, rational, uclosed: false, vclosed: false };
+        let mut s = NurbsS { ku, kv, pw, rational, uclosed: false, vclosed: false, patches: PatchCache::default() };
         let ((u0, u1), (v0, v1)) = (s.ku.domain(), s.kv.domain());
         let (mut du, mut dv): (f64, f64) = (0.0, 0.0);
         for k in 0..=32 {
@@ -279,6 +442,21 @@ impl NurbsS {
         let vc = dv <= tol && span([0.5 * (u0 + u1), v0], [0.5 * (u0 + u1), 0.5 * (v0 + v1)]) > 10.0 * tol;
         s.uclosed = uc;
         s.vclosed = vc;
+        if std::env::var_os("BZK_PATCHCHECK").is_some() {
+            let (mut ep, mut ed, mut sc) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let u = u0 + (u1 - u0) * (i as f64 + 0.13) / 41.3;
+                    let v = v0 + (v1 - v0) * (j as f64 + 0.71) / 41.3;
+                    let (a, au, av) = s.d1(u, v);
+                    let (b, bu, bv) = s.d1_deboor(u, v);
+                    sc = sc.max(len(b)).max(len(bu) * (u1 - u0)).max(len(bv) * (v1 - v0));
+                    ep = ep.max(dist(a, b));
+                    ed = ed.max(dist(au, bu) * (u1 - u0)).max(dist(av, bv) * (v1 - v0));
+                }
+            }
+            eprintln!("patchcheck deg {} {} poles {} rational {}: point {:e} deriv {:e} scale {:e}", s.ku.deg, s.kv.deg, s.pw.len(), s.rational, ep, ed, sc);
+        }
         s
     }
     fn wrap(&self, u: f64, v: f64) -> (f64, f64) {
@@ -288,8 +466,72 @@ impl NurbsS {
         };
         (if self.uclosed { w(u, &self.ku) } else { u }, if self.vclosed { w(v, &self.kv) } else { v })
     }
+    fn patch(&self, su: usize, sv: usize) -> &Patch {
+        let nkv = self.kv.k.len();
+        let cells = self.patches.cells.get_or_init(|| (0..self.ku.k.len() * nkv).map(|_| std::sync::OnceLock::new()).collect());
+        cells[su * nkv + sv].get_or_init(|| {
+            let (pu, pv) = (self.ku.deg, self.kv.deg);
+            let uc = 0.5 * (self.ku.k[su] + self.ku.k[su + 1]);
+            let vc = 0.5 * (self.kv.k[sv] + self.kv.k[sv + 1]);
+            let tu = self.ku.taylor(su, uc);
+            let tv = self.kv.taylor(sv, vc);
+            let nv = self.kv.n();
+            let n = pv + 1;
+            let mut c = vec![[0.0f64; 4]; (pu + 1) * n];
+            for r in 0..=pu {
+                for q in 0..=pv {
+                    let pp = self.pw[(su - pu + r) * nv + (sv - pv + q)];
+                    for a in 0..=pu {
+                        let fa = tu[a][r];
+                        if fa == 0.0 {
+                            continue;
+                        }
+                        for b in 0..=pv {
+                            let f = fa * tv[b][q];
+                            let cc = &mut c[a * n + b];
+                            for k in 0..4 {
+                                cc[k] += f * pp[k];
+                            }
+                        }
+                    }
+                }
+            }
+            Box::new(Patch { uc, vc, c })
+        })
+    }
     pub fn d1(&self, u: f64, v: f64) -> (P3, P3, P3) {
         let (u, v) = self.wrap(u, v);
+        let (pu, pv) = (self.ku.deg, self.kv.deg);
+        if pu == 0 || pv == 0 || pu > 15 || pv > 15 || !patches_on() {
+            return self.d1_deboor(u, v);
+        }
+        let pt = self.patch(self.ku.span(u), self.kv.span(v));
+        let (x, y) = (u - pt.uc, v - pt.vc);
+        let n = pv + 1;
+        let (mut s, mut sx, mut sy) = ([0.0f64; 4], [0.0f64; 4], [0.0f64; 4]);
+        for a in (0..=pu).rev() {
+            let row = &pt.c[a * n..(a + 1) * n];
+            let mut r = row[pv];
+            let mut rd = [0.0f64; 4];
+            for b in (0..pv).rev() {
+                for k in 0..4 {
+                    rd[k] = rd[k] * y + r[k];
+                    r[k] = r[k] * y + row[b][k];
+                }
+            }
+            for k in 0..4 {
+                sx[k] = sx[k] * x + s[k];
+                s[k] = s[k] * x + r[k];
+                sy[k] = sy[k] * x + rd[k];
+            }
+        }
+        let w = s[3];
+        let p = [s[0] / w, s[1] / w, s[2] / w];
+        let f = |d: [f64; 4]| [(d[0] - d[3] * p[0]) / w, (d[1] - d[3] * p[1]) / w, (d[2] - d[3] * p[2]) / w];
+        (p, f(sx), f(sy))
+    }
+    /// Evaluation by the basis functions (reference for the patches; any degree).
+    pub fn d1_deboor(&self, u: f64, v: f64) -> (P3, P3, P3) {
         let (mut bu, mut du, mut bv, mut dv) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
         let su = self.ku.basis(u, &mut bu, &mut du);
         let sv = self.kv.basis(v, &mut bv, &mut dv);
@@ -340,7 +582,7 @@ impl Curve {
             Curve::Line { p, d } => Curve::Line { p: (m.pt)(*p), d: (m.dir)(*d) },
             Curve::Circle { ax, r } => Curve::Circle { ax: ax.moved(m), r: *r },
             Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: ax.moved(m), a: *a, b: *b },
-            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational })),
+            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, spans: SpanCache::default() })),
         }
     }
     pub fn d1(&self, t: f64) -> (P3, P3) {
@@ -471,7 +713,7 @@ impl Surface {
             Surface::Cone(a, r, g) => Surface::Cone(a.moved(m), *r, *g),
             Surface::Sphere(a, r) => Surface::Sphere(a.moved(m), *r),
             Surface::Torus(a, r1, r2) => Surface::Torus(a.moved(m), *r1, *r2),
-            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed })),
+            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed, patches: PatchCache::default() })),
             Surface::Extrusion(c, d) => Surface::Extrusion(Box::new(c.moved(m)), (m.dir)(*d)),
             Surface::Revolution(c, o, a) => Surface::Revolution(Box::new(c.moved(m)), (m.pt)(*o), (m.dir)(*a)),
         }
