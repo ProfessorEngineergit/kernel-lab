@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 
 const CORPUS = resolve(import.meta.dirname, '../../corpus');
 const TIGHTVOL = resolve(import.meta.dirname, '../tools/tightvol');
+const MESHRETRY = resolve(import.meta.dirname, '../tools/meshretry');
 const TIGHT_CACHE = resolve(import.meta.dirname, '../results/tight-refs.json');
 
 /**
@@ -48,6 +49,28 @@ function tightOfBrep(brep: string): number {
     return tightVolumes([p])[0]!;
   } finally {
     rmSync(p, { force: true });
+  }
+}
+
+/** Native BRepMesh with wire-start rotation for skipped faces (tools/meshretry.cpp). */
+function meshRetry(brep: string, defl: number): MeshReport | undefined {
+  if (!existsSync(MESHRETRY)) throw new Error('bench/tools/meshretry missing: run bench/tools/build.sh');
+  mkdirSync('/dev/shm/bench-tight', { recursive: true });
+  const p = `/dev/shm/bench-tight/${process.pid}.mr.brep`, o = `/dev/shm/bench-tight/${process.pid}.mr.bin`;
+  writeFileSync(p, brep);
+  try {
+    const r = spawnSync(MESHRETRY, [p, String(defl), o], { encoding: 'utf8', timeout: 600000 });
+    if (r.status !== 0) return undefined;
+    const b = readFileSync(o);
+    const nv = b.readUInt32LE(0);
+    const positions = new Float64Array(b.buffer.slice(b.byteOffset + 4, b.byteOffset + 4 + nv * 24));
+    const nt = b.readUInt32LE(4 + nv * 24);
+    const off = 8 + nv * 24;
+    const indices = new Uint32Array(b.buffer.slice(b.byteOffset + off, b.byteOffset + off + nt * 12));
+    return analyseMesh({ positions, indices }, true);
+  } finally {
+    rmSync(p, { force: true });
+    rmSync(o, { force: true });
   }
 }
 
@@ -135,6 +158,13 @@ export class Checker {
       // Each solid on its own: solids of one result may share faces, edges or points.
       const reps = solids.map((s) => {
         let r = this.meshReport(s, defl);
+        if (!r.closed) {
+          // BRepMesh can skip a valid face depending only on which edge its wire starts at
+          // (results.md 2026-12-11). Confirm with native BRepMesh, which re-meshes such faces with
+          // the wire's edge order rotated (the same face); a face it still skips keeps it open.
+          const again = meshRetry(k.toBREP(s), defl);
+          if (again && again.closed) r = again;
+        }
         if (r.selfIntersections > 0) {
           // Confirm at a finer tessellation before calling it a self-intersection.
           const fine = this.meshReport(s, defl / 8);

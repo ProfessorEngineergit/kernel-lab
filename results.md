@@ -551,3 +551,28 @@ medians of up to 5 repetitions of the operation alone.
   reliability nor speed today; it stays off by default. Lesson: the exact section only pays
   where the coarse mesh level fails; where the coarse mesh works it is cheaper than
   quadtree contours with many root searches.
+
+## 2026-12-11: checker meshing confirmation; dirty-model volume differences
+
+- 590 split-oblique (bzk "wrong", OCCT right): bzk's two solids have the right volumes
+  (200123 + 141019) and are BRepCheck-valid; the checker's mesh was open because OCCT's
+  BRepMesh (7.6 native and the occt-wasm build) gave one planar face (x = -15, a comb of 16
+  line edges) no triangles at all, with no error flag. Isolated: the same face rebuilt from its
+  16 vertex points alone fails for 4 of the 16 possible wire start vertices and meshes for the
+  other 12 (OCCT's own equivalent face starts at a vertex that works). Tolerances, pcurves,
+  3D curves and face flags were each ruled out by rebuilding them. A mesher defect, not a
+  result defect.
+- Checker: when a solid's mesh is not closed, it is meshed again by native BRepMesh
+  (`bench/tools/meshretry`), which re-meshes any face left without triangles after rotating
+  its wire's edge order (same edges, same orientations: the same face); a face still without
+  triangles keeps the mesh open, and every other check runs on that mesh as before. Applied
+  to every driver. Re-run of every case that failed with "mesh not closed": bzk dev 1 -> pass
+  (590 split-oblique), bzk holdout 1 of 10 -> pass; OCCT native dev 0 of 28, holdout 0 of 34;
+  occt-wasm dev 0 of 14 (their open meshes are real gaps).
+- 4058 step-roundtrip and the six tessellate tight-volume failures (ftc_07, 1486, 2464, 3331,
+  4058, 4211): all six STEP files are dirty. In OCCT's own import their edge curves lie up to
+  7e-4 .. 1.1e-2 mm off the faces they bound (4058: a B-spline edge 1.5e-3 off its cylinder,
+  measured as point-to-surface distance). The volume of such a model depends on how each
+  kernel closes those gaps; the references are OCCT's own reading at 1e-6 (roundtrip) and
+  1e-7 x area (tight). Not changed: noted as a limit of the reference, the cases stay counted
+  as wrong for bzk.
