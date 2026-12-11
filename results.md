@@ -874,3 +874,31 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
 No status change against r41 in boolean, split or cut12 (no new wrong result, no new refusal).
 Totals against native OCCT: boolean 11218 vs 33772 ms = 3.01x (r41 2.74x), split 4.76x, cut12 8.93x.
 Geo mean over cases both pass, r42 over r41: boolean 1.10, split 1.04, cut12 1.07.
+
+### r43-r46: torus pairs by the meridian family (gfamily.rs), 2026-12-11
+Idea: the 35 boolean programs refused as "surfaces of revolution not coaxial" were all torus pairs
+(18 cylinder-torus, 13 torus-torus, 4 cone-torus). Each meridian circle of the torus put into the
+other surface's equation gives a trigonometric polynomial; its roots, tracked over u, are the
+section branches (DESIGN.md, "Exact section by curve families").
+- Unit tests: plane, cylinder, cone, sphere and torus against a torus, every sign change of a
+  300x300 grid within 0.15 of a branch, every sample on both surfaces to 1e-8.
+- First cut: 5 of 39 torus programs exact, 100-630 ms (slower than the mesh path, 22 ms).
+  Speed: table-driven samples, allocation-free root isolation, precomputed tan-half-angle bases,
+  coarse tolerance for derivative roots, the touch measure only on the grid: 94 -> 20 ms on
+  3253 cut-turned (mesh path 22 ms).
+- Matching roots between meridians first by "least move, unless the second is within 2x":
+  refused every step next to a turning point (two roots a hair apart). Now: only rotations that
+  keep every gap open are candidates (roots cannot cross without meeting).
+- Bug found on the way (old, in the face classification): a torus face whose v range is
+  [-pi/2, 0] got points classified with v in [0, 2pi), so "outside". Classification now puts v
+  into the turn starting at the boundary's lowest v. 18 of 39 torus programs exact after it.
+- New result checks (all refusals, default on): shells of a result touching at a vertex,
+  non-manifold vertices (faces round a vertex not one fan), sliver faces (two edges with the same
+  ends closer than 1e-4 of the size). None changed a status in r45. A zero-angle corner check
+  refused 27 passing cases (tangent arcs are common in valid inputs): off (BZK_CUSP=1).
+- r45 (with the zero-angle check): 3435 intersect-turned FAIL -> pass, 3815 cut-turned FAIL ->
+  unsupported (two wrong results gone), ftc_06 cut/intersect-turned unsupported -> pass.
+- Open: ftc_06 fuse-turned unsupported -> FAIL (mesh not manifold). The B-rep is valid by
+  BRepCheck, every parameter curve within 1e-7 of its edge, volume equal to vol(A) + vol(A - B)
+  from the passing cut; OCCT's BRepMesh folds triangles next to a vertex where a 6-degree wedge
+  meets a fillet tangentially. Counted as wrong; not yet refused by a principled test.

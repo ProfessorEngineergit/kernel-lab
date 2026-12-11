@@ -2091,7 +2091,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         let q: Vec<f64> = q.split(',').map(|x| x.parse().unwrap()).collect();
         let c = [q[0], q[1], q[2]];
         for (e, ed) in out.edges.iter().enumerate() {
-            if dist(out.verts[ed.v0].p, c) < q[3] && dist(out.verts[ed.v1].p, c) < q[3] {
+            if dist(out.verts[ed.v0].p, c) < q[3] || dist(out.verts[ed.v1].p, c) < q[3] {
                 let fs: Vec<(usize, (usize, usize))> = out.faces.iter().enumerate().filter(|f| f.1.wires.iter().flatten().any(|x| x.0 == e)).map(|f| (f.0, forig[f.0])).collect();
                 let tg = ed.curve.as_ref().map(|c| (unit(c.d1(ed.t0).1), unit(c.d1(ed.t1).1)));
                 eprintln!("near edge {e}: v {} {} arc {:?} orig {:?} faces {fs:?} tangents {tg:?}", ed.v0, ed.v1, arcs.iter().find(|x| x.e == e).map(|x| (x.fa, x.fb)), eorig[e]);
@@ -2153,6 +2153,11 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 _ => return Err("boolean: faces touching along a line both kept".into()),
             }
         }
+    }
+    if cusp_check() {
+        let all = std::env::var_os("BZK_CUSP_ALL").is_some();
+        let is_new: Vec<bool> = (0..out.edges.len()).map(|e| all || eorig.get(e).map_or(false, |x| x.0 == 9)).collect();
+        cusps(&out, &is_new)?;
     }
     assemble(&mut out, defl)?;
     lap("assemble");
@@ -2466,9 +2471,11 @@ fn vertex_fan_check() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_VERTEX_FAN").is_none())
 }
 
+// Off: zero-angle corners occur in valid inputs (tangent arcs) and refused 27 passing cases in
+// r45 when checked at every corner; at corners with intersection edges only it caught nothing.
 fn cusp_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_NO_CUSP").is_none())
+    *ON.get_or_init(|| std::env::var_os("BZK_CUSP").is_some())
 }
 
 fn sliver_check() -> bool {
@@ -2484,6 +2491,45 @@ fn shell_touch_check() -> bool {
 fn sign_display() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_SIGN_COARSE").is_some())
+}
+
+/// A cusp at a corner with an intersection edge: consecutive edges of a wire leaving their vertex in the same direction (a
+/// corner of zero angle, as where an intersection curve runs off tangent to another at an
+/// event). Valid, but its two edges stay closer than any mesh resolves near the vertex.
+pub(crate) fn cusps(out: &GBrep, is_new: &[bool]) -> R<()> {
+    {
+        for f in &out.faces {
+            for w in &f.wires {
+                let n = w.len();
+                if n < 2 {
+                    continue;
+                }
+                for i in 0..n {
+                    let (e0, f0) = w[i];
+                    let (e1, f1) = w[(i + 1) % n];
+                    let (a, b) = (&out.edges[e0], &out.edges[e1]);
+                    let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
+                    if e0 == e1 || !(is_new.get(e0).copied().unwrap_or(false) || is_new.get(e1).copied().unwrap_or(false)) {
+                        continue;
+                    }
+                    // Direction of travel into the vertex along e0, and out of it along e1.
+                    let tin = if f0 { ca.d1(a.t1).1 } else { mul(ca.d1(a.t0).1, -1.0) };
+                    let tout = if f1 { cb.d1(b.t0).1 } else { mul(cb.d1(b.t1).1, -1.0) };
+                    let (li, lo) = (len(tin), len(tout));
+                    if li < 1e-12 || lo < 1e-12 {
+                        continue;
+                    }
+                    if dot(tin, tout) / (li * lo) < -0.99996 {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("cusp: edges {e0} {e1} new {:?} {:?} at {:?}", is_new.get(e0), is_new.get(e1), out.verts[if f0 { a.v1 } else { a.v0 }].p);
+                        }
+                        return Err("boolean: a face corner of zero angle".into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
@@ -2560,38 +2606,6 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                     fan[v] = r;
                 } else if fan[v] != r {
                     return Err("boolean: parts of the result touch at a vertex".into());
-                }
-            }
-        }
-    }
-    // A cusp: consecutive edges of a wire leaving their vertex in the same direction (a
-    // corner of zero angle, as where an intersection curve runs off tangent to another at an
-    // event). Valid, but its two edges stay closer than any mesh resolves near the vertex.
-    if cusp_check() {
-        for f in &out.faces {
-            for w in &f.wires {
-                let n = w.len();
-                if n < 2 {
-                    continue;
-                }
-                for i in 0..n {
-                    let (e0, f0) = w[i];
-                    let (e1, f1) = w[(i + 1) % n];
-                    let (a, b) = (&out.edges[e0], &out.edges[e1]);
-                    let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
-                    if e0 == e1 {
-                        continue;
-                    }
-                    // Direction of travel into the vertex along e0, and out of it along e1.
-                    let tin = if f0 { ca.d1(a.t1).1 } else { mul(ca.d1(a.t0).1, -1.0) };
-                    let tout = if f1 { cb.d1(b.t0).1 } else { mul(cb.d1(b.t1).1, -1.0) };
-                    let (li, lo) = (len(tin), len(tout));
-                    if li < 1e-12 || lo < 1e-12 {
-                        continue;
-                    }
-                    if dot(tin, tout) / (li * lo) < -0.99996 {
-                        return Err("boolean: a face corner of zero angle".into());
-                    }
                 }
             }
         }

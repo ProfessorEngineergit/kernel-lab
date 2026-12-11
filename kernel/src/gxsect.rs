@@ -1074,6 +1074,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     for &(fa, fb) in &pairs {
         let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
         if implicit(sa, [0.0; 3]).is_none() || implicit(sb, [0.0; 3]).is_none() {
+            if std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+                let k = |s: &Surface| match s { Surface::Plane(_) => "plane", Surface::Cyl(..) => "cyl", Surface::Cone(..) => "cone", Surface::Sphere(..) => "sphere", Surface::Torus(..) => "torus", Surface::Nurbs(n) => if n.rational { "rnurbs" } else { "nurbs" }, Surface::Extrusion(..) => "extr", Surface::Revolution(..) => "rev" };
+                eprintln!("pair refused: {} {} (not analytic)", k(sa), k(sb));
+            }
             return dbg("a face that is not analytic");
         }
         let mut general: Vec<Comp> = Vec::new();
@@ -1622,6 +1626,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             list.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
             for w in list.windows(2) {
                 if (w[1].0 - w[0].0).abs() < 1e4 * tau {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let (x, y) = (&evs[w[0].1], &evs[w[1].1]);
+                        eprintln!("two at one (curve): pair {fa}/{fb} {c:?} t {} {}: side {} edge {} p {:?} / side {} edge {} p {:?}", w[0].0, w[1].0, x.side, x.edge, x.p, y.side, y.edge, y.p);
+                    }
                     return dbg("two crossings at one point");
                 }
             }

@@ -287,3 +287,22 @@ the mesh path stays as the fallback.
 
 The rest (classification, rebuilding faces, assembling shells) is shared with the mesh path.
 Refusal is cheap: when any step cannot decide, the mesh path runs.
+
+## Exact section by curve families (2026-12-11)
+
+A torus is a family of circles (its meridians). On the meridian at angle u, the other surface's
+polynomial equation (plane degree 1, cylinder/cone/sphere degree 2, torus degree 4) becomes a
+trigonometric polynomial h_u(v) of the same degree, exact from 16 samples. Its real roots are the
+section's points on that meridian: h_u is turned into an ordinary polynomial in t = tan((v - v0)/2)
+(v0 + pi where |h_u| is largest, so no root sits at infinity) and its roots are isolated between
+those of its derivatives (degree at most 8, no allocation). Roots keep their cyclic order while u
+moves, except where two meet (a meridian tangent to the other surface): a step pairs the roots of
+two meridians by the rotation that keeps every gap open and moves least, refined where that is
+ambiguous; a change of the root count is located by bisection and joins the two branches there.
+A critical value of h_u near zero without a count change (a near touch, or a small loop between
+samples) is examined by golden section, and a tangent contact (critical value below 1e-9 of the
+largest) is refused. Code: `kernel/src/gfamily.rs`, tests against a dense brute-force grid.
+
+The same scheme fits every surface that is a family of simple curves: B-spline faces through
+their isoparametric curves against a plane or quadric (polynomial of degree q or 2q per knot
+span), extrusions through their rulings. That is the next step for the freeform pairs.
