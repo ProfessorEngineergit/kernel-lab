@@ -646,3 +646,18 @@ no longer recomputes it, and the refinement buffers are reused.
 - 1876 cut-turned-copy 86 → 54 ms; the rest there is the fixed 512-sample grid per branch (380 samples a branch).
 Learned: the exact path itself is only about 4× faster than native OCCT on the cases it takes; 20× needs it about
 five times faster as well as wider coverage.
+
+## 2026-12-11: parallel cones, precise touching test, pieces near a boundary (r22)
+- Cones of one half-angle on parallel axes: every ruling of one is parallel to a generator of the other, so the
+  quadratic along the ruling has a zero leading term everywhere. That is now taken as the linear case (one root per
+  ruling, as for a plane) instead of refused. The leading term is computed as the exact quadratic part of the
+  quadric, not as a difference of two evaluations.
+- "A ruling nearly touches the other surface" was decided on the 512-sample grid with a 1e-3 threshold. The
+  discriminant is an exact trigonometric polynomial, so its small local extremes are now located by golden section
+  and refused only where it changes sign between samples or falls below 1e-8 of its scale.
+- A piece between two crossings whose middle is too near a face boundary to classify is classified at six other
+  points of it (all decided must agree).
+- boolean, cut12, split: no status change. 2777 cut-shifted-copy 1054 → 56 ms (exact path). Boolean total vs native
+  OCCT 1.95× → 2.05×.
+- 1441 still refuses: its pieces run along a face boundary (coincident geometry). 3047: a plane tangent to a cylinder
+  with coplanar faces. Coincident pairs occur in only two programs of the corpus (census over all 737).

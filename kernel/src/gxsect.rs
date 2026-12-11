@@ -1074,6 +1074,24 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let y = db.classify(sb, p, margin)?.0;
             Some(x && y)
         };
+        // Whether a piece between consecutive crossings lies inside both faces: the whole piece
+        // is on one side, so where its middle is too near a boundary to decide, other points of
+        // it decide (all those decided must agree).
+        let piece_in = |f: &dyn Fn(f64) -> Option<P3>, t0: f64, t1: f64| -> Option<bool> {
+            if let Some(x) = inside_both(f(0.5 * (t0 + t1))?) {
+                return Some(x);
+            }
+            let mut res: Option<bool> = None;
+            for k in [0.25, 0.75, 0.125, 0.375, 0.625, 0.875] {
+                if let Some(x) = inside_both(f(t0 + (t1 - t0) * k)?) {
+                    if res.is_some_and(|r| r != x) {
+                        return None;
+                    }
+                    res = Some(x);
+                }
+            }
+            res
+        };
         // Parameters at t0 on both faces, continued from the midpoint tm (inside both, so in
         // the ranges of their boundaries).
         let walk = |c: &Curve, t0: f64, tm: f64| -> Option<(P2, P2)> {
@@ -1173,7 +1191,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 if c.closed && i + 1 == n {
                     t1 += span;
                 }
-                let ins = inside_both(at(0.5 * (t0 + t1))?.0).or_else(|| dbg("an intersection piece near a face boundary"))?;
+                let ins = piece_in(&|t| at(t).map(|x| x.0), t0, t1).or_else(|| dbg("an intersection piece near a face boundary"))?;
                 if ins {
                     used[i] += 1;
                     used[(i + 1) % n] += 1;
@@ -1246,7 +1264,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     t1 += TAU;
                 }
                 let tm = 0.5 * (t0 + t1);
-                let ins = inside_both(c.at(tm)).or_else(|| dbg("an intersection piece near a face boundary"))?;
+                let ins = piece_in(&|t| Some(c.at(t)), t0, t1).or_else(|| dbg("an intersection piece near a face boundary"))?;
                 if ins {
                     used[i] += 1;
                     used[(i + 1) % n] += 1;
@@ -1596,6 +1614,24 @@ fn ruling_sc(s: &Surface, sn: f64, cs: f64) -> Option<(P3, P3)> {
 
 /// A quadric's equation as a polynomial of degree two in the point (zero on the surface; a
 /// cone's holds on both nappes).
+/// The quadratic part of quadric(s, .) at direction d (exact: no cancellation against the rest).
+fn quadric2(s: &Surface, d: P3) -> Option<f64> {
+    Some(match s {
+        Surface::Plane(_) => 0.0,
+        Surface::Cyl(a, _) => {
+            let h = dot(d, a.z);
+            dot(d, d) - h * h
+        }
+        Surface::Sphere(..) => dot(d, d),
+        Surface::Cone(a, _, al) => {
+            let h = dot(d, a.z);
+            let t = h * al.tan();
+            dot(d, d) - h * h - t * t
+        }
+        _ => return None,
+    })
+}
+
 fn quadric(s: &Surface, p: P3) -> Option<f64> {
     Some(match s {
         Surface::Plane(a) => dot(sub(p, a.o), a.z),
@@ -1642,7 +1678,7 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
         let c = quadric(rb, p).unwrap();
         let fp = quadric(rb, add(p, d)).unwrap();
         let fm = quadric(rb, sub(p, d)).unwrap();
-        (0.5 * (fp + fm) - c, 0.5 * (fp - fm), c)
+        (quadric2(rb, d).unwrap(), 0.5 * (fp - fm), c)
     };
     // The ruling's point and direction are linear in (1, cos u, sin u) and rb is a quadric, so
     // a, b and c are trigonometric polynomials of degree 2 in u: their five coefficients each,
@@ -1677,7 +1713,9 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
         let (a, b, c) = coef(u);
         b * b - 4.0 * a * c
     };
-    let linear = matches!(rb, Surface::Plane(_));
+    // A plane, or rb's asymptotic directions holding every ruling of ra (cones of one angle on
+    // parallel axes): the quadratic term vanishes identically, one root per ruling.
+    let linear = matches!(rb, Surface::Plane(_)) || fourier[0].iter().all(|k| k.abs() < 1e-12);
     let roots_sc = |sn: f64, cs: f64| -> Option<(f64, f64)> {
         let (a, b, c) = coef_sc(sn, cs);
         let dd = b * b - 4.0 * a * c;
@@ -1723,7 +1761,38 @@ fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> 
     let dscale = ds.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(1e-300);
     for i in 1..n {
         if !linear && ds[i].abs() <= ds[i - 1].abs() && ds[i].abs() <= ds[i + 1].abs() && (ds[i - 1] > 0.0) == (ds[i] > 0.0) && (ds[i + 1] > 0.0) == (ds[i] > 0.0) && ds[i].abs() < 1e-3 * dscale {
-            return dbg("a ruling nearly touches the other surface");
+            // A small local extreme of |disc| between samples: located by golden section (disc is
+            // an exact trigonometric polynomial here). A sign change the samples missed, or a
+            // value near zero (a ruling touching rb), is refused; else the roots stay apart.
+            let pos = ds[i] > 0.0;
+            let g = 0.5 * (5f64.sqrt() - 1.0);
+            let (mut x0, mut x1) = (us[i - 1], us[i + 1]);
+            let mut xa = x1 - g * (x1 - x0);
+            let mut xb = x0 + g * (x1 - x0);
+            let (mut fa, mut fb) = (disc(xa).abs(), disc(xb).abs());
+            for _ in 0..80 {
+                if fa <= fb {
+                    x1 = xb;
+                    xb = xa;
+                    fb = fa;
+                    xa = x1 - g * (x1 - x0);
+                    fa = disc(xa).abs();
+                } else {
+                    x0 = xa;
+                    xa = xb;
+                    fa = fb;
+                    xb = x0 + g * (x1 - x0);
+                    fb = disc(xb).abs();
+                }
+                if x1 - x0 < 1e-14 * (1.0 + x0.abs()) {
+                    break;
+                }
+            }
+            let xm = 0.5 * (x0 + x1);
+            let dm = disc(xm);
+            if (dm > 0.0) != pos || [xa, xb].iter().any(|&x| (disc(x) > 0.0) != pos) || dm.abs() < 1e-8 * dscale {
+                return dbg("a ruling nearly touches the other surface");
+            }
         }
     }
     // Sign changes of the discriminant: turning points, refined by bisection.
