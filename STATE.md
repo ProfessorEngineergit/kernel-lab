@@ -4,10 +4,21 @@
 ## Current plan: see PLAN.md (2026-12-11)
 Order: phase 1 open-ended designs (exact boolean without the auxiliary mesh, fillet as shape
 operation, shell as offset plus boolean, incremental history rebuild, tolerant import), phase 2
-missing features, phase 3 reliability, phase 4 speed. Latest measured build r42 (a5ac540):
-boolean 3.01x, split 4.76x, cut12 8.93x over native OCCT, no status change against r41.
-Next concrete step: phase 1.1, census of quadric pairs refused by the exact section and closed-form
-intersection curves for them.
+missing features, phase 3 reliability, phase 4 speed.
+
+Latest measured (2026-12-11, native, totals over the category vs native OCCT 7.6):
+- r51 (gxsect: two-at-one along arc length, implicit separation of face pairs): boolean 2.84x,
+  split 4.86x, cut12 9.86x; no pass lost against r50, ftc_06 split-oblique unsup -> pass.
+- r52 running/next to check: + finer branch samples on small radii, Newton polish of ruling
+  samples, ruled surface frame moved to the face (models with frames 5e5 away: 953, 4346 exact).
+- Fillet/chamfer (gfillet: curved side edges, curved end faces, 7a11f83): fillet 16.6x, 39/56 of
+  OCCT's passes; chamfer 18.6x, 33/46; zero wrong.
+- Switches: BZK_FREEFORM (opt-in), BZK_WIRE_CHECK (opt-in, false positives), BZK_SLIVER (opt-in);
+  on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER.
+Next concrete steps: commit r52 if clean; exact-path refusals by time (3047 coplanar/tangent
+plane-cylinder on a boundary, 1441 unpaired small-cylinder loop, 3815 imprecise input edge,
+ftc_10 / 1356 / 3948 spline faces, 0002 torus-cylinder branch missing); fillets that run past a
+side edge (the side edge leaves the vertex backwards: reflex corner of the blended face).
 
 ## Works
 - `corpus/fetch.py --write-manifest` (or without flag to verify): NIST (11) + ABC sample (100), manifest committed.
