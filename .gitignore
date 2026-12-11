@@ -16,3 +16,4 @@ bench/tools/badface
 bench/tools/shells
 bench/tools/wiredist
 bench/tools/shellcontact
+bench/cases/*-parts/

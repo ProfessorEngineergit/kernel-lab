@@ -8,6 +8,7 @@
  * boolean. Run once after corpus/fetch.py; the output is committed so every run uses the same cases.
  *
  *   node src/gen-corpus.ts [--limit n] [--only id-regex]
+ *   BENCH_SET=holdout node src/gen-corpus.ts   (held-out models: corpus/holdout-manifest.json -> cases/holdout.json)
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -20,12 +21,13 @@ import { Checker } from './check.ts';
 const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
-const PARTS = resolve(import.meta.dirname, '../cases/corpus-parts');
+const SET = process.env.BENCH_SET ?? 'corpus';
+const PARTS = resolve(import.meta.dirname, `../cases/${SET}-parts`);
 mkdirSync(PARTS, { recursive: true });
 const partFile = (id: string) => resolve(PARTS, id.replace(/[^A-Za-z0-9_-]/g, '_') + '.json');
 let fresh = 0;
 const CORPUS = resolve(import.meta.dirname, '../../corpus');
-const manifest = JSON.parse(readFileSync(resolve(CORPUS, 'manifest.json'), 'utf8')).models as { id: string; file: string }[];
+const manifest = JSON.parse(readFileSync(resolve(CORPUS, SET === 'corpus' ? 'manifest.json' : `${SET}-manifest.json`), 'utf8')).models as { id: string; file: string }[];
 type H = number & { __brand: 'ShapeHandle' };
 
 const k = await OcctKernel.init();
@@ -308,6 +310,6 @@ function outward(shape: H, f: H, near: V3, diag: number): V3 | null {
 }
 
 mkdirSync(resolve(import.meta.dirname, '../cases'), { recursive: true });
-writeFileSync(resolve(import.meta.dirname, '../cases/corpus.json'), JSON.stringify(cases, null, 0).replace(/\},\{"source"/g, '},\n{"source"'));
-writeFileSync(resolve(import.meta.dirname, '../cases/corpus-skipped.json'), JSON.stringify(skipped, null, 1));
+writeFileSync(resolve(import.meta.dirname, `../cases/${SET}.json`), JSON.stringify(cases, null, 0).replace(/\},\{"source"/g, '},\n{"source"'));
+writeFileSync(resolve(import.meta.dirname, `../cases/${SET}-skipped.json`), JSON.stringify(skipped, null, 1));
 console.error(`${cases.length} cases from ${models.length - skipped.length} models; ${skipped.length} skipped`);

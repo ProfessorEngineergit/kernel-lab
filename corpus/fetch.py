@@ -19,6 +19,10 @@ Sample rule for ABC (fixed, independent of any kernel's behaviour): files in the
 name; keep those with exactly one MANIFOLD_SOLID_BREP, no other *_BREP / shell-based model
 entities, and size between 5 kB and 1.5 MB; take every 25th of those, up to --abc-count.
 
+Holdout (--holdout): the same rule with offset 12 (every 25th starting at the 13th eligible file),
+so no model is in both sets. Written to corpus/holdout/ and corpus/holdout-manifest.json, ids
+"holdout/<id>". Kernel development never looks at these models; they are only run for the report.
+
 Requires: curl, 7z (p7zip-full).
 """
 import argparse
@@ -34,6 +38,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "_cache")
 MANIFEST = os.path.join(HERE, "manifest.json")
+HOLDOUT_MANIFEST = os.path.join(HERE, "holdout-manifest.json")
 
 NIST_URL = "https://www.nist.gov/document/nist-pmi-step-files"
 NIST_PAGE = ("https://www.nist.gov/ctl/smart-connected-systems-division/"
@@ -93,7 +98,7 @@ SOLID_RE = re.compile(rb"MANIFOLD_SOLID_BREP")
 OTHER_RE = re.compile(rb"BREP_WITH_VOIDS|FACETED_BREP|SHELL_BASED_SURFACE_MODEL")
 
 
-def fetch_abc(entries: list, count: int) -> None:
+def fetch_abc(entries: list, count: int, offset: int = 0, prefix: str = "abc") -> None:
     apath = os.path.join(CACHE, "abc_0000_step_v00.7z")
     download(ABC_URL, apath)
     if md5_file(apath) != ABC_MD5:
@@ -127,9 +132,9 @@ def fetch_abc(entries: list, count: int) -> None:
         data = open(os.path.join(extract_dir, n), "rb").read()
         if len(SOLID_RE.findall(data)) == 1 and not OTHER_RE.search(data):
             eligible.append((n, data))
-    out = os.path.join(HERE, "abc")
+    out = os.path.join(HERE, prefix)
     os.makedirs(out, exist_ok=True)
-    picked = eligible[::25][:count]
+    picked = eligible[offset::25][:count]
     print(f"abc: {len(files)} step files, {len(by_size)} by size, {len(eligible)} single-solid, "
           f"{len(picked)} picked", file=sys.stderr)
     for n, data in picked:
@@ -138,8 +143,8 @@ def fetch_abc(entries: list, count: int) -> None:
         with open(os.path.join(out, base), "wb") as f:
             f.write(data)
         entries.append({
-            "id": "abc/" + model_id,
-            "file": "abc/" + base,
+            "id": prefix + "/" + model_id,
+            "file": prefix + "/" + base,
             "source": ABC_URL + " (abc_0000_step_v00.7z) :: " + n,
             "licence": ABC_LICENCE,
             "bytes": len(data),
@@ -152,18 +157,24 @@ def main() -> None:
     ap.add_argument("--abc-count", type=int, default=100)
     ap.add_argument("--no-abc", action="store_true")
     ap.add_argument("--write-manifest", action="store_true")
+    ap.add_argument("--holdout", action="store_true", help="fetch the held-out ABC set instead")
     args = ap.parse_args()
     entries: list = []
-    fetch_nist(entries)
-    if not args.no_abc:
-        fetch_abc(entries, args.abc_count)
+    manifest = MANIFEST
+    if args.holdout:
+        manifest = HOLDOUT_MANIFEST
+        fetch_abc(entries, args.abc_count, offset=12, prefix="holdout")
+    else:
+        fetch_nist(entries)
+        if not args.no_abc:
+            fetch_abc(entries, args.abc_count)
     if args.write_manifest:
-        with open(MANIFEST, "w") as f:
+        with open(manifest, "w") as f:
             json.dump({"note": "Written by corpus/fetch.py --write-manifest. Files are fetched, "
                                "not committed.", "models": entries}, f, indent=1)
-        print(f"wrote {MANIFEST}: {len(entries)} models", file=sys.stderr)
+        print(f"wrote {manifest}: {len(entries)} models", file=sys.stderr)
         return
-    want = {m["id"]: m for m in json.load(open(MANIFEST))["models"]}
+    want = {m["id"]: m for m in json.load(open(manifest))["models"]}
     bad = [e["id"] for e in entries if e["id"] in want and want[e["id"]]["sha256"] != e["sha256"]]
     got = {e["id"] for e in entries}
     lost = [i for i in want if i not in got]

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import constructed from '../../corpus/constructed.ts';
 import { encodeStep } from './drivers/occt-native.ts';
 import type { Case } from './program.ts';
-const corpus = JSON.parse(readFileSync(new URL('../cases/corpus.json', import.meta.url), 'utf8'));
+const corpus = JSON.parse(readFileSync(new URL(`../cases/${process.env.BENCH_SET ?? 'corpus'}.json`, import.meta.url), 'utf8'));
 const cases: Case[] = [...constructed, ...((corpus.cases ?? corpus) as Case[])];
 const c = cases.find((x) => x.id === process.argv[2]);
 if (!c) throw new Error(`no case ${process.argv[2]}`);

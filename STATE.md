@@ -67,6 +67,32 @@
 - Run with `BZK_RUNNER=<binary> node src/run.ts --driver lab-native --source abc|nist`, then
   `node src/report.ts lab.jsonl occt-native.jsonl occt-wasm.jsonl`.
 
+## Goal (owner, 2026-12-11), per category, measured by `bench/src/goal.ts`
+- at least 20x faster than native OCCT, counted over all cases (geometric mean over the cases both
+  solve, and total time over every case both ran);
+- every case OCCT solves, bzk solves too, plus at least half of the cases OCCT fails;
+- zero wrong results: refuse instead;
+- all of this also on models never looked at during development: the holdout set
+  (`python3 corpus/fetch.py --holdout`, `BENCH_SET=holdout node src/gen-corpus.ts`, run with
+  `BENCH_SET=holdout node src/run.ts ...`). Only aggregate numbers of the holdout set are read;
+  no holdout case is ever debugged.
+Only then is bzk likely ahead of Parasolid; a real comparison (e.g. through Solid Edge Community
+Edition, which runs on Parasolid) would be needed to know.
+
+First goal report (2026-12-11, bzk best of full4 + boolean re-run + tight mesh run, vs native OCCT):
+| category | keep | beyond | wrong | refused | speed both solve | speed total |
+|---|---|---|---|---|---|---|
+| boolean | 41/50 | 298/388 | 10 | 89 | 2.6x | 1.1x |
+| chamfer | 30/46 | 0/32 | 0 | 48 | 45.8x | 28.5x |
+| cut12 | 87/100 | 2/7 | 2 | 16 | 2.2x | 2.1x |
+| fillet | 30/56 | 0/27 | 0 | 53 | 51.7x | 35.7x |
+| import | 99/105 | 2/6 | 0 | 10 | 23.2x | 7.5x |
+| mesh | 92/103 | 1/2 | 6 | 6 | 1.4x | 1.2x |
+| shell | 0/29 | 0/76 | 0 | 105 | – | – |
+| split | 178/190 | 6/24 | 5 | 25 | 8.4x | 2.0x |
+| step | 97/104 | 1/1 | 1 | 6 | 30.0x | 11.4x |
+| ALL | 654/783 | 310/563 | 24 | 358 | 8.4x | 1.8x |
+
 ## Goal now: a standalone kernel (no OCCT fallback)
 The owner's direction (2026-12-10): bzk must stand on its own, with every feature OCCT offers and
 more. OCCT stays only as the measure and, until then, as the hybrid fallback. A category drops
