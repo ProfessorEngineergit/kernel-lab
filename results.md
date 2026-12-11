@@ -749,3 +749,34 @@ Surfaces also remember the knot span last used (span_near), as most evaluations 
   the finest (7.7 s). First-level failures by time: a corner the mesh did not resolve 3.0 s,
   edge-face crossing does not converge 2.8 s, crossing beyond the edge's end 1.7 s, parameter
   boundary crossing itself in the tessellation 1.5 s, start at a branch point 1.1 s.
+
+## r33/r34: boundary resampling retry, faster edge roots in the exact section (2026-12-11, kept)
+- r33: a face whose sampled boundary crosses itself in its parameter plane is meshed again with
+  its edges sampled 4 times as densely (at most 3 times). ftc_08 cut-turned 408 -> 168 ms (now
+  done at the first mesh level), 444 fuse and 3815 cut-shifted too. It made one new wrong
+  result: model 2 split-oblique, refused before because the split's box mesh failed. With the
+  box mesh made, the split's finest mesh level gives two BRepCheck-valid solids of the right
+  volume, but OCCT's BRepMesh at the checker's deflection (0.04) meshes two faces that meet
+  almost tangentially along a 0.6 mm spline edge into a non-manifold mesh (at 0.02 one solid,
+  at 0.005 none). The check stays as it is: the retry is now limited to the labelled meshes of
+  booleans (display meshes gained nothing from it), so that case is refused again.
+- r34, exact section edge roots: (1) lines, circles and ellipses take their constant speed (an
+  ellipse its larger radius as bound) instead of three derivative evaluations per interval;
+  (2) roots by regula falsi with the Illinois rule instead of 50 bisections; (3) the golden-
+  section search for a touch between samples stops once the Lipschitz bound shows no point of
+  the bracket can touch or change sign (the result cannot differ). (3) is the big one: a circle
+  edge running at a constant small distance from a surface ran a 100-step search at each of its
+  64 samples. Model 123 cut-shifted 9.8M -> 5.4M instructions (whole program), 163 cut-shifted
+  94.7M -> 76.2M.
+- r34, edges far from the other surface (centre of the edge's box farther than its half
+  diagonal, the implicit functions being distances) skip the root search: little gain (the
+  candidate pairs are already close).
+- r34, a B-spline face anywhere in either solid no longer refuses the exact section; only one
+  in a face pair whose boxes meet. On the corpus no case changes: in all 26 refused programs the
+  B-spline faces are in such pairs.
+- Regression r34 (boolean, cut12, split, mesh): no status change against r32/r29. Geometric
+  mean over cases both pass: boolean 1.10x, cut12 1.12x faster than r33. Totals (noisy, a build
+  ran alongside): boolean 2.2x, cut12 7.6x, split 4.5x, mesh 19.2x over native OCCT.
+- Also tried, kept off: a faster contour section (coarse cells first, Illinois roots, dense
+  samples by projection; BZK_CONTOUR=1) and local mesh refinement at the place where the first
+  mesh level fails (BZK_SPOTS=1). Both under test.

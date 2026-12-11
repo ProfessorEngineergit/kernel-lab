@@ -1,6 +1,6 @@
 // Meshes a B-rep with BRepMesh and lists mesh edges not shared by exactly two triangles
 // (welded by exact float32 positions, as the bench checker does), with the faces they touch.
-// Usage: meshedges x.brep [deflection]
+// Usage: meshedges x.brep [deflection] [angle] [solid index: that solid alone]
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -18,6 +18,10 @@ int main(int argc, char** argv) {
   if (!BRepTools::Read(s, argv[1], b)) { std::cerr << "read fail\n"; return 1; }
   double d = argc > 2 ? atof(argv[2]) : 0.01;
   double ang = argc > 3 ? atof(argv[3]) : 0.5;
+  if (argc > 4) {
+    int want = atoi(argv[4]), k = 0;
+    for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next(), k++) if (k == want) { s = e.Current(); break; }
+  }
   BRepMesh_IncrementalMesh m(s, d, false, ang, false);
   std::map<std::array<float, 3>, int> ids;
   std::vector<std::array<float, 3>> pos;

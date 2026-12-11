@@ -789,6 +789,7 @@ fn check_corners(g: &GBrep, f: usize, other: &Surface, odom: &Domain, ofirst: bo
                     if std::env::var_os("BZK_DEBUG").is_some() {
                         eprintln!("corner: face {f} (side {}) edge {e} vertex {v} at {vp:?}: crossing {p:?} t {t} in [{lo}, {hi}]; vertex to curve {:e}, crossing to curve {:e}, defl {defl:e}; curve ends {:?} {:?}", if ofirst { 1 } else { 0 }, dist_polyline(vp, ys), dist_polyline(p, ys), ends[0], ends[1]);
                     }
+                    note_spot(p);
                     return Err("boolean: an intersection passes a corner the mesh did not resolve".into());
                 }
             }
@@ -1171,6 +1172,36 @@ enum St {
 /// The boolean, first on a mesh of 1/1000 of the parts' size; where the mesh's topology and the
 /// exact geometry disagree (an intersection passing a vertex closer than the mesh resolves), again
 /// on finer meshes.
+thread_local! {
+    static SPOT: std::cell::Cell<Option<P3>> = const { std::cell::Cell::new(None) };
+}
+
+/// The place where the mesh path just failed for want of mesh resolution.
+fn note_spot(p: P3) {
+    SPOT.with(|c| c.set(Some(p)));
+}
+
+/// The parts' size: the larger diagonal of their vertices' boxes.
+fn boolean_scale(a: &GBrep, b: &GBrep) -> f64 {
+    let bbox = |g: &GBrep| {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in &g.verts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.p[k]);
+                hi[k] = hi[k].max(v.p[k]);
+            }
+        }
+        dist(lo, hi)
+    };
+    bbox(a).max(bbox(b)).max(1e-9)
+}
+
+fn local_refine() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_SPOTS").is_some())
+}
+
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     boolean_with(a, b, op, false)
 }
@@ -1218,9 +1249,38 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
         let rel = rels[i];
         i += 1;
         let t0 = std::time::Instant::now();
-        let r = boolean_ops(a, b, op, rel, false);
+        SPOT.with(|c| c.set(None));
+        let mut r = boolean_ops(a, b, op, rel, false);
         if std::env::var_os("BZK_TIME").is_some() {
             match &r { Ok(_) => eprintln!("bool rel {rel}: done in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel}: failed in {:.2} ms: {e}", t0.elapsed().as_secs_f64() * 1e3) }
+        }
+        // A failure for want of resolution at one place: the same level again with the meshes
+        // refined there (16 times finer in deflection, as the finest level), a few places at most,
+        // before the whole mesh goes finer.
+        if local_refine() && i == 1 {
+            let scale = boolean_scale(a, b);
+            let d = rel * scale;
+            let mut spots: Vec<crate::tess::Spot> = Vec::new();
+            let mut tries = 0;
+            while r.is_err() && tries < 8 {
+                tries += 1;
+                let Some(p) = SPOT.with(|c| c.take()) else { break };
+                // The same place again: finer still there.
+                if let Some(sp) = spots.iter_mut().find(|sp| dist(sp.c, p) < 0.5 * sp.r) {
+                    if sp.d < d / 200.0 {
+                        break;
+                    }
+                    sp.h *= 0.25;
+                    sp.d /= 16.0;
+                } else {
+                    spots.push(crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 });
+                }
+                let t1 = std::time::Instant::now();
+                r = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false));
+                if std::env::var_os("BZK_TIME").is_some() {
+                    match &r { Ok(_) => eprintln!("bool rel {rel} with {} spots: done in {:.2} ms", spots.len(), t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with {} spots: failed in {:.2} ms: {e}", spots.len(), t1.elapsed().as_secs_f64() * 1e3) }
+                }
+            }
         }
         match r {
             Ok(g) => return Ok(g),
@@ -1257,18 +1317,7 @@ fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBre
 /// result's selection and assembly.
 fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<GBrep>> {
     // Mesh resolution relative to the parts' size.
-    let bbox = |g: &GBrep| {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &g.verts {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v.p[k]);
-                hi[k] = hi[k].max(v.p[k]);
-            }
-        }
-        dist(lo, hi)
-    };
-    let scale = bbox(a).max(bbox(b)).max(1e-9);
+    let scale = boolean_scale(a, b);
     if std::env::var_os("BZK_DEBUG").is_some() {
         for (si, g) in [a, b].iter().enumerate() {
             let mut n = vec![0; g.edges.len()];
@@ -1466,16 +1515,21 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             None => {
                 let w = 2.0 * (t1 - t0).abs();
                 let (elo, ehi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
-                curve_surface_bracket(c, osurf, (tg - w).max(elo), (tg + w).min(ehi), uvg, scale).ok_or("boolean: edge-face crossing does not converge")?
+                curve_surface_bracket(c, osurf, (tg - w).max(elo), (tg + w).min(ehi), uvg, scale).ok_or_else(|| {
+                    note_spot(pt.p);
+                    "boolean: edge-face crossing does not converge"
+                })?
             }
         };
         // The crossing must lie on the edge itself, not on its curve beyond a vertex (the mesh
         // then put it on the wrong side of that vertex).
         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
         if t < lo - 1e-9 * (hi - lo) || t > hi + 1e-9 * (hi - lo) {
+            note_spot(pt.p);
             return Err("boolean: an edge-face crossing lies beyond the edge's end (crossing near a vertex)".into());
         }
         if (t - tg).abs() > 2.0 * (t1 - t0).abs() + 1e-9 {
+            note_spot(pt.p);
             return Err("boolean: edge-face crossing moved away from its mesh estimate".into());
         }
         if std::env::var_os("BZK_DEBUG").is_some() {
@@ -1552,6 +1606,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             // Near tangency (the surfaces' normals within ~9 degrees) the mesh cannot say where
             // the curve runs: refused.
             if end.is_none() || sn < 0.15 || std::env::var_os("BZK_NOBRANCH2").is_some() {
+                note_spot(start.p);
                 return Err("boolean: an intersection starts at a branch point".into());
             }
             // Accepted only if exactly one way fits: its length within a factor 1.5 of the
@@ -1581,6 +1636,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 fits.pop();
             }
             if fits.len() != 1 {
+                note_spot(start.p);
                 return Err("boolean: an intersection starts at a branch point".into());
             }
             fits.pop().unwrap()

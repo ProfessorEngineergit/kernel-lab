@@ -372,6 +372,26 @@ fn curve_param(c: &Curve, p: P3) -> Option<f64> {
 /// None where the edge touches the surface without crossing, crosses it at or near an end, or
 /// lies on it.
 pub static ROOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn pair_analytic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_ALL_ANALYTIC").is_none())
+}
+
+fn far_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FAR_SKIP").is_none())
+}
+
+fn golden_exit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_GOLDEN_EXIT").is_none())
+}
+
+fn fast_roots() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FAST_ROOTS").is_none())
+}
+
 fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<f64>> {
     ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let g = |t: f64| implicit(s, c.at(t)).unwrap();
@@ -384,7 +404,14 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
     // functions change no faster than distance (gradient of length 1), so an interval whose end
     // values have one sign and |g(a)| + |g(b)| above its arc length (bounded by its length in t
     // times 1.5 the largest speed at its ends and middle) holds no root.
-    let speed = |t: f64| len(c.d1(t).1);
+    // Lines and circles have one speed; an ellipse's is at most its larger radius.
+    let cspeed = match c {
+        Curve::Line { d, .. } => Some(len(*d)),
+        Curve::Circle { r, .. } => Some(r.abs()),
+        Curve::Ellipse { a, b, .. } => Some(a.abs().max(b.abs())),
+        _ => None,
+    };
+    let speed = |t: f64| cspeed.unwrap_or_else(|| len(c.d1(t).1));
     let fine = (t1 - t0) / n as f64;
     let mut ts: Vec<f64> = Vec::with_capacity(64);
     let mut gs: Vec<f64> = Vec::with_capacity(64);
@@ -399,7 +426,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
     gs.push(gtop[0]);
     while let Some((a, b, ga, gb)) = stack.pop() {
         let w = b - a;
-        let clear = (ga < 0.0) == (gb < 0.0) && ga.abs() + gb.abs() > 1.5 * w * speed(a).max(speed(b)).max(speed(0.5 * (a + b)));
+        let clear = (ga < 0.0) == (gb < 0.0) && ga.abs() + gb.abs() > 1.5 * w * cspeed.unwrap_or_else(|| speed(a).max(speed(b)).max(speed(0.5 * (a + b))));
         if clear || w <= fine * 1.000001 {
             ts.push(b);
             gs.push(gb);
@@ -419,7 +446,43 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
     if gs.iter().all(|x| x.abs() < 1e3 * tau) {
         return dbg("an edge lies on the other surface");
     }
-    let bisect = |mut a: f64, mut b: f64, ga: f64| -> f64 {
+    // The root in [a, b] (g(a) = ga and g(b) = gb of opposite signs): regula falsi with the
+    // Illinois rule, which keeps the bracket and converges superlinearly; a step that is not
+    // inside the bracket halves it instead.
+    let bisect = |mut a: f64, mut b: f64, mut ga: f64, mut gb: f64| -> f64 {
+        if fast_roots() {
+            let mut side = 0;
+            for _ in 0..200 {
+                if (b - a).abs() < 1e-15 * (t1 - t0).abs().max(1e-300) {
+                    break;
+                }
+                let mut m = (a * gb - b * ga) / (gb - ga);
+                if !(m > a && m < b) {
+                    m = 0.5 * (a + b);
+                }
+                let gm = g(m);
+                if gm.abs() <= 1e-6 * tau {
+                    return m;
+                }
+                if (gm < 0.0) == (ga < 0.0) {
+                    a = m;
+                    ga = gm;
+                    if side == -1 {
+                        gb *= 0.5;
+                    }
+                    side = -1;
+                } else {
+                    b = m;
+                    gb = gm;
+                    if side == 1 {
+                        ga *= 0.5;
+                    }
+                    side = 1;
+                }
+            }
+            return 0.5 * (a + b);
+        }
+        let _ = gb;
         for _ in 0..200 {
             let m = 0.5 * (a + b);
             if (g(m) < 0.0) == (ga < 0.0) { a = m } else { b = m }
@@ -432,7 +495,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
     let mut roots = Vec::new();
     for i in 0..n {
         if (gs[i] < 0.0) != (gs[i + 1] < 0.0) {
-            roots.push(bisect(ts[i], ts[i + 1], gs[i]));
+            roots.push(bisect(ts[i], ts[i + 1], gs[i], gs[i + 1]));
         }
     }
     // A local minimum of |g| without a sign change: a touch, or two roots between samples.
@@ -472,10 +535,20 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64) -> Option<Vec<
                 if (b - a).abs() < 1e-12 * (t1 - t0).abs() {
                     break;
                 }
+                // |g| changes no faster than the speed: once the larger of the two values less
+                // the speed times the bracket's width is above the touching tolerance, no point
+                // of the bracket is a touch or has the other sign, so the search cannot end
+                // differently.
+                if golden_exit() {
+                    let l = 1.5 * cspeed.unwrap_or_else(|| speed(a).max(speed(b)).max(speed(0.5 * (a + b))));
+                    if g1.abs().max(g2.abs()) - l * (b - a) > 1e4 * tau {
+                        break;
+                    }
+                }
             }
             if let Some((m, gm)) = split {
-                roots.push(bisect(ts[i - 1], m, gs[i - 1]));
-                roots.push(bisect(m, ts[i + 1], gm));
+                roots.push(bisect(ts[i - 1], m, gs[i - 1], gm));
+                roots.push(bisect(m, ts[i + 1], gm, gs[i + 1]));
                 continue;
             }
             if g1.abs().min(g2.abs()) < 1e4 * tau {
@@ -862,10 +935,13 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     if std::env::var_os("BZK_CENSUS").is_some() {
         census(a, b, tau);
     }
-    for g in solids {
-        for f in &g.faces {
-            if implicit(&f.surf, [0.0; 3]).is_none() {
-                return dbg("a face that is not analytic");
+    // Every face, unless only the faces that can meet the other solid need be analytic.
+    if !pair_analytic() {
+        for g in solids {
+            for f in &g.faces {
+                if implicit(&f.surf, [0.0; 3]).is_none() {
+                    return dbg("a face that is not analytic");
+                }
             }
         }
     }
@@ -891,6 +967,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
         let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
+        if implicit(sa, [0.0; 3]).is_none() || implicit(sb, [0.0; 3]).is_none() {
+            return dbg("a face that is not analytic");
+        }
         let mut general: Vec<Comp> = Vec::new();
         let curves = match ssi(sa, sb, tau) {
             Ssi::Curves(c) => c,
@@ -1044,7 +1123,17 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     let ed = &g.edges[e];
                     let mut list = Vec::new();
                     // An edge whose box misses the other face's box has no crossing inside it.
-                    let away = edge_box(ed).map_or(false, |bx| !meet(&bx, &boxes[1 - s as usize][of]));
+                    let ebox = edge_box(ed);
+                    let mut away = ebox.map_or(false, |bx| !meet(&bx, &boxes[1 - s as usize][of]));
+                    // The implicit functions are distances (gradient of length at most 1): a
+                    // value at the box's centre above its half diagonal leaves no point of the
+                    // box, so none of the edge, on the surface or near it.
+                    if let (false, Some((lo, hi)), true) = (away, ebox, far_skip()) {
+                        let m = mul(add(lo, hi), 0.5);
+                        if let Some(gm) = implicit(osurf, m) {
+                            away = gm.abs() > 0.5 * dist(lo, hi) * (1.0 + 1e-9) + 1e5 * tau;
+                        }
+                    }
                     if let (false, Some(c)) = (away, &ed.curve) {
                         for t in edge_roots(c, ed.t0, ed.t1, osurf, tau)? {
                             let p = c.at(t);
@@ -1421,28 +1510,199 @@ fn igrad(s: &Surface, p: P3, h: f64) -> Option<P3> {
 /// exceeds the largest distance the surface reaches within the cell, so no part of the curve
 /// is missed; the remaining cells, about h across, each hold one simple arc (checked), whose
 /// ends on cell edges are found by bisection. None where that cannot be established.
+/// The intersection of the surface pa (by its parameters, over the box bx) with the analytic
+/// surface ob (by its implicit function, a distance: 1-Lipschitz), as polylines of points
+/// exactly on both. First on coarse cells (a tenth of the radii of curvature, 2 % of the size),
+/// then, where a cell does not hold one simple arc, on cells 4 times smaller, down to the old
+/// fixed grid; the arcs between their cell-edge points are then sampled more densely by
+/// projection onto both surfaces. None where that cannot be established.
 fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool, tau: f64, scale: f64) -> Option<Vec<Comp>> {
-    let (hi, _) = speed_bounds(pa, bx)?;
-    implicit(ob, [0.0; 3])?;
-    let f = |u: f64, v: f64| implicit(ob, pa.at(u, v)).unwrap();
-    // Cells small against the size and against both surfaces' radii of curvature.
     let rad = |s: &Surface| -> f64 {
         match s {
             Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
             Surface::Torus(_, rr, r) => r.min((rr - r).abs().max(*r)),
-            Surface::Cone(..) => f64::INFINITY,
             _ => f64::INFINITY,
         }
     };
-    let h = (2e-3 * scale).min(0.05 * rad(pa)).min(0.05 * rad(ob));
+    let hmin = (2e-3 * scale).min(0.05 * rad(pa)).min(0.05 * rad(ob));
+    if !fast_contour() {
+        return contour_grid(pa, ob, bx, uper, vper, tau, scale, hmin).ok();
+    }
+    let mut h = (2e-2 * scale).min(0.1 * rad(pa)).min(0.1 * rad(ob)).max(hmin);
+    loop {
+        match contour_grid(pa, ob, bx, uper, vper, tau, scale, h) {
+            Ok(cs) => return contour_refine(pa, ob, cs, uper, vper, tau, scale),
+            Err(true) if h > hmin * 1.000001 => h = (0.25 * h).max(hmin),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn note(why: &str, retry: bool) -> bool {
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        eprintln!("exact section: {why}");
+    }
+    retry
+}
+
+fn fast_contour() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_SLOW_CONTOUR").is_none())
+}
+
+/// The root of f in [a, b] (fa = f(a) and fb = f(b) of opposite signs) by regula falsi with the
+/// Illinois rule; a step outside the bracket halves it. Stops when the bracket is rel times
+/// |b - a| wide or |f| is at most ftol.
+fn illinois(f: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64, mut fa: f64, mut fb: f64, rel: f64, ftol: f64) -> f64 {
+    let w0 = (b - a).abs().max(1e-300);
+    let mut side = 0;
+    for _ in 0..200 {
+        if (b - a).abs() < rel * w0 {
+            break;
+        }
+        let mut m = (a * fb - b * fa) / (fb - fa);
+        if !(m > a.min(b) && m < a.max(b)) {
+            m = 0.5 * (a + b);
+        }
+        let fm = f(m);
+        if fm.abs() <= ftol {
+            return m;
+        }
+        if (fm < 0.0) == (fa < 0.0) {
+            a = m;
+            fa = fm;
+            if side == -1 {
+                fb *= 0.5;
+            }
+            side = -1;
+        } else {
+            b = m;
+            fb = fm;
+            if side == 1 {
+                fa *= 0.5;
+            }
+            side = 1;
+        }
+    }
+    0.5 * (a + b)
+}
+
+/// Samples between consecutive contour points, where their chord is long or turns: the
+/// midpoint in pa's parameters moved along f's gradient onto ob (Newton on f, bracketed), so
+/// every sample stays exactly on both surfaces. Branches that come close to each other are
+/// refused (two section edges nearly on top of each other).
+fn contour_refine(pa: &Surface, ob: &Surface, cs: Vec<Comp>, uper: bool, vper: bool, tau: f64, scale: f64) -> Option<Vec<Comp>> {
+    let _ = (uper, vper);
+    let f = |q: P2| implicit(ob, pa.at(q[0], q[1])).unwrap();
+    let hmax = 1e-2 * scale;
+    let tangent = |q: P2, p: P3| -> Option<P3> {
+        let (_, su, sv) = pa.d1(q[0], q[1]);
+        let n = cross(su, sv);
+        let g = igrad(ob, p, 1e-7 * scale)?;
+        let t = cross(n, g);
+        if len(t) == 0.0 { None } else { Some(unit(t)) }
+    };
+    // A point of the curve near the parameter midpoint of a and b: f's zero on the line through
+    // it along f's parameter gradient, bracketed within a quarter of the parameter chord.
+    let project = |qa: P2, qb: P2| -> Option<P2> {
+        let m = [0.5 * (qa[0] + qb[0]), 0.5 * (qa[1] + qb[1])];
+        let w = [qb[0] - qa[0], qb[1] - qa[1]];
+        let nw = [-w[1], w[0]];
+        let r = 0.5;
+        let at = |s: f64| [m[0] + nw[0] * s, m[1] + nw[1] * s];
+        let fs = |s: f64| f(at(s));
+        let (f0, fl, fr) = (fs(0.0), fs(-r), fs(r));
+        if f0 == 0.0 {
+            return Some(m);
+        }
+        let (a, b, fa, fb) = if (f0 < 0.0) != (fl < 0.0) { (-r, 0.0, fl, f0) } else if (f0 < 0.0) != (fr < 0.0) { (0.0, r, f0, fr) } else { return None };
+        let s = illinois(&fs, a, b, fa, fb, 1e-15, 1e-6 * tau);
+        Some(at(s))
+    };
+    let mut out = Vec::with_capacity(cs.len());
+    for c in cs {
+        let m = c.pts.len();
+        if m < 2 {
+            out.push(c);
+            continue;
+        }
+        let segs = if c.closed { m } else { m - 1 };
+        let mut pts: Vec<(P3, P2, P2)> = Vec::with_capacity(2 * m);
+        for k in 0..segs {
+            let (x, y) = (c.pts[k], c.pts[(k + 1) % m]);
+            pts.push(x);
+            // The parameter of y continued from x across a period (closed curves wrap).
+            let mut qy = y.1;
+            if uper { qy[0] -= TAU * ((qy[0] - x.1[0]) / TAU).round(); }
+            if vper { qy[1] -= TAU * ((qy[1] - x.1[1]) / TAU).round(); }
+            let mut stack: Vec<((P3, P2), (P3, P2), u32)> = vec![((x.0, x.1), (y.0, qy), 0)];
+            let mut seg: Vec<(P3, P2)> = Vec::new();
+            while let Some((a, b, d)) = stack.pop() {
+                let chord = dist(a.0, b.0);
+                let turn = match (tangent(a.1, a.0), tangent(b.1, b.0)) {
+                    (Some(ta), Some(tb)) => dot(ta, tb).abs() < 0.995,
+                    _ => false,
+                };
+                if d < 12 && chord > 1e-6 * scale && (chord > hmax || turn) {
+                    let q = project(a.1, b.1)?;
+                    let p = pa.at(q[0], q[1]);
+                    // The new point lies between its neighbours (not on another branch).
+                    if dist(p, a.0) > chord || dist(p, b.0) > chord {
+                        return dbg("a contour sample off its arc");
+                    }
+                    stack.push(((p, q), b, d + 1));
+                    stack.push((a, (p, q), d + 1));
+                    continue;
+                }
+                seg.push(b);
+            }
+            seg.pop();
+            for (p, q) in seg {
+                pts.push((p, q, [0.0, 0.0]));
+            }
+        }
+        if !c.closed {
+            pts.push(*c.pts.last().unwrap());
+        }
+        // Parameters on ob along the refined branch.
+        let mut hb: Option<P2> = None;
+        for x in &mut pts {
+            if implicit(ob, x.0)?.abs() > 1e3 * tau {
+                return dbg("a contour sample off the other surface");
+            }
+            x.2 = ob.invert(x.0, hb);
+            hb = Some(x.2);
+        }
+        out.push(Comp { pts, closed: c.closed });
+    }
+    // Two branches closer than a hundredth of the sample spacing allows: refused.
+    let gap = 1e-3 * scale;
+    for i in 0..out.len() {
+        for j in i + 1..out.len() {
+            for x in &out[i].pts {
+                for y in &out[j].pts {
+                    if dist(x.0, y.0) < gap {
+                        return dbg("two contour branches nearly meet");
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool, tau: f64, scale: f64, h: f64) -> Result<Vec<Comp>, bool> {
+    let (hi, _) = speed_bounds(pa, bx).ok_or(false)?;
+    implicit(ob, [0.0; 3]).ok_or(false)?;
+    let f = |u: f64, v: f64| implicit(ob, pa.at(u, v)).unwrap();
     let (wu, wv) = (bx[2] - bx[0], bx[3] - bx[1]);
     if !(wu > 0.0 && wv > 0.0) {
-        return dbg("an empty parameter box");
+        return Err(note("an empty parameter box", false));
     }
     let nu = ((hi[0] * wu / h).ceil() as usize).max(1);
     let nv = ((hi[1] * wv / h).ceil() as usize).max(1);
     if nu > 1 << 14 || nv > 1 << 14 {
-        return dbg("an intersection too long for the contour grid");
+        return Err(note("an intersection too long for the contour grid", false));
     }
     let (du, dv) = (wu / nu as f64, wv / nv as f64);
     let ui = |i: usize| bx[0] + du * i as f64;
@@ -1463,7 +1723,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
             continue;
         }
         if evals > 4_000_000 {
-            return dbg("contour grid too large");
+            return Err(note("contour grid too large", false));
         }
         let (im, jm) = ((i0 + i1 + 1) / 2, (j0 + j1 + 1) / 2);
         for (a0, a1) in [(i0, im), (im, i1)] {
@@ -1475,7 +1735,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
         }
     }
     if leaves.is_empty() {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
     let wrap_i = |i: usize| if uper && i == nu { 0 } else { i };
     let wrap_j = |j: usize| if vper && j == nv { 0 } else { j };
@@ -1497,7 +1757,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
     for &(i, j) in &leaves {
         let c = [fc(i, j), fc(i + 1, j), fc(i + 1, j + 1), fc(i, j + 1)];
         if c.iter().any(|x| x.abs() <= 4.0 * tau) {
-            return dbg("the intersection passes a contour grid corner");
+            return Err(note("the intersection passes a contour grid corner", true));
         }
         let (u0, v0, u1, v1) = (ui(i), vj(j), ui(i + 1), vj(j + 1));
         // The surface's gradient keeps its direction over the cell (no critical point, so no
@@ -1511,7 +1771,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
                 let d = x[0] * y[0] + x[1] * y[1];
                 let n = (x[0].hypot(x[1])) * (y[0].hypot(y[1]));
                 if !(d > 0.5 * n) {
-                    return dbg("the intersection turns within a contour cell");
+                    return Err(note("the intersection turns within a contour cell", true));
                 }
             }
         }
@@ -1531,25 +1791,30 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
                         0 => ([ui(key.1), vj(key.2)], [ui(key.1) + du, vj(key.2)]),
                         _ => ([ui(key.1), vj(key.2)], [ui(key.1), vj(key.2) + dv]),
                     };
-                    let (mut x0, mut x1) = (0.0f64, 1.0f64);
-                    let g0 = f(p0[0], p0[1]) > 0.0;
-                    for _ in 0..64 {
-                        let m = 0.5 * (x0 + x1);
-                        let q = [p0[0] + (p1[0] - p0[0]) * m, p0[1] + (p1[1] - p0[1]) * m];
-                        if (f(q[0], q[1]) > 0.0) == g0 { x0 = m } else { x1 = m }
-                    }
-                    let m = 0.5 * (x0 + x1);
+                    let fl = |m: f64| f(p0[0] + (p1[0] - p0[0]) * m, p0[1] + (p1[1] - p0[1]) * m);
+                    let m = if fast_contour() {
+                        // The edge runs from corner a to corner b: their grid values are its ends'.
+                        illinois(&fl, 0.0, 1.0, c[a], c[b], 1e-15, 1e-6 * tau)
+                    } else {
+                        let (mut x0, mut x1) = (0.0f64, 1.0f64);
+                        let g0 = fl(0.0) > 0.0;
+                        for _ in 0..64 {
+                            let m = 0.5 * (x0 + x1);
+                            if (fl(m) > 0.0) == g0 { x0 = m } else { x1 = m }
+                        }
+                        0.5 * (x0 + x1)
+                    };
                     let q = [p0[0] + (p1[0] - p0[0]) * m, p0[1] + (p1[1] - p0[1]) * m];
                     let p = pa.at(q[0], q[1]);
-                    if implicit(ob, p)?.abs() > 1e3 * tau {
-                        return dbg("a contour crossing off the other surface");
+                    if implicit(ob, p).ok_or(false)?.abs() > 1e3 * tau {
+                        return Err(note("a contour crossing off the other surface", true));
                     }
                     // Not where the surfaces nearly touch.
                     let n = unit(pa.normal(q[0], q[1]));
-                    let g = igrad(ob, p, 1e-7 * scale)?;
+                    let g = igrad(ob, p, 1e-7 * scale).ok_or(false)?;
                     let gt = sub(g, mul(n, dot(g, n)));
                     if len(gt) < 0.05 * len(g) {
-                        return dbg("the surfaces nearly touch along the intersection");
+                        return Err(note("the surfaces nearly touch along the intersection", false));
                     }
                     let on_border = (key.0 == 0 && !vper && (key.2 == 0 || key.2 == nv)) || (key.0 == 1 && !uper && (key.1 == 0 || key.1 == nu));
                     nodes.push((p, q));
@@ -1567,7 +1832,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
                 links[here[0]].push(here[1]);
                 links[here[1]].push(here[0]);
             }
-            _ => return dbg("an ambiguous contour cell"),
+            _ => return Err(note("an ambiguous contour cell", true)),
         }
     }
     // Chains: open ones from border nodes, then closed loops.
@@ -1576,7 +1841,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
     for n in 0..nodes.len() {
         let deg = links[n].len();
         if deg > 2 || (deg < 2 && !border[n]) || (deg == 0) {
-            return dbg("a contour that does not close");
+            return Err(note("a contour that does not close", true));
         }
     }
     let mut order: Vec<usize> = (0..nodes.len()).filter(|&n| links[n].len() == 1).collect();
@@ -1603,7 +1868,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
             cur = nx;
         }
         if !closed && links[cur].len() != 1 {
-            return dbg("a contour that does not close");
+            return Err(note("a contour that does not close", true));
         }
         // Parameters on pa made continuous across the periods, and on ob chained.
         let mut pts: Vec<(P3, P2, P2)> = Vec::with_capacity(chain.len());
@@ -1624,7 +1889,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
         }
         comps.push(Comp { pts, closed });
     }
-    Some(comps)
+    Ok(comps)
 }
 
 /// The ruling of a cylinder or cone at angle u: a point and a direction, with the surface's own

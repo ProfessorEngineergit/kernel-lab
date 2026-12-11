@@ -277,11 +277,13 @@ fn max_rows() -> f64 {
 }
 
 fn row_aspect() -> f64 {
-    std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0)
+    static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0))
 }
 
 fn cyl_aspect() -> f64 {
-    std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY)
+    static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var("BZK_CYL_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY))
 }
 
 /// Longest triangle side wanted on a face (curved faces: a few curvature steps).
@@ -303,6 +305,66 @@ fn grid_shift() -> bool {
 }
 
 fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+    // A face whose sampled boundary crosses itself in its parameter plane (a coarse sampling of
+    // nearby edges): its edges are sampled 4 times as densely and the mesh is made again (at most
+    // three times); other faces keep their sampling. Only for the labelled meshes of booleans: a
+    // display mesh gained nothing, and the split's box mesh of model 2 then let through a result
+    // that OCCT meshes non-manifold at the checker's deflection (results.md, r34).
+    let mut mult = vec![1u32; b.edges.len()];
+    let mut tries = 0;
+    loop {
+        let mut bad: Option<usize> = None;
+        match mesh_once(b, defl, ang, labels, maxlen, region, &mult, &mut bad) {
+            Err(e) if labels && tries < 3 && bad.is_some() && edge_retry() => {
+                for &(ei, _) in b.faces[bad.unwrap()].wires.iter().flatten() {
+                    mult[ei] *= 4;
+                }
+                tries += 1;
+                if std::env::var_os("BZK_DEBUG_TESS").is_some() {
+                    eprintln!("tess retry {tries}: {e} (face {})", bad.unwrap());
+                }
+            }
+            r => return r,
+        }
+    }
+}
+
+/// A place where a boolean's mesh must be finer than its level: triangles and boundary
+/// samples within r of c are cut to sides of at most h and to deflection d.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub c: P3,
+    pub r: f64,
+    pub h: f64,
+    pub d: f64,
+}
+
+thread_local! {
+    static SPOTS: std::cell::RefCell<Vec<Spot>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs f with the labelled meshes refined at the spots.
+pub fn with_spots<T>(spots: &[Spot], f: impl FnOnce() -> T) -> T {
+    let old = SPOTS.with(|c| c.replace(spots.to_vec()));
+    let r = f();
+    SPOTS.with(|c| *c.borrow_mut() = old);
+    r
+}
+
+fn seg_point_dist(a: P3, b: P3, p: P3) -> f64 {
+    let ab = sub(b, a);
+    let l2 = dot(ab, ab);
+    let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    dist(add(a, mul(ab, t)), p)
+}
+
+fn edge_retry() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_EDGE_RETRY").is_none())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], bad: &mut Option<usize>) -> Result<Mesh, String> {
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
     // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
@@ -334,6 +396,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             }
         }
     }
+    let spots: Vec<Spot> = if labels { SPOTS.with(|c| c.borrow().clone()) } else { Vec::new() };
     // Edge samples: parameters and mesh indices.
     let mut es: Vec<(Vec<f64>, Vec<u32>)> = Vec::with_capacity(b.edges.len());
     for (ei, e) in b.edges.iter().enumerate() {
@@ -356,6 +419,40 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                 let n = ((e.t1 - e.t0) / ang).ceil().max(1.0) as usize;
                 (0..=n).map(|i| e.t0 + (e.t1 - e.t0) * i as f64 / n as f64).collect()
             }
+        };
+        let ts = if mult[ei] > 1 {
+            let k = mult[ei] as usize;
+            let mut out = vec![ts[0]];
+            for w in ts.windows(2) {
+                for j in 1..=k {
+                    out.push(if j == k { w[1] } else { w[0] + (w[1] - w[0]) * j as f64 / k as f64 });
+                }
+            }
+            out
+        } else {
+            ts
+        };
+        // Near a spot: intervals cut to its side length.
+        let ts = match (&e.curve, labels && !spots.is_empty()) {
+            (Some(c), true) => {
+                let mut out = vec![ts[0]];
+                for w in ts.windows(2) {
+                    let (p0, p1) = (c.at(w[0]), c.at(w[1]));
+                    let l = dist(p0, p1);
+                    let mut h = f64::INFINITY;
+                    for sp in &spots {
+                        if seg_point_dist(p0, p1, sp.c) < sp.r + 0.5 * l {
+                            h = h.min(sp.h);
+                        }
+                    }
+                    let n = if h.is_finite() { (l / h).ceil().clamp(1.0, 4096.0) as usize } else { 1 };
+                    for j in 1..=n {
+                        out.push(if j == n { w[1] } else { w[0] + (w[1] - w[0]) * j as f64 / n as f64 });
+                    }
+                }
+                out
+            }
+            _ => ts,
         };
         let mut gi = Vec::with_capacity(ts.len());
         for (k, &t) in ts.iter().enumerate() {
@@ -495,6 +592,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
             for k in 0..hs.len() {
                 let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
                 if a != b2 && !cdt.can_add_constraint(a, b2) {
+                    *bad = Some(fi);
                     return Err("tessellate: boundary crosses itself in parameter space".into());
                 }
                 if a != b2 {
@@ -634,7 +732,20 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
                         [q[0] / 3.0 / su, q[1] / 3.0 / sv]
                     };
                     let s3 = surf.at(cuv[0], cuv[1]);
-                    if dist(s3, c3) > defl {
+                    // Near a spot: its deflection and side length.
+                    let mut dl = defl;
+                    if !spots.is_empty() {
+                        let side = dist(p[0], p[1]).max(dist(p[1], p[2])).max(dist(p[2], p[0]));
+                        for sp in &spots {
+                            if dist(c3, sp.c) < sp.r + side {
+                                dl = dl.min(sp.d);
+                                if side > sp.h {
+                                    dl = -1.0;
+                                }
+                            }
+                        }
+                    }
+                    if dist(s3, c3) > dl {
                         if dbg && _round == 0 && adds.len() < 6 {
                             let uvs: Vec<[f64; 2]> = vs.iter().map(|v| [v.position().x / su, v.position().y / sv]).collect();
                             eprintln!("    bad tri {uvs:?} dev {:e}", dist(s3, c3));
