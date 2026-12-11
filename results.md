@@ -1073,3 +1073,19 @@ the mesh path.
   exact to print precision, ctc_01 1.5e-8 (14642823.717 vs 14642823.503), 4106 3e-8 (its input
   edges lie 1.4e-4 off their surfaces). Cost 0.07-0.8 ms per model after limiting the
   quadrature pieces to the angular parameters.
+- r58: shell signs of boolean results from gmass instead of a coarse mesh (when all faces are
+  analytic and every shell's volume exceeds 1e-6 of the sum of its face terms' magnitudes;
+  voids still go through the meshes for their host test). Against r57: no status change in
+  boolean, split, cut12; boolean 3.22x -> 3.33x total (geo mean 1.05x), split 4.85x -> 5.00x.
+  Now on by default.
+- gmass against OCCT's tight volume over all 111 dev models (bzk import): 87 with only analytic
+  faces; 61 agree within 1e-10, 71 within 1e-8, 86 within 1e-6, worst 3.8e-6 (3331). The larger
+  differences are models whose input edges lie off their faces: gmass integrates plane faces
+  along the 3D curves, OCCT along the parameter curves.
+- Split volume self-check (bzk-run split_volume_error, opt-in BZK_SPLIT_VOL=1): parts against
+  input by gmass. On the 4 wrong dev splits it does not fire: gmass finds the parts' volume equal
+  to the input's to 1e-14 (4106 oblique) while OCCT integrates our output 3.6e-6 higher (tight)
+  or 4.4e-6 (default). 2710 mid-z: OCCT tight 8852.56656 vs reference 8852.56551 (1.2e-7), but
+  the bench's default integration gives 8852.5506 (1.7e-6 off): its split check measures OCCT's
+  integration error on these models. Not changed (would need the user's agreement to use tight
+  integration for split checks of every driver).

@@ -2517,7 +2517,7 @@ fn cusp_check() -> bool {
 /// valid thin wedges, which turned copies make everywhere.
 fn exact_sign_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_EXACT_SIGN").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EXACT_SIGN").is_none())
 }
 
 fn wrap_check() -> bool {

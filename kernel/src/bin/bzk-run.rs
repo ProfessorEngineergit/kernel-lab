@@ -239,6 +239,26 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     }
 }
 
+/// None when the parts' volume (boundary integrals) matches the input's within `rel` of the sum
+/// of the face terms' magnitudes; else the reason. Also None where a face is not analytic.
+fn split_volume_error(g: &bzk::gbrep::GBrep, r: &bzk::gbrep::GBrep, rel: f64) -> Option<String> {
+    // Opt-in: on the dev set it caught nothing (the wrong split volumes there are OCCT's
+    // integration of faces whose input edges lie off them, not lost pieces).
+    if std::env::var_os("BZK_SPLIT_VOL").is_none() {
+        return None;
+    }
+    let (vi, ai) = bzk::gmass::volume_with_scale(g)?;
+    let (vo, ao) = bzk::gmass::volume_with_scale(r)?;
+    if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+        eprintln!("split volume: in {vi} (scale {ai:e}) out {vo} (scale {ao:e}) diff {:e}", vo - vi);
+    }
+    if (vo - vi).abs() > rel * (ai + ao) {
+        Some(format!("split: the parts' volume {vo} differs from the input's {vi}"))
+    } else {
+        None
+    }
+}
+
 /// Split of a general B-rep by a plane: its parts on either side (common and difference with a
 /// half-space box), as one shape of several solids.
 fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
@@ -251,7 +271,16 @@ fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
                     (_, true) => below,
                     _ => bzk::gprim::merge(&below, &above),
                 };
-                return Ok(Shape::G(r));
+                // The parts keep the input's faces (cut) and share each new edge and cap in
+                // opposite directions, whose boundary integrals cancel: their volumes sum to the
+                // input's to rounding. A larger difference is a lost or doubled piece.
+                if let Some(e) = split_volume_error(g, &r, 1e-9) {
+                    if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                        eprintln!("gsplit: {e}");
+                    }
+                } else {
+                    return Ok(Shape::G(r));
+                }
             }
             Err(e) => {
                 if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
