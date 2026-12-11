@@ -1260,26 +1260,17 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
         if local_refine() && i == 1 {
             let scale = boolean_scale(a, b);
             let d = rel * scale;
-            let mut spots: Vec<crate::tess::Spot> = Vec::new();
-            let mut tries = 0;
-            while r.is_err() && tries < 8 {
-                tries += 1;
-                let Some(p) = SPOT.with(|c| c.take()) else { break };
-                // The same place again: finer still there.
-                if let Some(sp) = spots.iter_mut().find(|sp| dist(sp.c, p) < 0.5 * sp.r) {
-                    if sp.d < d / 200.0 {
-                        break;
-                    }
-                    sp.h *= 0.25;
-                    sp.d /= 16.0;
-                } else {
-                    spots.push(crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 });
-                }
+            // One try: where it works it works at once; repeated tries mostly cost time.
+            if let (Err(e0), Some(p)) = (&r, SPOT.with(|c| c.take())) {
+                let e0 = e0.clone();
+                let spots = [crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 }];
                 let t1 = std::time::Instant::now();
-                r = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false));
+                let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false));
                 if std::env::var_os("BZK_TIME").is_some() {
-                    match &r { Ok(_) => eprintln!("bool rel {rel} with {} spots: done in {:.2} ms", spots.len(), t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with {} spots: failed in {:.2} ms: {e}", spots.len(), t1.elapsed().as_secs_f64() * 1e3) }
+                    match &r2 { Ok(_) => eprintln!("bool rel {rel} with a spot: done in {:.2} ms", t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with a spot: failed in {:.2} ms: {e}", t1.elapsed().as_secs_f64() * 1e3) }
                 }
+                // A failure keeps the first error: the levels go on from it as before.
+                r = if r2.is_ok() { r2 } else { Err(e0) };
             }
         }
         match r {
