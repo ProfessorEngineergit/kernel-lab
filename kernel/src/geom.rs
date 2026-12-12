@@ -293,6 +293,8 @@ pub struct Nurbs {
     pub kn: Knots,
     pub pw: Vec<[f64; 4]>,
     pub rational: bool,
+    /// Closed and periodic over its domain (a parameter outside it wraps).
+    pub periodic: bool,
     /// Polynomial form per knot span, made on first use.
     pub spans: SpanCache,
 }
@@ -329,7 +331,7 @@ impl Nurbs {
             let w = weights.map(|w| w[i]).unwrap_or(1.0);
             [p[0] * w, p[1] * w, p[2] * w, w]
         });
-        Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: pw.collect(), rational: weights.map_or(false, |w| w.iter().any(|x| (x - w[0]).abs() > 1e-15)), spans: SpanCache::default() }
+        Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: pw.collect(), rational: weights.map_or(false, |w| w.iter().any(|x| (x - w[0]).abs() > 1e-15)), periodic: false, spans: SpanCache::default() }
     }
     pub fn d1(&self, t: f64) -> (P3, P3) {
         let p = self.kn.deg;
@@ -625,7 +627,7 @@ impl Curve {
             Curve::Line { p, d } => Curve::Line { p: (m.pt)(*p), d: (m.dir)(*d) },
             Curve::Circle { ax, r } => Curve::Circle { ax: ax.moved(m), r: *r },
             Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: ax.moved(m), a: *a, b: *b },
-            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, spans: SpanCache::default() })),
+            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, periodic: n.periodic, spans: SpanCache::default() })),
         }
     }
     pub fn d1(&self, t: f64) -> (P3, P3) {
@@ -639,6 +641,10 @@ impl Curve {
                 let (s, c) = t.sin_cos();
                 (add(ax.o, add(mul(ax.x, a * c), mul(ax.y, b * s))), add(mul(ax.x, -a * s), mul(ax.y, b * c)))
             }
+            Curve::Nurbs(n) if n.periodic => {
+                let (a, b) = n.kn.domain();
+                n.d1(a + (t - a).rem_euclid(b - a))
+            }
             Curve::Nurbs(n) => n.d1(t),
         }
     }
@@ -646,6 +652,10 @@ impl Curve {
     pub fn period(&self) -> Option<f64> {
         match self {
             Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TAU),
+            Curve::Nurbs(n) if n.periodic => {
+                let (a, b) = n.kn.domain();
+                Some(b - a)
+            }
             _ => None,
         }
     }

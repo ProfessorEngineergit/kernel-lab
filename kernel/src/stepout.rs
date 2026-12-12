@@ -61,7 +61,8 @@ impl W {
                         Self::reals(&ws)
                     ))
                 } else {
-                    self.ent(&format!("B_SPLINE_CURVE_WITH_KNOTS('',{deg},({pl}),.UNSPECIFIED.,.F.,.F.,({ml}),({kl}),.UNSPECIFIED.)"))
+                    let closed = if n.periodic { ".T." } else { ".F." };
+                    self.ent(&format!("B_SPLINE_CURVE_WITH_KNOTS('',{deg},({pl}),.UNSPECIFIED.,{closed},.F.,({ml}),({kl}),.UNSPECIFIED.)"))
                 }
             }
         }

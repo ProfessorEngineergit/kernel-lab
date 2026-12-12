@@ -1620,6 +1620,12 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             arcs.push(Arc { e: out.edges.len() - 1, fa: x.fa, fb: x.fb, pa, pb });
         }
     } else {
+    // Extrusions of a closed spline (offsets of full circles or ellipses): the mesh path gave
+    // wrong results on them (746); refused there until it handles them.
+    let periodic_spline = |g: &GBrep| g.faces.iter().any(|f| matches!(&f.surf, Surface::Extrusion(c, _) if matches!(&**c, Curve::Nurbs(n) if n.periodic)));
+    if periodic_spline(a) || periodic_spline(b) {
+        return Err("boolean: an extrusion of a closed spline on the mesh path".into());
+    }
     let (ra, rb) = (grown(b), grown(a));
     let sa = side(a, defl, 0.25, 50.0 * defl, ra.as_deref())?;
     lap("mesh a");
@@ -1740,6 +1746,15 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         }
         if std::env::var_os("BZK_DEBUG").is_some() {
             eprintln!("event side {sd} edge {e} face {face}: mesh {:?} exact {:?} moved {:e} t {tg} -> {t} (segment {t0} {t1})", pt.p, p, dist(pt.p, p));
+        }
+        // The meshes lie within their deflection of the surfaces: a crossing several deflections
+        // from the meshes' says the meshes do not show the geometry there.
+        if std::env::var_os("BZK_DEBUG_EVFAR").is_some() {
+            eprintln!("evfar {:.3}", dist(pt.p, p) / defl);
+        }
+        if ev_far_on() && dist(pt.p, p) > 2.0 * defl {
+            note_spot(pt.p);
+            return Err("boolean: edge-face crossing far from its mesh estimate".into());
         }
         out.verts.push(GVert { p, tol });
         evv.insert(pi, EvV { v: out.verts.len() - 1, p, side: sd, edge: e, t, face, uv });
@@ -2544,6 +2559,11 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 fn fine_wire() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
+}
+
+fn ev_far_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_EV_FAR").is_some())
 }
 
 thread_local! {

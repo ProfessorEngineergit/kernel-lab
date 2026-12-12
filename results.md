@@ -1274,3 +1274,14 @@ the mesh path.
   volume of the result 0.076 off its own) and intersect (mesh not manifold) turn from
   refusals into wrong results. Without the length bound 3475 became an invalid import. Kept
   off: three wrong results outweigh four passes.
+- Offset surfaces in STEP import (746): plane, cylinder, sphere offset exactly; an extrusion's
+  offset is the extrusion of the base curve moved along unit(c' x v), lines and circles
+  exactly, others as a C1 cubic within 1e-9 of the size; a closed base gives a periodic
+  spline (new Nurbs::periodic: parameters wrap; BREP writes OCCT's periodic form, STEP marks
+  it closed and reads it back periodic). 746 import, step-roundtrip, tessellate unsup -> pass
+  (volume 16063.394105 vs OCCT 16063.394103). Its booleans on the mesh path gave wrong
+  volumes (fuse off by 11, OCCT also fails these), so the mesh path refuses extrusions of a
+  closed spline for now.
+- Tried and dropped (BZK_EV_FAR, opt-in): refusing mesh-path crossings more than k mesh
+  deflections from their exact point. Valid results reach 3.5-5.5 deflections (ftc_10,
+  1441, 3331 cut-12), the wrong ones 3.4-3.7 (ftc_11, 746): no threshold separates them.

@@ -126,7 +126,21 @@ impl<'a> Imp<'a> {
             "SPHERICAL_SURFACE" => Surface::Sphere(self.ax2(&a[1])?, Self::num(&a[2])? * l),
             "TOROIDAL_SURFACE" => Surface::Torus(self.ax2(&a[1])?, Self::num(&a[2])? * l, Self::num(&a[3])? * l),
             "SURFACE_OF_LINEAR_EXTRUSION" => {
-                let c = self.curve(&a[1])?;
+                let mut c = self.curve(&a[1])?;
+                // A B-spline base the file marks closed, whose ends meet with one tangent (as bzk
+                // writes the offset of a full circle or ellipse): periodic, as the surface is.
+                if let (Curve::Nurbs(nb), true) = (&mut c, periodic_in()) {
+                    let ce = self.ent(&a[1])?;
+                    let closed = ce.part("B_SPLINE_CURVE_WITH_KNOTS").filter(|x| x.len() >= 9).map(|x| x[4].clone()).or_else(|| ce.part("B_SPLINE_CURVE").map(|b| b[3].clone()));
+                    if closed.is_some_and(|v| matches!(&v, Val::Enum(x) if &**x == "T")) {
+                        let (t0, t1) = nb.kn.domain();
+                        let ((p0, d0), (p1, d1)) = (nb.d1(t0), nb.d1(t1));
+                        let size = (0..8).map(|k| dist(nb.d1(t0).0, nb.d1(t0 + (t1 - t0) * k as f64 / 8.0).0)).fold(0.0, f64::max).max(1e-9);
+                        if dist(p0, p1) < 1e-9 * size && dist(d0, d1) < 1e-7 * len(d0).max(1e-300) {
+                            nb.periodic = true;
+                        }
+                    }
+                }
                 let v = self.ent(&a[2])?;
                 Surface::Extrusion(Box::new(c), self.dir(&args(v, "VECTOR")?[1])?)
             }
@@ -139,6 +153,18 @@ impl<'a> Imp<'a> {
                 Surface::Revolution(Box::new(c), o, d)
             }
             _ if e.has("B_SPLINE_SURFACE_WITH_KNOTS") => self.nurbs_surface(e)?,
+            "OFFSET_SURFACE" => {
+                // The basis surface moved by d along its normal (du x dv), same parameters.
+                let base = self.surface(&a[1])?;
+                let d = Self::num(&a[2])? * l * if std::env::var_os("BZK_OFFSET_NEG").is_some() { -1.0 } else { 1.0 };
+                match base {
+                    Surface::Plane(ax) => Surface::Plane(Ax { o: add(ax.o, mul(ax.z, d)), ..ax }),
+                    Surface::Cyl(ax, r) if r + d > 0.0 => Surface::Cyl(ax, r + d),
+                    Surface::Sphere(ax, r) if r + d > 0.0 => Surface::Sphere(ax, r + d),
+                    Surface::Extrusion(c, v) => Surface::Extrusion(Box::new(offset_curve(&c, v, d)?), v),
+                    _ => return Err("STEP: offset of this surface unsupported".into()),
+                }
+            }
             n => return Err(format!("STEP: surface {n} unsupported")),
         })
     }
@@ -350,6 +376,110 @@ fn ends(pc: &PCurve, e: &GEdge, fw: bool) -> (P2, P2) {
     if fw { (a, b) } else { (b, a) }
 }
 
+/// The curve c moved by d along unit(c' x v) at every parameter (the section of an extrusion
+/// along v offset by d): lines and circles in a plane across v exactly, others as a C1 cubic
+/// B-spline on the same parameter within 1e-9 of the curve's size.
+fn offset_curve(c: &Curve, v: P3, d: f64) -> R<Curve> {
+    let n_at = |t: f64| -> P3 {
+        let (_, dc) = c.d1(t);
+        unit(cross(dc, v))
+    };
+    match c {
+        Curve::Line { p, d: dl } => {
+            let n = unit(cross(*dl, v));
+            return Ok(Curve::Line { p: add(*p, mul(n, d)), d: *dl });
+        }
+        Curve::Circle { ax, r } if len(cross(ax.z, v)) < 1e-12 => {
+            // In a plane across v: the normal is radial (outward when the circle turns about v).
+            let s = dot(n_at(0.0), sub(c.at(0.0), ax.o)).signum();
+            let r2 = r + s * d;
+            if !(r2 > 0.0) {
+                return Err("STEP: offset circle vanishes".into());
+            }
+            return Ok(Curve::Circle { ax: *ax, r: r2 });
+        }
+        _ => {}
+    }
+    let (t0, t1) = match c {
+        Curve::Nurbs(nb) => nb.kn.domain(),
+        Curve::Ellipse { .. } | Curve::Circle { .. } => (0.0, std::f64::consts::TAU),
+        _ => return Err("STEP: offset of this curve unsupported".into()),
+    };
+    let f = |t: f64| add(c.at(t), mul(n_at(t), d));
+    let df = |t: f64| {
+        let h = 1e-6 * (t1 - t0);
+        let (_, dc) = c.d1(t);
+        let dn = mul(sub(n_at(t + h), n_at(t - h)), 1.0 / (2.0 * h));
+        add(dc, mul(dn, d))
+    };
+    let size = {
+        let ps: Vec<P3> = (0..=16).map(|k| f(t0 + (t1 - t0) * k as f64 / 16.0)).collect();
+        let mut s: f64 = 0.0;
+        for w in ps.windows(2) {
+            s += dist(w[0], w[1]);
+        }
+        s.max(d.abs())
+    };
+    let tol = 1e-9 * size.max(1e-6);
+    if std::env::var_os("BZK_DEBUG_OFFSET").is_some() {
+        eprintln!("offset curve: t {t0}..{t1} d {d} size {size}");
+        for k in 0..=8 {
+            let t = t0 + (t1 - t0) * k as f64 / 8.0;
+            eprintln!("  t {t}: c {:?} dc {:?} f {:?}", c.at(t), c.d1(t).1, f(t));
+        }
+    }
+    // Hermite pieces, split until three interior points lie within tol.
+    let herm = |a: f64, b: f64, s: f64| -> P3 {
+        let h = b - a;
+        let (p0, p1, d0, d1) = (f(a), f(b), df(a), df(b));
+        let (s2, s3) = (s * s, s * s * s);
+        let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
+        add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
+    };
+    let mut ks: Vec<f64> = vec![t0, t1];
+    if let Curve::Nurbs(nb) = c {
+        let mut k: Vec<f64> = nb.kn.k.iter().copied().filter(|x| *x > t0 && *x < t1).collect();
+        k.dedup();
+        ks = std::iter::once(t0).chain(k).chain(std::iter::once(t1)).collect();
+    }
+    let mut out: Vec<f64> = vec![t0];
+    for w in ks.windows(2) {
+        let mut stack = vec![(w[0], w[1], 0u32)];
+        let mut seg: Vec<f64> = Vec::new();
+        while let Some((a, b, dp)) = stack.pop() {
+            let bad = [0.25, 0.5, 0.75].iter().any(|&s| dist(herm(a, b, s), f(a + (b - a) * s)) > tol);
+            if bad && dp < 24 {
+                let m = 0.5 * (a + b);
+                stack.push((m, b, dp + 1));
+                stack.push((a, m, dp + 1));
+            } else {
+                if bad {
+                    return Err("STEP: offset curve does not converge".into());
+                }
+                seg.push(b);
+            }
+        }
+        out.extend(seg);
+    }
+    // C1 cubic with double interior knots: poles B0, then per piece B1, B2, then the end.
+    let m = out.len() - 1;
+    let mut poles: Vec<P3> = vec![f(out[0])];
+    for k in 0..m {
+        let (a, b) = (out[k], out[k + 1]);
+        let h = b - a;
+        poles.push(add(f(a), mul(df(a), h / 3.0)));
+        poles.push(sub(f(b), mul(df(b), h / 3.0)));
+    }
+    poles.push(f(out[m]));
+    let mut mults = vec![4usize];
+    mults.extend(std::iter::repeat(2).take(m - 1));
+    mults.push(4);
+    let mut nb = Nurbs::new(3, &poles, None, &out, &mults);
+    // A closed base curve (a full circle or ellipse) gives a closed offset: periodic like it.
+    nb.periodic = c.period().is_some_and(|p| (p - (t1 - t0)).abs() < 1e-12 * p);
+    Ok(Curve::Nurbs(Box::new(nb)))
+}
+
 /// The parameter curve plus a linear correction: d0 at t0, d1 at t1 (exact for every form: a
 /// line's and a trigonometric curve's affine part, a spline's Bezier poles).
 fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
@@ -377,6 +507,11 @@ fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
             PCurve::Spline { knots: knots.clone(), poles: np }
         }
     }
+}
+
+fn periodic_in() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_PERIODIC_IN").is_none())
 }
 
 fn snap_on() -> bool {
@@ -449,6 +584,16 @@ impl<'a> Imp<'a> {
                 None => unreachable!(),
             };
             let us = tq.elapsed().as_secs_f64() * 1e6;
+            if !r.1.is_finite() && std::env::var_os("BZK_DEBUG_PC").is_some() {
+                if let Some(c) = &ed.curve {
+                    for k in 0..=4 {
+                        let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / 4.0;
+                        let p = c.at(t);
+                        let uv = s.invert(p, hint);
+                        eprintln!("pc fail e{e} f{f}: t {t} p {p:?} uv {uv:?} back {:?} d {:e}", s.at(uv[0], uv[1]), dist(p, s.at(uv[0], uv[1])));
+                    }
+                }
+            }
             if r.1.is_finite() {
                 let (a, b) = (r.0.at(ed.t0), r.0.at(ed.t1));
                 self.vuv.entry((f, ed.v0)).or_insert(a);

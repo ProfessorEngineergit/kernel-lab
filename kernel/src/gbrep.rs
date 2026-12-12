@@ -105,6 +105,26 @@ pub fn write_curve(s: &mut String, c: &Curve) {
             w_ax(s, ax);
             let _ = writeln!(s, " {:e} {:e}", a, b);
         }
+        Curve::Nurbs(n) if n.periodic && n.kn.deg == 3 && !n.rational && {
+            let (_, ms) = n.kn.distinct();
+            ms.len() >= 2 && ms[0] == 4 && ms[ms.len() - 1] == 4 && ms[1..ms.len() - 1].iter().all(|&m| m == 2)
+        } =>
+        {
+            // A closed C1 cubic (clamped ends, double inner knots) as OCCT's periodic form: every
+            // knot double, the poles without the shared end point.
+            let (ks, _) = n.kn.distinct();
+            let np = n.pw.len() - 2;
+            let _ = write!(s, "7 0 1 3 {} {}", np, ks.len());
+            // The first span runs from the seam: its poles start with the last inner pole.
+            for i in std::iter::once(np).chain(1..np) {
+                let (p, _) = n.pole(i);
+                let _ = write!(s, " {:e} {:e} {:e}", p[0], p[1], p[2]);
+            }
+            for k in &ks {
+                let _ = write!(s, " {:e} 2", k);
+            }
+            s.push('\n');
+        }
         Curve::Nurbs(n) => {
             let (ks, ms) = n.kn.distinct();
             let _ = write!(s, "7 {} 0 {} {} {}", n.rational as u8, n.kn.deg, n.pw.len(), ks.len());
