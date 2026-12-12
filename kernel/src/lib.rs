@@ -16,6 +16,7 @@ pub mod gshell;
 pub mod gsplit;
 pub mod gxsect;
 pub mod gbrep;
+pub mod gcheck;
 pub mod gprim;
 pub mod geom;
 pub mod geom2;

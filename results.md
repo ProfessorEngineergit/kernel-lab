@@ -1465,3 +1465,18 @@ lies in that face, cut). Reference volume by ray casting as for the other boolea
   2 um sliver shell has an unclear sign and the mesh fallback for it takes 15.6 s before refusing.
   Next for these: a check that no two non-adjacent edges of a rebuilt wire come within their
   tolerances (what BRepCheck flags), and a time cap on the sign fallback.
+
+## r89-r90: a self-check of boolean results (opt-in BZK_SELF_CHECK, not kept)
+Idea: every result face is part of an input face; faces of one operand never cross, so a result is
+broken where a face from A crosses one from B. gcheck.rs meshes the result faces whose boxes meet a
+face box of the other operand and looks for properly crossing triangles (not sharing a vertex),
+coarse first, then 4x and 16x finer; a crossing that stays is refused. BZK_SELF_CHECK=mesh checks
+only results of the mesh path.
+- Dev (r89, all faces meshed): boolean 0.62x the speed, cut12 0.54x; 2862 cut12 refused although
+  valid (a crossing at all three levels), 3331 cut12 refused (its mesh fails), 2820 fuse lost.
+- Restricting to faces near the other operand (r90) still costs 10-50 % on turned copies (most
+  faces are near).
+- Holdout (aggregates only, boolean + cut12, r90 with the check): boolean wrong 8 -> 5, cut12
+  3 -> 2; keep 440 -> 435; speed where both solve 13.2x -> 9.4x, total 3.8x -> 2.9x.
+Not kept: it removes 4 of 11 wrong results at the price of 5 kept cases and a third of the speed.
+The remaining wrong results are not crossings of A and B faces on bzk's mesh.

@@ -2602,9 +2602,35 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     asm?;
     lap("assemble");
     out.fix_tolerances();
+    // Self-check: no face from A crosses one from B (a missed or misplaced section curve).
+    // A crossing on a coarse mesh is looked at again on finer ones; one that stays is refused.
+    if self_check_on() && (!exact || !self_check_mesh_only()) && forig.len() == out.faces.len() {
+        let mut d = 2e-3 * scale;
+        let mut crossed = true;
+        for _ in 0..3 {
+            if !crate::gcheck::operand_faces_cross(&out, &forig, d).map_err(|e| format!("boolean: self-check: {e}"))? {
+                crossed = false;
+                break;
+            }
+            d *= 0.25;
+        }
+        if crossed {
+            return Err("boolean: result faces cross each other (self-check)".into());
+        }
+        lap("self-check");
+    }
     results.push(out);
     }
     Ok(results)
+}
+
+fn self_check_mesh_only() -> bool {
+    std::env::var("BZK_SELF_CHECK").map_or(false, |v| v == "mesh")
+}
+
+fn self_check_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_SELF_CHECK").is_some())
 }
 
 pub(crate) fn local2(ax: &Ax, p: P3) -> P2 {
