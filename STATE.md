@@ -9,6 +9,13 @@
 - Dev goal table r78 (node src/goal.ts r78-all.jsonl on2.jsonl): keep 985/1103 (89 %), beyond
   112/276 (41 %), 12 wrong (boolean 1, mesh 6, split 4, step 1), 9.9x total, 20.4x where both
   solve; boolean 89 % keep, 62 % beyond, 7.7x total, 15.8x both.
+- r80 (d080d0b): rebuilt faces on periodic surfaces chain parameter curves by whole periods
+  (BZK_NO_PERIOD_CHAIN): ftc_11 fuse/cut/intersect-turned on the exact path (23 vs 46 ms),
+  intersect no longer wrong (bzk cut+intersect = input volume to 1e-10, OCCT off by 1.8e-4).
+  Regression r80 (boolean, split, cut12, fillet, chamfer, shell) queued after holdout h78.
+- Remaining dev wrong results are on dirty STEP files (OCCT's projected parameter curves far
+  off the edges; results.md): tessellate 1486, 2464, 3331, 4058, 4211, ftc_07; split 2710 x2,
+  4106, 4211; step 4058.
 - Dev OCCT baseline file $S/on2.jsonl = the earlier merge (fresh mesh times, fixed fillet and
   chamfer cases, constructed) with the 1/8-deflection re-checks; results/occt-native-{abc,nist}
   and occt-wasm-{abc,nist}.jsonl now also carry the fresh mesh times (the files are gitignored:
