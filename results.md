@@ -1419,9 +1419,9 @@ crossings by Newton in plane coordinates, collinear/cocircular overlaps), pairs 
 plane are skipped by the section, and each face decides its contact pieces itself (Same/Opp/In/Out by
 wedge classification). See DESIGN.md.
 - Constructed cases (bench construct: 19 shapes x fuse/cut/intersect = 57): 44 match OCCT volume and are
-  valid, 13 refused. Of the refused, 11 are intersects with an empty or zero-thickness result (OCCT
-  gives no volume either), 1 is identical boxes cut (empty), 2 are a cylinder tangent to a side face
-  (a different degeneracy).
+  valid, 13 refused. Of the refused, 9 are intersects with an empty or zero-thickness result (OCCT
+  gives no volume either), 1 is identical boxes cut (empty), 3 are a cylinder tangent to a side face
+  (a different degeneracy; OCCT solves 2 of them).
 - Fuzz (coplanar, cylinder, tangent-cyl kinds; seeds 31-34, 600 cases): 0 wrong results.
 - Dev regression boolean/split/cut12 with the switch on: no status change except what r82 already gave,
   speed 0.99-1.01 (the dev corpus has almost no exact coplanar contact; the gain is for modelling
