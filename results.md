@@ -1141,3 +1141,14 @@ the mesh path.
   handling, not a local fix. Local mesh refinement (BZK_SPOTS) does not help there either.
 - Freeform path (BZK_FREEFORM) on the spline cases now on the mesh path: slower than the mesh
   path where it succeeds (ftc_07 245 vs 43 ms, 4135 198 vs 4 ms) and refuses most others.
+- Reflex blend ends (gfillet side_cut, BZK_NO_REFLEX): where the blended face has a reflex
+  corner at the edge's end, the straight side edge leaves the vertex away from the blend and the
+  tangent line meets its extension behind the vertex. The side edge is now extended there (at
+  most two blend widths) and the end face gains the corner between the old vertex, the other
+  trimmed point and the blend's cut, with the same topology as the ordinary end. Refused when
+  another blend of the same call trims that end face. r64: 0220, 3008, 4135 fillet and chamfer
+  unsup -> pass; volumes equal OCCT's (native and wasm) to 1e-11..1e-16 with the same face
+  counts. 4346 (extension 2.7 widths, four blends whose ends meet each other's faces): with a
+  bound of 8 widths it passed the bench's volume range but differed from both OCCTs by 4e-4 in
+  volume and one face; the bound and the cross-blend refusal keep it out. No other change in
+  fillet or chamfer; fillet 18.4x, chamfer 20.5x over native OCCT.

@@ -157,6 +157,16 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
                 gface = Some(gf);
             }
             let gf = gface.unwrap();
+            // A reflex end (a side edge extended past the vertex) whose end face another blend
+            // of this call trims: the gained corner and the other blend's strip are not
+            // reconciled; refused.
+            let ext = side.iter().any(|&(a, s)| {
+                let ae = &g.edges[a];
+                s < ae.t0.min(ae.t1) || s > ae.t0.max(ae.t1)
+            });
+            if ext && blends.iter().any(|o| o.f.contains(&gf)) {
+                return Err("blend: a reflex blend end meets a face another blend trims".into());
+            }
             if plane_of(&g.faces[gf]).is_none() && crate::gxsect::implicit(&g.faces[gf].surf, q[0]).is_none() {
                 return Err("blend: an end face is not analytic".into());
             }
@@ -435,6 +445,17 @@ fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f
             0.5 * (x0 + x1)
         }
     };
+    // A reflex corner of the blended face at the vertex: the straight side edge leaves the
+    // vertex away from the blend, and the tangent line meets its extension behind the vertex.
+    // The edge is then extended to there; the end face gains the corner between the old vertex,
+    // the trimmed point on the other side and the blend's cut instead of losing it (the blend
+    // runs into the end face's plane). Bounded: at most two blend widths past the vertex.
+    if reflex_on() && matches!(c, Curve::Line { .. }) && (s - near) * (far - near) < 0.0 && (s - near).abs() > 1e-9 * (t1 - t0) && (s - near).abs() <= 2.0 * t.abs() + 1e-9 * (t1 - t0) {
+        if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+            eprintln!("reflex end: side edge {a} near {near} far {far} s {s} t {t} ratio {}", (s - near).abs() / t.abs());
+        }
+        return Ok(s);
+    }
     if !(s > t0 && s < t1) || (s - far).abs() < 1e-6 * (t1 - t0) || (s - near).abs() < 1e-9 * (t1 - t0) {
         if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
             eprintln!("run past: side edge {a} {:?} near {near} far {far} s {s} t {t} faces {:?}", std::mem::discriminant(c), edge_uses(g, a).iter().map(|u| (u.0, std::mem::discriminant(&g.faces[u.0].surf))).collect::<Vec<_>>());
@@ -442,6 +463,11 @@ fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f
         return Err("blend: the blend runs past a side edge".into());
     }
     Ok(s)
+}
+
+fn reflex_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_REFLEX").is_none())
 }
 
 /// Points of the removed part of a side edge, from the vertex to the trimmed point.
