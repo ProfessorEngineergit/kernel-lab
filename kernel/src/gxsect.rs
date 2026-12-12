@@ -49,6 +49,16 @@ pub(crate) fn dbg<T>(why: &str) -> Option<T> {
 }
 
 /// Implicit function of an analytic surface: zero on it, about the distance near it.
+fn ell_near_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ELL_NEAR").is_none())
+}
+
+fn shallow_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SHALLOW").is_none())
+}
+
 pub(crate) fn implicit(s: &Surface, p: P3) -> Option<f64> {
     Some(match s {
         Surface::Plane(a) => dot(sub(p, a.o), a.z),
@@ -362,7 +372,32 @@ fn curve_param(c: &Curve, p: P3) -> Option<f64> {
         }
         Curve::Ellipse { ax, a, b } => {
             let q = ax.local(p);
-            Some((q[1] / b).atan2(q[0] / a).rem_euclid(TAU))
+            let mut t = (q[1] / b).atan2(q[0] / a);
+            // The eccentric angle is exact on the ellipse; off it, the nearest point (Newton on
+            // the distance's derivative, from the eccentric angle; kept only if nearer).
+            if ell_near_on() && (a - b).abs() > 1e-12 * a.abs().max(b.abs()) {
+                let d2 = |t: f64| (a * t.cos() - q[0]).powi(2) + (b * t.sin() - q[1]).powi(2);
+                let t0 = t;
+                let mut x = t;
+                for _ in 0..8 {
+                    let (c, s) = (x.cos(), x.sin());
+                    let (ex, ey) = (a * c - q[0], b * s - q[1]);
+                    let g = -ex * a * s + ey * b * c;
+                    let h = a * a * s * s + b * b * c * c - ex * a * c - ey * b * s;
+                    if !(h > 0.0) {
+                        break;
+                    }
+                    let dx = g / h;
+                    x -= dx;
+                    if dx.abs() < 1e-15 {
+                        break;
+                    }
+                }
+                if x.is_finite() && (x - t0).abs() < 0.5 && d2(x) < d2(t0) {
+                    t = x;
+                }
+            }
+            Some(t.rem_euclid(TAU))
         }
         Curve::Nurbs(_) => None,
     }
@@ -1582,7 +1617,31 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             // The input's edges lie within their tolerance of their faces, so a crossing can sit
             // that far off the exact curve (the arc then ends at it through samples).
             let etol = solids[evs[k].side as usize].edges[evs[k].edge].tol.min(1e-3 * scale);
-            let lim = if ci < nc { (1e4 * tau).max(4.0 * etol) } else { 2e-3 * scale };
+            let mut lim = if ci < nc { (1e4 * tau).max(4.0 * etol) } else { 2e-3 * scale };
+            // An edge off its face by e crosses the other surface up to e / sin(angle) from the
+            // curve along it, where the two surfaces meet at a shallow angle (measured at the
+            // curve's nearest point; at most a 20-fold widening).
+            if ci < nc && shallow_on() && d > lim {
+                let q = curves[ci].at(t);
+                let h = 1e-6 * scale.max(1.0);
+                let gr = |s: &Surface| -> Option<P3> {
+                    let mut g = [0.0; 3];
+                    for k in 0..3 {
+                        let (mut x, mut y) = (q, q);
+                        x[k] += h;
+                        y[k] -= h;
+                        g[k] = (implicit(s, x)? - implicit(s, y)?) / (2.0 * h);
+                    }
+                    Some(g)
+                };
+                if let (Some(ga), Some(gb)) = (gr(sa), gr(sb)) {
+                    let sn = len(cross(ga, gb)) / (len(ga) * len(gb)).max(1e-300);
+                    if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("off angle: sin {sn:e} scale {scale:e} p off sa {:?} sb {:?}", implicit(sa, p), implicit(sb, p)); }
+                    if sn.is_finite() && sn > 0.0 {
+                        lim = lim.max((4.0 * etol / sn.max(0.05)).min(1e-3 * scale));
+                    }
+                }
+            }
             if d > lim {
                 if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {} sa {:?} sb {:?} branches {:?}", p, evs[k].side, evs[k].edge, sa, sb, general.iter().map(|c| (c.closed, c.pts.first().map(|x| x.0), c.pts.last().map(|x| x.0), c.pts.len())).collect::<Vec<_>>()); }
                 return dbg("a crossing off the intersection curves");

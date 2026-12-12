@@ -1089,3 +1089,15 @@ the mesh path.
   the bench's default integration gives 8852.5506 (1.7e-6 off): its split check measures OCCT's
   integration error on these models. Not changed (would need the user's agreement to use tight
   integration for split checks of every driver).
+- Tight integration for split volume checks (user's agreement 2026-12-12), tried and reverted:
+  split cases compared OCCT's tight volume (BRepGProp with eps) of the output with that of the
+  input, same tolerance, for every driver. Result: no FAIL -> pass for any driver; 3 pass ->
+  FAIL for all three drivers alike (1255 mid-z and oblique, 3904 oblique). On these spline
+  models OCCT's "tight" integration is itself unstable: for bzk's 1255 mid-z output two runs of
+  it with different eps give 37525.79 and 37524.45, default 37526.04, input 37527.38. The wrong
+  splits (2710, 4106, 4211) stay wrong either way. Reverted; the split check stays as it was.
+- 2D wire closure check (gbool assemble, on; off with BZK_NO_CLOSED2D): for each non-planar
+  face, where one use ends and the next starts, the stored parameter curves must meet in (u, v)
+  within 4x the vertex/edge tolerance (a period jump there is a wire BRepCheck finds not
+  closed). ftc_11 intersect-turned: the exact path is refused (a torus face's wire jumps 3pi in
+  v), the mesh path gives a valid result.

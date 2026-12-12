@@ -2326,7 +2326,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
     };
     let info: Vec<(f64, Vec<P2>)> = wires.iter().map(area_of).collect();
     if std::env::var_os("BZK_DEBUG2").is_some() {
-        eprintln!("face {:?}: {} wires", std::mem::discriminant(surf), wires.len());
+        eprintln!("face {:?}: {} wires", surf, wires.len());
         for (wi, w) in wires.iter().enumerate() {
             eprintln!("  wire {wi} area {:.6e}", info[wi].0);
             for &u in w {
@@ -2518,6 +2518,11 @@ fn cusp_check() -> bool {
 fn exact_sign_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_EXACT_SIGN").is_none())
+}
+
+fn closed2d_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CLOSED2D").is_none())
 }
 
 fn wrap_check() -> bool {
@@ -2815,6 +2820,40 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                         eprintln!("fold: edge {e} at {p:?}, normals {na:?} {nb:?}");
                     }
                     return Err("boolean: two faces fold onto each other along an edge".into());
+                }
+            }
+        }
+    }
+    // Every wire closed in its face's parameters with the parameter curves as stored (and
+    // written): where one use ends and the next starts, the two curves meet in (u, v), not only
+    // in space (a jump by a period there is a wire BRepCheck finds not closed).
+    if closed2d_check() {
+        for (fi, f) in out.faces.iter().enumerate() {
+            if matches!(f.surf, Surface::Plane(_)) {
+                continue;
+            }
+            for w in &f.wires {
+                let end_uv = |e: usize, fw: bool, at_end: bool| -> Option<P2> {
+                    let ed = &out.edges[e];
+                    let x = ed.pcs.iter().find(|x| x.0 == fi)?;
+                    let pc = if fw { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) };
+                    let t = if fw == at_end { ed.t1 } else { ed.t0 };
+                    Some(pc.at(t))
+                };
+                for i in 0..w.len() {
+                    let (a, b) = (w[i], w[(i + 1) % w.len()]);
+                    let (Some(p), Some(q)) = (end_uv(a.0, a.1, true), end_uv(b.0, b.1, false)) else { continue };
+                    let (_, su, sv) = f.surf.d1(p[0], p[1]);
+                    let gap = (q[0] - p[0]).abs() * len(su) + (q[1] - p[1]).abs() * len(sv);
+                    let ed = &out.edges[a.0];
+                    let v = if a.1 { ed.v1 } else { ed.v0 };
+                    let t = out.verts[v].tol.max(ed.tol).max(out.edges[b.0].tol);
+                    if gap > 4.0 * t + 1e-9 {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("open wire in face {fi} ({:?}): edge {} ends at {p:?}, edge {} starts at {q:?}, gap {gap:e} tol {t:e}", std::mem::discriminant(&f.surf), a.0, b.0);
+                        }
+                        return Err("boolean: a face's wire does not close in its parameters".into());
+                    }
                 }
             }
         }

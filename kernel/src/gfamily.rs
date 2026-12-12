@@ -566,6 +566,114 @@ impl<'a> Fam<'a> {
     }
 }
 
+fn clear_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TORUS_CLEAR").is_none())
+}
+
+/// True when rb's polynomial equation keeps one sign over the torus's parameter box
+/// [u0, u1] x [v0, v1]: then the face does not meet rb. h(u, v) = poly_eq(rb, P(u, v)) is a
+/// trigonometric polynomial of degree at most 4 in u and in v, exact from 16 x 16 samples; its
+/// coefficients bound |dh/du| and |dh/dv|, and a grid whose every value exceeds what h can change
+/// within its cell (same sign everywhere) holds no zero. Grids of 8 to 128 cells a side; false
+/// as soon as two values differ in sign or the finest grid does not settle it.
+fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, u0: f64, u1: f64, v0: f64, v1: f64) -> bool {
+    // cos and sin of 2 pi m / 16.
+    let tw: [(f64, f64); 16] = std::array::from_fn(|m| {
+        let a = TAU * m as f64 / 16.0;
+        (a.cos(), a.sin())
+    });
+    let pt = |e: P3, cv: f64, sv: f64| -> P3 { add(add(ax.o, mul(e, rr + r * cv)), mul(ax.z, r * sv)) };
+    let eu = |c: f64, s: f64| add(mul(ax.x, c), mul(ax.y, s));
+    // Complex coefficients c[j][k], j, k = -4..=4 (index +4), by a 16 x 16 DFT.
+    let n = 16usize;
+    let mut g = [[0.0f64; 16]; 16];
+    for a in 0..n {
+        let e = eu(tw[a].0, tw[a].1);
+        for b in 0..n {
+            match poly_eq(rb, pt(e, tw[b].0, tw[b].1)) {
+                Some(x) => g[a][b] = x,
+                None => return false,
+            }
+        }
+    }
+    // e^{-i k x_m} with k = kk (signed), x_m = 2 pi m / 16: index (-k m) mod 16.
+    let w = |k: i64, m: usize| -> (f64, f64) { tw[(-k * m as i64).rem_euclid(16) as usize] };
+    // Along v first: row[a][k] = sum_b g[a][b] e^{-i k v_b} / n.
+    let mut row = [[(0.0f64, 0.0f64); 9]; 16];
+    for a in 0..n {
+        for k in 0..9 {
+            let kk = k as i64 - 4;
+            let (mut re, mut im) = (0.0, 0.0);
+            for b in 0..n {
+                let (c, s) = w(kk, b);
+                re += g[a][b] * c;
+                im += g[a][b] * s;
+            }
+            row[a][k] = (re / n as f64, im / n as f64);
+        }
+    }
+    let (mut lu, mut lv, mut cmax) = (0.0f64, 0.0f64, 0.0f64);
+    for j in 0..9 {
+        let jj = j as i64 - 4;
+        for k in 0..9 {
+            let kk = k as f64 - 4.0;
+            let (mut re, mut im) = (0.0, 0.0);
+            for a in 0..n {
+                let (c, s) = w(jj, a);
+                re += row[a][k].0 * c - row[a][k].1 * s;
+                im += row[a][k].0 * s + row[a][k].1 * c;
+            }
+            let m = (re / n as f64).hypot(im / n as f64);
+            lu += (jj as f64).abs() * m;
+            lv += kk.abs() * m;
+            cmax = cmax.max(m);
+        }
+    }
+    // Rounding of the samples and of the coefficients: a margin.
+    let gmax = g.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let eps = 1e-9 * gmax.max(cmax);
+    let mut m = 8usize;
+    let mut es: Vec<P3> = Vec::new();
+    let mut vs: Vec<(f64, f64)> = Vec::new();
+    while m <= 128 {
+        let (du, dv) = ((u1 - u0) / m as f64, (v1 - v0) / m as f64);
+        let bound = 0.5 * (lu * du.abs() + lv * dv.abs()) + eps;
+        es.clear();
+        vs.clear();
+        for i in 0..m {
+            let (s, c) = (u0 + (i as f64 + 0.5) * du).sin_cos();
+            es.push(eu(c, s));
+            let (s, c) = (v0 + (i as f64 + 0.5) * dv).sin_cos();
+            vs.push((c, s));
+        }
+        let mut sign = 0i8;
+        let mut settled = true;
+        'grid: for e in &es {
+            for &(cv, sv) in &vs {
+                let Some(h) = poly_eq(rb, pt(*e, cv, sv)) else { return false };
+                let sg = if h > 0.0 { 1 } else { -1 };
+                if sign == 0 {
+                    sign = sg;
+                } else if sg != sign {
+                    return false;
+                }
+                if h.abs() <= bound {
+                    settled = false;
+                    if m < 128 {
+                        break 'grid;
+                    }
+                }
+            }
+        }
+        if settled {
+            return true;
+        }
+        m *= 2;
+    }
+    false
+}
+
 /// The section of torus face ta (parameter box bx = [u0, v0, u1, v1], u possibly a whole turn)
 /// with rb, as sampled branches with parameters on ta (on rb: zero, filled by the caller).
 pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> Option<Vec<Comp>> {
@@ -577,6 +685,9 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
     let (u0, u1) = if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) };
     let (w0, w1) = (bx[1], bx[3]);
     let vfull = w1 - w0 >= TAU - 1e-9;
+    if clear_on() && torus_clear(ax, *rr, *r, rb, u0, u1, w0, if vfull { w0 + TAU } else { w1 }) {
+        return Some(Vec::new());
+    }
     let mut f = Fam { ta, rb, ax: *ax, rr: *rr, r: *r, hmax: 0.01 * scale, tracks: Vec::new(), active: Vec::new(), evals: 0 };
     let n = 128;
     let mut grid: Vec<At> = Vec::with_capacity(n + 1);
