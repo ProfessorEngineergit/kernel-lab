@@ -2567,7 +2567,7 @@ fn fine_wire() -> bool {
 
 fn shallow_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *G.get_or_init(|| std::env::var_os("BZK_NO_SHALLOW").is_none())
+    *G.get_or_init(|| std::env::var_os("BZK_SHALLOW").is_some())
 }
 
 fn ev_far_on() -> bool {
