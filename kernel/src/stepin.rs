@@ -350,6 +350,40 @@ fn ends(pc: &PCurve, e: &GEdge, fw: bool) -> (P2, P2) {
     if fw { (a, b) } else { (b, a) }
 }
 
+/// The parameter curve plus a linear correction: d0 at t0, d1 at t1 (exact for every form: a
+/// line's and a trigonometric curve's affine part, a spline's Bezier poles).
+fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
+    let k = [(d1[0] - d0[0]) / (t1 - t0), (d1[1] - d0[1]) / (t1 - t0)];
+    let lin = |t: f64| [d0[0] + k[0] * (t - t0), d0[1] + k[1] * (t - t0)];
+    match pc {
+        PCurve::Line { o, d } => {
+            let c = lin(0.0);
+            PCurve::Line { o: [o[0] + c[0], o[1] + c[1]], d: [d[0] + k[0], d[1] + k[1]] }
+        }
+        PCurve::Trig { o, d, x, y } => {
+            let c = lin(0.0);
+            PCurve::Trig { o: [o[0] + c[0], o[1] + c[1]], d: [d[0] + k[0], d[1] + k[1]], x: *x, y: *y }
+        }
+        PCurve::Spline { knots, poles } => {
+            let mut np = poles.clone();
+            for (i, q) in np.iter_mut().enumerate() {
+                // Pole i of piece i / 3 at the third i % 3 of its span (the last one at the end).
+                let (kp, j) = if i == poles.len() - 1 { (knots.len() - 2, 3) } else { (i / 3, i % 3) };
+                let t = knots[kp] + (knots[kp + 1] - knots[kp]) * j as f64 / 3.0;
+                let c = lin(t);
+                q[0] += c[0];
+                q[1] += c[1];
+            }
+            PCurve::Spline { knots: knots.clone(), poles: np }
+        }
+    }
+}
+
+fn snap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_SNAP").is_some())
+}
+
 fn per_shift(x: f64, p: Option<f64>) -> f64 {
     match p {
         Some(p) => p * (x / p).round(),
@@ -464,6 +498,72 @@ impl<'a> Imp<'a> {
             gap = gap.max(1.0);
         }
         (shifts, [wu, wv], gap)
+    }
+
+    /// A wire whose parameter curves miss each other at their junctions by no more than the
+    /// edges' own distance from the face (their fits' deviations): each junction's two ends
+    /// moved to their midpoint, the curves corrected linearly along their length. False (and
+    /// nothing changed) when a gap is larger or a seam is involved.
+    fn snap_wire(&mut self, f: usize, w: &[(usize, bool)]) -> bool {
+        let (sh, _, _) = self.chain(f, w);
+        let n = w.len();
+        let (pu, pv) = (self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod());
+        let surf = self.b.faces[f].surf.clone();
+        let mut corr: Vec<[P2; 2]> = vec![[[0.0; 2]; 2]; n];
+        let mut moved = vec![0.0f64; n];
+        let mut any = false;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (ei, fwi) = w[i];
+            let (ej, fwj) = w[j];
+            let (pci, di) = self.base_pc(ei, f).clone();
+            let (pcj, dj) = self.base_pc(ej, f).clone();
+            let (_, bi) = ends(&pci, &self.b.edges[ei], fwi);
+            let (aj, _) = ends(&pcj, &self.b.edges[ej], fwj);
+            let p = [bi[0] + sh[i][0], bi[1] + sh[i][1]];
+            let mut q = [aj[0] + sh[j][0], aj[1] + sh[j][1]];
+            q = [q[0] + per_shift(p[0] - q[0], pu), q[1] + per_shift(p[1] - q[1], pv)];
+            let g = dist(surf.at(p[0], p[1]), surf.at(q[0], q[1]));
+            if g <= 1e-9 {
+                continue;
+            }
+            // The gap within the curves' own distance from the face, and small against both
+            // edges (their length from 9 samples): a fit gone astray is not snapped.
+            let elen = |e: usize| -> f64 {
+                let ed = &self.b.edges[e];
+                let Some(c) = ed.curve.as_ref() else { return 0.0 };
+                (0..8).map(|k| dist(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0), c.at(ed.t0 + (ed.t1 - ed.t0) * (k + 1) as f64 / 8.0))).sum()
+            };
+            let lmin = elen(ei).min(elen(ej));
+            if !(g <= 2.0 * (di + dj)) || !di.is_finite() || !dj.is_finite() || !(g <= 1e-2 * lmin) || !(di.max(dj) <= 1e-2 * lmin) {
+                return false;
+            }
+            if w.iter().filter(|x| x.0 == ei).count() > 1 || w.iter().filter(|x| x.0 == ej).count() > 1 {
+                return false;
+            }
+            let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+            corr[i][1] = [m[0] - p[0], m[1] - p[1]];
+            corr[j][0] = [m[0] - q[0], m[1] - q[1]];
+            let sm = surf.at(m[0], m[1]);
+            moved[i] = moved[i].max(dist(sm, surf.at(p[0], p[1])));
+            moved[j] = moved[j].max(dist(sm, surf.at(q[0], q[1])));
+            any = true;
+        }
+        if !any {
+            return false;
+        }
+        for i in 0..n {
+            if corr[i] == [[0.0; 2]; 2] {
+                continue;
+            }
+            let (e, fw) = w[i];
+            let (t0, t1) = (self.b.edges[e].t0, self.b.edges[e].t1);
+            let (c0, c1) = if fw { (corr[i][0], corr[i][1]) } else { (corr[i][1], corr[i][0]) };
+            let (pc, dev) = self.base_pc(e, f).clone();
+            let npc = add_linear(&pc, t0, t1, c0, c1);
+            self.pcs.insert((e, f), (npc, dev + moved[i]));
+        }
+        true
     }
 
     /// Where two uses meet at a singular point of the surface (a pole or apex) with different u,
@@ -1059,7 +1159,10 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         let (pu, pv) = (im.b.faces[fi].surf.uperiod(), im.b.faces[fi].surf.vperiod());
         let mut chained = Vec::new();
         for w in &wires {
-            let (sh, wind, gap) = im.chain(fi, w);
+            let (mut sh, mut wind, mut gap) = im.chain(fi, w);
+            if gap > 1e-4 && snap_on() && im.snap_wire(fi, w) {
+                (sh, wind, gap) = im.chain(fi, w);
+            }
             if wind != [0, 0] && !(w.iter().any(|u| w.iter().filter(|x| x.0 == u.0).count() == 2)) {
                 return Err("STEP: wire still winds around".into());
             }

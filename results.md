@@ -1265,3 +1265,12 @@ the mesh path.
 - Checked and dropped: recognising the non-analytic boolean faces as planes/cylinders. The
   extrusion/revolution bases in 220, 1255, 1356, 2710, 3904 are genuine splines (220's are
   about 1 um long), so the spline section is needed.
+- Tolerant import, snapping parameter-curve ends (stepin snap_wire, opt-in BZK_SNAP): where a
+  wire's parameter curves miss each other by no more than the edges' own distance from the
+  face (and under 1 % of the edges' length), the junctions move to their midpoints and the
+  curves get a linear correction (exact for lines, trigonometric curves and Bezier splines).
+  2326 (a circle 5e-3 off its surface of revolution) then imports and fuse/cut/cut-shifted/
+  cut-12 pass, but step-roundtrip (wire not closed after re-import), tessellate (OCCT's tight
+  volume of the result 0.076 off its own) and intersect (mesh not manifold) turn from
+  refusals into wrong results. Without the length bound 3475 became an invalid import. Kept
+  off: three wrong results outweigh four passes.
