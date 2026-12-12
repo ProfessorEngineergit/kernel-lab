@@ -2300,6 +2300,7 @@ fn near_uv(s: &Surface, uv: P2, hint: P2) -> P2 {
 
 /// One use of a result edge in a face being built: the edge, its direction, its parameter
 /// curves on the face (dummies on planes), its vertices and parameters in use order.
+#[derive(Clone)]
 pub(crate) struct Use {
     pub e: usize,
     pub fw: bool,
@@ -2330,6 +2331,8 @@ fn use_at(out: &GBrep, us: &Use, plane: Option<Ax>, s: f64) -> P2 {
 /// outer wire (counter-clockwise in uv) with the holes inside it. Returns the new faces.
 pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: f64, uses: &[Use], scale: f64) -> R<Vec<usize>> {
     let plane = if let Surface::Plane(ax) = surf { Some(*ax) } else { None };
+    let mut uses_own: Vec<Use> = uses.to_vec();
+    let uses: &mut Vec<Use> = &mut uses_own;
     let mut done = vec![false; uses.len()];
     let mut wires: Vec<Vec<usize>> = Vec::new();
     for s0 in 0..uses.len() {
@@ -2377,6 +2380,27 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
             if done[j] {
                 return Err("boolean: a face boundary does not close".into());
+            }
+            // The next use's curves in another period of the surface (an edge's stored curve
+            // and a new one placed apart): moved by whole periods to start where this one ends.
+            if period_chain_on() && plane.is_none() {
+                let mut sh = [0.0f64; 2];
+                for (d, per) in [(0usize, surf.uperiod()), (1, surf.vperiod())] {
+                    if let Some(per) = per {
+                        let diff = uv[d] - uses[j].uv0[d];
+                        let k = (diff / per).round();
+                        if k != 0.0 && (diff - k * per).abs() < 1e-6 * per {
+                            sh[d] = k * per;
+                        }
+                    }
+                }
+                if sh != [0.0, 0.0] {
+                    let u = &mut uses[j];
+                    u.pc = u.pc.shifted(sh[0], sh[1]);
+                    u.pc2 = u.pc2.as_ref().map(|p| p.shifted(sh[0], sh[1]));
+                    u.uv0 = [u.uv0[0] + sh[0], u.uv0[1] + sh[1]];
+                    u.uv1 = [u.uv1[0] + sh[0], u.uv1[1] + sh[1]];
+                }
             }
             done[j] = true;
             w.push(j);
@@ -2596,6 +2620,11 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 // broken level-1 result of 4058 intersect-turned (a face of five intersection edges of
 // tolerance up to 3e-3 whose wire crosses itself), which the full labelled mesh happened to
 // refuse; the result then went through invalid (results.md, r40).
+fn period_chain_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_PERIOD_CHAIN").is_none())
+}
+
 fn refine_cross_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_REFINE_CROSS").is_none())
