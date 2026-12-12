@@ -445,6 +445,75 @@ fn patches_on() -> bool {
 }
 
 impl NurbsS {
+    /// The same surface with its closed direction `dir` (0 = u) starting at c instead of the domain's
+    /// start: domain [c, c + period], the old ends joined inside it (C0). Needs clamped ends; None
+    /// otherwise. The other direction is unchanged.
+    pub fn reseamed(&self, dir: usize, c: f64) -> Option<NurbsS> {
+        let (kn, ko) = if dir == 0 { (&self.ku, &self.kv) } else { (&self.kv, &self.ku) };
+        let p = kn.deg;
+        let (a, b) = kn.domain();
+        let n = kn.n();
+        let no = ko.n();
+        if !(c > a && c < b) || kn.k[0] != a || kn.k[n + p] != b || kn.k[p] != a || kn.k[n] != b {
+            return None;
+        }
+        // Lines of poles along `dir`, each a whole row of the other direction.
+        let mut lines: Vec<Vec<[f64; 4]>> = (0..n)
+            .map(|i| (0..no).map(|j| if dir == 0 { self.pw[i * no + j] } else { self.pw[j * n + i] }).collect())
+            .collect();
+        let mut k = kn.k.clone();
+        let have = k.iter().filter(|&&x| x == c).count();
+        for _ in have..p {
+            // Boehm: one insertion of c.
+            let s = (0..k.len() - 1).rev().find(|&i| k[i] <= c && c < k[i + 1])?;
+            let mut q = Vec::with_capacity(lines.len() + 1);
+            for i in 0..=lines.len() {
+                if i + p <= s {
+                    q.push(lines[i].clone());
+                } else if i > s {
+                    q.push(lines[i - 1].clone());
+                } else {
+                    let al = (c - k[i]) / (k[i + p] - k[i]);
+                    q.push(lines[i - 1].iter().zip(&lines[i]).map(|(x, y)| {
+                        [0, 1, 2, 3].map(|m| (1.0 - al) * x[m] + al * y[m])
+                    }).collect());
+                }
+            }
+            k.insert(s + 1, c);
+            lines = q;
+        }
+        // The pole at c: the line before c's first knot.
+        let j = k.iter().position(|&x| x == c)?;
+        let jc = j - 1;
+        let per = b - a;
+        let m = lines.len();
+        let mut nl: Vec<Vec<[f64; 4]>> = lines[jc..m].to_vec();
+        // The old start line equals the old end line (closed): dropped.
+        nl.extend(lines[1..=jc].iter().cloned());
+        let mut nk = vec![c; p + 1];
+        nk.extend(k.iter().filter(|&&x| x > c && x < b));
+        nk.extend(std::iter::repeat(b).take(p));
+        nk.extend(k.iter().filter(|&&x| x > a && x < c).map(|x| x + per));
+        nk.extend(std::iter::repeat(c + per).take(p + 1));
+        if nk.len() != nl.len() + p + 1 {
+            return None;
+        }
+        let nn = nl.len();
+        let mut pw = vec![[0.0; 4]; nn * no];
+        for (i, l) in nl.iter().enumerate() {
+            for (jj, q) in l.iter().enumerate() {
+                if dir == 0 {
+                    pw[i * no + jj] = *q;
+                } else {
+                    pw[jj * nn + i] = *q;
+                }
+            }
+        }
+        let kd = Knots { deg: p, k: nk };
+        let (ku, kv) = if dir == 0 { (kd, ko.clone()) } else { (ko.clone(), kd) };
+        Some(NurbsS { ku, kv, pw, rational: self.rational, uclosed: self.uclosed, vclosed: self.vclosed, patches: PatchCache::default() })
+    }
+
     /// A surface with its closed directions found (ends within tol of each other).
     pub fn new(ku: Knots, kv: Knots, pw: Vec<[f64; 4]>, rational: bool, tol: f64) -> NurbsS {
         let mut s = NurbsS { ku, kv, pw, rational, uclosed: false, vclosed: false, patches: PatchCache::default() };

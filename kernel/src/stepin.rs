@@ -482,6 +482,18 @@ fn offset_curve(c: &Curve, v: P3, d: f64) -> R<Curve> {
 
 /// The parameter curve plus a linear correction: d0 at t0, d1 at t1 (exact for every form: a
 /// line's and a trigonometric curve's affine part, a spline's Bezier poles).
+/// Re-seaming a closed B-spline surface that a face spans across its end (opt-in): exact, but on
+/// the only corpus model with such a face (2293) OCCT's reading differs (its projected parameter
+/// curves lie 2.4e-2 off the edges), and the volume checks follow OCCT's reading.
+fn reseam_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_RESEAM").is_some())
+}
+
+fn ns_dom(ns: &crate::geom::NurbsS, d: usize) -> (f64, f64) {
+    if d == 0 { ns.ku.domain() } else { ns.kv.domain() }
+}
+
 fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
     let k = [(d1[0] - d0[0]) / (t1 - t0), (d1[1] - d0[1]) / (t1 - t0)];
     let lin = |t: f64| [d0[0] + k[0] * (t - t0), d0[1] + k[1] * (t - t0)];
@@ -1397,6 +1409,9 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         if !dev.is_finite() {
             return Err("STEP: an edge has no parameter curve on its face (through a pole?)".into());
         }
+        if std::env::var_os("BZK_PRINT_DEV").is_some() {
+            eprintln!("dev {dev:e} edge {e} face {fi}");
+        }
         let ed = &mut im.b.edges[e];
         ed.tol = ed.tol.max(dev * 1.5);
         ed.pcs.push((fi, p1, p2));
@@ -1405,7 +1420,7 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     // not periodic beyond it in OCCT): the face's curves move by whole periods into it.
     for fi in 0..im.b.faces.len() {
         let Surface::Nurbs(ns) = &im.b.faces[fi].surf else { continue };
-        let doms = [ns.ku.domain(), ns.kv.domain()];
+        let mut doms = [ns.ku.domain(), ns.kv.domain()];
         let closed = [ns.uclosed, ns.vclosed];
         if !closed[0] && !closed[1] {
             continue;
@@ -1436,7 +1451,44 @@ pub fn import(src: &[u8]) -> R<GBrep> {
             if closed[d] {
                 sh[d] = per * ((a - eps - lo[d]) / per).ceil();
             }
+            let force = std::env::var_os("BZK_FORCE_RESEAM").is_some();
+            if closed[d] && (force || lo[d] + sh[d] < a - eps || hi[d] + sh[d] > b + eps) && hi[d] - lo[d] < per * (1.0 - 1e-6) && reseam_on() {
+                // The face spans the domain's end but not a whole period: the surface starts anew
+                // in the middle of the face's free gap.
+                let c0 = 0.5 * (hi[d] - per + lo[d]);
+                let c = c0 - per * ((c0 - a) / per).floor();
+                let ns = match &im.b.faces[fi].surf { Surface::Nurbs(ns) => ns, _ => unreachable!() };
+                if let Some(nn) = ns.reseamed(d, c) {
+                    let check = (0..=8).all(|i| {
+                        (0..=8).all(|jj| {
+                            let t = [a + per * i as f64 / 8.0, 0.0];
+                            let (od, other) = (1 - d, ns_dom(ns, 1 - d));
+                            let o = other.0 + (other.1 - other.0) * jj as f64 / 8.0;
+                            let tt = t[0] + if t[0] < c { per } else { 0.0 };
+                            let (p0, p1) = if d == 0 {
+                                (ns.d1(t[0], o).0, nn.d1(tt, o).0)
+                            } else {
+                                (ns.d1(o, t[0]).0, nn.d1(o, tt).0)
+                            };
+                            let _ = od;
+                            dist(p0, p1) <= 1e-9 * (1.0 + crate::geom::len(p0))
+                        })
+                    });
+                    if check {
+                        doms[d] = (c, c + per);
+                        sh[d] = per * ((c - eps - lo[d]) / per).ceil();
+                        im.b.faces[fi].surf = Surface::Nurbs(Box::new(nn));
+                        if lo[d] + sh[d] >= c - eps && hi[d] + sh[d] <= c + per + eps {
+                            continue;
+                        }
+                    }
+                }
+            }
+            let (a, b) = doms[d];
             if lo[d] + sh[d] < a - eps || hi[d] + sh[d] > b + eps {
+                if std::env::var_os("BZK_DEBUG_SEAM").is_some() {
+                    eprintln!("seam face {fi} dir {d}: dom {a}..{b} closed {} lo {} hi {} sh {}", closed[d], lo[d], hi[d], sh[d]);
+                }
                 return Err("STEP: a face crosses the end of a closed B-spline surface".into());
             }
         }

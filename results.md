@@ -1285,3 +1285,23 @@ the mesh path.
 - Tried and dropped (BZK_EV_FAR, opt-in): refusing mesh-path crossings more than k mesh
   deflections from their exact point. Valid results reach 3.5-5.5 deflections (ftc_10,
   1441, 3331 cut-12), the wrong ones 3.4-3.7 (ftc_11, 746): no threshold separates them.
+
+## r75: re-seaming closed B-spline surfaces on import (opt-in, BZK_RESEAM=1)
+Idea: a face on a closed, clamped B-spline surface that spans the domain's end (2293: u from
+0.77 to 1.55 on a [0,1] domain) was refused. `NurbsS::reseamed(dir, c)` inserts c to
+multiplicity deg (Boehm, homogeneous poles), rotates the pieces and gives an exact surface with
+domain [c, c+period], c in the face's free gap; checked against the original at 81 points (1e-9).
+Result on 2293: import and step-roundtrip valid (OCCT passes too), split-oblique, fuse, cut,
+intersect (turned), cut-shifted and cut-12-holes valid (OCCT fails all of them), but tessellate,
+fillet and chamfer fail the tight volume check: tight volume 19855.1013 against OCCT's 19855.0958.
+Cause: the STEP file has no parameter curves; OCCT projects its own, and on this face and a
+cylinder they lie up to 2.4e-2 off the 3D edges (pcdist), with edge tolerances of 2e-4 and 1e-7,
+so OCCT's reference violates its own tolerances. Ours lie within 2e-4 (as far as the file's edges
+lie from their surfaces). An independent third reading failed: OCCT's own re-projection of those
+edges (tools/reproj) gives 20183, so it settles nothing. The checks follow OCCT's reading and are
+not changed; three wrong results against seven passes beyond OCCT. Kept opt-in until the
+reference question is settled ("rather refuse").
+Also measured over the 100 dev models: the largest distance between OCCT's parameter curves and
+the 3D edges (tools/pcdist) above 3e-3 marks 3331, 4058, 1486 (mesh wrong), 785, 3475, 2326
+(refused) and 2293, but 1356 passes at 2.8e-2; the 3D edge-to-surface distance (1e-4 to 9e-4 on
+many passing models) separates nothing.
