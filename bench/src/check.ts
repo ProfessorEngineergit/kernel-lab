@@ -165,6 +165,14 @@ export class Checker {
           const again = meshRetry(k.toBREP(s), defl);
           if (again && again.closed) r = again;
         }
+        if (!r.manifold || !r.oriented) {
+          // Two faces meeting at a wedge thinner than the deflection get coinciding triangle
+          // vertices, so welded mesh edges show up four times (results.md, 2026-12-12). A solid
+          // that really is non-manifold or misoriented stays so at any deflection: confirm at a
+          // finer one, as for self-intersections below. Same for every driver.
+          const fine = this.meshReport(s, defl / 8);
+          if (fine.closed && fine.manifold && fine.oriented) r = fine;
+        }
         if (r.selfIntersections > 0) {
           // Confirm at a finer tessellation before calling it a self-intersection.
           const fine = this.meshReport(s, defl / 8);
