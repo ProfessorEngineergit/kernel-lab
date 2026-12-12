@@ -54,9 +54,24 @@ fn ell_near_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_ELL_NEAR").is_none())
 }
 
+fn zero_seg_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ZERO_SEG").is_none())
+}
+
+pub(crate) fn near_end_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_NEAR_END").is_none())
+}
+
 fn shallow_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_NO_SHALLOW").is_none())
+    *ON.get_or_init(|| std::env::var_os("BZK_SHALLOW").is_some())
+}
+
+fn tight_off_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TIGHT_OFF").is_none())
 }
 
 pub(crate) fn implicit(s: &Surface, p: P3) -> Option<f64> {
@@ -1617,7 +1632,11 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             // The input's edges lie within their tolerance of their faces, so a crossing can sit
             // that far off the exact curve (the arc then ends at it through samples).
             let etol = solids[evs[k].side as usize].edges[evs[k].edge].tol.min(1e-3 * scale);
-            let mut lim = if ci < nc { (1e4 * tau).max(4.0 * etol) } else { 2e-3 * scale };
+            // With nearest-point distances (ellipses included) an end crossing more than twice
+            // its edge's tolerance from the curve leaves a vertex that does not cover the curve's
+            // end (BZK_NO_TIGHT_OFF: four times, as with the eccentric-angle distance).
+            let kt = if tight_off_on() { 2.0 } else { 4.0 };
+            let mut lim = if ci < nc { (1e4 * tau).max(kt * etol) } else { 2e-3 * scale };
             // An edge off its face by e crosses the other surface up to e / sin(angle) from the
             // curve along it, where the two surfaces meet at a shallow angle (measured at the
             // curve's nearest point; at most a 20-fold widening).
@@ -1641,6 +1660,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         lim = lim.max((4.0 * etol / sn.max(0.05)).min(1e-3 * scale));
                     }
                 }
+            }
+            if std::env::var_os("BZK_DEBUG_OFF").is_some() && d > 1e4 * tau {
+                eprintln!("accepted off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {}", p, evs[k].side, evs[k].edge);
             }
             if d > lim {
                 if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {} sa {:?} sb {:?} branches {:?}", p, evs[k].side, evs[k].edge, sa, sb, general.iter().map(|c| (c.closed, c.pts.first().map(|x| x.0), c.pts.last().map(|x| x.0), c.pts.len())).collect::<Vec<_>>()); }
@@ -1746,8 +1768,24 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 let f = s - i as f64;
                 let (x, y) = (c.pts[i], c.pts[(i + 1) % m]);
                 let g = add(x.0, mul(sub(y.0, x.0), f));
-                let dir = sub(y.0, x.0);
-                let lerp = |a: P2, b: P2| [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+                let mut dir = sub(y.0, x.0);
+                // A closed branch whose last sample repeats its first: the segment between them
+                // has no length, and the snap needs a direction (else it may land anywhere on
+                // the curve). The neighbours' chord instead.
+                if zero_seg_on() && len(dir) <= 1e-12 * scale.max(1.0) && m >= 3 {
+                    let (pi, ni) = if c.closed { ((i + m - 1) % m, (i + 2) % m) } else { (i.saturating_sub(1), (i + 2).min(m - 1)) };
+                    dir = sub(c.pts[ni].0, c.pts[pi].0);
+                }
+                // Across a closed branch's closing segment the parameters can jump by whole
+                // turns (the last sample one turn on from the first): unwrapped toward x.
+                let unturn = |a: f64, b: f64| -> f64 {
+                    let k = ((b - a) / TAU).round();
+                    if zero_seg_on() && k != 0.0 && (b - a - k * TAU).abs() < 1e-3 { b - k * TAU } else { b }
+                };
+                let lerp = |a: P2, b: P2| {
+                    let b = [unturn(a[0], b[0]), unturn(a[1], b[1])];
+                    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+                };
                 let (ua, ub, p) = crate::gbool::surf_surf(sa, sb, lerp(x.1, y.1), lerp(x.2, y.2), g, if len(dir) > 0.0 { unit(dir) } else { dir }, scale)?;
                 Some((p, ua, ub))
             };
@@ -1769,6 +1807,22 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 let hint = (v.last().unwrap().1, v.last().unwrap().2);
                 v.push(match e1 { Some(k) => ev(k, hint), None => (h1.0, sa.invert(h1.0, Some(hint.0)), sb.invert(h1.0, Some(hint.1))) });
                 v.dedup_by(|x, y| dist(x.0, y.0) < 1e-9 * scale);
+                // A sample right next to an end (an end crossing taken from an input edge can
+                // lie off the exact curve by the edge's tolerance, beside the sample before it):
+                // dropped, else the end piece is degenerate.
+                if near_end_on() {
+                    while v.len() > 2 && dist(v[0].0, v[1].0) < 0.25 * dist(v[1].0, v[2].0) {
+                        v.remove(1);
+                    }
+                    while v.len() > 2 {
+                        let k = v.len();
+                        if dist(v[k - 1].0, v[k - 2].0) < 0.25 * dist(v[k - 2].0, v[k - 3].0) {
+                            v.remove(k - 2);
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 if v.len() < 2 {
                     return None;
                 }

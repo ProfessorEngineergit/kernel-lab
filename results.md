@@ -1101,3 +1101,43 @@ the mesh path.
   within 4x the vertex/edge tolerance (a period jump there is a wire BRepCheck finds not
   closed). ftc_11 intersect-turned: the exact path is refused (a torus face's wire jumps 3pi in
   v), the mesh path gives a valid result.
+- r60 (2D wire closure check) against r58: no status change in boolean, split, cut12. ftc_11
+  intersect-turned is now BRep-valid (mesh path) but still fails the mesh check (wedge, like
+  the other wedge cases). Totals over all cases vs native OCCT: boolean 3.74x, split 5.61x,
+  cut12 11.8x.
+- Crossing off an ellipse: the event's parameter on an analytic ellipse was the eccentric angle,
+  not the nearest point; for a point off the curve that overstates the distance (3815: 1.8e-3
+  reported for a point 1.6e-4 from the curve), and the exact section refused. Now Newton on the
+  distance from the eccentric angle (gxsect curve_param, BZK_NO_ELL_NEAR). 3815 fuse, cut,
+  intersect turned: exact path, 640 -> 240 ms (OCCT 510-540 ms).
+- Torus pairs: a certified exclusion before the meridian family (gfamily torus_clear,
+  BZK_NO_TORUS_CLEAR): h(u, v) = rb's equation on the torus is a trigonometric polynomial of
+  degree <= 4 in u and v; 16 x 16 samples give its coefficients, which bound both partial
+  derivatives; a grid (8..128 a side) whose every value exceeds what h can change within its
+  cell, all of one sign, proves the face misses rb. 3815: 297 of 506 torus pairs cleared without
+  root finding (65k -> 27k meridian evaluations).
+- Angle-scaled crossing limit (an edge off its face by e crosses the other surface e / sin(angle)
+  from the curve): tried, now opt-in (BZK_SHALLOW). With nearest-point distances it let 1002
+  intersect-turned through as an invalid solid (self-intersecting wires; both OCCTs fail that
+  case too). The limit for end crossings off an analytic curve is now 2x the input edge's
+  tolerance instead of 4x (BZK_NO_TIGHT_OFF): a vertex then covers the curve's end. r61
+  (ellipse + shallow + torus exclusion) had 1002 intersect-turned unsup -> FAIL; fixed by these.
+- Closed general branches: the last sample is one turn on from the first in a periodic
+  parameter; the snap of a point on the closing segment started from the interpolated
+  parameters (u = 2 pi on a loop from pi to 3 pi: the opposite side) and landed there. Now the
+  hint is unwrapped across whole turns (BZK_NO_ZERO_SEG). 4314 cut-shifted: exact, 122 -> 45 ms
+  (OCCT 547 ms).
+- Edge fitting near an end crossing taken from an imprecise input edge (1441 cut-shifted: the
+  end lies 3.7e-5 off the circle): an interior sample right next to the end is dropped
+  (BZK_NO_NEAR_END), and on the exact path only, the cut through an end piece's middle is made
+  across the mean tangent when the chord is more than 25 degrees off it (BZK_NO_MID_TANGENT).
+  1441 cut-shifted: exact, 1.1 s -> 92 ms (OCCT 514 ms). On the mesh path the mean-tangent cut
+  turned three refusals of 4058 into wrong results (mesh not closed; the end vertex 5e-4 off the
+  curve): restricted to the exact path, where end crossings lie within 2x their edge's
+  tolerance.
+- Tried and dropped: treating a plane tangent to a cylinder along a line on both faces'
+  boundaries (3047 cut-shifted, 1.2 s on the mesh path, OCCT 19 ms) as a touch: the next step
+  refuses an edge crossing at the boundary; this needs coincident-plane and tangent-edge
+  handling, not a local fix. Local mesh refinement (BZK_SPOTS) does not help there either.
+- Freeform path (BZK_FREEFORM) on the spline cases now on the mesh path: slower than the mesh
+  path where it succeeds (ftc_07 245 vs 43 ms, 4135 198 vs 4 ms) and refuses most others.

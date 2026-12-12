@@ -29,10 +29,22 @@ Latest measured (2026-12-11, native, totals over the category vs native OCCT 7.6
   BZK_EXACT_BREAKS (opt-in, 4106), BZK_FOLD (opt-in), BZK_SPLIT_VOL (opt-in), BZK_BRANCH_N;
   on by default with BZK_NO_* to turn off: TOUCH_FAR, TWO_AT_LEN, SEP, SMALL_R, POLISH, RECENTER,
   REBASE, PC_CHECK, EXACT_PC, WRAP, EXACT_SIGN.
-Next concrete steps: exact-path refusals by time (3047 coplanar/tangent
-plane-cylinder on a boundary, 1441 unpaired small-cylinder loop, 3815 imprecise input edge,
-ftc_10 / 1356 / 3948 spline faces, 0002 torus-cylinder branch missing); fillets that run past a
-side edge (the side edge leaves the vertex backwards: reflex corner of the blended face).
+- r63 (2026-12-12; 2D wire closure check, nearest-point ellipse parameter, 2x edge tolerance
+  for off-curve end crossings, certified torus pair exclusion, closed-branch hint unwrapping,
+  near-end sample dropping, exact-path mean-tangent cut): boolean 5.07x, split 5.61x, cut12
+  11.0x over native OCCT; against r61: six unsup/FAIL -> pass (1002 x3, 2820 x3), no new wrong.
+  Exact path handles 292 of 419 boolean programs (census63; was 250 at r47). The rest: 51 a
+  face that is not analytic, 24 STEP import refusals (imprecise files: vertices off curve ends
+  by 1e-3, offset surfaces, poles), 13 rebuilt-face checks after the section, ~20 single
+  degenerate contacts.
+- Split volume with tight integration (user agreed 2026-12-12): tried, reverted (OCCT's tight
+  integration is itself unstable on those spline models; 3 pass -> FAIL for every driver).
+- Switches now also: BZK_NO_CLOSED2D, BZK_NO_ELL_NEAR, BZK_NO_TIGHT_OFF, BZK_NO_TORUS_CLEAR,
+  BZK_NO_ZERO_SEG, BZK_NO_NEAR_END, BZK_NO_MID_TANGENT (on by default); BZK_SHALLOW (opt-in).
+Next concrete steps: holdout rerun with r63 (aggregates only); tolerant STEP import (vertex
+tolerances from the files' gaps, pcurve ends snapped) for 785, 2326, 3475; coincident planes
+and tangent contacts along face boundaries (3047); spline-spline sections (1356, 3948, ftc_10);
+fillets that run past a side edge (13 fillet/chamfer cases OCCT solves).
 
 ## Works
 - `corpus/fetch.py --write-manifest` (or without flag to verify): NIST (11) + ABC sample (100), manifest committed.

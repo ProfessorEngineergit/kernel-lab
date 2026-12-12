@@ -681,7 +681,11 @@ pub(crate) fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P
             [au[2], av[2], -bu[2], -bv[2]],
             [dot(au, n), dot(av, n), 0.0, 0.0],
         ];
-        let x = solve4(m, [r[0], r[1], r[2], -dot(sub(pa, g), n)])?;
+        let x = solve4(m, [r[0], r[1], r[2], -dot(sub(pa, g), n)]);
+        if std::env::var_os("BZK_DEBUG_SS").is_some() {
+            eprintln!("ss it {it}: r {:e} plane {:e} x {x:?} ua {ua:?} ub {ub:?}", len(r), dot(sub(pa, g), n));
+        }
+        let x = x?;
         ua = [ua[0] + x[0], ua[1] + x[1]];
         ub = [ub[0] + x[2], ub[1] + x[3]];
         let step = len(add(mul(au, x[0]), mul(av, x[1]))) + len(add(mul(bu, x[2]), mul(bv, x[3])));
@@ -1020,6 +1024,22 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     // Interior samples onto both surfaces at full precision (the exact section's samples are
     // good to its tolerance only, which can exceed the fit tolerance: refinement next to such a
     // sample would then never converge). The ends are vertices and stay.
+    // An interior sample right next to an end (an end crossing from an input edge can lie off
+    // the exact curve by that edge's tolerance, beside the curve's own sample): dropped, else
+    // the end piece is degenerate and its midpoint cannot be put on both surfaces.
+    if crate::gxsect::near_end_on() {
+        while xs.len() > 2 && dist(xs[0].p, xs[1].p) < 0.25 * dist(xs[1].p, xs[2].p) && dist(xs[0].p, xs[1].p) < tol.max(1e-6 * scale) {
+            xs.remove(1);
+        }
+        while xs.len() > 2 {
+            let k = xs.len();
+            if dist(xs[k - 1].p, xs[k - 2].p) < 0.25 * dist(xs[k - 2].p, xs[k - 3].p) && dist(xs[k - 1].p, xs[k - 2].p) < tol.max(1e-6 * scale) {
+                xs.remove(k - 2);
+            } else {
+                break;
+            }
+        }
+    }
     let n_in = xs.len();
     // Dense samples (over 64: the exact section samples at its own step) are thinned first: a sample is
     // dropped where the cubic Hermite piece between the kept neighbours passes it within half
@@ -1084,8 +1104,23 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             let g = hermite3(a.p, a.d, b.p, b.d, h, 0.5);
             let ga = hermite2(a.ua, duv(fa, a.ua, a.d), b.ua, duv(fa, b.ua, b.d), h, 0.5);
             let gb = hermite2(a.ub, duv(fb, a.ub, a.d), b.ub, duv(fb, b.ub, b.d), h, 0.5);
-            let dir = unit(sub(b.p, a.p));
-            let (ua, ub, p) = surf_surf(fa, fb, ga, gb, g, dir, scale).ok_or("boolean: intersection curve lost between samples")?;
+            let mut dir = unit(sub(b.p, a.p));
+            // The cut through the piece's middle: across the curve. A chord far from the curve's
+            // tangents (an end off the exact curve by its edge's tolerance, on a short piece)
+            // would cut along it instead: the mean tangent then.
+            let tm = add(a.d, b.d);
+            if mid_tangent_on() && EXACT_MODE.with(|m| m.get()) && (i == 0 || i + 2 == xs.len()) && len(tm) > 1e-9 && dot(dir, unit(tm)) < 0.9 {
+                if std::env::var_os("BZK_DEBUG_MT").is_some() {
+                    eprintln!("mid tangent: h {h:e} scale {scale:e} tol {tol:e} dot {:.3} ad.bd {:.3}", dot(dir, unit(tm)), dot(a.d, b.d));
+                }
+                dir = unit(tm);
+            }
+            let Some((ua, ub, p)) = surf_surf(fa, fb, ga, gb, g, dir, scale) else {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("lost: piece {i}/{} h {h:e} a {:?} {:?} {:?} b {:?} {:?} {:?} fa {fa:?} fb {fb:?}", xs.len(), a.p, a.ua, a.ub, b.p, b.ua, b.ub);
+                }
+                return Err("boolean: intersection curve lost between samples".into());
+            };
             let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
             if std::env::var_os("BZK_EDGESTAT2").is_some() && _round < 3 && i % 50 == 0 {
                 eprintln!("  round {_round} piece {i}/{} h {h:.3e} err3d {:.2e} erra {:.2e} errb {:.2e} angle {:.2e}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), len(cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])))));
@@ -1393,7 +1428,9 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
+        EXACT_MODE.with(|m| m.set(true));
         let r = boolean_ops(a, b, op, 1e-3, true);
+        EXACT_MODE.with(|m| m.set(false));
         if std::env::var_os("BZK_TIME").is_some() {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
@@ -2538,6 +2575,17 @@ fn fold_check() -> bool {
 fn pc_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PC_CHECK").is_none())
+}
+
+thread_local! {
+    /// Set while the exact section's boolean runs (its edge ends lie within twice their input
+    /// edge's tolerance of the curves).
+    static EXACT_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn mid_tangent_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MID_TANGENT").is_none())
 }
 
 fn wire_check() -> bool {
