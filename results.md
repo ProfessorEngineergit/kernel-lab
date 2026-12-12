@@ -1240,3 +1240,28 @@ the mesh path.
   self-consistent but disagreeing; placement centroids differed; translate alone differed).
   After the fix OCCT's placement equals bzk's to 1e-6. The native boolean baseline is rerun; all
   earlier native boolean pass counts and speed factors are void. occt-wasm was not affected.
+
+## Native boolean baseline rerun, equal cylinders, sphere primitive (2026-12-12)
+- Native OCCT boolean baseline rerun with the fixed translate (dev 419 abc+nist cases):
+  OCCT passes 360 (was 50 with the swapped copies). results/occt-native-{abc,nist}.jsonl
+  updated. Dev goal table with r69 (bzk) against it: boolean keep 315/360 (88 %), beyond
+  43/78 (55 %), 7 wrong, 15.6x where both solve, 7.2x total (was reported as ~5x against
+  the broken baseline). All categories: keep 89 %, beyond 35 %, 18 wrong, 19.5x where both
+  solve, 9.6x total. Holdout boolean baseline rerun in progress.
+- Of the 45 boolean cases OCCT solves and bzk does not: 13 branch points on the mesh path,
+  6 self-crossing rebuilt faces, 5 tracing near tangency, 4 corners the mesh misses, 9 STEP
+  import refusals (2326 wire gap 5e-3, 307 pole, 746 offset surface), 3 curve lost, others.
+- Equal cylinders on crossing axes (closed-form ellipses, cut at their crossing, a vertex on
+  no edge; parts may touch there as separate solids): Steinmetz fuse/cut/common exact. The
+  constructed cross-cylinders-equal cases stay refused: the primitives' seams run through
+  the touching points (an edge tangent to the other cylinder there). Equal-pipe fuzz (17
+  crosses and tees): all valid and equal to OCCT.
+- Planar solids and round cylinders on different axes now take the general boolean in
+  bzk-run (cross-cylinders-unequal unsup -> pass); a sphere primitive too (gprim::sphere_brep;
+  box/sphere generic: volumes within 4e-10 of quadrature, OCCT 3e-12: the gap is the
+  sphere's fitted parameter curves).
+- Copy fuzz (dev models, random poses) after the fix: one difference in 36 (2777 cut,
+  3e-6 relative): bzk self-consistent to 1e-9, OCCT 3e-4 off; no bzk wrong result found.
+- Checked and dropped: recognising the non-analytic boolean faces as planes/cylinders. The
+  extrusion/revolution bases in 220, 1255, 1356, 2710, 3904 are genuine splines (220's are
+  about 1 um long), so the spline section is needed.

@@ -2,24 +2,23 @@
 
 
 
-## 2026-12-12 (latest): native OCCT boolean baseline was wrong, being rerun
-- bench/occt-native/runner.cpp read `translate` as gp_Vec(num(), num(), num()); GCC evaluates
-  those arguments right to left, so every translated copy in the native baseline had x and z
-  swapped (fixed in d8297a4). Only the boolean category uses translate (dev 419, holdout 380).
-  Every earlier native boolean number (OCCT pass counts such as "50 of 438", speed factors over
-  native OCCT, goal tables) is invalid until the rerun: $S/onb-dev.jsonl, $S/onb-hold.jsonl
-  (S = scratchpad), then merge into results/occt-native-{abc,nist,holdout}.jsonl.
-  First 34 rerun cases: 12 OCCT fail -> pass, none pass -> fail.
-- r65-r68 (fillet corners and mitres, EDGE_TIGHT, APART, IMPORT_COMPACT; reflex blend ends now
-  opt-in BZK_REFLEX after one wrong holdout result each in fillet and chamfer): no status change
-  against r67 in boolean/split/cut12; fillet/chamfer lose 220, 3008, 4135 (reflex off).
-- Fuzzers in bench/tools/fuzz (blend_fuzz, bool_fuzz, copy_fuzz; FUZZ_DIR for output). Blend
-  fuzz with BZK_REFLEX: 13 reflex ends, all equal OCCT; the two differences found had bzk right
-  (analytic volume of s11-8: 2806.31076 = bzk, OCCT 2806.15065). Copy fuzz seed 2 (12 pairs):
-  one difference (2777 cut), bzk self-consistent (cut + common = V, fuse + common = 2V to 1e-9),
-  OCCT not (3e-4 off).
-Next: merge the rerun baseline, recompute goal tables (dev and holdout), commit; then exact
-spline sections (the largest group of mesh-path booleans).
+## 2026-12-12 (latest)
+- Native OCCT boolean baseline was wrong (runner swapped x and z of translate, fixed
+  d8297a4); dev rerun merged into results/occt-native-{abc,nist}.jsonl: OCCT passes 360/419
+  (not 50). Holdout rerun: $S/onb-hold.jsonl (S = scratchpad), to merge into
+  results/occt-native-holdout.jsonl when done, then rerun the holdout goal table.
+- Dev goal table (r69 bzk against the fixed baseline; node src/goal.ts cur.jsonl on2.jsonl):
+  boolean keep 88 %, beyond 55 %, 7 wrong, 7.2x total; split 95 %/25 %, 4 wrong, 5.8x;
+  cut12 91 %, 11.1x; import 94 %, 23.5x; step 93 %, 33.7x; mesh 89 %, 6 wrong, 25.2x;
+  fillet 73 %, 18.3x; chamfer 74 %, 23.1x; shell 66 %, 45.6x. All: keep 89 %, beyond
+  35 %, 18 wrong, 9.6x total, 19.5x where both solve.
+- New: equal cylinders on crossing axes with free crossing vertices (BZK_NO_CROSSING),
+  primitives (planar, cylinder, sphere) through the general boolean (BZK_NO_PRIM_G),
+  reflex blend ends opt-in (BZK_REFLEX), fuzzers in bench/tools/fuzz (FUZZ_DIR,
+  FUZZ_EQUAL=1 adds equal-pipe cases to bool_fuzz).
+Next: boolean keep (45 cases OCCT solves): branch points and corners on the mesh path
+(spline faces: exact spline sections), STEP import gaps (2326, 307, 746), self-crossing
+rebuilt faces (2710, 3331, 4058, 4106).
 
 ## Current plan: see PLAN.md (2026-12-11)
 Order: phase 1 open-ended designs (exact boolean without the auxiliary mesh, fillet as shape
