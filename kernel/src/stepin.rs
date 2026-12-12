@@ -1241,6 +1241,16 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         let b = &mut im.b.verts[v1];
         b.tol = b.tol.max(tol).max(g1 * 1.01);
     }
+    // Edges no face uses (a seam of the file replaced by one of ours) are dropped.
+    let mut used = vec![false; im.b.edges.len()];
+    for f in &im.b.faces {
+        for &(e, _) in f.wires.iter().flatten() {
+            used[e] = true;
+        }
+    }
+    if used.iter().any(|u| !u) && std::env::var_os("BZK_NO_IMPORT_COMPACT").is_none() {
+        crate::gfillet::compact(&mut im.b);
+    }
     Ok(im.b)
 }
 

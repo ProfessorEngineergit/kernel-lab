@@ -437,6 +437,25 @@ fn tight_cls() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TIGHT").is_none())
 }
 
+thread_local! {
+    static TOUCH_T: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn touch_face_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_TOUCH_FACE").is_some())
+}
+
+fn edge_tight_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDGE_TIGHT").is_none())
+}
+
+fn tangent_edge_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_TANGENT_EDGE").is_some())
+}
+
 fn tangent_miss() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TANGENT_MISS").is_none())
@@ -474,6 +493,7 @@ fn fast_roots() -> bool {
 
 fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>) -> Option<Vec<f64>> {
     ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TOUCH_T.with(|x| x.borrow_mut().clear());
     // A parametric surface has no implicit function: the signed distance to its foot point
     // instead (projection, continued from the last foot), without the Lipschitz shortcut (a
     // foot that is only a local nearest point would not bound the distance), sampled densely
@@ -662,6 +682,14 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                 continue;
             }
             if g1.abs().min(g2.abs()) < 1e4 * tau {
+                // Left to the caller, which knows the face: a touch outside it is no contact.
+                // Only an isolated touch (the edge clear of the surface at the neighbouring
+                // samples); an edge along the surface is refused here.
+                if touch_face_on() && gs[i - 1].abs() > 1e4 * tau && gs[i + 1].abs() > 1e4 * tau {
+                    let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
+                    TOUCH_T.with(|x| x.borrow_mut().push(tm));
+                    continue;
+                }
                 return dbg("an edge touches the other surface");
             }
         }
@@ -1167,6 +1195,11 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         }
     }
     if pairs.is_empty() {
+        // No two faces' boxes meet: the boundaries are apart (the boolean then settles
+        // containment by point tests).
+        if std::env::var_os("BZK_NO_APART").is_none() {
+            return Some((Vec::new(), Vec::new()));
+        }
         return dbg("no faces meet");
     }
     let mut doms: [Vec<Option<FDom>>; 2] = [(0..a.faces.len()).map(|_| None).collect(), (0..b.faces.len()).map(|_| None).collect()];
@@ -1237,6 +1270,24 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     if miss(doms[0][fa].as_ref().unwrap()) || miss(doms[1][fb].as_ref().unwrap()) {
                         continue;
                     }
+                    // Undecided at the coarse boundary: again on a fine one (a boundary near the
+                    // line, as where a plane of one solid touches a fillet of the other next to
+                    // that fillet's own tangent edge).
+                    if tangent_edge_on() {
+                        let fdefl = 1e-3 * cdefl;
+                        let fband = 4.0 * fdefl + margin;
+                        let fmiss = |s: usize, f: usize| -> Option<bool> {
+                            let dm = face_dom(solids[s], f, fdefl, Some(fdefl))?;
+                            if std::env::var_os("BZK_DEBUG").is_some() {
+                                let md = dm.pts.iter().flat_map(|w| w.windows(2).map(|x| seg_line_dist(x[0], x[1], lp, ax.z))).fold(f64::INFINITY, f64::min);
+                                eprintln!("tangent fine: side {s} face {f} boundary to line {md:e} band {fband:e}");
+                            }
+                            Some(dm.pts.iter().all(|w| w.windows(2).all(|x| seg_line_dist(x[0], x[1], lp, ax.z) > fband)))
+                        };
+                        if fmiss(0, fa)? || fmiss(1, fb)? {
+                            continue;
+                        }
+                    }
                     // The line runs in both faces: a contact along it that separates no region
                     // of either face (each stays on one side of the other). No curve; the
                     // boolean then refuses a result that keeps both faces there (two parts
@@ -1269,7 +1320,42 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                 }
+                // A plane tangent to a cylinder along one face's own boundary (that face's
+                // edge lies on the line): the contact is along that edge, which the edge
+                // crossings settle; no curve.
+                if why == "plane tangent to a cylinder" && tangent_edge_on() {
+                    let (pl, ax) = match (sa, sb) {
+                        (Surface::Plane(p), Surface::Cyl(a, _)) | (Surface::Cyl(a, _), Surface::Plane(p)) => (*p, *a),
+                        _ => unreachable!(),
+                    };
+                    let lp = sub(ax.o, mul(pl.z, dot(sub(ax.o, pl.o), pl.z)));
+                    // An edge of either face lying on the line over its whole length.
+                    let on_line = |g: &GBrep, f: usize| {
+                        g.faces[f].wires.iter().flatten().any(|&(e, _)| {
+                            let ed = &g.edges[e];
+                            match &ed.curve {
+                                Some(Curve::Line { d, .. }) if len(cross(*d, ax.z)) < 1e-9 => {
+                                    let lt = |p: P3| {
+                                        let r = sub(p, lp);
+                                        len(sub(r, mul(ax.z, dot(r, ax.z))))
+                                    };
+                                    lt(g.verts[ed.v0].p) <= margin && lt(g.verts[ed.v1].p) <= margin
+                                }
+                                _ => false,
+                            }
+                        })
+                    };
+                    if on_line(solids[0], fa) || on_line(solids[1], fb) {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("tangent along an edge: pair {fa}/{fb}");
+                        }
+                        continue;
+                    }
+                }
                 if why.starts_with("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("refused pair {fa}/{fb}: {why}");
+                    }
                     return dbg(why);
                 }
                 for (s, f) in [(0usize, fa), (1, fb)] {
@@ -1571,9 +1657,25 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                     if let (false, Some(c)) = (away, &ed.curve) {
-                        for t in edge_roots(c, ed.t0, ed.t1, osurf, tau, hull)? {
+                        let roots = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull)?;
+                        // Touches: refused unless clearly outside the other face.
+                        for t in TOUCH_T.with(|x| x.borrow().clone()) {
                             let p = c.at(t);
-                            let (inside, uv) = doms[1 - s as usize][of].as_ref().unwrap().classify(osurf, p, margin).or_else(|| dbg("an edge crosses near the boundary of a face"))?;
+                            let dm = doms[1 - s as usize][of].as_ref().unwrap();
+                            let cls = dm.classify(osurf, p, margin).or_else(|| dm.classify_tight(osurf, p, scale));
+                            if std::env::var_os("BZK_DEBUG").is_some() {
+                                eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?}", cls.map(|r| r.0));
+                            }
+                            if cls.map(|r| r.0) != Some(false) {
+                                return dbg("an edge touches the other surface");
+                            }
+                        }
+                        for t in roots {
+                            let p = c.at(t);
+                            let dm = doms[1 - s as usize][of].as_ref().unwrap();
+                            // Near the boundary: again on the face's boundary sampled to its own
+                            // accuracy; on it within that accuracy refused.
+                            let (inside, uv) = dm.classify(osurf, p, margin).or_else(|| if edge_tight_on() { dm.classify_tight(osurf, p, scale) } else { None }).or_else(|| dbg("an edge crosses near the boundary of a face"))?;
                             if inside {
                                 evs.push(XEv { p, side: s, edge: e, t, face: of, uv });
                                 list.push(evs.len() - 1);

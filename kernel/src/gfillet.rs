@@ -780,7 +780,7 @@ fn corner_on() -> bool {
 
 fn reflex_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_NO_REFLEX").is_none())
+    *ON.get_or_init(|| std::env::var_os("BZK_REFLEX").is_some())
 }
 
 /// Points of the removed part of a side edge, from the vertex to the trimmed point.

@@ -407,6 +407,44 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
     match op {
         "box" => Ok(Shape::Poly(Solid::boxed(t.p3()?, t.p3()?))),
+        // Testing only: a cylinder as a general B-rep (base, axis, radius, height), written as
+        // STEP for the other kernel when BZK_TEST_STEP is set.
+        "gcylinder" => {
+            let (b, a) = (t.p3()?, unit(t.p3()?));
+            let (r, h) = (t.num()?, t.num()?);
+            let x = unit(cross(a, if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+            let g = bzk::gprim::cylinder_brep(b, a, x, r, h);
+            if let Ok(path) = std::env::var("BZK_TEST_STEP") {
+                std::fs::write(path, bzk::stepout::export(&g)).map_err(|e| Fail::Error(e.to_string()))?;
+            }
+            Ok(Shape::G(g))
+        }
+        // Testing only (no bench case uses it): a straight-edged profile extruded as a general
+        // B-rep, as the occt runner's extrude of the same profile.
+        "gextrude" => {
+            let (o, xd, n, loops) = profile_raw(&mut t)?;
+            let d = t.num()?;
+            let _taper = t.num()?;
+            let y = cross(n, xd);
+            let mut pl: Vec<Vec<P3>> = Vec::new();
+            for l in &loops {
+                let mut q = Vec::new();
+                for sg in l {
+                    match sg {
+                        Seg::Line { a, .. } => q.push(add(o, add(mul(xd, a[0]), mul(y, a[1])))),
+                        _ => return Err(Fail::Unsupported("gextrude of arcs".into())),
+                    }
+                }
+                pl.push(q);
+            }
+            // Optional skew along x (testing), and the solid written as STEP for the other kernel.
+            let skew = std::env::var("BZK_TEST_SKEW").ok().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+            let g = bzk::gprim::from_poly(&bzk::poly::extrude(&pl, add(mul(n, d), mul(xd, skew * d))));
+            if let Ok(path) = std::env::var("BZK_TEST_STEP") {
+                std::fs::write(path, bzk::stepout::export(&g)).map_err(|e| Fail::Error(e.to_string()))?;
+            }
+            Ok(Shape::G(g))
+        }
         "tessellate" => match s(t.int()?)? {
             Shape::G(g) => {
                 let (lin, ang) = (t.num()?, t.num()?);

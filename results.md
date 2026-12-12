@@ -1178,3 +1178,46 @@ the mesh path.
 - abc 1744 fillet and chamfer: unsup -> pass (a mitre). Both OCCT versions fail there (volume
   0.021 below the analytic range, 43 faces); bzk is inside the range with 38 faces, valid.
 - Fillet total 18.0x native OCCT, chamfer 20.6x; no other status change (79 + 74 cases).
+
+## Holdout check of blends, reflex ends off again (2026-12-12)
+- Holdout fillet/chamfer with the r65 build (aggregates only): keep 32/43 fillet (h53: 26),
+  31/38 chamfer (25), but 1 wrong each (h53: 0). Re-run with switches (aggregates only):
+  BZK_NO_MITRE and BZK_NO_CORNER change nothing (no holdout case has blends sharing a vertex);
+  BZK_NO_REFLEX gives keep 26/25 and 0 wrong. The reflex ends (r64) cause both wrong results;
+  they are opt-in now (BZK_REFLEX=1). The dev-set passes they gave (0220, 3008, 4135 fillet and
+  chamfer) are refused again.
+- To find the failure without looking at holdout cases: bench/tools/fuzz/blend_fuzz.py makes
+  skewed convex and star-shaped prisms in bzk (test-only ops gextrude/gcylinder in bzk-run,
+  written as STEP), lets both kernels fillet or chamfer one edge of the same file and compares
+  volumes and BRepCheck. With reflex ends on, 600 cases: one reflex chamfer at a reflex vertex of
+  the cap is invalid in bzk (OCCT's result there has more volume than the input: also wrong).
+- The same fuzzer found 4 cases (valid inputs) where bzk and OCCT differ without reflex ends. In
+  two, the exact removed volume (OCCT splitting the input at the chamfer plane) is bzk's to all
+  digits shown (0.550771 removed, OCCT 2.07; 0.0026388, OCCT 0.0032); in the other two OCCT's
+  convex fillet/chamfer has more volume than its input. bzk was right in all four.
+- Generator pitfall, fixed: a star polygon from sorted angles self-intersects when two
+  neighbouring angles are more than pi apart; OCCT's BRepCheck passed such an input.
+
+## r66-r68: edge crossings near a face boundary, boundaries that do not meet (2026-12-12)
+- Edge crossing within the coarse margin of the other face's boundary: classified again on the
+  face's tight boundary (classify_tight) instead of refused (gxsect, on; BZK_NO_EDGE_TIGHT).
+  r67 vs r63: 590 fuse/cut/intersect turned unsup -> pass (OCCT solves them), no other change;
+  boolean 5.04x, split 5.95x, cut12 11.4x.
+- Opt-in, not kept: BZK_TOUCH_FACE (an isolated edge touch outside the other face ignored) and
+  BZK_TANGENT_EDGE (plane tangent to a cylinder along an edge of one face; fine boundary test).
+  Together with the edge classification 3047 fuse-turned became exact and invalid (r66: unsup
+  -> FAIL); the remaining problem there is an edge lying in a plane (coincident geometry).
+- bench/tools/fuzz/bool_fuzz.py: random skewed prisms and cylinders (generic, coplanar,
+  tangent and axis-parallel cylinders), fuse/cut/intersect in both kernels from the same STEP
+  files; checks validity, agreement with OCCT and V(fuse) = VA + VB - V(common),
+  V(cut) = VA - V(common). Findings, fixed:
+  - Boundaries that do not meet (no face boxes meet, or an exact section with no crossing,
+    curve or touch) were refused; now settled by ray tests at several vertices of each solid
+    (they must agree): apart, A in B, B in A (a cut then leaves B as a void shell). Volumes equal
+    OCCT's; 0.03 ms vs 1 ms. (gbool::apart; BZK_NO_APART.)
+  - A cylinder written by bzk's STEP export and read back kept the file's seam edge unused (the
+    importer makes its own seam): any boolean with it failed "result edge used 0 times". Unused
+    edges are now dropped at the end of import (BZK_NO_IMPORT_COMPACT). Those fuses now pass,
+    equal to OCCT to 1e-10, 0.3 vs 7.5 ms.
+  - Remaining refusals on these simple cases: coplanar faces and cylinders tangent to a plane
+    ("degenerate mesh contact"). No wrong result in 3 x 80 iterations after the fixes.

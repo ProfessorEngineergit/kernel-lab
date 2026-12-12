@@ -1585,6 +1585,12 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     if exact && xs.is_none() {
         return Err("boolean: no exact section".into());
     }
+    // Boundaries that do not meet: the solids are apart or one holds the other.
+    if let (Some((xevs, xarcs)), true) = (&xs, apart_on()) {
+        if xevs.is_empty() && xarcs.is_empty() && touches.is_empty() {
+            return apart(a, b, ops, scale);
+        }
+    }
     if let Some((xevs, xarcs)) = xs {
         lap("exact section");
         for (k, x) in xevs.iter().enumerate() {
@@ -2586,6 +2592,64 @@ thread_local! {
 fn mid_tangent_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_MID_TANGENT").is_none())
+}
+
+fn apart_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_APART").is_none())
+}
+
+/// Two solids whose boundaries do not meet (the exact section found no crossing, curve or
+/// touch): each is wholly inside or wholly outside the other, settled by ray tests at several
+/// of its vertices, which must agree (a vertex on the other boundary gives no answer and the
+/// operation is refused). One solid of one shell each.
+fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<GBrep>> {
+    if a.solids.len() != 1 || b.solids.len() != 1 || a.solids[0].len() != 1 || b.solids[0].len() != 1 {
+        return Err("boolean: apart solids of several shells".into());
+    }
+    let within = |g: &GBrep, other: &GBrep| -> R<bool> {
+        let rc = crate::gxsect::RayClass::new(other, scale).ok_or("boolean: apart solids not classified")?;
+        let n = g.verts.len();
+        let picks: Vec<usize> = if n <= 4 { (0..n).collect() } else { vec![0, n / 3, 2 * n / 3, n - 1] };
+        let mut ans = None;
+        for i in picks {
+            let r = rc.inside(g.verts[i].p).ok_or("boolean: apart solids not classified")?;
+            if ans.is_some_and(|x| x != r) {
+                return Err("boolean: apart solids classified both ways".into());
+            }
+            ans = Some(r);
+        }
+        ans.ok_or_else(|| "boolean: apart solids not classified".into())
+    };
+    let (a_in_b, b_in_a) = (within(a, b)?, within(b, a)?);
+    if a_in_b && b_in_a {
+        return Err("boolean: apart solids each inside the other".into());
+    }
+    let empty = GBrep::default();
+    let with_void = |outer: &GBrep, inner: &GBrep| {
+        let mut g = crate::gprim::merge(outer, inner);
+        let nf = outer.faces.len();
+        for f in nf..g.faces.len() {
+            g.faces[f].rev = !g.faces[f].rev;
+        }
+        let s1 = outer.shells.len();
+        g.solids = vec![vec![0, s1]];
+        g
+    };
+    Ok(ops
+        .iter()
+        .map(|op| match (op, a_in_b, b_in_a) {
+            (BoolOp::Fuse, false, false) => crate::gprim::merge(a, b),
+            (BoolOp::Fuse, true, _) => b.clone(),
+            (BoolOp::Fuse, _, true) => a.clone(),
+            (BoolOp::Cut, false, false) => a.clone(),
+            (BoolOp::Cut, true, _) => empty.clone(),
+            (BoolOp::Cut, _, true) => with_void(a, b),
+            (BoolOp::Common, false, false) => empty.clone(),
+            (BoolOp::Common, true, _) => a.clone(),
+            (BoolOp::Common, _, true) => b.clone(),
+        })
+        .collect())
 }
 
 fn wire_check() -> bool {
