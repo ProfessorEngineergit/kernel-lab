@@ -1455,3 +1455,13 @@ lies in that face, cut). Reference volume by ray casting as for the other boolea
 - Tried, not kept (results unchanged since r66): BZK_TOUCH_FACE on 3047 (the slowest dev boolean,
   1.26 s on the mesh path: a circle of the shifted copy passes 7.9 um outside a cylinder, inside the
   1e-5 relative touch band). fuse-turned becomes an invalid result with it; stays off.
+- Tried, not kept (opt-in BZK_TIGHT_TOUCH, r88): a 10x narrower touch band (1e3 tau) for analytic
+  edges against implicit surfaces, and an end band set by the edge's and vertices' tolerances
+  instead of 1e3 tau. Single cases faster (2777 turned 86 -> 26 ms, exact path), but the dev
+  regression turned 2920 fuse-turned (OCCT also fails it) and 3047 fuse-turned from refusals into
+  invalid results: 3047 then has two wires on cylinders that BRepCheck finds self-intersecting
+  (edges microns apart, inside the edges' tolerance), 2920 five void shells with SubshapeNotInShape.
+  +2 passes, +2 wrong: off. The end band alone sends 1441 fuse-turned onto the exact path, where a
+  2 um sliver shell has an unclear sign and the mesh fallback for it takes 15.6 s before refusing.
+  Next for these: a check that no two non-adjacent edges of a rebuilt wire come within their
+  tolerances (what BRepCheck flags), and a time cap on the sign fallback.

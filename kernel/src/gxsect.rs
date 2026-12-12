@@ -471,6 +471,11 @@ thread_local! {
     static TOUCH_T: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn tight_touch_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_TIGHT_TOUCH").is_some())
+}
+
 fn touch_face_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_TOUCH_FACE").is_some())
@@ -521,7 +526,7 @@ fn fast_roots() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_FAST_ROOTS").is_none())
 }
 
-fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>) -> Option<Vec<f64>> {
+fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>, etol: f64) -> Option<Vec<f64>> {
     ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TOUCH_T.with(|x| x.borrow_mut().clear());
     // A parametric surface has no implicit function: the signed distance to its foot point
@@ -548,6 +553,9 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
         foot.set(Some(uv));
         g
     };
+    // The band within which a touch cannot be told from a miss or a crossing: an analytic edge
+    // against an implicit surface has exact values (rounding only), so a narrower band.
+    let ttol = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { 1e3 * tau } else { 1e4 * tau };
     let n = match c {
         Curve::Line { .. } => 32,
         Curve::Circle { .. } | Curve::Ellipse { .. } => 64,
@@ -600,7 +608,14 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
         }
     }
     let n = ts.len() - 1;
-    if gs[0].abs() < 1e3 * tau || gs[n].abs() < 1e3 * tau {
+    // An end this close to the surface cannot be put on one side. Exact values (an analytic
+    // edge against an implicit surface): the band is set by the tolerances of the edge and its
+    // vertices, not by a fixed fraction of the size.
+    let eband = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(8.0 * etol) } else { 1e3 * tau };
+    if gs[0].abs() < eband || gs[n].abs() < eband {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("edge end on surface: g {:e} {:e} tau {tau:e} curve {:?} surf {:?}", gs[0], gs[n], c, s);
+        }
         return dbg("an edge ends on the other surface");
     }
     if gs.iter().all(|x| x.abs() < 1e3 * tau) {
@@ -701,7 +716,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                 // differently.
                 if golden_exit() {
                     let l = 1.5 * cspeed.unwrap_or_else(|| speed(a).max(speed(b)).max(speed(0.5 * (a + b))));
-                    if g1.abs().max(g2.abs()) - l * (b - a) > 1e4 * tau {
+                    if g1.abs().max(g2.abs()) - l * (b - a) > ttol {
                         break;
                     }
                 }
@@ -711,11 +726,11 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                 roots.push(bisect(m, ts[i + 1], gm, gs[i + 1]));
                 continue;
             }
-            if g1.abs().min(g2.abs()) < 1e4 * tau {
+            if g1.abs().min(g2.abs()) < ttol {
                 // Left to the caller, which knows the face: a touch outside it is no contact.
                 // Only an isolated touch (the edge clear of the surface at the neighbouring
                 // samples); an edge along the surface is refused here.
-                if touch_face_on() && gs[i - 1].abs() > 1e4 * tau && gs[i + 1].abs() > 1e4 * tau {
+                if touch_face_on() && gs[i - 1].abs() > ttol && gs[i + 1].abs() > ttol {
                     let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
@@ -1761,6 +1776,9 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         }
     }
     if pos && neg {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("face {f} of solid {o} crosses contact plane {k} ({po:?} {n:?}): {:?}", fc.surf);
+        }
         return dbg("a face crosses a contact plane along its edge");
     }
     Some(true)
@@ -2317,7 +2335,8 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                     if let (false, Some(c)) = (away, &ed.curve) {
-                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull) else {
+                        let vtol = ed.tol.max(g.verts[ed.v0].tol).max(g.verts[ed.v1].tol);
+                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull, vtol) else {
                             if std::env::var_os("BZK_DEBUG").is_some() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
                             }
