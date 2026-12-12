@@ -76,6 +76,7 @@ struct End {
 /// Blends (fillet: rolling ball of radius `size`; chamfer: equal distance `size`) the given
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    let _budget = crate::budget::guard();
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in &g.verts {
         for k in 0..3 {

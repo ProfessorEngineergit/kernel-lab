@@ -1095,6 +1095,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     }
     let mut refit = vec![false; xs.len()];
     for _round in 0..16 {
+        crate::budget::check("boolean")?;
         let ts = params(&xs);
         let mut ins: Vec<(usize, XS)> = Vec::new();
         let mut retry = false;
@@ -1425,6 +1426,7 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
 }
 
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<GBrep>> {
+    let _budget = crate::budget::guard();
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
@@ -1454,6 +1456,7 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     }
     let mut i = 0;
     while i < rels.len() {
+        crate::budget::check("boolean")?;
         let rel = rels[i];
         i += 1;
         let t0 = std::time::Instant::now();

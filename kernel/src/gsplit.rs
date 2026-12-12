@@ -765,6 +765,7 @@ impl Part {
 /// Splits `g` by the plane through `o` with normal `n`: (the part below, the part above); a part
 /// may be empty.
 pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
+    let _budget = crate::budget::guard();
     let pl = Pl { o, n: unit(n) };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in &g.verts {

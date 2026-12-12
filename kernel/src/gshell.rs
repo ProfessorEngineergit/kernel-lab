@@ -399,6 +399,7 @@ fn area(p: &[P2]) -> f64 {
 
 /// Hollows the solid g: opens the faces `open` and leaves walls of thickness t > 0 inward.
 pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
+    let _budget = crate::budget::guard();
     if !(t > 0.0) || open.is_empty() {
         return Err("shell: needs a positive thickness and a face to open".into());
     }

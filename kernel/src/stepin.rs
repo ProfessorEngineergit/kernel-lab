@@ -1153,6 +1153,7 @@ impl<'a> Imp<'a> {
 }
 
 pub fn import(src: &[u8]) -> R<GBrep> {
+    let _budget = crate::budget::guard();
     let file = step::parse(src)?;
     let (len, ang) = units(&file);
     let mut im = Imp { f: &file, len, ang, b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7) };

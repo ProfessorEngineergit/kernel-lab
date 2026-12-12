@@ -262,6 +262,7 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
 /// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
 /// mesh's crossings with another mesh follow the true intersection closely.
 pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+    let _budget = crate::budget::guard();
     mesh(b, defl, ang, true, maxlen, region)
 }
 
@@ -520,6 +521,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
     }
     let dbg = std::env::var_os("BZK_DEBUG_TESS").is_some();
     for (fi, f) in b.faces.iter().enumerate() {
+        crate::budget::check("tessellate")?;
         let t_face = std::time::Instant::now();
         let n_before = m.pos.len();
         let surf = &f.surf;

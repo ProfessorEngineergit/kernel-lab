@@ -1381,3 +1381,25 @@ r77 against r69: boolean +5 (1486 fuse/cut/intersect, 4106 fuse/cut), cut12 +3 (
   refused, with the true cause. Threads need faces split per turn.
 - The per-span grid changes every unhinted inversion on B-splines of more than six spans: opt-in
   until a full regression.
+
+## Holdout h78 (r78, aggregates only)
+keep 859/995 (86 %), beyond 37/168 (22 %), 35 wrong (h74: 37), total 5.9x, 23.1x where both
+solve; boolean keep 306/338 (91 %), 12 wrong (14). Wrong results by reason (counts only):
+boolean self-intersections 5, timeouts 4, BRepCheck 3; split volume 5; step volume 3, BRepCheck
+2; mesh tight volume 3, BRepCheck 1, boundary crossing 1; import BRepCheck 2; cut12 BRepCheck 2,
+timeout 1, mesh not closed 1; shell BRepCheck 2.
+
+## r80: periodic chaining of rebuilt faces (BZK_NO_PERIOD_CHAIN)
+ftc_11 fuse/cut/intersect-turned were refused on the exact path: on a torus face a stored edge's
+parameter curve and a new one lay a whole period (2 pi in v) apart where they meet. The wire
+chaining now moves the next use's curves by whole periods (residual < 1e-6 period). All three
+pass on the exact path (23 vs 46 ms); intersect was wrong on the mesh path before. bzk cut +
+intersect = 5129.3861370 and (fuse + intersect)/2 = 5129.3861365 against the input's tight
+5129.3861364; OCCT's cut + intersect is 5129.385956.
+
+## r81: time budget per operation (BZK_BUDGET_MS, default 20000, 0 off)
+Five holdout wrong results were timeouts (bench limit 60 s). The first entry point on a thread
+(boolean, split, blend, shell, tessellate, import) sets a deadline; each mesh level of a boolean,
+each refinement round of an intersection curve and each face of a tessellation checks it and
+refuses ("time budget exceeded") once it has passed. 3047 cut-shifted (1.2 s, the slowest dev
+case): 200 ms budget refuses, none computes. No dev case comes near 20 s.
