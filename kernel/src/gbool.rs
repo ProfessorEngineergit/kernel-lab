@@ -1798,7 +1798,11 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         // shallow angle, or the run turns near its start, the mesh's direction there is poor: an
         // open run then tries both ways and keeps the trace that reaches its end and stays near
         // every mesh point of the run. A closed run that disagrees is refused.
-        let near_pt = short_end.unwrap_or_else(|| r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > 2.0 * defl).unwrap_or(far));
+        // The mesh's curve lies up to about defl / sin(angle) beside the exact one: its direction is
+        // read from a point far enough away for that to matter little.
+        let sn0 = len(cross(unit(fa.surf.normal(start.ua[0], start.ua[1])), unit(fb.surf.normal(start.ub[0], start.ub[1]))));
+        let reach = if shallow_on() { (2.0 * defl).max((4.0 * defl / sn0.max(1e-3)).min(0.25 * poly_len)) } else { 2.0 * defl };
+        let near_pt = short_end.unwrap_or_else(|| r.pts.iter().skip(1).map(|x| pts[x.0].p).find(|q| dist(*q, start.p) > reach).unwrap_or(far));
         let agree = dot(start.d, unit(sub(near_pt, start.p)));
         let poly: f64 = r.pts.windows(2).map(|w| dist(pts[w[0].0].p, pts[w[1].0].p)).sum();
         let hmax = (0.02 * scale).min(0.25 * poly).max(10.0 * tol);
@@ -2559,6 +2563,11 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 fn fine_wire() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
+}
+
+fn shallow_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_SHALLOW").is_none())
 }
 
 fn ev_far_on() -> bool {
