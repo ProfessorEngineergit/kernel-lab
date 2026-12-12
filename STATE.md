@@ -6,6 +6,13 @@
 - Native OCCT boolean baseline was wrong (runner swapped x and z of translate, fixed
   d8297a4); reruns merged into results/occt-native-{abc,nist,holdout}.jsonl: OCCT passes
   360/419 dev booleans (not 50).
+- Dev goal table r78 (node src/goal.ts r78-all.jsonl on2.jsonl): keep 985/1103 (89 %), beyond
+  112/276 (41 %), 12 wrong (boolean 1, mesh 6, split 4, step 1), 9.9x total, 20.4x where both
+  solve; boolean 89 % keep, 62 % beyond, 7.7x total, 15.8x both.
+- Dev OCCT baseline file $S/on2.jsonl = the earlier merge (fresh mesh times, fixed fillet and
+  chamfer cases, constructed) with the 1/8-deflection re-checks; results/occt-native-{abc,nist}
+  and occt-wasm-{abc,nist}.jsonl now also carry the fresh mesh times (the files are gitignored:
+  local only; the logs are committed).
 - Holdout h74 (r74 build, aggregates only, against the fixed baseline): keep 854/991 (86 %),
   beyond 36/172 (21 %), 37 wrong (boolean 14, split 5, step 5, mesh 5, cut12 4, import 2,
   shell 2), total 6.1x, 22.8x where both solve; boolean 91 % keep, 4.0x total, 12.9x both.
