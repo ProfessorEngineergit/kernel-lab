@@ -306,3 +306,47 @@ largest) is refused. Code: `kernel/src/gfamily.rs`, tests against a dense brute-
 The same scheme fits every surface that is a family of simple curves: B-spline faces through
 their isoparametric curves against a plane or quadric (polynomial of degree q or 2q per knot
 span), extrusions through their rulings. That is the next step for the freeform pairs.
+
+## Contact in a common plane (2026-12-12)
+
+Faces of both solids on one plane are the most common boolean in parametric CAD: a boss
+extruded from a face and fused touches the body along that face, a pocket or a blind hole cut
+from a face has its top on it, two parts drawn on one sketch plane share their base. The exact
+section refused all of them ("coincident planes"), and the mesh path cannot decide them either.
+
+The approach (`BZK_COPLANAR`, gxsect `copl_setup`, gbool rebuild):
+
+- **Contact planes.** Planes on which faces of both solids lie (within 1e3 tau). Every edge of
+  a face on such a plane is an in-plane edge.
+- **Arrangement in the plane.** In-plane edges of a and b are sampled to the section's coarse
+  deflection; where two come within twice that plus the margin, Newton's method on the two
+  curves in the plane's coordinates finds their crossing. A close pair that leads to no
+  crossing (a near miss or a touch), a crossing at less than 1e-3 rad, next to a vertex, or two
+  crossings close together: refused. Each in-plane edge is cut at its crossings, and each piece
+  lies inside one face of the other solid on the plane or outside all of them (its middle,
+  classified on that face's domain; undecided: refused).
+- **No section along the plane.** Pairs of faces on one contact plane are skipped; so is a face
+  on it against a face of the other solid that touches the plane only along its own in-plane
+  edges (a plane, or a cylinder or cone whose axis is the plane's normal, with its boundary on
+  one side). Their contact is the arrangement. A curve between two walls that leave the plane
+  on the same side starts at a crossing of their in-plane edges: the root search of one of
+  those edges on the other wall meets the crossing, which becomes one event for both.
+- **Faces decide their own pieces.** An in-plane edge piece is not In or Out of the other
+  solid: it is on its boundary. Every piece becomes a result edge, and each face that could use
+  it decides, from where it lies next to the piece: a face on the plane, on a face of the other
+  solid there, is on it with outward normals alike or opposite; a face leaving the plane is
+  inside the other solid where it leaves toward that face's inside; a piece outside the other
+  solid's faces is In or Out by a ray. Across a piece of the other solid's edge inside one of
+  its faces, a face on the plane is on the other solid's face on one side and, on the other,
+  inside it exactly where that edge is concave. A face uses a piece where it is kept on one
+  side only, with that side on its left.
+- **Keep rules.** Fuse keeps a's faces outside b or on b's faces with alike normals, b's
+  outside a; common keeps both inside, and a's on alike; a cut keeps a's outside and a's on
+  opposite normals, and b's inside (reversed). Pieces used by no face are dropped.
+
+What it covers: a boss, pocket or blind hole inside a face or past its edge, a cap over a whole
+face, two parts on a common base, cylinders stacked on their end faces. What it does not yet:
+boundaries that touch or overlap in the plane (two walls flush), a vertex on the other solid's
+boundary, an empty common (opposite normals only), contact on curved surfaces (coaxial
+cylinders of one radius), and a tool whose wall crosses the contact plane next to its face
+there.

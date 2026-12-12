@@ -1410,3 +1410,20 @@ case): 200 ms budget refuses, none computes. No dev case comes near 20 s.
   left as they are.
 - r82 against r78/r77: shell 3 regressions fixed, nothing else changed; boolean +1
   (ftc_11 intersect-turned-copy), split and cut12 unchanged. No new wrong result. Speed 1.01-1.04x.
+
+## 2026-12-12 Contact in a common plane (BZK_COPLANAR, opt-in)
+Idea: faces of A and B lying in one plane (boss on a plate, pocket flush with a wall, side-by-side
+boxes) used to be refused as "degenerate mesh contact". Now the contact planes are found first, the
+in-plane arrangement of both solids' edges is computed exactly (vertex-vertex, vertex-edge, edge-edge
+crossings by Newton in plane coordinates, collinear/cocircular overlaps), pairs of faces in the same
+plane are skipped by the section, and each face decides its contact pieces itself (Same/Opp/In/Out by
+wedge classification). See DESIGN.md.
+- Constructed cases (bench construct: 19 shapes x fuse/cut/intersect = 57): 44 match OCCT volume and are
+  valid, 13 refused. Of the refused, 11 are intersects with an empty or zero-thickness result (OCCT
+  gives no volume either), 1 is identical boxes cut (empty), 2 are a cylinder tangent to a side face
+  (a different degeneracy).
+- Fuzz (coplanar, cylinder, tangent-cyl kinds; seeds 31-34, 600 cases): 0 wrong results.
+- Dev regression boolean/split/cut12 with the switch on: no status change except what r82 already gave,
+  speed 0.99-1.01 (the dev corpus has almost no exact coplanar contact; the gain is for modelling
+  operations like Bezier's extrude-on-face, which these constructed cases mimic).
+Kept, still opt-in until a wider regression is done.

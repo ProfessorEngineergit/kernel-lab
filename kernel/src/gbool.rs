@@ -1371,6 +1371,8 @@ enum St {
     Unknown,
     In,
     Out,
+    /// On the other solid's boundary (a vertex in a contact plane).
+    On,
 }
 
 /// The boolean, first on a mesh of 1/1000 of the parts' size; where the mesh's topology and the
@@ -1386,6 +1388,71 @@ fn note_spot(p: P3) {
 }
 
 /// The parts' size: the larger diagonal of their vertices' boxes.
+/// Where a face lies against the other solid next to an edge in a contact plane.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Loc {
+    In,
+    Out,
+    /// On a face of the other solid, outward normals alike or opposite.
+    Same,
+    Opp,
+}
+
+/// Whether solid s keeps a face where it lies at l (s = 1 is the tool of a cut): a face on a
+/// face of the other solid with the same outward normal is kept once (from a), with opposite
+/// normals only by a cut (from a).
+fn keeps(s: usize, op: BoolOp, l: Loc) -> bool {
+    matches!(
+        (op, s, l),
+        (BoolOp::Fuse, 0, Loc::Out | Loc::Same) | (BoolOp::Fuse, 1, Loc::Out) | (BoolOp::Common, 0, Loc::In | Loc::Same) | (BoolOp::Common, 1, Loc::In) | (BoolOp::Cut, 0, Loc::Out | Loc::Opp) | (BoolOp::Cut, 1, Loc::In)
+    )
+}
+
+/// At p on edge e of g (tangent t along the edge's curve), the direction into face f of g (used
+/// forward or not), and f's outward normal there.
+fn into_face(g: &GBrep, f: usize, p: P3, t: P3, fw: bool) -> (P3, P3) {
+    let fc = &g.faces[f];
+    let uv = fc.surf.invert(p, None);
+    let n = unit(fc.surf.normal(uv[0], uv[1]));
+    let tu = if fw { t } else { mul(t, -1.0) };
+    (unit(cross(n, tu)), out_normal(fc, uv))
+}
+
+/// Where the solid g lies at the point p of its edge (tangent t along the edge's curve; inc:
+/// the two faces of g there, each with the direction it uses the edge), seen in the direction v
+/// across the edge from a face with outward normal nf: on one of the two faces (v along it:
+/// with normals alike or opposite), else inside or outside g's wedge there.
+fn wedge_loc(g: &GBrep, inc: &[(usize, bool)], p: P3, t: P3, v: P3, nf: P3) -> R<Loc> {
+    if inc.len() != 2 {
+        return Err("boolean: an edge in contact not used by two faces".into());
+    }
+    let fs: Vec<(P3, P3)> = inc.iter().map(|&(f, fw)| into_face(g, f, p, t, fw)).collect();
+    for &(w, n) in &fs {
+        let c = dot(v, w);
+        if c > 1.0 - 1e-9 {
+            return Ok(if dot(nf, n) > 0.0 { Loc::Same } else { Loc::Opp });
+        }
+        if c > 1.0 - 1e-6 {
+            return Err("boolean: a face nearly along a face of the other solid".into());
+        }
+    }
+    let ((w1, n1), (_, n2)) = (fs[0], fs[1]);
+    let (d1, d2, cv) = (dot(v, n1), dot(v, n2), dot(w1, n2));
+    let neg = |x: f64| x < -1e-9;
+    if (d1.abs() > 1e-12 && d1.abs() < 1e-6) || (d2.abs() > 1e-12 && d2.abs() < 1e-6) {
+        return Err("boolean: a face nearly along a face of the other solid".into());
+    }
+    let inside = if cv.abs() < 1e-9 {
+        // A flat edge (both faces on one surface there): the side of either.
+        neg(d1)
+    } else if cv < 0.0 {
+        neg(d1) && neg(d2)
+    } else {
+        neg(d1) || neg(d2)
+    };
+    Ok(if inside { Loc::In } else { Loc::Out })
+}
+
 fn boolean_scale(a: &GBrep, b: &GBrep) -> f64 {
     let bbox = |g: &GBrep| {
         let mut lo = [f64::INFINITY; 3];
@@ -1585,12 +1652,13 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     let mut rays: [Option<Option<crate::gxsect::RayClass>>; 2] = [None, None];
     let xs = if exact { crate::gxsect::section(a, b, scale) } else { None };
     let touches = if xs.is_some() { crate::gxsect::take_touches() } else { Vec::new() };
+    let copl = if xs.is_some() { crate::gxsect::take_copl() } else { None };
     if exact && xs.is_none() {
         return Err("boolean: no exact section".into());
     }
     // Boundaries that do not meet: the solids are apart or one holds the other.
     if let (Some((xevs, xarcs)), true) = (&xs, apart_on()) {
-        if xevs.is_empty() && xarcs.is_empty() && touches.is_empty() {
+        if xevs.is_empty() && xarcs.is_empty() && touches.is_empty() && copl.is_none() {
             return apart(a, b, ops, scale);
         }
     }
@@ -1915,9 +1983,12 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     }
     lap("events and traces");
     let (out0, eorig0, arcs0) = (out, eorig, arcs);
+    let vmap0 = vmap;
     let mut results: Vec<GBrep> = Vec::with_capacity(ops.len());
     for &op in ops {
     forig.clear();
+    // Input vertices made in the result, per operation (each result has its own vertices).
+    let mut vmap = vmap0.clone();
     let mut out = out0.clone();
     let mut eorig = eorig0.clone();
     let arcs = &arcs0;
@@ -1927,8 +1998,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     // Per solid, per edge: (t, vertex, state before, state after) sorted by t.
     let mut cuts: [Vec<Vec<(f64, usize, St, St)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
     for ev in evv.values() {
-        if ev.side == 2 {
-            // A crossing of two section curves: on no edge.
+        if ev.side >= 2 {
+            // A crossing of two section curves (on no edge), or of two boundaries in a contact
+            // plane (made with the contact pieces).
             continue;
         }
         let s = ev.side as usize;
@@ -1944,6 +2016,34 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         cuts[s][ev.edge].push((ev.t, ev.v, bf, af));
     }
     let mut vst: [Vec<St>; 2] = [vec![St::Unknown; a.verts.len()], vec![St::Unknown; b.verts.len()]];
+    // Edges on the other solid's face in a contact plane, and their ends: on its boundary.
+    let mut one: [Vec<bool>; 2] = [vec![false; a.edges.len()], vec![false; b.edges.len()]];
+    if let Some(cp) = &copl {
+        for s in 0..2 {
+            for e in 0..solids[s].edges.len() {
+                if !cp.contact[s][e] {
+                    continue;
+                }
+                one[s][e] = true;
+                let ed = &solids[s].edges[e];
+                let pc = &cp.pieces[s][e];
+                if pc[0].inface.is_some() || pc[0].along.is_some() {
+                    vst[s][ed.v0] = St::On;
+                }
+                if pc[pc.len() - 1].inface.is_some() || pc[pc.len() - 1].along.is_some() {
+                    vst[s][ed.v1] = St::On;
+                }
+            }
+        }
+        // Vertices at contact points: on the other solid's boundary.
+        for x in &cp.cv {
+            for s in 0..2 {
+                if let Some(v) = x.v[s] {
+                    vst[s][v] = St::On;
+                }
+            }
+        }
+    }
     for s in 0..2 {
         for (e, c) in cuts[s].iter_mut().enumerate() {
             if c.is_empty() {
@@ -1958,6 +2058,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             let ed = &solids[s].edges[e];
             let (first, last) = (c[0].2, c.last().unwrap().3);
             for (v, st) in [(ed.v0, first), (ed.v1, last)] {
+                if vst[s][v] == St::On {
+                    continue;
+                }
                 if vst[s][v] != St::Unknown && vst[s][v] != st {
                     return Err("boolean: vertex state conflicts".into());
                 }
@@ -1975,6 +2078,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                         continue;
                     }
                     let (x, y) = (vst[s][ed.v0], vst[s][ed.v1]);
+                    if one[s][e] || x == St::On || y == St::On {
+                        continue;
+                    }
                     if x != St::Unknown && y != St::Unknown && x != y {
                         return Err("boolean: an uncut edge has ends on both sides".into());
                     }
@@ -2008,15 +2114,131 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             }
         }
     }
+    // Uncut edges with an end on the other solid's boundary (not themselves on it): the state
+    // of the other end, else of the edge's middle.
+    let mut est: [Vec<St>; 2] = [vec![St::Unknown; a.edges.len()], vec![St::Unknown; b.edges.len()]];
+    if copl.is_some() {
+        for s in 0..2 {
+            for (e, ed) in solids[s].edges.iter().enumerate() {
+                if one[s][e] || !cuts[s][e].is_empty() {
+                    continue;
+                }
+                let (x, y) = (vst[s][ed.v0], vst[s][ed.v1]);
+                if x != St::On && y != St::On {
+                    continue;
+                }
+                est[s][e] = if x != St::On { x } else if y != St::On { y } else {
+                    let c = ed.curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
+                    let p = c.at(0.5 * (ed.t0 + ed.t1));
+                    if rays[1 - s].is_none() {
+                        rays[1 - s] = Some(crate::gxsect::RayClass::new(solids[1 - s], scale));
+                    }
+                    match rays[1 - s].as_ref().and_then(|r| r.as_ref()).and_then(|r| r.inside(p)) {
+                        Some(true) => St::In,
+                        Some(false) => St::Out,
+                        None => return Err("boolean: an edge next to a contact not classified".into()),
+                    }
+                };
+                if est[s][e] == St::Unknown {
+                    return Err("boolean: an edge next to a contact not classified".into());
+                }
+            }
+        }
+    }
     // Result edges for kept pieces: per solid, per edge, the pieces (t0, t1, result edge).
     let mut pieces: [Vec<Vec<(f64, f64, Option<usize>)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
+    // Contact pieces: vertices at the crossings (the section's event there, if a curve ends
+    // there), and the state of each piece outside the other solid's faces.
+    let mut xv: Vec<usize> = Vec::new();
+    let mut cpst: [Vec<Vec<St>>; 2] = [Vec::new(), Vec::new()];
+    if let Some(cp) = &copl {
+        // A contact point is one vertex of the result: the section's event there, else the
+        // input vertex of a (or of b) there, else a new one.
+        for x in &cp.cv {
+            let v = match (x.ev, x.v) {
+                (Some(k), _) => evv[&k].v,
+                (None, [Some(va), _]) => *vmap[0][va].get_or_insert_with(|| {
+                    out.verts.push(a.verts[va].clone());
+                    out.verts.len() - 1
+                }),
+                (None, [None, Some(vb)]) => *vmap[1][vb].get_or_insert_with(|| {
+                    out.verts.push(b.verts[vb].clone());
+                    out.verts.len() - 1
+                }),
+                (None, [None, None]) => {
+                    out.verts.push(GVert { p: x.p, tol });
+                    out.verts.len() - 1
+                }
+            };
+            for s in 0..2 {
+                if let Some(w) = x.v[s] {
+                    if vmap[s][w].is_some_and(|y| y != v) {
+                        return Err("boolean: a contact point made twice".into());
+                    }
+                    vmap[s][w] = Some(v);
+                }
+            }
+            xv.push(v);
+        }
+        for s in 0..2 {
+            cpst[s] = vec![Vec::new(); solids[s].edges.len()];
+            for e in 0..solids[s].edges.len() {
+                if !cp.contact[s][e] {
+                    continue;
+                }
+                let c = solids[s].edges[e].curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
+                for pc in &cp.pieces[s][e] {
+                    let st = if pc.inface.is_some() || pc.along.is_some() {
+                        St::On
+                    } else {
+                        let p = c.at(0.5 * (pc.t0 + pc.t1));
+                        if rays[1 - s].is_none() {
+                            rays[1 - s] = Some(crate::gxsect::RayClass::new(solids[1 - s], scale));
+                        }
+                        match rays[1 - s].as_ref().and_then(|r| r.as_ref()).and_then(|r| r.inside(p)) {
+                            Some(true) => St::In,
+                            Some(false) => St::Out,
+                            None => return Err("boolean: a piece in a contact plane not classified".into()),
+                        }
+                    };
+                    cpst[s][e].push(st);
+                }
+            }
+        }
+    }
     for s in 0..2 {
         let want = if keep_out[s] { St::Out } else { St::In };
         for (e, ed) in solids[s].edges.iter().enumerate() {
+            if one[s][e] {
+                // Every piece made, each face of either solid deciding whether it uses it.
+                let cp = copl.as_ref().unwrap();
+                for pc in &cp.pieces[s][e] {
+                    // Along a piece of a: that piece's edge.
+                    if let (1, Some((ea, ja))) = (s, pc.along) {
+                        let id = pieces[0][ea][ja].2.ok_or("boolean: a piece along another without its edge")?;
+                        pieces[s][e].push((pc.t0, pc.t1, Some(id)));
+                        continue;
+                    }
+                    let mut map_v = |x: Option<usize>, own: usize| -> usize {
+                        match x {
+                            Some(i) => xv[i],
+                            None => *vmap[s][own].get_or_insert_with(|| {
+                                out.verts.push(solids[s].verts[own].clone());
+                                out.verts.len() - 1
+                            }),
+                        }
+                    };
+                    let (rv0, rv1) = (map_v(pc.x0, ed.v0), map_v(pc.x1, ed.v1));
+                    out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0: rv0, v1: rv1, tol: ed.tol, pcs: Vec::new() });
+                    eorig.push((s, e));
+                    pieces[s][e].push((pc.t0, pc.t1, Some(out.edges.len() - 1)));
+                }
+                continue;
+            }
             let c = &cuts[s][e];
             let mut bounds: Vec<(f64, Option<usize>, St)> = Vec::new();
             // (start parameter, start vertex or None for the edge's own, state of the piece)
-            bounds.push((ed.t0, None, if c.is_empty() { vst[s][ed.v0] } else { c[0].2 }));
+            bounds.push((ed.t0, None, if !c.is_empty() { c[0].2 } else if est[s][e] != St::Unknown { est[s][e] } else { vst[s][ed.v0] }));
             for x in c {
                 bounds.push((x.0, Some(x.1), x.3));
             }
@@ -2068,6 +2290,19 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     }
     // Faces: kept pieces of the old wires plus the new edges, chained in parameter space.
     let dummy = PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] };
+    let g_of = |s: usize| solids[s];
+    // Faces of each edge (with the direction they use it), for edges in contact.
+    let mut incid: [Vec<Vec<(usize, bool)>>; 2] = [Vec::new(), Vec::new()];
+    if copl.is_some() {
+        for s in 0..2 {
+            incid[s] = vec![Vec::new(); solids[s].edges.len()];
+            for (f, fc) in solids[s].faces.iter().enumerate() {
+                for &(e, fw) in fc.wires.iter().flatten() {
+                    incid[s][e].push((f, fw));
+                }
+            }
+        }
+    }
     for s in 0..2 {
         let g = solids[s];
         let other = solids[1 - s];
@@ -2077,7 +2312,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             // A face no intersection curve touches, all of whose edges are kept whole, is the
             // input face unchanged: its wires carry over edge for edge (no chaining, and no
             // boundary checks: the input face passed them).
-            if !arcs.iter().any(|x| if s == 0 { x.fa == fi } else { x.fb == fi })
+            let in_contact = copl.as_ref().is_some_and(|cp| f.wires.iter().flatten().any(|&(e, _)| one[s][e]) || cp.pieces[1 - s].iter().flatten().any(|pc| pc.inface == Some(fi)));
+            if !in_contact
+                && !arcs.iter().any(|x| if s == 0 { x.fa == fi } else { x.fb == fi })
                 && f.wires.iter().flatten().all(|&(e, _)| matches!(pieces[s][e].as_slice(), [(_, _, Some(_))]))
             {
                 let nf = out.faces.len();
@@ -2113,9 +2350,65 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                         }
                     };
                     let pcu = if !fw && p2.is_some() { p2.clone().unwrap() } else { p1.clone() };
-                    for &(t0, t1, id) in &pieces[s][e] {
+                    // An edge in a contact plane: each piece used where this face is kept on
+                    // its side of it (on the other solid's face: by the side the face leaves
+                    // the plane to, or alike or opposite when in the plane itself).
+                    let mut skip: Vec<bool> = Vec::new();
+                    if one[s][e] {
+                        let cp = copl.as_ref().unwrap();
+                        let c = ed.curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
+                        for (j, pc) in cp.pieces[s][e].iter().enumerate() {
+                            let loc = match pc.inface {
+                                None if pc.along.is_some() => {
+                                    // Along an edge of the other solid: by its wedge there.
+                                    let (eo, _) = pc.along.unwrap();
+                                    let (p, d) = c.d1(0.5 * (pc.t0 + pc.t1));
+                                    let (w, nf) = into_face(g_of(s), fi, p, unit(d), fw);
+                                    let co = other.edges[eo].curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
+                                    let (_, dob) = co.d1(crate::gxsect::param_near(co, p, other.edges[eo].t0, other.edges[eo].t1));
+                                    wedge_loc(other, &incid[1 - s][eo], p, unit(dob), w, nf)?
+                                }
+                                None => if cpst[s][e][j] == St::In { Loc::In } else { Loc::Out },
+                                Some(g) => {
+                                    let (p, d) = c.d1(0.5 * (pc.t0 + pc.t1));
+                                    let fo = &other.faces[g];
+                                    let ng = out_normal(fo, fo.surf.invert(p, None));
+                                    if cp.face_pl[s][fi].is_some() {
+                                        let nf = out_normal(f, f.surf.invert(p, None));
+                                        if dot(nf, ng) > 0.0 { Loc::Same } else { Loc::Opp }
+                                    } else {
+                                        let (w, _) = into_face(g_of(s), fi, p, unit(d), fw);
+                                        let x = dot(w, ng);
+                                        if x.abs() < 1e-6 {
+                                            return Err("boolean: a face tangent to a contact plane".into());
+                                        }
+                                        if x < 0.0 { Loc::In } else { Loc::Out }
+                                    }
+                                }
+                            };
+                            skip.push(!keeps(s, op, loc));
+                        }
+                    }
+                    for (j, &(t0, t1, id)) in pieces[s][e].iter().enumerate() {
                         let Some(id) = id else { continue };
+                        if skip.get(j).copied().unwrap_or(false) {
+                            continue;
+                        }
                         let re = &out.edges[id];
+                        // b's piece along a's: a's edge, in a's direction.
+                        if s == 1 && one[s][e] && copl.as_ref().unwrap().pieces[s][e][j].along.is_some() {
+                            let Some(ax) = plane else { return Err("boolean: an edge along another on a curved face".into()) };
+                            let c = re.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
+                            let cb = ed.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
+                            let tm = 0.5 * (re.t0 + re.t1);
+                            let (pm, da) = c.d1(tm);
+                            let (_, db) = cb.d1(crate::gxsect::param_near(cb, pm, t0, t1));
+                            let fw2 = if dot(da, db) > 0.0 { fw } else { !fw };
+                            let (a0, a1) = (local2(&ax, c.at(re.t0)), local2(&ax, c.at(re.t1)));
+                            let (v0, v1, uv0, uv1) = if fw2 { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+                            uses.push(Use { e: id, fw: fw2, pc: dummy.clone(), pc2: None, v0, v1, uv0, uv1 });
+                            continue;
+                        }
                         let (a0, a1) = match plane {
                             Some(ax) => {
                                 let c = re.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
@@ -2152,6 +2445,39 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 };
                 let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
                 uses.push(Use { e: arc.e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+            }
+            // Edges of the other solid on this face in a contact plane: used where this face is
+            // kept on one side of them only, that side on the left.
+            if let (Some(cp), Some(k)) = (copl.as_ref(), copl.as_ref().and_then(|cp| cp.face_pl[s][fi])) {
+                let o = 1 - s;
+                for e2 in 0..other.edges.len() {
+                    if !cp.contact[o][e2] {
+                        continue;
+                    }
+                    for (j, pc) in cp.pieces[o][e2].iter().enumerate() {
+                        if pc.inface != Some(fi) {
+                            continue;
+                        }
+                        let Some(ax) = plane else { return Err("boolean: a contact face that is not a plane".into()) };
+                        let c = other.edges[e2].curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
+                        let (p, d) = c.d1(0.5 * (pc.t0 + pc.t1));
+                        let t = unit(d);
+                        let nf = out_normal(f, f.surf.invert(p, None));
+                        let lv = unit(cross(unit(f.surf.normal(0.0, 0.0)), t));
+                        let _ = k;
+                        let kl = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, lv, nf)?);
+                        let kr = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, mul(lv, -1.0), nf)?);
+                        if kl == kr {
+                            continue;
+                        }
+                        let id = pieces[o][e2][j].2.ok_or("boolean: an edge in contact without a result edge")?;
+                        let re = &out.edges[id];
+                        let (a0, a1) = (local2(&ax, c.at(re.t0)), local2(&ax, c.at(re.t1)));
+                        let fw = kl;
+                        let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+                        uses.push(Use { e: id, fw, pc: dummy.clone(), pc2: None, v0, v1, uv0, uv1 });
+                    }
+                }
             }
             if uses.is_empty() {
                 continue;
@@ -2206,6 +2532,39 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         }
     }
     lap("faces");
+    // Edges in contact that no face uses (both sides kept or both dropped): left out.
+    if copl.is_some() {
+        let mut used = vec![false; out.edges.len()];
+        for f in &out.faces {
+            for &(e, _) in f.wires.iter().flatten() {
+                used[e] = true;
+            }
+        }
+        if used.iter().any(|x| !x) {
+            let mut map = vec![usize::MAX; out.edges.len()];
+            let mut edges = Vec::new();
+            let mut eo = Vec::new();
+            for (e, ed) in out.edges.iter().enumerate() {
+                if used[e] {
+                    map[e] = edges.len();
+                    edges.push(ed.clone());
+                    eo.push(eorig.get(e).copied().unwrap_or((9, 0)));
+                }
+            }
+            for f in &mut out.faces {
+                for w in &mut f.wires {
+                    for x in w.iter_mut() {
+                        x.0 = map[x.0];
+                    }
+                }
+            }
+            out.edges = edges;
+            eorig = eo;
+        }
+        if out.faces.is_empty() {
+            return Err("boolean: empty result".into());
+        }
+    }
     // Faces that touched along a line (no curve between them): a result keeping both there
     // would be two parts joined along that line.
     if !touches.is_empty() {

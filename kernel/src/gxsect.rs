@@ -1184,6 +1184,513 @@ fn tangent_touch() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_TOUCH").is_some())
 }
 
+/// Contact of the two solids in common planes (faces of both on one plane): the planes, the
+/// faces and edges of each solid in them, and per in-plane edge the face of the other solid in
+/// that plane that holds it (None: it lies outside the other solid's faces there).
+#[derive(Clone, Default)]
+pub(crate) struct Copl {
+    pub planes: Vec<(P3, P3)>,
+    pub face_pl: [Vec<Option<usize>>; 2],
+    /// Contact planes of each edge (one, or two where it is the line where two of them meet).
+    pub edge_pl: [Vec<Vec<usize>>; 2],
+    /// Points where the boundaries of the two solids meet in a contact plane: a crossing of two
+    /// edges, a vertex of one solid on an edge of the other, or a vertex of each.
+    pub cv: Vec<CVert>,
+    /// In-plane edges in contact (cut at contact points, inside a face of the other solid, or
+    /// along an edge of it): their pieces.
+    pub contact: [Vec<bool>; 2],
+    pub pieces: [Vec<Vec<CPiece>>; 2],
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CVert {
+    pub p: P3,
+    /// The vertex of each solid there, if any.
+    pub v: [Option<usize>; 2],
+    /// Edges through it, with their parameters there (ends included).
+    pub on: Vec<(usize, usize, f64)>,
+    /// The section's event there, where an intersection curve ends at it.
+    pub ev: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CPiece {
+    pub t0: f64,
+    pub t1: f64,
+    /// Contact points at the ends (None: the edge's own vertex, not in contact).
+    pub x0: Option<usize>,
+    pub x1: Option<usize>,
+    /// The face of the other solid holding the piece, or the other solid's edge and its piece
+    /// that the piece runs along.
+    pub inface: Option<usize>,
+    pub along: Option<(usize, usize)>,
+}
+
+thread_local! {
+    static COPL: std::cell::RefCell<Option<Copl>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The coplanar contact the last section found, if any.
+pub(crate) fn take_copl() -> Option<Copl> {
+    COPL.with(|c| c.borrow_mut().take())
+}
+
+pub(crate) fn coplanar_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_COPLANAR").is_some())
+}
+
+/// A polyline within `defl` of an edge (its ends exact).
+fn edge_poly(ed: &crate::gbrep::GEdge, defl: f64) -> Option<Vec<P3>> {
+    let c = ed.curve.as_ref()?;
+    let n = match c {
+        Curve::Line { .. } => 1,
+        Curve::Circle { r, .. } => {
+            let h = 2.0 * (1.0 - (defl / r.abs()).min(1.0)).acos();
+            (((ed.t1 - ed.t0).abs() / h.max(1e-6)).ceil() as usize).clamp(4, 1 << 14)
+        }
+        Curve::Ellipse { a, b, .. } => {
+            let r = a.abs().max(b.abs());
+            let h = 2.0 * (1.0 - (defl / r).min(1.0)).acos();
+            (((ed.t1 - ed.t0).abs() / h.max(1e-6)).ceil() as usize).clamp(8, 1 << 14)
+        }
+        Curve::Nurbs(nb) => (16 * nb.pw.len()).clamp(256, 1 << 14),
+    };
+    Some((0..=n).map(|k| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64)).collect())
+}
+
+/// The coplanar contact of a and b, if any: faces of both on one plane (within 1e3 tau). Each
+/// in-plane edge of one solid must stay clear of the other solid's in-plane boundary (no two
+/// boundaries in a contact plane meet or cross), and is then inside one face of the other solid
+/// there or outside all of them. Outer None: refused.
+#[allow(clippy::too_many_arguments)]
+fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, margin: f64, cdefl: f64, ddefl: f64, doms: &mut [Vec<Option<FDom<'a>>>; 2]) -> Option<Option<Copl>> {
+    let ctol = 1e3 * tau;
+    let same = |p: &Ax, o: P3, n: P3| len(cross(n, p.z)) < 1e-9 && dot(sub(p.o, o), n).abs() < ctol;
+    let mut planes: Vec<(P3, P3)> = Vec::new();
+    for &(fa, fb) in pairs {
+        let (Surface::Plane(p), Surface::Plane(q)) = (&solids[0].faces[fa].surf, &solids[1].faces[fb].surf) else { continue };
+        if same(q, p.o, p.z) && !planes.iter().any(|&(o, n)| same(p, o, n)) {
+            planes.push((p.o, p.z));
+        }
+    }
+    if planes.is_empty() {
+        return Some(None);
+    }
+    let mut cp = Copl { planes, ..Default::default() };
+    for s in 0..2 {
+        let g = solids[s];
+        cp.face_pl[s] = vec![None; g.faces.len()];
+        cp.edge_pl[s] = vec![Vec::new(); g.edges.len()];
+        for (f, fc) in g.faces.iter().enumerate() {
+            if let Surface::Plane(p) = &fc.surf {
+                cp.face_pl[s][f] = cp.planes.iter().position(|&(o, n)| same(p, o, n));
+            }
+        }
+        for (f, fc) in g.faces.iter().enumerate() {
+            let Some(k) = cp.face_pl[s][f] else { continue };
+            for &(e, _) in fc.wires.iter().flatten() {
+                if !cp.edge_pl[s][e].contains(&k) {
+                    cp.edge_pl[s][e].push(k);
+                }
+            }
+        }
+    }
+    let common = |ka: &Vec<usize>, kb: &Vec<usize>| ka.iter().any(|k| kb.contains(k));
+    // Polylines of the in-plane edges, and their boxes.
+    struct EP {
+        e: usize,
+        pl: Vec<P3>,
+        lo: P3,
+        hi: P3,
+    }
+    let mut polys: [Vec<EP>; 2] = [Vec::new(), Vec::new()];
+    for s in 0..2 {
+        for e in 0..solids[s].edges.len() {
+            if cp.edge_pl[s][e].is_empty() {
+                continue;
+            }
+            let pl = edge_poly(&solids[s].edges[e], cdefl).or_else(|| dbg("a degenerate edge in a contact plane"))?;
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for q in &pl {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(q[i]);
+                    hi[i] = hi[i].max(q[i]);
+                }
+            }
+            polys[s].push(EP { e, pl, lo, hi });
+        }
+    }
+    let clr = 2.0 * cdefl + 2.0 * margin;
+    let apart = |x: &EP, y: &EP| (0..3).any(|i| x.lo[i] - clr > y.hi[i] || y.lo[i] - clr > x.hi[i]);
+    // The parameter of the point of an edge nearest p (from its polyline, then Newton), and
+    // the distance.
+    let foot = |ed: &crate::gbrep::GEdge, pl: &[P3], p: P3| -> Option<(f64, f64)> {
+        let c = ed.curve.as_ref()?;
+        let n = pl.len() - 1;
+        let (mut bi, mut bd) = (0usize, f64::INFINITY);
+        for i in 0..n {
+            let d = seg_seg(pl[i], pl[i + 1], p, p);
+            if d < bd {
+                bd = d;
+                bi = i;
+            }
+        }
+        let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+        let mut t = ed.t0 + (ed.t1 - ed.t0) * (bi as f64 + 0.5) / n as f64;
+        for _ in 0..40 {
+            let (q, d) = c.d1(t);
+            let dd = dot(d, d);
+            if dd <= 1e-300 {
+                break;
+            }
+            let step = dot(sub(p, q), d) / dd;
+            t = (t + step).clamp(lo, hi);
+            if step.abs() < 1e-15 * (hi - lo).max(1e-300) {
+                break;
+            }
+        }
+        Some((t, dist(c.at(t), p)))
+    };
+    // In-plane vertices of each solid, and the edges at them (with the parameter there).
+    let mut vat: [FxMapV; 2] = [FxMapV::default(), FxMapV::default()];
+    for s in 0..2 {
+        for x in &polys[s] {
+            let ed = &solids[s].edges[x.e];
+            vat[s].entry(ed.v0).or_default().push((x.e, ed.t0));
+            vat[s].entry(ed.v1).or_default().push((x.e, ed.t1));
+        }
+    }
+    let mut cvs: Vec<CVert> = Vec::new();
+    // A vertex of each solid at one point.
+    for (&va, ea) in vat[0].iter() {
+        let pa = solids[0].verts[va].p;
+        for (&vb, eb) in vat[1].iter() {
+            let d = dist(pa, solids[1].verts[vb].p);
+            if d < ctol {
+                let mut on: Vec<(usize, usize, f64)> = ea.iter().map(|&(e, t)| (0, e, t)).collect();
+                on.extend(eb.iter().map(|&(e, t)| (1, e, t)));
+                cvs.push(CVert { p: pa, v: [Some(va), Some(vb)], on, ev: None });
+            } else if d < clr {
+                return dbg("two vertices close together in a contact plane");
+            }
+        }
+    }
+    // A vertex of one solid on an edge of the other (inside it).
+    for s in 0..2 {
+        let o = 1 - s;
+        for (&v, es) in vat[s].iter() {
+            if cvs.iter().any(|c| c.v[s] == Some(v)) {
+                continue;
+            }
+            let p = solids[s].verts[v].p;
+            let pv = EP { e: 0, pl: Vec::new(), lo: p, hi: p };
+            for y in &polys[o] {
+                if apart(&pv, y) || !es.iter().any(|&(e, _)| common(&cp.edge_pl[s][e], &cp.edge_pl[o][y.e])) {
+                    continue;
+                }
+                let ed = &solids[o].edges[y.e];
+                let (t, d) = foot(ed, &y.pl, p)?;
+                if d >= clr {
+                    continue;
+                }
+                let ends = [solids[o].verts[ed.v0].p, solids[o].verts[ed.v1].p];
+                if d >= ctol || ends.iter().any(|q| dist(*q, p) < clr) {
+                    return dbg("a vertex next to a boundary in a contact plane");
+                }
+                let i = match cvs.iter().position(|c| c.v[s] == Some(v)) {
+                    Some(i) => i,
+                    None => {
+                        let mut vv = [None, None];
+                        vv[s] = Some(v);
+                        cvs.push(CVert { p, v: vv, on: es.iter().map(|&(e, t)| (s, e, t)).collect(), ev: None });
+                        cvs.len() - 1
+                    }
+                };
+                cvs[i].on.push((o, y.e, t));
+            }
+        }
+    }
+    // Pairs of edges along one curve (lines on one line, arcs of one circle).
+    let mut along: Vec<(usize, usize)> = Vec::new();
+    let colinear = |ca: &Curve, cb: &Curve| -> bool {
+        match (ca, cb) {
+            (Curve::Line { p: pa, d: da }, Curve::Line { p: pb, d: db }) => {
+                let (ua, ub) = (unit(*da), unit(*db));
+                let r = sub(*pb, *pa);
+                len(cross(ua, ub)) < 1e-9 && len(sub(r, mul(ua, dot(r, ua)))) < ctol
+            }
+            (Curve::Circle { ax: a1, r: r1 }, Curve::Circle { ax: a2, r: r2 }) => dist(a1.o, a2.o) < ctol && (r1 - r2).abs() < ctol && len(cross(a1.z, a2.z)) < 1e-9,
+            _ => false,
+        }
+    };
+    for x in &polys[0] {
+        for y in &polys[1] {
+            if apart(x, y) || !common(&cp.edge_pl[0][x.e], &cp.edge_pl[1][y.e]) {
+                continue;
+            }
+            let (eda, edb) = (&solids[0].edges[x.e], &solids[1].edges[y.e]);
+            let (ca, cb) = (eda.curve.as_ref()?, edb.curve.as_ref()?);
+            if colinear(ca, cb) {
+                // Along one curve: they share a piece if one's interior point lies on the other.
+                let shares = x.pl.windows(2).map(|w| mul(add(w[0], w[1]), 0.5)).chain(y.pl.windows(2).map(|w| mul(add(w[0], w[1]), 0.5))).any(|q| {
+                    let (_, da) = foot(eda, &x.pl, q).unwrap_or((0.0, f64::INFINITY));
+                    let (_, db) = foot(edb, &y.pl, q).unwrap_or((0.0, f64::INFINITY));
+                    da < ctol && db < ctol
+                });
+                if shares {
+                    along.push((x.e, y.e));
+                }
+                continue;
+            }
+            // Transversal: crossings by Newton's method from each close pair of segments.
+            let n = cp.planes[*cp.edge_pl[0][x.e].iter().find(|k| cp.edge_pl[1][y.e].contains(k)).unwrap()].1;
+            let u = unit(if n[0].abs() < 0.9 { cross(n, [1.0, 0.0, 0.0]) } else { cross(n, [0.0, 1.0, 0.0]) });
+            let v = cross(n, u);
+            let (na, nb) = (x.pl.len() - 1, y.pl.len() - 1);
+            for i in 0..na {
+                for j in 0..nb {
+                    if seg_seg(x.pl[i], x.pl[i + 1], y.pl[j], y.pl[j + 1]) >= clr {
+                        continue;
+                    }
+                    let mut ta = eda.t0 + (eda.t1 - eda.t0) * (i as f64 + 0.5) / na as f64;
+                    let mut tb = edb.t0 + (edb.t1 - edb.t0) * (j as f64 + 0.5) / nb as f64;
+                    let mut ok = false;
+                    for _ in 0..60 {
+                        let ((p, da), (q, db)) = (ca.d1(ta), cb.d1(tb));
+                        let r = sub(p, q);
+                        let (f0, f1) = (dot(r, u), dot(r, v));
+                        if (f0 * f0 + f1 * f1).sqrt() < 1e-3 * tau {
+                            ok = true;
+                            break;
+                        }
+                        let (a00, a01, a10, a11) = (dot(da, u), -dot(db, u), dot(da, v), -dot(db, v));
+                        let det = a00 * a11 - a01 * a10;
+                        if det.abs() < 1e-300 {
+                            break;
+                        }
+                        ta -= (a11 * f0 - a01 * f1) / det;
+                        tb -= (-a10 * f0 + a00 * f1) / det;
+                        if !ta.is_finite() || !tb.is_finite() {
+                            break;
+                        }
+                    }
+                    let inr = |t: f64, ed: &crate::gbrep::GEdge| t >= ed.t0.min(ed.t1) - 1e-12 && t <= ed.t0.max(ed.t1) + 1e-12;
+                    // A meeting at a contact point already found (a vertex of one on the other,
+                    // or of both) that lies on both edges.
+                    let p_est = if ok { ca.at(ta) } else { mul(add(x.pl[i], y.pl[j]), 0.5) };
+                    if let Some(c) = cvs.iter().find(|c| dist(c.p, p_est) < 4.0 * clr) {
+                        if c.on.iter().any(|o| o.0 == 0 && o.1 == x.e) && c.on.iter().any(|o| o.0 == 1 && o.1 == y.e) {
+                            continue;
+                        }
+                        // An edge ending at the point, the other passing it: the end's contact.
+                        if (c.v[0].is_some() && (eda.v0 == c.v[0].unwrap() || eda.v1 == c.v[0].unwrap()) && c.on.iter().any(|o| o.0 == 1 && o.1 == y.e))
+                            || (c.v[1].is_some() && (edb.v0 == c.v[1].unwrap() || edb.v1 == c.v[1].unwrap()) && c.on.iter().any(|o| o.0 == 0 && o.1 == x.e))
+                        {
+                            continue;
+                        }
+                    }
+                    if !ok || !inr(ta, eda) || !inr(tb, edb) {
+                        return dbg("boundaries come close without crossing in a contact plane");
+                    }
+                    let ((p, da), (q, db)) = (ca.d1(ta), cb.d1(tb));
+                    if dist(p, q) > ctol {
+                        return dbg("crossing boundaries apart off a contact plane");
+                    }
+                    if len(cross(unit(da), unit(db))) < 1e-3 {
+                        return dbg("boundaries touch in a contact plane");
+                    }
+                    let pt = mul(add(p, q), 0.5);
+                    let ends = [solids[0].verts[eda.v0].p, solids[0].verts[eda.v1].p, solids[1].verts[edb.v0].p, solids[1].verts[edb.v1].p];
+                    if ends.iter().any(|w| dist(*w, pt) < clr) {
+                        return dbg("a vertex on a boundary in a contact plane");
+                    }
+                    if cvs.iter().any(|c| c.v == [None, None] && c.on.iter().any(|o| o.0 == 0 && o.1 == x.e) && dist(c.p, pt) < 1e4 * tau) {
+                        continue;
+                    }
+                    cvs.push(CVert { p: pt, v: [None, None], on: vec![(0, x.e, ta), (1, y.e, tb)], ev: None });
+                }
+            }
+        }
+    }
+    // Contact points apart from each other.
+    for (i, x) in cvs.iter().enumerate() {
+        if cvs[i + 1..].iter().any(|y| dist(x.p, y.p) < clr) {
+            return dbg("contact points close together in a contact plane");
+        }
+    }
+    cp.cv = cvs;
+    // Each in-plane edge, piece by piece between contact points: along an edge of the other
+    // solid, inside one face of it in the plane, or outside them.
+    for s in 0..2 {
+        let o = 1 - s;
+        cp.contact[s] = vec![false; solids[s].edges.len()];
+        cp.pieces[s] = vec![Vec::new(); solids[s].edges.len()];
+        for x in &polys[s] {
+            let e = x.e;
+            let ed = &solids[s].edges[e];
+            let c = ed.curve.as_ref()?;
+            let span = (ed.t1 - ed.t0).abs();
+            // Contact points on the edge: at its ends (x0, x1) and inside it.
+            let mut inner: Vec<(f64, usize)> = Vec::new();
+            let (mut x0, mut x1) = (None, None);
+            for (i, cv) in cp.cv.iter().enumerate() {
+                for &(so, eo, t) in &cv.on {
+                    if so != s || eo != e {
+                        continue;
+                    }
+                    if (t - ed.t0).abs() <= 1e-12 * span.max(1.0) && cv.v[s] == Some(ed.v0) {
+                        x0 = Some(i);
+                    } else if (t - ed.t1).abs() <= 1e-12 * span.max(1.0) && cv.v[s] == Some(ed.v1) {
+                        x1 = Some(i);
+                    } else {
+                        inner.push((t, i));
+                    }
+                }
+            }
+            inner.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut bounds: Vec<(f64, Option<usize>)> = vec![(ed.t0, x0)];
+            bounds.extend(inner.iter().map(|&(t, i)| (t, Some(i))));
+            bounds.push((ed.t1, x1));
+            let mut pcs = Vec::new();
+            for w in bounds.windows(2) {
+                let p = c.at(0.5 * (w[0].0 + w[1].0));
+                let mut pc = CPiece { t0: w[0].0, t1: w[1].0, x0: w[0].1, x1: w[1].1, inface: None, along: None };
+                // Along an edge of the other solid.
+                for &(ea, eb) in &along {
+                    let eo = if s == 0 { (ea == e).then_some(eb) } else { (eb == e).then_some(ea) };
+                    let Some(eo) = eo else { continue };
+                    let y = polys[o].iter().find(|y| y.e == eo).unwrap();
+                    let (_, d) = foot(&solids[o].edges[eo], &y.pl, p)?;
+                    if d < ctol {
+                        pc.along = Some((eo, usize::MAX));
+                    }
+                }
+                if pc.along.is_none() {
+                    for g in 0..solids[o].faces.len() {
+                        let Some(k) = cp.face_pl[o][g] else { continue };
+                        if !cp.edge_pl[s][e].contains(&k) {
+                            continue;
+                        }
+                        if doms[o][g].is_none() {
+                            doms[o][g] = Some(face_dom(solids[o], g, cdefl, Some(ddefl))?);
+                        }
+                        let (inside, _) = doms[o][g].as_ref().unwrap().classify(&solids[o].faces[g].surf, p, margin).or_else(|| dbg("an in-plane edge near a boundary of the other solid"))?;
+                        if inside {
+                            if pc.inface.is_some() {
+                                return dbg("an in-plane edge inside two faces");
+                            }
+                            pc.inface = Some(g);
+                        }
+                    }
+                }
+                pcs.push(pc);
+            }
+            cp.contact[s][e] = pcs.len() > 1 || pcs[0].inface.is_some() || pcs[0].along.is_some();
+            if cp.contact[s][e] {
+                cp.pieces[s][e] = pcs;
+            }
+        }
+    }
+    // Pieces along each other: each of a's with the piece of b on the same stretch.
+    for e in 0..solids[0].edges.len() {
+        for j in 0..cp.pieces[0][e].len() {
+            let Some((eb, _)) = cp.pieces[0][e][j].along else { continue };
+            let pa = &cp.pieces[0][e][j];
+            let ca = solids[0].edges[e].curve.as_ref()?;
+            let ma = ca.at(0.5 * (pa.t0 + pa.t1));
+            let cb = solids[1].edges[eb].curve.as_ref()?;
+            let jb = cp.pieces[1][eb].iter().position(|pb| pb.along.map(|x| x.0) == Some(e) && dist(cb.at(0.5 * (pb.t0 + pb.t1)), ma) < 1e4 * tau).or_else(|| dbg("pieces along each other do not match"))?;
+            let pb = &cp.pieces[1][eb][jb];
+            let ends_a = [pa.x0, pa.x1];
+            if !(ends_a == [pb.x0, pb.x1] || ends_a == [pb.x1, pb.x0]) || pa.x0.is_none() || pa.x1.is_none() {
+                return dbg("pieces along each other end apart");
+            }
+            cp.pieces[0][e][j].along = Some((eb, jb));
+            cp.pieces[1][eb][jb].along = Some((e, j));
+        }
+    }
+    if cp.pieces[1].iter().flatten().any(|p| p.along.is_some_and(|x| x.1 == usize::MAX)) {
+        return dbg("pieces along each other do not match");
+    }
+    Some(Some(cp))
+}
+
+type FxMapV = crate::fxhash::FxMap<usize, Vec<(usize, f64)>>;
+
+/// The parameter of the point of curve c nearest p, in [t0, t1] (from 64 samples, then Newton).
+pub(crate) fn param_near(c: &Curve, p: P3, t0: f64, t1: f64) -> f64 {
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let mut t = lo;
+    let mut bd = f64::INFINITY;
+    for k in 0..=64 {
+        let u = lo + (hi - lo) * k as f64 / 64.0;
+        let d = dist(c.at(u), p);
+        if d < bd {
+            bd = d;
+            t = u;
+        }
+    }
+    for _ in 0..40 {
+        let (q, d) = c.d1(t);
+        let dd = dot(d, d);
+        if dd <= 1e-300 {
+            break;
+        }
+        let step = dot(sub(p, q), d) / dd;
+        t = (t + step).clamp(lo, hi);
+        if step.abs() < 1e-15 * (hi - lo).max(1e-300) {
+            break;
+        }
+    }
+    t
+}
+
+/// For a face g of solid o not in contact plane k but with an edge in it: whether g lies on one
+/// side of the plane, touching it only along its in-plane edges and their ends (Some(true)), or
+/// has no edge in it (Some(false)). None: refused (it crosses the plane, or its surface is one
+/// whose side cannot be read from its boundary).
+fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cdefl: f64) -> Option<bool> {
+    let fc = &g.faces[f];
+    if !fc.wires.iter().flatten().any(|&(e, _)| cp.edge_pl[o][e].contains(&k)) {
+        return Some(false);
+    }
+    let (po, n) = cp.planes[k];
+    let ok_surf = match &fc.surf {
+        Surface::Plane(_) => true,
+        Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
+        _ => false,
+    };
+    if !ok_surf {
+        return dbg("a face along a contact plane that is not a plane, or a cylinder or cone across it");
+    }
+    let ctol = 1e3 * tau;
+    let (mut pos, mut neg) = (false, false);
+    for &(e, _) in fc.wires.iter().flatten() {
+        if cp.edge_pl[o][e].contains(&k) {
+            continue;
+        }
+        let pl = edge_poly(&g.edges[e], cdefl)?;
+        let m = pl.len() - 1;
+        for (i, q) in pl.iter().enumerate() {
+            let d = dot(sub(*q, po), n);
+            if d.abs() <= ctol {
+                // Only an end may lie in the plane.
+                if i != 0 && i != m {
+                    return dbg("an edge touches a contact plane");
+                }
+                continue;
+            }
+            if d > 0.0 { pos = true } else { neg = true }
+        }
+    }
+    if pos && neg {
+        return dbg("a face crosses a contact plane along its edge");
+    }
+    Some(true)
+}
+
 /// Whether face f of g holds p (on its surface): None within 1e-5 of the size of its boundary.
 pub(crate) fn face_holds(g: &GBrep, f: usize, p: P3, scale: f64) -> Option<bool> {
     let dm = face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?;
@@ -1193,6 +1700,7 @@ pub(crate) fn face_holds(g: &GBrep, f: usize, p: P3, scale: f64) -> Option<bool>
 /// The exact section of solids a and b, or None where it cannot be decided exactly.
 pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)> {
     TOUCHES.with(|t| t.borrow_mut().clear());
+    COPL.with(|c| *c.borrow_mut() = None);
     NURBS_HI.with(|m| m.borrow_mut().clear());
     let tau = 1e-9 * scale.max(1.0);
     let margin = 1e-5 * scale;
@@ -1233,12 +1741,38 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         return dbg("no faces meet");
     }
     let mut doms: [Vec<Option<FDom>>; 2] = [(0..a.faces.len()).map(|_| None).collect(), (0..b.faces.len()).map(|_| None).collect()];
+    // Faces of both solids on a common plane: their boundaries there are handled by the
+    // boolean's rebuild (BZK_COPLANAR), not as crossings.
+    let mut copl = if coplanar_on() { copl_setup(solids, &pairs, tau, margin, cdefl, ddefl, &mut doms)? } else { None };
+    // Events at the crossings of boundaries in contact planes, made when a curve ends there.
+    let mut xev: Vec<Option<usize>> = vec![None; copl.as_ref().map_or(0, |c| c.cv.len())];
     let mut evs: Vec<XEv> = Vec::new();
     // Events of an edge against a face of the other solid, computed once.
     let mut ev_of: crate::fxhash::FxMap<(u8, usize, usize), Vec<usize>> = Default::default();
     let mut hulls: crate::fxhash::FxMap<(u8, usize), Option<crate::gfree::Hull>> = Default::default();
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
+        if let Some(cp) = &copl {
+            let (ka, kb) = (cp.face_pl[0][fa], cp.face_pl[1][fb]);
+            // Two faces on one contact plane.
+            if ka.is_some() && ka == kb {
+                continue;
+            }
+            // A face on a contact plane against one that touches the plane only along its own
+            // in-plane edges: they meet only there.
+            let mut skip = false;
+            for (f, o, g, k) in [(fa, 1usize, fb, ka), (fb, 0usize, fa, kb)] {
+                let _ = f;
+                if let Some(k) = k {
+                    if copl_one_sided(cp, solids[o], o, g, k, tau, cdefl)? {
+                        skip = true;
+                    }
+                }
+            }
+            if skip {
+                continue;
+            }
+        }
         let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
         // The implicit forms grow no faster than the distance: a face's box whose centre lies
         // farther from the other surface than the box's half diagonal holds no point of it, and
@@ -1702,6 +2236,32 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                         for t in roots {
                             let p = c.at(t);
+                            // A crossing of two boundaries in a contact plane, this edge's and one
+                            // of the other face's: one event for both.
+                            if let Some(cp) = &copl {
+                                let ow = &og.faces[of];
+                                let hit = cp.cv.iter().position(|x| {
+                                    dist(x.p, p) < 1e4 * tau
+                                        && x.on.iter().any(|o| o.0 == s as usize && o.1 == e)
+                                        && (x.on.iter().any(|o| o.0 == 1 - s as usize && ow.wires.iter().flatten().any(|y| y.0 == o.1)))
+                                });
+                                if let Some(xi) = hit {
+                                    let k = match xev[xi] {
+                                        Some(k) => k,
+                                        None => {
+                                            // On an edge of a (side 3: a contact point of the
+                                            // boundaries in a contact plane).
+                                            let x = &cp.cv[xi];
+                                            let &(_, ea, ta) = x.on.iter().find(|o| o.0 == 0)?;
+                                            evs.push(XEv { p: x.p, side: 3, edge: ea, t: ta, face: of, uv: osurf.invert(x.p, None) });
+                                            xev[xi] = Some(evs.len() - 1);
+                                            evs.len() - 1
+                                        }
+                                    };
+                                    list.push(k);
+                                    continue;
+                                }
+                            }
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             // Near the boundary: again on the face's boundary sampled to its own
                             // accuracy; on it within that accuracy refused.
@@ -1763,7 +2323,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let (d, ci, t) = best?;
             // The input's edges lie within their tolerance of their faces, so a crossing can sit
             // that far off the exact curve (the arc then ends at it through samples).
-            let etol = solids[evs[k].side as usize].edges[evs[k].edge].tol.min(1e-3 * scale);
+            let etol = solids[if evs[k].side == 1 { 1 } else { 0 }].edges[evs[k].edge].tol.min(1e-3 * scale);
             // With nearest-point distances (ellipses included) an end crossing more than twice
             // its edge's tolerance from the curve leaves a vertex that does not cover the curve's
             // end (BZK_NO_TIGHT_OFF: four times, as with the eccentric-angle distance).
@@ -2033,10 +2593,13 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     // A crossing of two curves: both pieces of each curve end there.
                     return 2u8;
                 }
+                if e.side == 3 {
+                    return 1u8;
+                }
                 let f = if e.side == 0 { fa } else { fb };
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
-            if (0..n).any(|i| used[i] != want(list[i].1)) {
+            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
                 if std::env::var_os("BZK_DEBUG").is_some() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
                     if std::env::var_os("BZK_DEBUG_POLY").is_some() {
@@ -2206,10 +2769,13 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     // A crossing of two curves: both pieces of each curve end there.
                     return 2u8;
                 }
+                if e.side == 3 {
+                    return 1u8;
+                }
                 let f = if e.side == 0 { fa } else { fb };
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
-            if (0..n).any(|i| used[i] != want(list[i].1)) {
+            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
                 if std::env::var_os("BZK_DEBUG").is_some() {
                     eprintln!("pair {fa} {fb} ({:?} / {:?}) curve {c:?}", std::mem::discriminant(sa), std::mem::discriminant(sb));
                     for (i, &(t, k)) in list.iter().enumerate() {
@@ -2239,6 +2805,19 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let e = x.ends.map(|(k0, k1)| (dist(evs[k0].p, x.curve.at(x.t0)), dist(evs[k1].p, x.curve.at(x.t1))));
             eprintln!("xarc {i} fa {} fb {} {:?} t {:.6}..{:.6} off {:.2e} {:.2e} ends {:?}", x.fa, x.fb, std::mem::discriminant(&x.curve), x.t0, x.t1, m.0, m.1, e);
         }
+    }
+    if let Some(cp) = copl.as_mut() {
+        // An edge in contact is crossed by no face of the other solid (its pieces are decided
+        // in the plane).
+        if evs.iter().any(|x| x.side < 2 && cp.contact[x.side as usize][x.edge]) {
+            return dbg("a crossing on an edge in contact");
+        }
+        for (x, k) in cp.cv.iter_mut().zip(xev.iter()) {
+            x.ev = *k;
+        }
+    }
+    if let Some(cp) = copl {
+        COPL.with(|c| *c.borrow_mut() = Some(cp));
     }
     Some((evs, arcs))
 }
@@ -3770,6 +4349,14 @@ impl<'a> RayClass<'a> {
                 }
                 for t in roots {
                     if t.abs() < 1e-6 * self.scale {
+                        // On the surface: undecided unless clearly outside the face (a point of
+                        // a contact plane beside the other solid's face there).
+                        if coplanar_on() {
+                            let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
+                            if let Some((false, _)) = dom.as_ref()?.classify(s, p, margin) {
+                                continue;
+                            }
+                        }
                         return None; // on the surface
                     }
                     if t < 0.0 {
