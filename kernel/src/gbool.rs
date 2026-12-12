@@ -2386,7 +2386,8 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
             // The next use's curves in another period of the surface (an edge's stored curve
             // and a new one placed apart): moved by whole periods to start where this one ends.
-            if period_chain_on() && plane.is_none() {
+            // (Not a seam's use: its two curves are a period apart by design.)
+            if period_chain_on() && plane.is_none() && uses[j].pc2.is_none() {
                 let mut sh = [0.0f64; 2];
                 for (d, per) in [(0usize, surf.uperiod()), (1, surf.vperiod())] {
                     if let Some(per) = per {

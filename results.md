@@ -1403,3 +1403,10 @@ Five holdout wrong results were timeouts (bench limit 60 s). The first entry poi
 each refinement round of an intersection curve and each face of a tessellation checks it and
 refuses ("time budget exceeded") once it has passed. 3047 cut-shifted (1.2 s, the slowest dev
 case): 200 ms budget refuses, none computes. No dev case comes near 20 s.
+
+### Period chain: skip seam uses (r82, 2026-12-12)
+- The period shift while chaining uses (d080d0b) broke three shells (3531, 3607, 4375: BRepCheck
+  invalid) because it also shifted uses of seam edges (two parameter curves). Seam uses are now
+  left as they are.
+- r82 against r78/r77: shell 3 regressions fixed, nothing else changed; boolean +1
+  (ftc_11 intersect-turned-copy), split and cut12 unchanged. No new wrong result. Speed 1.01-1.04x.
