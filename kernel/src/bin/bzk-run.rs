@@ -235,7 +235,42 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     }
     match (as_poly(a)?, as_poly(b)?) {
         (Some(x), Some(y)) => Ok(Shape::Poly(finish(boolean(&x, &y, op))?)),
-        _ => Err(Fail::Unsupported("boolean of curved solids on different axes".into())),
+        _ => {
+            // Curved solids on different axes: through the general B-rep boolean when both
+            // convert (planar solids, round cylinders).
+            if std::env::var_os("BZK_NO_PRIM_G").is_none() {
+                if let (Some(x), Some(y)) = (as_g(a)?, as_g(b)?) {
+                    return boolean_shapes(&Shape::G(x), &Shape::G(y), op);
+                }
+            }
+            Err(Fail::Unsupported("boolean of curved solids on different axes".into()))
+        }
+    }
+}
+
+/// A shape as a general B-rep: planar solids, and a prism of one slab whose region is one full
+/// circle (a cylinder).
+fn as_g(s: &Shape) -> Result<Option<bzk::gbrep::GBrep>, Fail> {
+    if let Some(p) = as_poly(s)? {
+        return Ok(Some(bzk::gprim::from_poly(&p)));
+    }
+    match s {
+        Shape::G(g) => Ok(Some(g.clone())),
+        Shape::Prism(p) if p.slabs.len() == 1 => {
+            let sl = &p.slabs[0];
+            if let [sh] = sl.r.as_slice() {
+                if let [lp] = sh.as_slice() {
+                    if let [Seg::Arc { c, r, a, b, .. }] = lp.as_slice() {
+                        if a == b && *r > 0.0 && sl.z1 > sl.z0 {
+                            let base = add(p.o, add(add(mul(p.x, c[0]), mul(p.y, c[1])), mul(p.z, sl.z0)));
+                            return Ok(Some(bzk::gprim::cylinder_brep(base, p.z, p.x, *r, sl.z1 - sl.z0)));
+                        }
+                    }
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
     }
 }
 
