@@ -1338,3 +1338,31 @@ tolerances. OCCT's repair (tools/fixvol: ShapeFix_Shape at 1e-7, max 1e-2, then 
 changes neither the deviations nor the volumes (2293 19855.0958, 1486 1300.48355, 3331
 998.95380), so OCCT gives no independent reference either. The checks stay as they are; these
 cases count as wrong. A reference from an independent reading would settle which one is right.
+
+## Check: non-manifold check meshes confirmed at 1/8 deflection (2026-12-12, all drivers)
+Five of the seven dev booleans counted wrong for bzk ("mesh not manifold": ftc_11 cut-turned,
+163, 1622, 2679 intersect/fuse, 3815 cut) failed the same way for native OCCT and occt-wasm,
+with the same solids, faces and volumes (to 4e-9 relative; 3815 differs by 2e-6). On 163
+(tools/meshedges) the bad mesh edges are where two faces meet at a wedge thinner than the
+deflection: their triangle vertices coincide and welded edges appear four times (11 at 0.05,
+12 at 0.01, none at 0.002). The checker now re-meshes a solid whose mesh is not manifold or not
+oriented at 1/8 of the deflection and keeps the finer report if it is closed, manifold and
+oriented, as it already did for self-intersections. A really non-manifold or misoriented solid
+stays so at any deflection; volume and all other checks are unchanged. Applied to every driver:
+the affected cases were re-run (bench: remesh script) and merged into
+results/occt-native-{abc,nist,holdout}.jsonl and results/occt-wasm-{abc,nist}.jsonl; OCCT gains
+7 abc and 1 NIST case on each. ftc_11 intersect-turned stays wrong for bzk (2 self-intersections
+at the finer mesh, volume 745.96886 vs OCCT 745.96946; mesh path, torus faces).
+
+## r78 (BZK_NO_BRANCH_LOW, BZK_NO_REFINE_CROSS on by default)
+r77 against r69: boolean +5 (1486 fuse/cut/intersect, 4106 fuse/cut), cut12 +3 (0002, 2016,
+3253; with the finer check), split, fillet, chamfer and shell unchanged; no new wrong result.
+
+## Fillet/chamfer refusals looked at (not changed)
+- "the blend runs past a side edge": 220, 3008, 4135 pass with BZK_REFLEX (opt-in since the
+  holdout found two wrong reflex ends); blend fuzz seeds 1-2 (600 cases, reflex on) found no
+  reflex-specific error (3 DIFFs of the known kind). 1622, 2710, 4003: the blend eats the side
+  edge (the tangent line passes its far vertex): needs blends that consume a face.
+- "an end of the edge does not join exactly three edges": 2223 (the end has two end faces, the
+  blend must be cut by both planes), 2364 (the blended edge continues straight into another
+  edge), 4314 (a line continuing tangentially into a spline edge between the same planes).
