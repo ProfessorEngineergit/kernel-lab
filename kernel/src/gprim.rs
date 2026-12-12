@@ -81,6 +81,36 @@ pub fn cylinder_brep(base: P3, axis: P3, x: P3, r: f64, h: f64) -> GBrep {
     g
 }
 
+/// A sphere about c of radius r, the axis along z and the seam meridian toward x; the poles
+/// are degenerate edges.
+pub fn sphere_brep(c: P3, z: P3, x: P3, r: f64) -> GBrep {
+    let ax = Ax::new(c, z, Some(x));
+    let tau = std::f64::consts::TAU;
+    let h = 0.5 * std::f64::consts::PI;
+    let mut g = GBrep::default();
+    g.verts.push(GVert { p: sub(c, mul(ax.z, r)), tol: TOL });
+    g.verts.push(GVert { p: add(c, mul(ax.z, r)), tol: TOL });
+    // Seam: the meridian in the x-z plane (its parameter is the latitude), south to north.
+    let mer = Ax::new(c, mul(ax.y, -1.0), Some(ax.x));
+    g.edges.push(GEdge {
+        curve: Some(Curve::Circle { ax: mer, r }),
+        t0: -h,
+        t1: h,
+        v0: 0,
+        v1: 1,
+        tol: TOL,
+        // Forward use at u = 2π (going north), reversed use at u = 0.
+        pcs: vec![(0, PCurve::Line { o: [tau, 0.0], d: [0.0, 1.0] }, Some(PCurve::Line { o: [0.0, 0.0], d: [0.0, 1.0] }))],
+    });
+    // Poles: degenerate edges along u.
+    g.edges.push(GEdge { curve: None, t0: 0.0, t1: tau, v0: 0, v1: 0, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, -h], d: [1.0, 0.0] }, None)] });
+    g.edges.push(GEdge { curve: None, t0: 0.0, t1: tau, v0: 1, v1: 1, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, h], d: [1.0, 0.0] }, None)] });
+    g.faces.push(GFace { surf: Surface::Sphere(ax, r), rev: false, wires: vec![vec![(1, true), (0, true), (2, false), (0, false)]], tol: TOL });
+    g.shells.push(vec![0]);
+    g.solids.push(vec![0]);
+    g
+}
+
 /// Both B-reps in one (their solids side by side).
 pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
     let mut g = a.clone();

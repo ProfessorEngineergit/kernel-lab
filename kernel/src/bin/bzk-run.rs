@@ -256,6 +256,10 @@ fn as_g(s: &Shape) -> Result<Option<bzk::gbrep::GBrep>, Fail> {
     }
     match s {
         Shape::G(g) => Ok(Some(g.clone())),
+        Shape::Lathe(l) if l.sphere => {
+            let Some(Seg::Arc { r, .. }) = l.r.first().and_then(|s| s.first()).and_then(|lp| lp.first()) else { return Ok(None) };
+            Ok(Some(bzk::gprim::sphere_brep(l.o, l.a, l.x, *r)))
+        }
         Shape::Prism(p) if p.slabs.len() == 1 => {
             let sl = &p.slabs[0];
             if let [sh] = sl.r.as_slice() {
