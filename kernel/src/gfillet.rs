@@ -321,6 +321,14 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
             }
             let at: Vec<usize> = (0..g.edges.len()).filter(|&x| g.edges[x].v0 == v || g.edges[x].v1 == v).collect();
             if at.len() != 3 {
+                if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+                    eprintln!("end vertex {v} at {:?}: blended edge {} faces {:?}", g.verts[v].p, b.e, b.f);
+                    for &x in &at {
+                        let e = &g.edges[x];
+                        let dirn = e.curve.as_ref().map(|c| { let t = if e.v0 == v { e.t0 } else { e.t1 }; unit(c.d1(t).1) });
+                        eprintln!("   edge {x} {:?} dir {dirn:?} faces {:?}", e.curve.as_ref().map(std::mem::discriminant), edge_uses(g, x).iter().map(|u| (u.0, std::mem::discriminant(&g.faces[u.0].surf))).collect::<Vec<_>>());
+                    }
+                }
                 return Err("blend: an end of the edge does not join exactly three edges".into());
             }
             let mut side = [(usize::MAX, 0.0); 2];
