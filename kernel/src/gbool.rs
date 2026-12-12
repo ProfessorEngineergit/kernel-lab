@@ -1830,7 +1830,8 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             }
             // Near tangency (the surfaces' normals within ~9 degrees) the mesh cannot say where
             // the curve runs: refused.
-            if end.is_none() || sn < 0.15 || std::env::var_os("BZK_NOBRANCH2").is_some() {
+            let sn_min = if branch_low_on() { 0.03 } else { 0.15 };
+            if end.is_none() || sn < sn_min || std::env::var_os("BZK_NOBRANCH2").is_some() {
                 note_spot(start.p);
                 return Err("boolean: an intersection starts at a branch point".into());
             }
@@ -1850,7 +1851,12 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 }
                 if let Ok(y) = my {
                     let l: f64 = y.windows(2).map(|w| dist(w[0].p, w[1].p)).sum();
-                    if l < 1.5 * poly + 4.0 * defl && l > poly / 1.5 - 4.0 * defl && r.pts.iter().all(|x| dist_polyline(pts[x.0].p, &y) < near) {
+                    // Below sin 0.15 (opt-in) the trace must follow the mesh closely: length
+                    // within 5 %, every mesh point within half the distance.
+                    let low = sn < 0.15;
+                    let len_ok = if low { (l - poly).abs() < 0.05 * poly + 4.0 * defl } else { l < 1.5 * poly + 4.0 * defl && l > poly / 1.5 - 4.0 * defl };
+                    let nr = if low { 0.5 * near } else { near };
+                    if len_ok && r.pts.iter().all(|x| dist_polyline(pts[x.0].p, &y) < nr) {
                         fits.push(y);
                     }
                 }
@@ -2510,7 +2516,37 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
     let mut made = Vec::new();
     for grp in groups {
         let polys: Vec<&Vec<P2>> = grp.iter().map(|&wi| &info[wi].1).collect();
-        if polys_cross(&polys) {
+        // A coarse polygon's chords can cut across a hole near a strongly curved edge: a crossing
+        // counts only if 256 samples per edge use still show it.
+        let crosses = polys_cross(&polys) && {
+            if refine_cross_on() {
+                let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
+                let refs: Vec<&Vec<P2>> = fine.iter().collect();
+                polys_cross(&refs)
+            } else {
+                true
+            }
+        };
+        if crosses {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                let refs: Vec<&Vec<P2>> = polys.clone();
+                for x in poly_crossings(&refs, false) {
+                    let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
+                    let dv = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| (dist(p, out.verts[uses[u].v1].p), out.verts[uses[u].v1].tol)).fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+                    eprintln!("coarse wire crossing at {p:?} uv {x:?}: nearest vertex {:e} (tol {:e}); {} wires, surf {:?}", dv.0, dv.1, grp.len(), std::mem::discriminant(surf));
+                    for &wi in &grp {
+                        for &u in &wires[wi] {
+                            let ed = &out.edges[uses[u].e];
+                            if let Some(c) = &ed.curve {
+                                let d = (0..=200).map(|k| dist(p, c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 200.0))).fold(f64::INFINITY, f64::min);
+                                if d < 0.05 {
+                                    eprintln!("   wire {wi} edge {} kind {:?} dist {d:e} ends {:?} {:?}", uses[u].e, std::mem::discriminant(c), c.at(ed.t0), c.at(ed.t1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             return Err("boolean: a rebuilt face's boundary crosses itself".into());
         }
         if fine_wire() {
@@ -2560,9 +2596,19 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 // broken level-1 result of 4058 intersect-turned (a face of five intersection edges of
 // tolerance up to 3e-3 whose wire crosses itself), which the full labelled mesh happened to
 // refuse; the result then went through invalid (results.md, r40).
+fn refine_cross_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_REFINE_CROSS").is_none())
+}
+
 fn fine_wire() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
+}
+
+fn branch_low_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_BRANCH_LOW").is_none())
 }
 
 fn shallow_on() -> bool {
