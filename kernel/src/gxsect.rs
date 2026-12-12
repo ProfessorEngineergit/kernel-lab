@@ -54,6 +54,13 @@ fn ell_near_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_ELL_NEAR").is_none())
 }
 
+/// Analytic section curves that cross each other inside both faces (equal cylinders on crossing
+/// axes): cut at the crossing, a new vertex there (BZK_NO_CROSSING off).
+fn crossing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CROSSING").is_none())
+}
+
 fn zero_seg_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_ZERO_SEG").is_none())
@@ -247,6 +254,29 @@ fn ssi(sa: &Surface, sb: &Surface, tau: f64) -> Ssi {
             let off = len(sub(q, mul(a.z, dot(q, a.z))));
             let is_sphere = |s: &Surface| matches!(s, Sphere(..));
             if let (Cyl(_, r1), Cyl(_, r2)) = (sa, sb) {
+                // Equal radii on axes that cross: two ellipses in the planes bisecting the
+                // axes, crossing each other where the cylinders touch (the section is cut there,
+                // see free crossings in section).
+                if !par && (r1 - r2).abs() < 1e3 * tau && crossing_on() {
+                    let w = cross(a.z, b.z);
+                    let wl = len(w);
+                    // Distance between the axes along their common normal.
+                    let gap = dot(sub(b.o, a.o), mul(w, 1.0 / wl)).abs();
+                    if gap < 1e3 * tau {
+                        let w = mul(w, 1.0 / wl);
+                        // The axes' crossing point: on a's axis where b's plane through w holds it.
+                        let nb = cross(b.z, w);
+                        let ta = dot(sub(b.o, a.o), nb) / dot(a.z, nb);
+                        let o = add(a.o, mul(a.z, ta));
+                        let r = 0.5 * (r1 + r2);
+                        let (sp, dm) = (add(a.z, b.z), sub(a.z, b.z));
+                        let (ls, ld) = (len(sp), len(dm));
+                        // |a + b| = 2 cos(th/2), |a - b| = 2 sin(th/2).
+                        let e1 = Curve::Ellipse { ax: Ax::new(o, mul(dm, 1.0 / ld), Some(mul(sp, 1.0 / ls))), a: r / (0.5 * ld), b: r };
+                        let e2 = Curve::Ellipse { ax: Ax::new(o, mul(sp, 1.0 / ls), Some(mul(dm, 1.0 / ld))), a: r / (0.5 * ls), b: r };
+                        return Ssi::Curves(vec![e1, e2]);
+                    }
+                }
                 if par && off > 1e3 * tau {
                     // Parallel cylinders: lines through the crossings of two circles.
                     let (d, r1, r2) = (off, *r1, *r2);
@@ -1999,6 +2029,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             }
             let want = |k: usize| {
                 let e = &evs[k];
+                if e.side == 2 {
+                    // A crossing of two curves: both pieces of each curve end there.
+                    return 2u8;
+                }
                 let f = if e.side == 0 { fa } else { fb };
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
@@ -2021,6 +2055,84 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                 }
                 return dbg("crossings do not pair along a general branch");
+            }
+        }
+        // Analytic curves of this pair that cross each other inside both faces: a free vertex
+        // there (side 2, no edge) on both curves.
+        if crossing_on() && nc >= 2 {
+            let mut found: Vec<P3> = Vec::new();
+            for i in 0..nc {
+                for j in i + 1..nc {
+                    let (c1, c2) = (&curves[i], &curves[j]);
+                    if matches!(c1, Curve::Line { .. }) || matches!(c2, Curve::Line { .. }) {
+                        continue;
+                    }
+                    let d2 = |t: f64| -> f64 {
+                        let p = c1.at(t);
+                        curve_param(c2, p).map_or(f64::INFINITY, |s| dist(c2.at(s), p))
+                    };
+                    let n = 256;
+                    let ts: Vec<f64> = (0..n).map(|k| TAU * k as f64 / n as f64).collect();
+                    let ds: Vec<f64> = ts.iter().map(|&t| d2(t)).collect();
+                    for k in 0..n {
+                        let (dl, dm, dr) = (ds[(k + n - 1) % n], ds[k], ds[(k + 1) % n]);
+                        if !(dm <= dl && dm <= dr) || dm > 1e-2 * scale {
+                            continue;
+                        }
+                        // Golden section for the minimum of the distance (V-shaped at a crossing).
+                        let g = 0.5 * (5f64.sqrt() - 1.0);
+                        let (mut x0, mut x1) = (ts[k] - TAU / n as f64, ts[k] + TAU / n as f64);
+                        let mut xa = x1 - g * (x1 - x0);
+                        let mut xb = x0 + g * (x1 - x0);
+                        let (mut fa_, mut fb_) = (d2(xa), d2(xb));
+                        for _ in 0..120 {
+                            if fa_ <= fb_ {
+                                x1 = xb;
+                                xb = xa;
+                                fb_ = fa_;
+                                xa = x1 - g * (x1 - x0);
+                                fa_ = d2(xa);
+                            } else {
+                                x0 = xa;
+                                xa = xb;
+                                fa_ = fb_;
+                                xb = x0 + g * (x1 - x0);
+                                fb_ = d2(xb);
+                            }
+                            if x1 - x0 < 1e-15 * (1.0 + x0.abs()) {
+                                break;
+                            }
+                        }
+                        let t1 = 0.5 * (x0 + x1);
+                        let dmin = d2(t1);
+                        if dmin > 1e2 * tau {
+                            if dmin < 1e5 * tau {
+                                return dbg("section curves nearly cross");
+                            }
+                            continue;
+                        }
+                        let p1 = c1.at(t1);
+                        let t2 = curve_param(c2, p1)?;
+                        let p = mul(add(p1, c2.at(t2)), 0.5);
+                        if found.iter().any(|q| dist(*q, p) < 1e4 * tau) {
+                            continue;
+                        }
+                        found.push(p);
+                        match inside_both(p) {
+                            Some(false) => continue,
+                            None => return dbg("a crossing of section curves near a face boundary"),
+                            Some(true) => {}
+                        }
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("free crossing: pair {fa}/{fb} curves {i} {j} at {p:?} t {t1} {t2}");
+                        }
+                        let uv = sb.invert(p, None);
+                        evs.push(XEv { p, side: 2, edge: usize::MAX, t: 0.0, face: fb, uv });
+                        let k = evs.len() - 1;
+                        on[i].push((t1.rem_euclid(TAU), k));
+                        on[j].push((t2.rem_euclid(TAU), k));
+                    }
+                }
             }
         }
         for (ci, c) in curves.iter().enumerate() {
@@ -2090,6 +2202,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             // face on both sides) two.
             let want = |k: usize| {
                 let e = &evs[k];
+                if e.side == 2 {
+                    // A crossing of two curves: both pieces of each curve end there.
+                    return 2u8;
+                }
                 let f = if e.side == 0 { fa } else { fb };
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };

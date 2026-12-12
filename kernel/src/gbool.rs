@@ -1899,6 +1899,10 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     // Per solid, per edge: (t, vertex, state before, state after) sorted by t.
     let mut cuts: [Vec<Vec<(f64, usize, St, St)>>; 2] = [vec![Vec::new(); a.edges.len()], vec![Vec::new(); b.edges.len()]];
     for ev in evv.values() {
+        if ev.side == 2 {
+            // A crossing of two section curves: on no edge.
+            continue;
+        }
         let s = ev.side as usize;
         let own = solids[s];
         let other = solids[1 - s];
@@ -2205,7 +2209,10 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         let is_new: Vec<bool> = (0..out.edges.len()).map(|e| all || eorig.get(e).map_or(false, |x| x.0 == 9)).collect();
         cusps(&out, &is_new)?;
     }
-    assemble(&mut out, defl)?;
+    FREE_PTS.with(|f| *f.borrow_mut() = evv.values().filter(|x| x.side == 2).map(|x| x.p).collect());
+    let asm = assemble(&mut out, defl);
+    FREE_PTS.with(|f| f.borrow_mut().clear());
+    asm?;
     lap("assemble");
     out.fix_tolerances();
     results.push(out);
@@ -2537,6 +2544,12 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 fn fine_wire() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_FINE_WIRE").is_some())
+}
+
+thread_local! {
+    /// Points where two section curves cross (surfaces tangent there): the result's parts may
+    /// touch at them (two solids meeting at a point), each with its own vertex.
+    static FREE_PTS: std::cell::RefCell<Vec<P3>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn vertex_fan_check() -> bool {
@@ -3021,6 +3034,9 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
             }
         }
         let mut fan: Vec<usize> = vec![usize::MAX; nv];
+        // Edge ends at a crossing point whose fan is not the vertex's first: moved to a copy of
+        // the vertex, one per fan.
+        let mut split: Vec<(usize, usize, usize, usize)> = Vec::new();
         for (e, ed) in out.edges.iter().enumerate() {
             for (end, v) in [(0usize, ed.v0), (1, ed.v1)] {
                 if skip[v] {
@@ -3030,9 +3046,21 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 if fan[v] == usize::MAX {
                     fan[v] = r;
                 } else if fan[v] != r {
-                    return Err("boolean: parts of the result touch at a vertex".into());
+                    let p = out.verts[v].p;
+                    if !FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, p) <= out.verts[v].tol + 1e-12)) {
+                        return Err("boolean: parts of the result touch at a vertex".into());
+                    }
+                    split.push((e, end, v, r));
                 }
             }
+        }
+        let mut copies: FxMap<(usize, usize), usize> = FxMap::default();
+        for (e, end, v, r) in split {
+            let nvx = *copies.entry((v, r)).or_insert_with(|| {
+                out.verts.push(out.verts[v].clone());
+                out.verts.len() - 1
+            });
+            if end == 0 { out.edges[e].v0 = nvx } else { out.edges[e].v1 = nvx }
         }
     }
     // A sliver: two edges of one face with the same ends running closer than 1e-4 of the
@@ -3172,6 +3200,11 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                     break;
                 }
                 if owner[a] != owner[b] && dist(out.verts[a].p, out.verts[b].p) <= out.verts[a].tol + out.verts[b].tol + 1e-7 * size {
+                    let (pa, pb) = (out.verts[a].p, out.verts[b].p);
+                    let free = FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, pa) <= 1e-9 * size.max(1.0) && dist(*q, pb) <= 1e-9 * size.max(1.0)));
+                    if free {
+                        continue;
+                    }
                     return Err("boolean: two shells of the result touch".into());
                 }
             }

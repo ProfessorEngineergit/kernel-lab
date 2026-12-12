@@ -45,8 +45,17 @@ for it in range(N):
     na = axisdir(); xa = unitv(cross(na, [0.3, 0.5, 0.7]))
     da = rnd.uniform(8, 20)
     if prism(pa, [0, 0, 0], na, xa, rnd.random() < 0.5, da, rnd.choice([0, 0, rnd.uniform(-0.8, 0.8)])) is None: continue
-    kind = rnd.choice(["generic", "generic", "coplanar", "cylinder", "tangent-cyl", "axis-cyl"])
-    if kind == "generic":
+    kinds = ["generic", "generic", "coplanar", "cylinder", "tangent-cyl", "axis-cyl"] + (["equal-cyl"] * 3 if os.environ.get("FUZZ_EQUAL") else [])
+    kind = rnd.choice(kinds)
+    if kind == "equal-cyl":
+        # Two cylinders of one radius on axes that cross (pipes of one size meeting: a cross or
+        # a tee when B ends inside A); the sections cross where the surfaces touch.
+        r = rnd.uniform(1, 5); a1 = rdir(); a2 = rdir(); ha = rnd.uniform(15, 30)
+        cyl(pa, [-0.5 * ha * a1[i] for i in range(3)], a1, r, ha)
+        c = [rnd.uniform(-0.3, 0.3) * ha * a1[i] for i in range(3)]
+        hb = rnd.uniform(10, 30); s0 = rnd.choice([-0.5 * hb, rnd.uniform(-0.5, 0.0) * r - 0.0])
+        cyl(pb, [c[i] + s0 * a2[i] for i in range(3)], a2, r, hb)
+    elif kind == "generic":
         nb = rdir(); xb = unitv(cross(nb, rdir()))
         prism(pb, [rnd.uniform(-6, 6) for _ in range(3)], nb, xb, rnd.random() < 0.5, rnd.uniform(8, 20), rnd.choice([0, rnd.uniform(-0.8, 0.8)]))
     elif kind == "coplanar":
