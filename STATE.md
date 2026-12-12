@@ -1,6 +1,26 @@
 # State
 
 
+
+## 2026-12-12 (latest): native OCCT boolean baseline was wrong, being rerun
+- bench/occt-native/runner.cpp read `translate` as gp_Vec(num(), num(), num()); GCC evaluates
+  those arguments right to left, so every translated copy in the native baseline had x and z
+  swapped (fixed in d8297a4). Only the boolean category uses translate (dev 419, holdout 380).
+  Every earlier native boolean number (OCCT pass counts such as "50 of 438", speed factors over
+  native OCCT, goal tables) is invalid until the rerun: $S/onb-dev.jsonl, $S/onb-hold.jsonl
+  (S = scratchpad), then merge into results/occt-native-{abc,nist,holdout}.jsonl.
+  First 34 rerun cases: 12 OCCT fail -> pass, none pass -> fail.
+- r65-r68 (fillet corners and mitres, EDGE_TIGHT, APART, IMPORT_COMPACT; reflex blend ends now
+  opt-in BZK_REFLEX after one wrong holdout result each in fillet and chamfer): no status change
+  against r67 in boolean/split/cut12; fillet/chamfer lose 220, 3008, 4135 (reflex off).
+- Fuzzers in bench/tools/fuzz (blend_fuzz, bool_fuzz, copy_fuzz; FUZZ_DIR for output). Blend
+  fuzz with BZK_REFLEX: 13 reflex ends, all equal OCCT; the two differences found had bzk right
+  (analytic volume of s11-8: 2806.31076 = bzk, OCCT 2806.15065). Copy fuzz seed 2 (12 pairs):
+  one difference (2777 cut), bzk self-consistent (cut + common = V, fuse + common = 2V to 1e-9),
+  OCCT not (3e-4 off).
+Next: merge the rerun baseline, recompute goal tables (dev and holdout), commit; then exact
+spline sections (the largest group of mesh-path booleans).
+
 ## Current plan: see PLAN.md (2026-12-11)
 Order: phase 1 open-ended designs (exact boolean without the auxiliary mesh, fillet as shape
 operation, shell as offset plus boolean, incremental history rebuild, tolerant import), phase 2

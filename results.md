@@ -1221,3 +1221,22 @@ the mesh path.
     equal to OCCT to 1e-10, 0.3 vs 7.5 ms.
   - Remaining refusals on these simple cases: coplanar faces and cylinders tangent to a plane
     ("degenerate mesh contact"). No wrong result in 3 x 80 iterations after the fixes.
+
+## r65-r68 and a baseline bug (2026-12-12)
+- r65: fillet corners (three blended straight edges between three planes: sphere corner or flat
+  triangle) and mitres (two blends sharing a face plus a sharp third edge: ellipse or line):
+  all-12-edges, top-4-edges, 1744 fillet/chamfer unsup -> pass; volumes equal OCCT's to 1e-10.
+- Holdout (aggregates only): r65 gave one wrong fillet and one wrong chamfer; switch runs showed
+  the reflex ends cause them, so BZK_REFLEX is opt-in again (dev loses 220, 3008, 4135). Blend
+  fuzz (300 random skewed prisms, reflex on) found no wrong reflex end; the holdout cause is
+  something the fuzzer does not generate.
+- r66: TOUCH_FACE + EDGE_TIGHT turned 3047 fuse-turned into an invalid result; kept EDGE_TIGHT
+  alone (r67: 590 fuse/cut/intersect turned unsup -> pass, nothing lost).
+- r68: APART (no face pair meets: ray-classify vertices, merge/contain/void), import compaction
+  (an unused seam edge after import), no status change against r67.
+- Bug in the measure: the native OCCT runner's translate read its three numbers as
+  gp_Vec(num(), num(), num()), evaluated right to left by GCC: x and z swapped for every
+  shifted copy in the native boolean baseline. Found by copy_fuzz (bzk and OCCT each
+  self-consistent but disagreeing; placement centroids differed; translate alone differed).
+  After the fix OCCT's placement equals bzk's to 1e-6. The native boolean baseline is rerun; all
+  earlier native boolean pass counts and speed factors are void. occt-wasm was not affected.
