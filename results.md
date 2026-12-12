@@ -1449,3 +1449,9 @@ lies in that face, cut). Reference volume by ray casting as for the other boolea
 - Remaining refusals: spline faces whose hull crosses the contact plane, extrusion and revolution
   faces along the plane (11), vertices within the clearance of a boundary in the plane (5), plane
   tangent to a torus (2), an edge touching a contact plane (2).
+- r87: extrusions across the normal and revolutions about it count as striped too; a seam is
+  allowed when it is an isoline of the parameter the distance does not depend on (the distance
+  varies along it). Contact cases 162 -> 165/196, 0 wrong; boolean/split/cut12 otherwise unchanged.
+- Tried, not kept (results unchanged since r66): BZK_TOUCH_FACE on 3047 (the slowest dev boolean,
+  1.26 s on the mesh path: a circle of the shifted copy passes 7.9 um outside a cylinder, inside the
+  1e-5 relative touch band). fuse-turned becomes an invalid result with it; stays off.

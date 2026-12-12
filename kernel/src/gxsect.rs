@@ -1671,14 +1671,26 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
     // torus about the normal on the tube angle alone: the plane cuts the parameter plane in
     // straight lines, so a face that does not wrap round (no seam) lies within the strip its
     // boundary lies in, and the boundary check below decides.
+    // A seam is an isoline of the parameter the face wraps in. Wrapping in the parameter the
+    // distance does not depend on is harmless; wrapping in the other one is not, and its seam
+    // keeps one distance along its length.
     let seam = || {
         let mut es: Vec<usize> = fc.wires.iter().flatten().map(|&(e, _)| e).collect();
         es.sort_unstable();
-        es.windows(2).any(|w| w[0] == w[1])
+        es.windows(2).filter(|w| w[0] == w[1]).any(|w| {
+            let Some(pl) = edge_poly(&g.edges[w[0]], cdefl) else { return true };
+            let ds: Vec<f64> = pl.iter().map(|q| dot(sub(*q, po), n)).collect();
+            let (lo, hi) = ds.iter().fold((f64::MAX, f64::MIN), |(a, b), &d| (a.min(d), b.max(d)));
+            hi - lo <= 10.0 * ctol0
+        })
     };
     let striped = match &fc.surf {
         Surface::Cyl(a, _) => dot(a.z, n).abs() < 1e-12 && !seam(),
         Surface::Torus(a, _, _) => len(cross(a.z, n)) < 1e-12 && !seam(),
+        // An extrusion across the normal: the distance depends on the basis parameter alone; a
+        // revolution about the normal: on the profile parameter alone.
+        Surface::Extrusion(_, d) => dot(*d, n).abs() < 1e-12 && !seam(),
+        Surface::Revolution(_, _, ax) => len(cross(*ax, n)) < 1e-12 && !seam(),
         _ => false,
     };
     // A spline surface lies in the hull of its control points (positive weights): with every
@@ -2305,7 +2317,12 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                     if let (false, Some(c)) = (away, &ed.curve) {
-                        let roots = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull)?;
+                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull) else {
+                            if std::env::var_os("BZK_DEBUG").is_some() {
+                                eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
+                            }
+                            return None;
+                        };
                         // Touches: refused unless clearly outside the other face.
                         for t in TOUCH_T.with(|x| x.borrow().clone()) {
                             let p = c.at(t);
