@@ -1329,3 +1329,12 @@ Boolean keep 303/334 (91 %), 4.0x total, 12.9x where both solve.
   4106 fuse-turned passed (valid); its "crossing" was a chord of a long arc cutting a hole.
   4058 (nearly tangent edges on input 8e-3 off its surfaces) and 2710 (3e-4 from a vertex)
   stay refused.
+
+## Dirty STEP files: OCCT's reference reading (no change to the checks)
+About half of the dev wrong results (tessellate 1486, 2464, 3331, 4058, 4211; split 2710, 4106,
+4211; step 4058; and 2293 with BZK_RESEAM) are on files without parameter curves where OCCT's
+projected ones lie 7e-4 to 2.4e-2 off the 3D edges (tools/pcdist), beyond OCCT's own edge
+tolerances. OCCT's repair (tools/fixvol: ShapeFix_Shape at 1e-7, max 1e-2, then SameParameter)
+changes neither the deviations nor the volumes (2293 19855.0958, 1486 1300.48355, 3331
+998.95380), so OCCT gives no independent reference either. The checks stay as they are; these
+cases count as wrong. A reference from an independent reading would settle which one is right.
