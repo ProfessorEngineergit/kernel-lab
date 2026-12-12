@@ -8,6 +8,7 @@
  * boolean. Run once after corpus/fetch.py; the output is committed so every run uses the same cases.
  *
  *   node src/gen-corpus.ts [--limit n] [--only id-regex]
+ *   node src/gen-corpus.ts --contact   (add the feature-on-face cases to the existing parts)
  *   BENCH_SET=holdout node src/gen-corpus.ts   (held-out models: corpus/holdout-manifest.json -> cases/holdout.json)
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -18,7 +19,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const SET = process.env.BENCH_SET ?? 'corpus';
@@ -98,6 +99,36 @@ function shellPick(shape: H, best: H, diag: number): V3 {
 }
 
 for (const model of models) {
+  if (existsSync(partFile(model.id)) && args.contact) {
+    // Add the feature-on-face cases to a model's cases, keeping the others as they are.
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    const old = (part.cases as Case[]).filter((c) => !/\/(boss-on-face|pocket-in-face)$/.test(c.id));
+    const at = old.findIndex((c) => c.category === 'cut12');
+    let add: Case[] = [];
+    if (old.some((c) => c.category === 'boolean')) {
+      const mark = k.checkpoint();
+      try {
+        const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
+        const V = k.getVolume(shape);
+        const bb = k.getBoundingBox(shape);
+        const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
+        const fine = k.tessellate(shape, { linearDeflection: Math.max(1e-4, 2e-4 * diag), angularDeflection: 0.1 });
+        const meshA: MeshInput = { positions: fine.positions, indices: fine.indices };
+        const self = raycastVolume([meshA], (i) => i[0]!, RAYS);
+        const err = Math.abs(self.volume - V) + self.spread;
+        add = contactCases(shape, V, diag, meshA, err, { source: model.id.split('/')[0]!, note: model.id }, { op: 'import', file: model.file }, (op: string) => `${model.id}/${op}`);
+      } catch (e) {
+        console.error(`${model.id}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        k.releaseSince(mark);
+      }
+    }
+    part.cases = at < 0 ? [...old, ...add] : [...old.slice(0, at), ...add, ...old.slice(at)];
+    writeFileSync(partFile(model.id), JSON.stringify(part));
+    cases.push(...part.cases);
+    skipped.push(...part.skipped);
+    continue;
+  }
   if (existsSync(partFile(model.id)) && args['shell-picks']) {
     // Recompute only the face pick of the shell case (results.md, 2026-12-11).
     const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
@@ -250,6 +281,7 @@ for (const model of models) {
           expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref, 1.5) } });
       }
     }
+    cases.push(...contactCases(shape, V, diag, meshA, err, base, imp, id));
     cases.push(...blendCases(shape, V, diag, base, imp, id));
     // Shell: open the largest planar face, walls 1/40 of the smallest box side. Weak check.
     {
@@ -352,6 +384,73 @@ function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: numbe
 }
 
 /** Outward unit normal of planar face f, oriented by probing which side is material. */
+/** Triangle mesh of an axis-aligned box, outward oriented. */
+function boxMesh(a: V3, b: V3): MeshInput {
+  const P = [v(a.x, a.y, a.z), v(b.x, a.y, a.z), v(b.x, b.y, a.z), v(a.x, b.y, a.z), v(a.x, a.y, b.z), v(b.x, a.y, b.z), v(b.x, b.y, b.z), v(a.x, b.y, b.z)];
+  const q = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+  const positions: number[] = [];
+  for (const p of P) positions.push(p.x, p.y, p.z);
+  const indices: number[] = [];
+  for (const [i, j, l, m] of q) indices.push(i!, j!, l!, i!, l!, m!);
+  return { positions: new Float64Array(positions) as unknown as MeshInput['positions'], indices: new Uint32Array(indices) as unknown as MeshInput['indices'] };
+}
+
+/**
+ * Features placed on a face, as a modeller makes them: a box standing on the largest planar face
+ * whose normal is a coordinate axis (fused: the faces touch in a common plane), and a pocket whose
+ * opening lies in that face (cut). The footprint is centred on a clear point of the face and may
+ * reach over its edges. Reference volumes by ray casting, as for the other booleans.
+ */
+function contactCases(shape: H, V: number, diag: number, meshA: MeshInput, err: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {
+  const out: Case[] = [];
+  const bb = k.getBoundingBox(shape);
+  const lo = [bb.xmin, bb.ymin, bb.zmin], hi = [bb.xmax, bb.ymax, bb.zmax];
+  const faces = k.getSubShapes(shape, 'face') as H[];
+  let best: H | null = null, bestA = 0, axis = -1;
+  for (const f of faces) {
+    if (k.surfaceType(f) !== 'plane') continue;
+    const n = unit(k.surfaceData(f).normal as V3);
+    const ax = [n.x, n.y, n.z].findIndex((c) => Math.abs(Math.abs(c) - 1) < 1e-12);
+    if (ax < 0) continue;
+    const a = k.getSurfaceArea(f);
+    if (a > bestA) { bestA = a; best = f; axis = ax; }
+  }
+  if (best === null) return out;
+  const p = shellPick(shape, best, diag);
+  const n = outward(shape, best, p, diag);
+  if (n === null) return out;
+  const sgn = [n.x, n.y, n.z][axis]! > 0 ? 1 : -1;
+  const pc = [p.x, p.y, p.z];
+  // The face's plane, read from the face itself, so the tool touches it exactly.
+  const level = dot((k.surfaceData(best) as { location: V3 }).location, [v(1, 0, 0), v(0, 1, 0), v(0, 0, 1)][axis]!);
+  const others = [0, 1, 2].filter((i) => i !== axis);
+  const side = 0.12 * Math.min(...others.map((i) => hi[i]! - lo[i]!));
+  const ext = hi[axis]! - lo[axis]!;
+  if (!(side > 1e-6 * diag) || !(ext > 1e-6 * diag)) return out;
+  const make = (from: number, to: number): [V3, V3] => {
+    const a = [0, 0, 0], b = [0, 0, 0];
+    for (const i of others) { a[i] = pc[i]! - side / 2; b[i] = pc[i]! + side / 2; }
+    a[axis] = Math.min(from, to); b[axis] = Math.max(from, to);
+    return [v(a[0]!, a[1]!, a[2]!), v(b[0]!, b[1]!, b[2]!)];
+  };
+  const tolOf = (ref: { volume: number; spread: number }) => (8 * err + 2 * ref.spread + 2e-4 * V) / Math.max(ref.volume, 1e-12);
+  {
+    const [a, b] = make(level, level + sgn * 0.1 * diag);
+    const ref = raycastVolume([meshA, boxMesh(a, b)], (i) => i[0]! || i[1]!, RAYS);
+    out.push({ ...base, id: id('boss-on-face'), category: 'boolean', steps: [imp, { op: 'box', min: a, max: b }, { op: 'fuse', a: 0, b: 1 }], timed: 2,
+      expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref) } });
+  }
+  {
+    const [a, b] = make(level, level - sgn * 0.3 * ext);
+    const ref = raycastVolume([meshA, boxMesh(a, b)], (i) => i[0]! && !i[1]!, RAYS);
+    if (ref.volume >= 1e-3 * V) {
+      out.push({ ...base, id: id('pocket-in-face'), category: 'boolean', steps: [imp, { op: 'box', min: a, max: b }, { op: 'cut', a: 0, b: 1 }], timed: 2,
+        expect: { solidsAtLeast: 1, volume: ref.volume, volumeTol: tolOf(ref) } });
+    }
+  }
+  return out;
+}
+
 function outward(shape: H, f: H, near: V3, diag: number): V3 | null {
   const sd = k.surfaceData(f);
   if (sd.kind !== 'plane') return null;

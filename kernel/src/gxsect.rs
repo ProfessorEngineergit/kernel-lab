@@ -1237,7 +1237,7 @@ pub(crate) fn take_copl() -> Option<Copl> {
 
 pub(crate) fn coplanar_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_COPLANAR").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_COPLANAR").is_none())
 }
 
 /// A polyline within `defl` of an edge (its ends exact).
@@ -1657,12 +1657,75 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         return Some(false);
     }
     let (po, n) = cp.planes[k];
-    let ok_surf = match &fc.surf {
-        Surface::Plane(_) => true,
-        Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
+    let ctol0 = 1e3 * tau;
+    // Surfaces that touch the plane only tangentially (a blend on the plane's edge) lie wholly on
+    // one side of it: a cylinder with its axis in a parallel plane at distance r, a torus about
+    // the normal with its tube centre at distance r, a sphere at distance r.
+    let tangent = match &fc.surf {
+        Surface::Cyl(a, r) => dot(a.z, n).abs() < 1e-12 && (dot(sub(a.o, po), n).abs() - r).abs() <= ctol0,
+        Surface::Torus(a, _, r) => len(cross(a.z, n)) < 1e-12 && (dot(sub(a.o, po), n).abs() - r).abs() <= ctol0,
+        Surface::Sphere(a, r) => (dot(sub(a.o, po), n).abs() - r).abs() <= ctol0,
         _ => false,
     };
+    // On a cylinder across the normal the distance to the plane depends on the angle alone, on a
+    // torus about the normal on the tube angle alone: the plane cuts the parameter plane in
+    // straight lines, so a face that does not wrap round (no seam) lies within the strip its
+    // boundary lies in, and the boundary check below decides.
+    let seam = || {
+        let mut es: Vec<usize> = fc.wires.iter().flatten().map(|&(e, _)| e).collect();
+        es.sort_unstable();
+        es.windows(2).any(|w| w[0] == w[1])
+    };
+    let striped = match &fc.surf {
+        Surface::Cyl(a, _) => dot(a.z, n).abs() < 1e-12 && !seam(),
+        Surface::Torus(a, _, _) => len(cross(a.z, n)) < 1e-12 && !seam(),
+        _ => false,
+    };
+    // A spline surface lies in the hull of its control points (positive weights): with every
+    // pole on one side, so is the surface. Poles in the plane are allowed only on the net's
+    // border, where the surface can touch the plane only along its own boundary.
+    let hull = match &fc.surf {
+        Surface::Nurbs(ns) => {
+            let (nu, nv) = (ns.ku.n(), ns.kv.n());
+            let (mut pos, mut neg, mut ok) = (false, false, nu * nv == ns.pw.len());
+            for (idx, q) in ns.pw.iter().enumerate() {
+                if !ok {
+                    break;
+                }
+                if !(q[3] > 0.0) {
+                    ok = false;
+                    break;
+                }
+                let d = dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n);
+                if d.abs() <= ctol0 {
+                    let (i, j) = (idx / nv, idx % nv);
+                    if i != 0 && i != nu - 1 && j != 0 && j != nv - 1 {
+                        ok = false;
+                    }
+                } else if d > 0.0 {
+                    pos = true
+                } else {
+                    neg = true
+                }
+            }
+            ok && !(pos && neg)
+        }
+        _ => false,
+    };
+    let ok_surf = tangent
+        || striped
+        || hull
+        || match &fc.surf {
+            Surface::Plane(_) => true,
+            Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
+            _ => false,
+        };
     if !ok_surf {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("contact plane face: {:?}", std::mem::discriminant(&fc.surf));
+            if let Surface::Cyl(a, r) = &fc.surf { eprintln!("  cyl axis.n {:e} dist-r {:e}", dot(a.z, n), dot(sub(a.o, po), n).abs() - r); }
+            if let Surface::Torus(a, _, r) = &fc.surf { eprintln!("  torus axis x n {:e} dist-r {:e}", len(cross(a.z, n)), dot(sub(a.o, po), n).abs() - r); }
+        }
         return dbg("a face along a contact plane that is not a plane, or a cylinder or cone across it");
     }
     let ctol = 1e3 * tau;
@@ -1789,11 +1852,32 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 continue;
             }
         }
+        // A spline surface whose control points all lie strictly on one side of the other
+        // face's plane (positive weights: the surface lies in their hull) meets it nowhere.
+        {
+            let off = |s: &Surface, pl: &Surface| -> bool {
+                let (Surface::Nurbs(ns), Surface::Plane(ax)) = (s, pl) else { return false };
+                let (mut pos, mut neg) = (false, false);
+                for q in &ns.pw {
+                    if !(q[3] > 0.0) {
+                        return false;
+                    }
+                    let d = dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], ax.o), ax.z);
+                    if d > 1e3 * tau { pos = true } else if d < -1e3 * tau { neg = true } else { return false }
+                }
+                !(pos && neg)
+            };
+            if off(sa, sb) || off(sb, sa) {
+                continue;
+            }
+        }
         let (na, nb) = (implicit(sa, [0.0; 3]).is_none(), implicit(sb, [0.0; 3]).is_none());
         // One parametric surface against an analytic one: by contours on the parametric one.
-        let free = na != nb && freeform_on();
+        // With faces in contact the mesh path cannot take over: there the contour code runs too.
+        let free_ok = freeform_on() || (copl.is_some() && !std::env::var_os("BZK_NO_COPL_FREE").is_some());
+        let free = na != nb && free_ok;
         // Two parametric surfaces: by enclosure and tracing.
-        let free2 = na && nb && freeform_on();
+        let free2 = na && nb && free_ok;
         if (na || nb) && !free && !free2 {
             if std::env::var_os("BZK_DEBUG_PAIR").is_some() {
                 let k = |s: &Surface| match s { Surface::Plane(_) => "plane", Surface::Cyl(..) => "cyl", Surface::Cone(..) => "cone", Surface::Sphere(..) => "sphere", Surface::Torus(..) => "torus", Surface::Nurbs(n) => if n.rational { "rnurbs" } else { "nurbs" }, Surface::Extrusion(..) => "extr", Surface::Revolution(..) => "rev" };

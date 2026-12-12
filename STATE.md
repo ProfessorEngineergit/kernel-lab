@@ -3,12 +3,11 @@
 
 
 ## 2026-12-12 (latest)
-- b6dceec: exact contact in a common plane, opt-in BZK_COPLANAR (DESIGN.md "Contact in a common
-  plane"). Constructed cases: generator /tmp scratch copl/gen.py (19 shapes: boss/pocket/hole in a
-  face, flush walls, corner on corner, side by side, cap, cylinders) -> 44/57 match OCCT and valid,
-  refusals = empty/zero-volume intersects, identical-box cut, cylinder tangent to a side face. Fuzz
-  coplanar kind 0 wrong. Dev regression unchanged with it on. r84 regression with it on (boolean,
-  split, cut12, fillet, chamfer, shell) and fuzz seeds 35-37 running; if clean, make it default.
+- r86: contact in a common plane is ON by default (BZK_NO_COPLANAR to switch off; DESIGN.md
+  "Contact in a common plane"). New dev cases boss-on-face / pocket-in-face (196, gen-corpus.ts
+  --contact): bzk 162 pass, 0 wrong (was 1/196), OCCT native 190, 13.5x where both solve.
+  Regression r86 vs r78 on boolean/split/cut12/fillet/chamfer/shell: no status change; fuzz 0 wrong.
+  Holdout contact cases being generated (BENCH_SET=holdout --contact); then OCCT baselines on them.
 - Native OCCT boolean baseline was wrong (runner swapped x and z of translate, fixed
   d8297a4); reruns merged into results/occt-native-{abc,nist,holdout}.jsonl: OCCT passes
   360/419 dev booleans (not 50).

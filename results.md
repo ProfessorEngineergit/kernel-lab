@@ -1427,3 +1427,25 @@ wedge classification). See DESIGN.md.
   speed 0.99-1.01 (the dev corpus has almost no exact coplanar contact; the gain is for modelling
   operations like Bezier's extrude-on-face, which these constructed cases mimic).
 Kept, still opt-in until a wider regression is done.
+
+## 2026-12-12 Feature-on-face cases; contact on by default (r86)
+New corpus programs per model (gen-corpus.ts --contact): `boss-on-face` (a box standing on the largest
+axis-aligned planar face, fused: faces touch in a common plane) and `pocket-in-face` (a box whose top
+lies in that face, cut). Reference volume by ray casting as for the other booleans. 196 dev cases
+(98 models), OCCT baselines: native 190 pass, wasm 190 pass (logs results/occt-*-contact.log).
+- bzk without contact support (r84 default): 1/196.
+- Contact on (r84, BZK_COPLANAR): 140/196, 0 wrong.
+- r86: contact on by default (BZK_NO_COPLANAR switches it off) plus
+  - one-sided proofs for faces with edges in a contact plane: blends tangent to the plane (cylinder
+    with its axis in a parallel plane at distance r, torus about the normal with its tube centre at
+    distance r, sphere at distance r); cylinders across the normal and tori about it that do not wrap
+    (the plane cuts their parameter plane in straight lines, so the boundary decides); spline faces
+    whose control points lie on one side (poles in the plane only on the net's border);
+  - spline/plane pairs skipped when all control points lie strictly on one side of the plane;
+  - the contour code for spline faces (BZK_FREEFORM) runs when contact planes exist, since the mesh
+    path cannot take those cases anyway (BZK_NO_COPL_FREE switches that off).
+  Result: 162/196 pass, 0 wrong; 33 OCCT solves and bzk refuses, 5 bzk solves and OCCT fails.
+  Speed where both solve: 13.5x native OCCT (geo mean, 157 cases); some spline cases take 0.1-0.5 s.
+- Remaining refusals: spline faces whose hull crosses the contact plane, extrusion and revolution
+  faces along the plane (11), vertices within the clearance of a boundary in the plane (5), plane
+  tangent to a torus (2), an edge touching a contact plane (2).
