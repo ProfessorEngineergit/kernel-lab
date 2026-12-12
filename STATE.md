@@ -7,7 +7,10 @@
   "Contact in a common plane"). New dev cases boss-on-face / pocket-in-face (196, gen-corpus.ts
   --contact): bzk 162 pass, 0 wrong (was 1/196), OCCT native 190, 13.5x where both solve.
   Regression r86 vs r78 on boolean/split/cut12/fillet/chamfer/shell: no status change; fuzz 0 wrong.
-  Holdout contact cases being generated (BENCH_SET=holdout --contact); then OCCT baselines on them.
+  Holdout h86 (r86, 1341 cases incl. 178 new contact cases; aggregates only, node src/goal.ts
+  h86.jsonl against occt-native-holdout + contact baseline): keep 994/1173 (85 %), beyond 37/168,
+  30 wrong (boolean 8, split 5, step 5, mesh 5, cut12 3, import 2, shell 2), 21.2x both, 5.8x total;
+  boolean keep 85 %, 13.2x both, 3.8x total.
 - Native OCCT boolean baseline was wrong (runner swapped x and z of translate, fixed
   d8297a4); reruns merged into results/occt-native-{abc,nist,holdout}.jsonl: OCCT passes
   360/419 dev booleans (not 50).
