@@ -1305,3 +1305,12 @@ Also measured over the 100 dev models: the largest distance between OCCT's param
 the 3D edges (tools/pcdist) above 3e-3 marks 3331, 4058, 1486 (mesh wrong), 785, 3475, 2326
 (refused) and 2293, but 1356 passes at 2.8e-2; the 3D edge-to-surface distance (1e-4 to 9e-4 on
 many passing models) separates nothing.
+
+## Shallow-angle direction reading (opt-in BZK_SHALLOW, no gain)
+Idea: 13 boolean cases OCCT solves are refused as "an intersection starts at a branch point": the
+exact start tangent and the mesh curve's direction disagree. At 220 (run 276/19) the surfaces
+meet at ~7 degrees (|na x nb| 0.12) and the mesh point compared was only 2 defl away, while the
+mesh curve may lie defl/sin(angle) beside the exact one. Reading the direction 4 defl/sin(angle)
+out instead: the disagreement grows (dot 0.566 -> 0.163), so the exact curve really turns away
+near its start; 220 fuse/cut and 1486 fuse stay refused. Kept opt-in and off; next: trace both
+ways from the start and choose by the mesh points also below sin(angle) 0.15.
