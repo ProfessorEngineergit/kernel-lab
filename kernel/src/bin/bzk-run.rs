@@ -753,6 +753,9 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
             }
             let d = dirs[0];
             if dirs.iter().any(|e| dot(cross(*e, d), cross(*e, d)) > 1e-24) {
+                if std::env::var_os("BZK_NO_CORNER").is_none() {
+                    return corner_op(&Shape::G(bzk::gprim::from_poly(sol)), picks, fillet, size);
+                }
                 return Err(Fail::Unsupported("fillet of edges in several directions".into()));
             }
             let frame = Prism { o: [0.0; 3], x: perp(d), y: cross(d, perp(d)), z: d, slabs: vec![] };

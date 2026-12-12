@@ -95,7 +95,7 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
             return Err("blend: the edge is not between two faces".into());
         }
         for v in [ed.v0, ed.v1] {
-            if used_verts.contains(&v) {
+            if used_verts.contains(&v) && !corner_on() {
                 return Err("blend: blended edges share a vertex".into());
             }
             used_verts.push(v);
@@ -124,7 +124,179 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         blends.push(Blend { e, f: ff, d: dd, dir: *d, p: [g.verts[ed.v0].p, g.verts[ed.v1].p], t });
     }
 
+    // Vertices shared by blended edges: allowed where exactly three blended straight edges
+    // meet between three planes (a corner: the rolling ball touches all three planes; each blend
+    // ends on a great circle of it and a sphere triangle closes the corner; for chamfers a flat
+    // triangle). In each face the two tangent lines meet at the corner's point there.
     let mut out = g.clone();
+    let mut corner_pt: Vec<(usize, usize, usize)> = Vec::new(); // (vertex, face, new vertex)
+    let mut corner_centre: Vec<(usize, P3)> = Vec::new();
+    let mut mitres: Vec<(usize, usize, usize, f64)> = Vec::new(); // (vertex, curve, sharp edge, its param)
+    {
+        let mut count: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (bi, b) in blends.iter().enumerate() {
+            let ed = &g.edges[b.e];
+            for v in [ed.v0, ed.v1] {
+                match count.iter_mut().find(|x| x.0 == v) {
+                    Some(x) => x.1.push(bi),
+                    None => count.push((v, vec![bi])),
+                }
+            }
+        }
+        for (v, bs) in &count {
+            if bs.len() == 1 {
+                continue;
+            }
+            let at: Vec<usize> = (0..g.edges.len()).filter(|&x| g.edges[x].v0 == *v || g.edges[x].v1 == *v).collect();
+            if bs.len() == 2 && at.len() == 3 && mitre_on() {
+                // A mitre: two blends sharing a face T meet at a vertex whose third edge is
+                // sharp. In T their tangent lines meet; in the other faces A and B their tangent
+                // lines meet the third edge at one point Q; the blends meet each other along a
+                // curve from T's point to Q (an ellipse for equal fillets, a line for chamfers).
+                let (ba, bb) = (&blends[bs[0]], &blends[bs[1]]);
+                let t = *ba.f.iter().find(|f| bb.f.contains(f)).ok_or("blend: two blends at a vertex share no face")?;
+                let third = *at.iter().find(|&&x| x != ba.e && x != bb.e).unwrap();
+                let ia = ba.f.iter().position(|&f| f == t).unwrap();
+                let ib = bb.f.iter().position(|&f| f == t).unwrap();
+                let (fa, fb) = (ba.f[1 - ia], bb.f[1 - ib]);
+                let tf: Vec<usize> = edge_uses(g, third).iter().map(|u| u.0).collect();
+                if fa == fb || !tf.contains(&fa) || !tf.contains(&fb) {
+                    return Err("blend: blended edges share a vertex".into());
+                }
+                let ka = if g.edges[ba.e].v0 == *v { 0 } else { 1 };
+                let kb = if g.edges[bb.e].v0 == *v { 0 } else { 1 };
+                // T's point.
+                let (p0, d0) = (add(ba.p[0], mul(ba.d[ia], ba.t)), ba.dir);
+                let (p1, d1) = (add(bb.p[0], mul(bb.d[ib], bb.t)), bb.dir);
+                let (s0, _) = line_line(p0, d0, p1, d1).ok_or("blend: parallel blends at a mitre")?;
+                let ft = add(p0, mul(d0, s0));
+                // Q on the third edge, from either blend.
+                let sa = side_cut(g, third, *v, ba.p[ka], ba.d[1 - ia], ba.t, ba.dir)?;
+                let sb = side_cut(g, third, *v, bb.p[kb], bb.d[1 - ib], bb.t, bb.dir)?;
+                let te = &g.edges[third];
+                let tc = te.curve.as_ref().unwrap();
+                let (qa, qb) = (tc.at(sa), tc.at(sb));
+                if dist(qa, qb) > 1e3 * tol || sa < te.t0.min(te.t1) || sa > te.t0.max(te.t1) {
+                    return Err("blend: a mitre's blends do not meet the sharp edge together".into());
+                }
+                let q = qa;
+                // The mitre curve.
+                let curve = if fillet {
+                    let (ca, da) = blend_axis(ba, size);
+                    let (cb, db) = blend_axis(bb, size);
+                    let (s, _) = line_line(ca, da, cb, db).ok_or("blend: parallel blend axes at a mitre")?;
+                    let c = add(ca, mul(da, s));
+                    // The plane through c, T's point and Q.
+                    let m = unit(cross(sub(ft, c), sub(q, c)));
+                    let md = dot(m, da);
+                    if md.abs() < 1e-6 {
+                        return Err("blend: a mitre plane along the blend".into());
+                    }
+                    let w = unit(cross(da, m));
+                    let a = cross(w, da);
+                    let major = mul(sub(a, mul(da, dot(m, a) / md)), size);
+                    let x = unit(major);
+                    let mut y = w;
+                    let ang = |p: P3, y: P3| {
+                        let r = sub(p, c);
+                        dot(r, y).atan2(dot(r, x))
+                    };
+                    let (mut t0, mut t1) = (ang(ft, y), ang(q, y));
+                    let span = |t0: f64, t1: f64| (t1 - t0).rem_euclid(std::f64::consts::TAU);
+                    let el = |y: P3, t: f64| add(c, add(mul(x, len(major) * t.cos()), mul(y, size * t.sin())));
+                    // The short arc nearer the old vertex.
+                    let mid = |y: P3, t0: f64, t1: f64| el(y, t0 + 0.5 * span(t0, t1));
+                    if dist(mid(y, t0, t1), g.verts[*v].p) > dist(mid(mul(y, -1.0), -t0, -t1), g.verts[*v].p) {
+                        y = mul(y, -1.0);
+                        t0 = -t0;
+                        t1 = -t1;
+                    }
+                    let sp = span(t0, t1);
+                    if !(sp > 1e-6 && sp < std::f64::consts::PI) {
+                        return Err("blend: a mitre arc of unexpected span".into());
+                    }
+                    let t0 = t0.rem_euclid(std::f64::consts::TAU);
+                    let cv = Curve::Ellipse { ax: Ax { o: c, z: cross(x, y), x, y }, a: len(major), b: size };
+                    // The curve lies on both cylinders and meets both points.
+                    let on_b = |p: P3| {
+                        let r = sub(p, cb);
+                        (len(sub(r, mul(db, dot(r, db)))) - size).abs()
+                    };
+                    let mut dev = dist(cv.at(t0), ft).max(dist(cv.at(t0 + sp), q));
+                    for j in 0..=8 {
+                        dev = dev.max(on_b(cv.at(t0 + sp * j as f64 / 8.0)));
+                    }
+                    if dev > 1e3 * tol {
+                        return Err("blend: the mitre's blends do not meet in a plane".into());
+                    }
+                    (cv, t0, t0 + sp)
+                } else {
+                    (Curve::Line { p: ft, d: unit(sub(q, ft)) }, 0.0, dist(ft, q))
+                };
+                out.verts.push(GVert { p: ft, tol });
+                let vf = out.verts.len() - 1;
+                out.verts.push(GVert { p: q, tol });
+                let vqq = out.verts.len() - 1;
+                corner_pt.push((*v, t, vf));
+                corner_pt.push((*v, fa, vqq));
+                corner_pt.push((*v, fb, vqq));
+                // Trim the sharp edge to Q.
+                let oe = &mut out.edges[third];
+                if oe.v0 == *v {
+                    oe.v0 = vqq;
+                    oe.t0 = sa;
+                } else {
+                    oe.v1 = vqq;
+                    oe.t1 = sa;
+                }
+                out.edges.push(GEdge { curve: Some(curve.0), t0: curve.1, t1: curve.2, v0: vf, v1: vqq, tol, pcs: Vec::new() });
+                mitres.push((*v, out.edges.len() - 1, third, sa));
+                continue;
+            }
+            if bs.len() != 3 || at.len() != 3 {
+                return Err("blend: blended edges share a vertex".into());
+            }
+            let mut faces: Vec<usize> = bs.iter().flat_map(|&bi| blends[bi].f).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            if faces.len() != 3 {
+                return Err("blend: blended edges share a vertex".into());
+            }
+            // In each face: the two blends' tangent lines meet.
+            let mut pts: Vec<(usize, P3)> = Vec::new();
+            for &f in &faces {
+                let two: Vec<(usize, usize)> = bs.iter().filter_map(|&bi| blends[bi].f.iter().position(|&x| x == f).map(|i| (bi, i))).collect();
+                if two.len() != 2 {
+                    return Err("blend: blended edges share a vertex".into());
+                }
+                let line = |(bi, i): (usize, usize)| -> (P3, P3) {
+                    let b = &blends[bi];
+                    (add(b.p[0], mul(b.d[i], b.t)), b.dir)
+                };
+                let ((p0, d0), (p1, d1)) = (line(two[0]), line(two[1]));
+                let (s0, _) = line_line(p0, d0, p1, d1).ok_or("blend: parallel blends at a corner")?;
+                pts.push((f, add(p0, mul(d0, s0))));
+            }
+            if fillet {
+                // The ball's centre: each point moved by the radius against its face's outward
+                // normal; the three must agree.
+                let cs: Vec<P3> = pts.iter().map(|&(f, p)| sub(p, mul(plane_of(&g.faces[f]).unwrap().1, size))).collect();
+                if dist(cs[0], cs[1]).max(dist(cs[0], cs[2])) > 1e3 * tol {
+                    return Err("blend: the corner's ball does not touch all three faces".into());
+                }
+                corner_centre.push((*v, cs[0]));
+            }
+            for (f, p) in pts {
+                out.verts.push(GVert { p, tol });
+                corner_pt.push((*v, f, out.verts.len() - 1));
+            }
+        }
+    }
+    let is_corner = |v: usize| corner_pt.iter().any(|x| x.0 == v) && !mitres.iter().any(|x| x.0 == v);
+    let mitre_of = |v: usize| mitres.iter().find(|x| x.0 == v).copied();
+    let corner_of = |v: usize, f: usize| corner_pt.iter().find(|x| x.0 == v && x.1 == f).map(|x| x.2);
+    // Corner arcs: (vertex, edge, blend face index in new_faces).
+    let mut corner_arcs: Vec<(usize, usize, usize)> = Vec::new();
     let mut new_faces: Vec<(Surface, bool, Vec<Use>)> = Vec::new();
     // Parts of faces the blends remove: (face, convex polygon, edges that may touch it).
     let mut regions: Vec<(usize, Vec<P3>, Vec<usize>)> = Vec::new();
@@ -133,6 +305,20 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         // The ends.
         let mut ends: Vec<End> = Vec::new();
         for (k, v) in [ed.v0, ed.v1].into_iter().enumerate() {
+            if let Some((_, _, third, sq)) = mitre_of(v) {
+                let q = [out.verts[corner_of(v, b.f[0]).unwrap()].p, out.verts[corner_of(v, b.f[1]).unwrap()].p];
+                let on = |f: usize| edge_uses(g, third).iter().any(|u| u.0 == f);
+                let side = [if on(b.f[0]) { (third, sq) } else { (usize::MAX, 0.0) }, if on(b.f[1]) { (third, sq) } else { (usize::MAX, 0.0) }];
+                ends.push(End { g: MITRE, side, q });
+                let _ = k;
+                continue;
+            }
+            if is_corner(v) {
+                let q = [out.verts[corner_of(v, b.f[0]).unwrap()].p, out.verts[corner_of(v, b.f[1]).unwrap()].p];
+                ends.push(End { g: usize::MAX, side: [(usize::MAX, 0.0); 2], q });
+                let _ = k;
+                continue;
+            }
             let at: Vec<usize> = (0..g.edges.len()).filter(|&x| g.edges[x].v0 == v || g.edges[x].v1 == v).collect();
             if at.len() != 3 {
                 return Err("blend: an end of the edge does not join exactly three edges".into());
@@ -178,18 +364,33 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         let pieces: Vec<[Vec<P3>; 2]> = (0..2)
             .map(|k| {
                 let v = if k == 0 { ed.v0 } else { ed.v1 };
+                if ends[k].g == usize::MAX || ends[k].g == MITRE {
+                    let piece = |i: usize| if ends[k].side[i].0 == usize::MAX { vec![g.verts[v].p, ends[k].q[i]] } else { side_piece(g, ends[k].side[i], v) };
+                    return [piece(0), piece(1)];
+                }
                 [side_piece(g, ends[k].side[0], v), side_piece(g, ends[k].side[1], v)]
             })
             .collect();
         for i in 0..2 {
             let mut poly = pieces[0][i].clone();
             poly.extend(pieces[1][i].iter().rev());
-            regions.push((b.f[i], poly, vec![b.e, ends[0].side[i].0, ends[1].side[i].0]));
+            let mut skip = vec![b.e, ends[0].side[i].0, ends[1].side[i].0];
+            for v in [ed.v0, ed.v1] {
+                if is_corner(v) || mitre_of(v).is_some() {
+                    skip.extend(blends.iter().map(|o| o.e).filter(|&x| g.edges[x].v0 == v || g.edges[x].v1 == v));
+                }
+            }
+            regions.push((b.f[i], poly, skip));
         }
         // New vertices: per end, the two trimmed points.
         let mut vq = [[0usize; 2]; 2];
         for (k, en) in ends.iter().enumerate() {
+            let v = if k == 0 { ed.v0 } else { ed.v1 };
             for i in 0..2 {
+                if en.g == usize::MAX || en.g == MITRE {
+                    vq[k][i] = corner_of(v, b.f[i]).unwrap();
+                    continue;
+                }
                 out.verts.push(GVert { p: en.q[i], tol });
                 vq[k][i] = out.verts.len() - 1;
             }
@@ -197,6 +398,9 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         // Trim the side edges to the new vertices.
         for (k, en) in ends.iter().enumerate() {
             let v = if k == 0 { ed.v0 } else { ed.v1 };
+            if en.g == usize::MAX || en.g == MITRE {
+                continue;
+            }
             for i in 0..2 {
                 let (a, s) = en.side[i];
                 let ae = &mut out.edges[a];
@@ -243,6 +447,34 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         };
         let mut cuts = [0usize; 2];
         for (k, en) in ends.iter().enumerate() {
+            if en.g == MITRE {
+                let v = if k == 0 { ed.v0 } else { ed.v1 };
+                cuts[k] = mitre_of(v).unwrap().1;
+                continue;
+            }
+            if en.g == usize::MAX {
+                // The blend's end at a corner: on the ball's great circle normal to the edge
+                // (a fillet), or the straight segment (a chamfer).
+                let v = if k == 0 { ed.v0 } else { ed.v1 };
+                let (q0, q1) = (en.q[0], en.q[1]);
+                let (curve, t0, t1) = match corner_centre.iter().find(|x| x.0 == v) {
+                    Some(&(_, c)) if fillet => {
+                        let x = unit(sub(q0, c));
+                        let y1 = sub(q1, c);
+                        let y = unit(sub(y1, mul(x, dot(y1, x))));
+                        let ang = dot(y1, y).atan2(dot(y1, x));
+                        if !(ang > 0.0 && ang < std::f64::consts::PI) {
+                            return Err("blend: a corner arc of unexpected direction".into());
+                        }
+                        (Curve::Circle { ax: Ax { o: c, z: cross(x, y), x, y }, r: size }, 0.0, ang)
+                    }
+                    _ => (Curve::Line { p: q0, d: unit(sub(q1, q0)) }, 0.0, dist(q0, q1)),
+                };
+                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol, pcs: Vec::new() });
+                cuts[k] = out.edges.len() - 1;
+                corner_arcs.push((v, cuts[k], new_faces.len()));
+                continue;
+            }
             let gsurf = &g.faces[en.g].surf;
             let mut cut_pts: Vec<P3> = Vec::new();
             if let Some((gax, _)) = plane_of(&g.faces[en.g]) {
@@ -348,6 +580,15 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
             uses_e.push((lines[i], !(fw ^ out.faces[fi].rev) ^ rev));
         }
         for (k, en) in ends.iter().enumerate() {
+            if en.g == usize::MAX || en.g == MITRE {
+                // Around the blend face: line 0, the cut at one end, line 1, the cut at the other;
+                // line 0 forward runs from end 0 to end 1, so the cut at end 1 runs from face 0's
+                // point to face 1's and the one at end 0 back.
+                let l0fw = uses_e[0].1;
+                let from0 = if l0fw { k == 1 } else { k == 0 };
+                uses_e.push((cuts[k], from0 == (out.edges[cuts[k]].v0 == vq[k][0])));
+                continue;
+            }
             let fw = out.faces[en.g].wires.iter().flatten().find(|x| x.0 == cuts[k]).unwrap().1;
             uses_e.push((cuts[k], !(fw ^ out.faces[en.g].rev) ^ rev));
         }
@@ -379,10 +620,63 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         new_faces.push((surf, rev, uses));
     }
     check_regions(g, &regions, tol)?;
+    let mut built: Vec<usize> = Vec::new();
     for (surf, rev, uses) in new_faces {
         let nf = crate::gbool::faces_from_uses(&mut out, &surf, rev, tol, &uses, scale)?;
         if nf.len() != 1 {
             return Err("blend: the blend face did not close".into());
+        }
+        let shell = out.shells.iter().position(|s| s.contains(&blends_face_hint(&out, &uses))).unwrap_or(0);
+        out.shells[shell].push(nf[0]);
+        built.push(nf[0]);
+    }
+    // Corner faces: the ball's triangle (fillets) or the flat triangle (chamfers), each arc used
+    // opposite to its use in its blend face.
+    let mut corners: Vec<usize> = corner_arcs.iter().map(|x| x.0).collect();
+    corners.sort_unstable();
+    corners.dedup();
+    for v in corners {
+        let arcs: Vec<(usize, usize)> = corner_arcs.iter().filter(|x| x.0 == v).map(|x| (x.1, built[x.2])).collect();
+        if arcs.len() != 3 {
+            return Err("blend: a corner without three arcs".into());
+        }
+        let pv = g.verts[v].p;
+        let (surf, rev) = if fillet {
+            let c = corner_centre.iter().find(|x| x.0 == v).unwrap().1;
+            // The triangle around the direction to the old vertex: away from the seam and poles.
+            let x = unit(sub(pv, c));
+            let z = unit(cross(x, if x[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+            (Surface::Sphere(Ax { o: c, z, x, y: cross(z, x) }, size), false)
+        } else {
+            let pts: Vec<P3> = corner_pt.iter().filter(|x| x.0 == v).map(|x| out.verts[x.2].p).collect();
+            let x = unit(sub(pts[1], pts[0]));
+            let w = sub(pts[2], pts[0]);
+            let y = unit(sub(w, mul(x, dot(w, x))));
+            let ax = Ax { o: pts[0], z: cross(x, y), x, y };
+            let rev = dot(ax.z, sub(pv, pts[0])) < 0.0;
+            (Surface::Plane(ax), rev)
+        };
+        let mut uses: Vec<Use> = Vec::new();
+        for (e, bf) in arcs {
+            let ufw = out.faces[bf].wires.iter().flatten().find(|x| x.0 == e).ok_or("blend: a corner arc unused")?.1;
+            let fw = !(ufw ^ out.faces[bf].rev) ^ rev;
+            let re = &out.edges[e];
+            let c = re.curve.as_ref().unwrap();
+            let pc = match &surf {
+                Surface::Plane(_) => PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] },
+                s => crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, Some([0.0, 0.0])).0,
+            };
+            let uvp = |t: f64| match &surf {
+                Surface::Plane(ax) => local2(ax, c.at(t)),
+                _ => pc.at(t),
+            };
+            let (a0, a1) = (uvp(re.t0), uvp(re.t1));
+            let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+            uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+        }
+        let nf = crate::gbool::faces_from_uses(&mut out, &surf, rev, tol, &uses, scale)?;
+        if nf.len() != 1 {
+            return Err("blend: a corner face did not close".into());
         }
         let shell = out.shells.iter().position(|s| s.contains(&blends_face_hint(&out, &uses))).unwrap_or(0);
         out.shells[shell].push(nf[0]);
@@ -463,6 +757,25 @@ fn side_cut(g: &GBrep, a: usize, v: usize, p: P3, d: P3, t: f64, dir: P3) -> R<f
         return Err("blend: the blend runs past a side edge".into());
     }
     Ok(s)
+}
+
+const MITRE: usize = usize::MAX - 1;
+
+/// A fillet's axis: a point and the direction of the edge.
+fn blend_axis(b: &Blend, r: f64) -> (P3, P3) {
+    let bis = unit(add(b.d[0], b.d[1]));
+    let half = 0.5 * dot(b.d[0], b.d[1]).clamp(-1.0, 1.0).acos();
+    (add(b.p[0], mul(bis, r / half.sin())), b.dir)
+}
+
+fn mitre_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MITRE").is_none())
+}
+
+fn corner_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CORNER").is_none())
 }
 
 fn reflex_on() -> bool {

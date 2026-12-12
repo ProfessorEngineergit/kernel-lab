@@ -1152,3 +1152,29 @@ the mesh path.
   bound of 8 widths it passed the bench's volume range but differed from both OCCTs by 4e-4 in
   volume and one face; the bound and the cross-blend refusal keep it out. No other change in
   fillet or chamfer; fillet 18.4x, chamfer 20.5x over native OCCT.
+
+## Holdout h63 (r63 build, 2026-12-12, aggregates only, boolean/split/cut12)
+- boolean: keep 81/86 (h53: 80), beyond 235/294 (228), wrong 14 (22), total 3.7x (3.2x), both-solve 19.4x.
+- cut12: keep 77/86, beyond 4/9 (3), wrong 4 (5), total 9.5x (8.3x).
+- split: keep 152/169 (151), beyond 4/21, wrong 5 (6), total 7.5x (6.5x).
+- The exact-path work since r53 (closed 2D wires, torus exclusion, tighter off-curve limit,
+  near-end pruning) cut wrong booleans on unseen models by a third without fitting to them.
+
+## r65: blend corners and mitres (2026-12-12)
+- Blended edges may now share a vertex (gfillet.rs, on; BZK_NO_CORNER / BZK_NO_MITRE turn off):
+  - Corner: three blended straight edges between three planes at a vertex. In each face the two
+    tangent lines meet; for fillets the three points moved by r against their face normals must
+    agree (the ball's centre); each blend ends on a great circle of the ball and a sphere
+    triangle closes the corner (chamfer: a flat triangle).
+  - Mitre: two blends sharing a face T and a sharp third edge. The tangent lines meet in T and
+    on the third edge (Q, the sharp edge is trimmed to it); the blends meet along an ellipse
+    (the plane through the axes' crossing, T's point and Q; checked to lie on both cylinders to
+    1e3 tol) or, for chamfers, a line.
+  - Polyhedral shapes (constructed boxes) go through gprim::from_poly to the general path when
+    the picked edges run in several directions.
+- fillet/all-12-edges: unsup -> pass, 26 faces as OCCT, volume equal to 1.3e-10, 1.2 vs 7.8 ms.
+- fillet/top-4-edges, chamfer/top-4-edges: unsup -> pass, 10 faces as OCCT, volumes equal to 2e-11,
+  0.11 vs 3.7 ms and 0.08 vs 2.5 ms.
+- abc 1744 fillet and chamfer: unsup -> pass (a mitre). Both OCCT versions fail there (volume
+  0.021 below the analytic range, 43 faces); bzk is inside the range with 38 faces, valid.
+- Fillet total 18.0x native OCCT, chamfer 20.6x; no other status change (79 + 74 cases).

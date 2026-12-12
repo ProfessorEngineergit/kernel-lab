@@ -121,3 +121,44 @@ pub fn bbox(g: &GBrep) -> (P3, P3) {
     }
     (lo, hi)
 }
+
+/// A polyhedral solid (planar faces, loops of points) as a general B-rep: vertices shared by
+/// equal points, one line edge per pair of vertices, one shell.
+pub fn from_poly(s: &crate::poly::Solid) -> GBrep {
+    let mut g = GBrep::default();
+    let mut vid: FxMap<[u64; 3], usize> = FxMap::default();
+    let mut edges: FxMap<(usize, usize), usize> = FxMap::default();
+    for f in &s.faces {
+        let mut wires = Vec::new();
+        for l in &f.loops {
+            let ids: Vec<usize> = l
+                .iter()
+                .map(|p| {
+                    let key = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+                    *vid.entry(key).or_insert_with(|| {
+                        g.verts.push(GVert { p: *p, tol: TOL });
+                        g.verts.len() - 1
+                    })
+                })
+                .collect();
+            let mut w = Vec::new();
+            for k in 0..ids.len() {
+                let (a, b) = (ids[k], ids[(k + 1) % ids.len()]);
+                let key = (a.min(b), a.max(b));
+                let e = *edges.entry(key).or_insert_with(|| {
+                    let (p, q) = (g.verts[key.0].p, g.verts[key.1].p);
+                    g.edges.push(GEdge { curve: Some(Curve::Line { p, d: unit(sub(q, p)) }), t0: 0.0, t1: dist(p, q), v0: key.0, v1: key.1, tol: TOL, pcs: Vec::new() });
+                    g.edges.len() - 1
+                });
+                w.push((e, a == key.0));
+            }
+            wires.push(w);
+        }
+        let l0 = &f.loops[0];
+        let x = unit(sub(l0[1], l0[0]));
+        g.faces.push(GFace { surf: Surface::Plane(Ax::new(l0[0], f.n, Some(x))), rev: false, wires, tol: TOL });
+    }
+    g.shells.push((0..g.faces.len()).collect());
+    g.solids.push(vec![0]);
+    g
+}
