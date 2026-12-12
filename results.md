@@ -1366,3 +1366,18 @@ r77 against r69: boolean +5 (1486 fuse/cut/intersect, 4106 fuse/cut), cut12 +3 (
 - "an end of the edge does not join exactly three edges": 2223 (the end has two end faces, the
   blend must be cut by both planes), 2364 (the blended edge continues straight into another
   edge), 4314 (a line continuing tangentially into a spline edge between the same planes).
+
+## r79: start of surface inversion on many-span B-splines (opt-in BZK_SPAN_GRID), threads
+- 785 and 3475 were refused ("wire not closed in parameter space"): the face is a rational
+  ruled B-spline with 114 spans in v, a thread flank winding many times; unhinted inversions
+  (vertices) started from a 25x25 grid and converged on the wrong turn (vertex 1.85 off the
+  surface; OCCT's parameter curves lie within 4e-3). With at least four grid samples per knot
+  span (bounded at 160000 samples) both chain.
+- Then a cylinder face of the same threads spans ~20 periods in u (u 6..128): 3475 failed
+  BRepCheck (self-intersecting wire); 785 passed BRepCheck but was 0.2 % off in tight volume
+  (420.14 vs 421.10; 4 wrong cases: step, tessellate, two splits). A crossing test of the unrolled
+  boundary would have accepted 785. So a face spanning more than one period of a periodic
+  surface is refused ("a face winds more than once round its surface"): 785 and 3475 stay
+  refused, with the true cause. Threads need faces split per turn.
+- The per-span grid changes every unhinted inversion on B-splines of more than six spans: opt-in
+  until a full regression.

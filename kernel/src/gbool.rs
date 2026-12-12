@@ -32,7 +32,7 @@ fn o2(a: P2, b: P2, c: P2) -> f64 {
 
 /// Whether the closed polygons (a face's wires in UV) cross: two of their segments, other than
 /// neighbours sharing an end, intersect properly. A sweep over x.
-fn polys_cross(polys: &[&Vec<P2>]) -> bool {
+pub(crate) fn polys_cross(polys: &[&Vec<P2>]) -> bool {
     !poly_crossings(polys, true).is_empty()
 }
 

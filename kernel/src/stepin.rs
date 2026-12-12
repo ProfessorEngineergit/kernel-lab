@@ -1343,6 +1343,20 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                         let (a, b) = ends(&pc, ed, fw);
                         eprintln!("  e{e} fw {fw} uv {a:?} -> {b:?} curve {:?} t {} {} p {:?} {:?}", ed.curve.as_ref().map(std::mem::discriminant), ed.t0, ed.t1, im.b.verts[ed.v0].p, im.b.verts[ed.v1].p);
                     }
+                    // Between consecutive uses: the 3D spread of the surface along the uv gap.
+                    let surf = im.b.faces[fi].surf.clone();
+                    for j in 0..w.len() {
+                        let (e0, f0) = w[j];
+                        let (e1, f1) = w[(j + 1) % w.len()];
+                        let b0 = ends(&im.base_pc(e0, fi).0.clone(), &im.b.edges[e0], f0).1;
+                        let a1 = ends(&im.base_pc(e1, fi).0.clone(), &im.b.edges[e1], f1).0;
+                        let p0 = surf.at(b0[0], b0[1]);
+                        let spread = (0..=16).map(|k| { let t = k as f64 / 16.0; dist(p0, surf.at(b0[0] + (a1[0] - b0[0]) * t, b0[1] + (a1[1] - b0[1]) * t)) }).fold(0.0, f64::max);
+                        let ed1 = &im.b.edges[e1];
+                        let vstart = if f1 { ed1.v0 } else { ed1.v1 };
+                        let inv = surf.invert(im.b.verts[vstart].p, None);
+                        eprintln!("  join e{e0}->e{e1}: uv gap {:e}, 3D spread along it {spread:e}; S(end of e{e0}) to vertex {:e}, S(start of e{e1}) to vertex {:e}; vertex inverts to {inv:?} (back {:e})", ((a1[0] - b0[0]).powi(2) + (a1[1] - b0[1]).powi(2)).sqrt(), dist(p0, im.b.verts[vstart].p), dist(surf.at(a1[0], a1[1]), im.b.verts[vstart].p), dist(surf.at(inv[0], inv[1]), im.b.verts[vstart].p));
+                    }
                 }
                 return Err(format!("STEP: wire not closed in parameter space ({gap:e})"));
             }
@@ -1358,6 +1372,17 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                     bb = [bb[0].min(q[0]), bb[1].min(q[1]), bb[2].max(q[0]), bb[3].max(q[1])];
                 }
                 let _ = fw;
+            }
+            // A face reaching round its periodic surface more than once (the flank of a thread
+            // between helical edges) has no valid boundary in one period: refused.
+            // (A crossing test of the unrolled boundary is not enough: 785 then imported valid
+            // but 0.2 % off in volume.)
+            for (d, per) in [(0usize, pu), (1, pv)] {
+                if let Some(per) = per {
+                    if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) {
+                        return Err("STEP: a face winds more than once round its surface".into());
+                    }
+                }
             }
             chained.push((sh, bb));
         }

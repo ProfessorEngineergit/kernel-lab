@@ -1070,11 +1070,24 @@ impl Surface {
                 if count_on() {
                     GRID_SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                let m = 24;
+                // A B-spline surface of many knot spans (a thread winding many times) gets at least
+                // four samples per span, so the start lies on the right turn.
+                let (mu, mv) = match self {
+                    Surface::Nurbs(n) if span_grid_on() => {
+                        let spans = |k: &Knots| { let (a, b) = k.domain(); k.distinct().0.iter().filter(|&&x| x > a && x <= b).count().max(1) };
+                        let (mut mu, mut mv) = ((4 * spans(&n.ku)).max(24), (4 * spans(&n.kv)).max(24));
+                        while mu * mv > 160_000 {
+                            if mu >= mv { mu = (mu / 2).max(24) } else { mv = (mv / 2).max(24) }
+                            if mu == 24 && mv == 24 { break; }
+                        }
+                        (mu, mv)
+                    }
+                    _ => (24, 24),
+                };
                 let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
-                for i in 0..=m {
-                    for j in 0..=m {
-                        let uv = [du2[0] + (du2[1] - du2[0]) * i as f64 / m as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / m as f64];
+                for i in 0..=mu {
+                    for j in 0..=mv {
+                        let uv = [du2[0] + (du2[1] - du2[0]) * i as f64 / mu as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / mv as f64];
                         let d = dist(self.at(uv[0], uv[1]), p);
                         if d < best.0 {
                             best = (d, uv);
@@ -1153,6 +1166,11 @@ impl Surface {
         }
         (uv, first, last)
     }
+}
+
+fn span_grid_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_SPAN_GRID").is_some())
 }
 
 fn fit_fast() -> bool {
