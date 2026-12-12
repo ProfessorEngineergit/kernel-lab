@@ -1314,3 +1314,18 @@ mesh curve may lie defl/sin(angle) beside the exact one. Reading the direction 4
 out instead: the disagreement grows (dot 0.566 -> 0.163), so the exact curve really turns away
 near its start; 220 fuse/cut and 1486 fuse stay refused. Kept opt-in and off; next: trace both
 ways from the start and choose by the mesh points also below sin(angle) 0.15.
+
+## Holdout h74 (r74, aggregates only, fixed native baseline)
+keep 854/991 (86 %), beyond 36/172 (21 %), 37 wrong (h53: 50), total 6.1x, 22.8x where both
+solve. Per category wrong: boolean 14, split 5, step 5, mesh 5, cut12 4, import 2, shell 2.
+Boolean keep 303/334 (91 %), 4.0x total, 12.9x where both solve.
+
+## r77: low-angle branch tracing (opt-in) and confirmed boundary crossings
+- BZK_BRANCH_LOW: the two-way trace at a disagreeing start also for sin(angle) 0.03-0.15. First
+  try (r76, the usual acceptance) gave 1486 fuse/cut/intersect, but 0002 cut-shifted became
+  wrong (a trace 12 % longer than the mesh curve accepted). In that band now: length within 5 %
+  + 4 defl, every mesh point within half the usual distance: 0002 refused, 1486 kept.
+- Coarse crossing check of rebuilt face boundaries (16 samples per edge) confirmed with 256:
+  4106 fuse-turned passed (valid); its "crossing" was a chord of a long arc cutting a hole.
+  4058 (nearly tangent edges on input 8e-3 off its surfaces) and 2710 (3e-4 from a vertex)
+  stay refused.

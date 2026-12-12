@@ -4,9 +4,15 @@
 
 ## 2026-12-12 (latest)
 - Native OCCT boolean baseline was wrong (runner swapped x and z of translate, fixed
-  d8297a4); dev rerun merged into results/occt-native-{abc,nist}.jsonl: OCCT passes 360/419
-  (not 50). Holdout rerun: $S/onb-hold.jsonl (S = scratchpad), to merge into
-  results/occt-native-holdout.jsonl when done, then rerun the holdout goal table.
+  d8297a4); reruns merged into results/occt-native-{abc,nist,holdout}.jsonl: OCCT passes
+  360/419 dev booleans (not 50).
+- Holdout h74 (r74 build, aggregates only, against the fixed baseline): keep 854/991 (86 %),
+  beyond 36/172 (21 %), 37 wrong (boolean 14, split 5, step 5, mesh 5, cut12 4, import 2,
+  shell 2), total 6.1x, 22.8x where both solve; boolean 91 % keep, 4.0x total, 12.9x both.
+- Opt-in since r74: BZK_RESEAM (closed B-spline surfaces re-seamed on import; 2293, see
+  results.md), BZK_SHALLOW (no gain), BZK_BRANCH_LOW (two-way trace below sin 0.15,
+  strict; r77 regression running), default-on BZK_NO_REFINE_CROSS (coarse boundary
+  crossings confirmed at 256 samples per edge; 4106 fuse passes; in r77).
 - Dev goal table (r69 bzk against the fixed baseline; node src/goal.ts cur.jsonl on2.jsonl):
   boolean keep 88 %, beyond 55 %, 7 wrong, 7.2x total; split 95 %/25 %, 4 wrong, 5.8x;
   cut12 91 %, 11.1x; import 94 %, 23.5x; step 93 %, 33.7x; mesh 89 %, 6 wrong, 25.2x;
