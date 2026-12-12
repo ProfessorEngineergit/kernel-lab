@@ -348,7 +348,11 @@ static TopoDS_Shape runStep(const std::string& line, Ctx& c, const std::string& 
     history(cut, {S(t)});
     return cut.Shape();
   }
-  if (op == "translate") { int s = inum(); gp_Trsf t; t.SetTranslation(gp_Vec(num(), num(), num())); return transformed(S(s), t); }
+  if (op == "translate") {
+    // The components read in order (argument evaluation order is unspecified in C++).
+    int s = inum(); double x = num(), y = num(), z = num();
+    gp_Trsf t; t.SetTranslation(gp_Vec(x, y, z)); return transformed(S(s), t);
+  }
   if (op == "rotate") { int s = inum(); gp_Pnt o = pnt(); gp_Dir d = dir(); gp_Trsf t; t.SetRotation(gp_Ax1(o, d), num()); return transformed(S(s), t); }
   if (op == "mirror") { int s = inum(); gp_Pnt o = pnt(); gp_Dir d = dir(); gp_Trsf t; t.SetMirror(gp_Ax2(o, d)); return transformed(S(s), t); }
   if (op == "scale") { int s = inum(); gp_Pnt o = pnt(); gp_Trsf t; t.SetScale(o, num()); return transformed(S(s), t); }
