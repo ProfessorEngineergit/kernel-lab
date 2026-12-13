@@ -1480,3 +1480,13 @@ only results of the mesh path.
   3 -> 2; keep 440 -> 435; speed where both solve 13.2x -> 9.4x, total 3.8x -> 2.9x.
 Not kept: it removes 4 of 11 wrong results at the price of 5 kept cases and a third of the speed.
 The remaining wrong results are not crossings of A and B faces on bzk's mesh.
+
+## 2026-12-13 Local CAD face pull
+Constructed baseline at db4f98b: lab-native 56/69, zero wrong, 13 refused. Against
+occt-wasm 5.25.1 (64 pass), 51 kept, 5 beyond, 27.0x on 50 timed pairs, 25.9x total.
+Node 25 needs module mode for constructed.ts and /tmp in place of /dev/shm on macOS.
+CAD formerly refused extrudeFace. A plain fuse left ten faces on a merged box and
+assigned one name to adjacent faces. Rebuilding the straight prism from its opposite
+cap gives six. Rebuild of a 40 x 60 x 15 box with a 5 mm merged pull along -Y:
+39000 mm³ on both kernels, median of seven after two warmups 0.708 ms vs 20.939 ms
+on OCCT WASM. Seamed and separate pulls still require OCCT for stable references.

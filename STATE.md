@@ -1,5 +1,9 @@
 # State
 
+## 2026-12-13 local bridge
+- Baseline db4f98b, constructed: 56/69 pass, 13 refused, zero wrong. Native bzk vs occt-wasm 5.25.1: 25.9x total, 27.0x geometric mean (50 timed pairs). Not comparable to native OCCT.
+- CAD: planar face sweeps, including holes. Push and merged box pull tested against OCCT. Seamed joins and detached pulls fall back for naming. Next: plane split, reflection, scale and STL.
+
 
 
 ## 2026-12-12 (latest)
