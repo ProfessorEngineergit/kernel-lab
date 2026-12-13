@@ -1490,3 +1490,11 @@ assigned one name to adjacent faces. Rebuilding the straight prism from its oppo
 cap gives six. Rebuild of a 40 x 60 x 15 box with a 5 mm merged pull along -Y:
 39000 mm³ on both kernels, median of seven after two warmups 0.708 ms vs 20.939 ms
 on OCCT WASM. Seamed and separate pulls still require OCCT for stable references.
+
+## Local bridge: plane split, mirror, scale, STL
+All four calls refused before. Tube r=6, bore r=2, h=10, split at z=3:
+two solids, total volume 320 pi, two descendants per wall. Reflection preserves
+signed mesh volume orientation. Scale 2 gives 2560 pi. Median of seven calls after
+two warmups, Node, bzk WASM / OCCT WASM in ms: split 0.242/12.239, mirror
+0.013/0.089, scale 0.020/0.092, STL 0.280/0.466. Direct calls only. Transforms
+cover planes and cylinders, anisotropic scale only flat faces with straight edges.
