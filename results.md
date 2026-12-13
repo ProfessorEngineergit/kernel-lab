@@ -1634,3 +1634,11 @@ vs 0.990 ms on the outside and 0.009 vs 1.023 inside (bzk/OCCT WASM).
 The geometry kernel interface has 66 named methods, including optional cancel.
 The adapter declares 53 compared with 36 at 60674cd4. Some return null for
 optional metadata and many operations accept only a subset of shapes.
+
+## Circular loft and linear sweep
+Both bridge calls used to refuse. Two coaxial circles with matching seams
+now give a cone or cylinder. Radii 2 and 5, h=12: 156 pi mm³ for both
+directions in both kernels and OCCT reading the resulting STEP. A disk
+r=2 on a straight normal path of length 12 yields 48 pi in both kernels.
+Seven warm medians after two warmups: 0.014/0.555 ms loft and 0.010/0.493 ms
+sweep. General sections, additional stations and curved spines still refuse.
