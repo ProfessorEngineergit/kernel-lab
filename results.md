@@ -1521,3 +1521,13 @@ bzk/OCCT WASM in ms: wall 0.006/0.763, circular edge 0.003/0.043, faceCylinder
 with the origin at the corresponding end. Contact limited to axis-aligned blocks
 and coaxial cylinders or tubes. Planes bounded by lines and circles and complete
 cylinder walls measured without tessellation. Other trims still refuse.
+
+## Local bridge: face ancestry
+Matching surfaces deleted two end caps on a plug inside a tube. Both now survive
+fuse, split and a plug fillet. The kernel passes through the side and face already
+known during boolean and split assembly. Blends and shells use construction order.
+A seamed 5 mm pull now runs in bzk with matching face and edge names (1.028 vs
+6.772 ms rebuild median, 7 runs after 2 warmups). Detached pulls still use OCCT.
+Kernel release tests 6 pass. Against db4f98b no status change on 69 constructed
+and 121 NIST cases (93 pass, 2 wrong, 26 refused on NIST). Full ABC pending.
+CAD check 1945 pass. WebKit hybrid 7/9, failed on a fillet measurement and shell undo.

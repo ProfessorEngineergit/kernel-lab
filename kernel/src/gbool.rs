@@ -1473,6 +1473,13 @@ fn local_refine() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_SPOTS").is_some())
 }
 
+/// Each output face names its operand (0 or 1) and the face index in it.
+pub type BooleanResult = (GBrep, Vec<(usize, usize)>);
+
+pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult> {
+    boolean_with_ops(a, b, &[op], false).map(|mut v| v.remove(0))
+}
+
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     boolean_with(a, b, op, false)
 }
@@ -1481,7 +1488,7 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 /// shares no sample positions with the first (for tools that are all meshed at that resolution,
 /// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
 pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
-    boolean_with_ops(a, b, &[op], jitter).map(|mut v| v.remove(0))
+    boolean_with_ops(a, b, &[op], jitter).map(|mut v| v.remove(0).0)
 }
 
 /// Two booleans of the same pair (the two halves of a split, say) from one section.
@@ -1489,10 +1496,10 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     let mut v = boolean_with_ops(a, b, &ops, false)?;
     let y = v.pop().unwrap();
     let x = v.pop().unwrap();
-    Ok((x, y))
+    Ok((x.0, y.0))
 }
 
-fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<GBrep>> {
+fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
@@ -1579,12 +1586,12 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
 }
 
 fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
-    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0))
+    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0).0)
 }
 
 /// The boolean of a and b for each of ops: the section and the face pieces once, then each
 /// result's selection and assembly.
-fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<GBrep>> {
+fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<BooleanResult>> {
     // Mesh resolution relative to the parts' size.
     let scale = boolean_scale(a, b);
     if std::env::var_os("BZK_DEBUG").is_some() {
@@ -1984,7 +1991,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     lap("events and traces");
     let (out0, eorig0, arcs0) = (out, eorig, arcs);
     let vmap0 = vmap;
-    let mut results: Vec<GBrep> = Vec::with_capacity(ops.len());
+    let mut results: Vec<BooleanResult> = Vec::with_capacity(ops.len());
     for &op in ops {
     forig.clear();
     // Input vertices made in the result, per operation (each result has its own vertices).
@@ -2619,7 +2626,10 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         }
         lap("self-check");
     }
-    results.push(out);
+    if forig.len() != out.faces.len() {
+        return Err("boolean: missing face origin".into());
+    }
+    results.push((out, std::mem::take(&mut forig)));
     }
     Ok(results)
 }
@@ -3109,7 +3119,7 @@ fn apart_on() -> bool {
 /// touch): each is wholly inside or wholly outside the other, settled by ray tests at several
 /// of its vertices, which must agree (a vertex on the other boundary gives no answer and the
 /// operation is refused). One solid of one shell each.
-fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<GBrep>> {
+fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<BooleanResult>> {
     if a.solids.len() != 1 || b.solids.len() != 1 || a.solids[0].len() != 1 || b.solids[0].len() != 1 {
         return Err("boolean: apart solids of several shells".into());
     }
@@ -3142,18 +3152,21 @@ fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<GBrep>> {
         g.solids = vec![vec![0, s1]];
         g
     };
+    let left = || (0..a.faces.len()).map(|f| (0, f));
+    let right = || (0..b.faces.len()).map(|f| (1, f));
+    let both = || left().chain(right()).collect();
     Ok(ops
         .iter()
         .map(|op| match (op, a_in_b, b_in_a) {
-            (BoolOp::Fuse, false, false) => crate::gprim::merge(a, b),
-            (BoolOp::Fuse, true, _) => b.clone(),
-            (BoolOp::Fuse, _, true) => a.clone(),
-            (BoolOp::Cut, false, false) => a.clone(),
-            (BoolOp::Cut, true, _) => empty.clone(),
-            (BoolOp::Cut, _, true) => with_void(a, b),
-            (BoolOp::Common, false, false) => empty.clone(),
-            (BoolOp::Common, true, _) => a.clone(),
-            (BoolOp::Common, _, true) => b.clone(),
+            (BoolOp::Fuse, false, false) => (crate::gprim::merge(a, b), both()),
+            (BoolOp::Fuse, true, _) => (b.clone(), right().collect()),
+            (BoolOp::Fuse, _, true) => (a.clone(), left().collect()),
+            (BoolOp::Cut, false, false) => (a.clone(), left().collect()),
+            (BoolOp::Cut, true, _) => (empty.clone(), Vec::new()),
+            (BoolOp::Cut, _, true) => (with_void(a, b), both()),
+            (BoolOp::Common, false, false) => (empty.clone(), Vec::new()),
+            (BoolOp::Common, true, _) => (a.clone(), left().collect()),
+            (BoolOp::Common, _, true) => (b.clone(), right().collect()),
         })
         .collect())
 }

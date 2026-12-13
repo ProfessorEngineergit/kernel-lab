@@ -743,6 +743,7 @@ struct Arc {
 
 /// One result solid set being built: below (part 0) or above (part 1).
 struct Part {
+    origins: Vec<Option<usize>>,
     out: GBrep,
     vmap: FxMap<usize, usize>,
     emap: FxMap<(usize, usize), usize>,
@@ -751,7 +752,7 @@ struct Part {
 
 impl Part {
     fn new() -> Part {
-        Part { out: GBrep::default(), vmap: FxMap::default(), emap: FxMap::default(), amap: FxMap::default() }
+        Part { origins: Vec::new(), out: GBrep::default(), vmap: FxMap::default(), emap: FxMap::default(), amap: FxMap::default() }
     }
     fn vert(&mut self, id: usize, vp: &[(P3, f64)]) -> usize {
         let out = &mut self.out;
@@ -765,6 +766,12 @@ impl Part {
 /// Splits `g` by the plane through `o` with normal `n`: (the part below, the part above); a part
 /// may be empty.
 pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
+    let (a, b, _) = split_with_origins(g, o, n)?;
+    Ok((a, b))
+}
+
+/// Parent face indices in below-then-above order. New caps have no parent.
+pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let _budget = crate::budget::guard();
     let pl = Pl { o, n: unit(n) };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -1175,7 +1182,8 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
             if uses.is_empty() {
                 continue;
             }
-            faces_from_uses(&mut part.out, &f.surf, f.rev, f.tol, &uses, scale)?;
+            let faces = faces_from_uses(&mut part.out, &f.surf, f.rev, f.tol, &uses, scale)?;
+            part.origins.extend(faces.into_iter().map(|_| Some(fi)));
         }
     }
 
@@ -1242,16 +1250,19 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
         }
     }
     let mut res = Vec::new();
+    let mut origins = Vec::new();
     for mut part in parts {
         if !part.out.faces.is_empty() {
             assemble(&mut part.out, 2e-3 * scale)?;
             part.out.fix_tolerances();
         }
+        part.origins.resize(part.out.faces.len(), None);
+        origins.extend(part.origins);
         res.push(part.out);
     }
     let above = res.pop().unwrap();
     let below = res.pop().unwrap();
-    Ok((below, above))
+    Ok((below, above, origins))
 }
 
 fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)], tau: f64) -> usize {
