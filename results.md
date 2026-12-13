@@ -1543,3 +1543,13 @@ paired and 24.5x total. Samples as small as one shared pass for shell.
 FTC 11 intersection: OCCT remesh detects crossings at different locations
 at deflection D/2000 and D/16000, zero at D/64000 and D/256000. The original
 checker still counts this as wrong. FTC 07 volume differs by 0.45436 mm³.
+
+## Circular shell clearance
+A tube with radii 6 and 2, opened at one end, returned a body with overlapping
+rims at thickness 2.1. Sampled wire crossing misses concentric circles once
+the smaller circle has grown past the larger one. Check the centre distance and
+radii of complete circular wires on planar offset faces. Tests cover a centered
+and an eccentric bore, just below, at and above contact. For thickness 1, both
+kernels give 176 pi mm³, median shell call 0.207 vs 2.792 ms (7 after 2 warmups).
+CAD check 1947 passed, kernel 7 passed. No claim about holdout impact.
+No status changes across all 69 constructed and 121 NIST programs.

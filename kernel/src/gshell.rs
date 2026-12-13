@@ -373,6 +373,33 @@ fn wires_clear(polys: &[Vec<P2>]) -> bool {
     true
 }
 
+/// Sampled chords can miss tangencies. A bore can even grow past the outer
+/// circle, leaving two disjoint wires with their containment reversed.
+fn circles_clear(g: &GBrep, face: &GFace, polys: &[Vec<P2>], tol: f64) -> bool {
+    if !matches!(face.surf, Surface::Plane(_)) || face.wires.len() < 2 {
+        return true;
+    }
+    let mut circles = Vec::new();
+    for (wire, poly) in face.wires.iter().zip(polys) {
+        let &[(id, _)] = wire.as_slice() else { continue };
+        let e = &g.edges[id];
+        let Some(Curve::Circle { ax, r }) = &e.curve else { continue };
+        if e.v0 != e.v1 { continue; }
+        let outer = area(poly) > 0.0;
+        for &(c, radius, other_outer) in &circles {
+            let d = dist(ax.o, c);
+            let gap = match (outer, other_outer) {
+                (true, false) => r - radius - d,
+                (false, true) => radius - r - d,
+                _ => d - r - radius,
+            };
+            if gap <= tol { return false; }
+        }
+        circles.push((ax.o, *r, outer));
+    }
+    true
+}
+
 /// Point strictly inside a closed polygon (even-odd).
 fn poly_in(poly: &[P2], q: P2) -> bool {
     let mut inside = false;
@@ -1173,7 +1200,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     for fi in 0..g.faces.len() {
         let before = wire_polys(g, &g.faces[fi]);
         let after = wire_polys(&ig, &ig.faces[fi]);
-        if !wires_clear(&after) {
+        if !wires_clear(&after) || !circles_clear(&ig, &ig.faces[fi], &after, tol) {
             return Err("shell: wires of an offset face meet".into());
         }
         for (a, b) in before.iter().zip(&after) {
