@@ -1642,3 +1642,12 @@ directions in both kernels and OCCT reading the resulting STEP. A disk
 r=2 on a straight normal path of length 12 yields 48 pi in both kernels.
 Seven warm medians after two warmups: 0.014/0.555 ms loft and 0.010/0.493 ms
 sweep. General sections, additional stations and curved spines still refuse.
+
+## Planar outlines and sections
+Sample 24 points per curved edge as in Bezier, following each wire in order.
+Take the edges of new caps on one side of a split for a transverse section.
+When there is no transverse cut, hybrid still queries OCCT by STEP.
+Annular caps and the two rims at height 4 checked. Median of seven after two
+warmups on that tube: outlines 0.027/0.619 and section 0.220/2.396 ms
+(bzk/OCCT WASM). WebKit hybrid 33 passed before this change and 2 additional
+checks after it, including the loose STEP faces import and loft.
