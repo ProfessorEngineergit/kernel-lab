@@ -1657,3 +1657,13 @@ The band at the edge of a circular opening now uses the profile extrusion.
 Require clearance from the outer wall, reject a band wider than the rim.
 Both ends, either sign of distance. Bore radius 2, width 1, distance 3:
 15 pi mm³, median 0.015/2.029 ms in Bezier, seven after two warmups.
+
+## Convex drawing views
+Reuse Bezier's drawing axes. A convex polyhedron has whole visible or hidden
+edges. Classify them by adjacent faces and preserve projected model vertices.
+General bodies fall back to OCCT in hybrid. Compare both sets of edges in
+four views and the horizontal section of a block. An initial refactor missed
+a local constructor in the OCCT path, corrected before measuring. Seven warm
+medians in ms (bzk/OCCT WASM): front 0.015/0.687, right 0.010/0.616,
+top 0.009/0.604, isometric 0.009/0.420, section 0.163/2.862.
+CAD 1958 passed. WebKit drawing 6/7. The fillet preview was missing.
