@@ -1651,3 +1651,9 @@ Annular caps and the two rims at height 4 checked. Median of seven after two
 warmups on that tube: outlines 0.027/0.619 and section 0.220/2.396 ms
 (bzk/OCCT WASM). WebKit hybrid 33 passed before this change and 2 additional
 checks after it, including the loose STEP faces import and loft.
+
+## Circular rim band
+The band at the edge of a circular opening now uses the profile extrusion.
+Require clearance from the outer wall, reject a band wider than the rim.
+Both ends, either sign of distance. Bore radius 2, width 1, distance 3:
+15 pi mm³, median 0.015/2.029 ms in Bezier, seven after two warmups.
