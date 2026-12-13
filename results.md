@@ -1531,3 +1531,15 @@ A seamed 5 mm pull now runs in bzk with matching face and edge names (1.028 vs
 Kernel release tests 6 pass. Against db4f98b no status change on 69 constructed
 and 121 NIST cases (93 pass, 2 wrong, 26 refused on NIST). Full ABC pending.
 CAD check 1945 pass. WebKit hybrid 7/9, failed on a fillet measurement and shell undo.
+
+## WebKit round measurement
+A partial cylinder is measurable even when it cannot be resized as a whole
+cylinder. The radius-2 quarter-round along 20 mm measures 20 pi mm².
+Hybrid WebKit rerun: both measurement and all three shell specs passed,
+including the unchanged undo check. No change to the kernel.
+NIST only at 39682b4 vs occt-wasm: 93 vs 84 passes in 121 programs,
+72 in common, 21 additional, 2 wrong, 26 refusals. Native vs WASM 18.0x
+paired and 24.5x total. Samples as small as one shared pass for shell.
+FTC 11 intersection: OCCT remesh detects crossings at different locations
+at deflection D/2000 and D/16000, zero at D/64000 and D/256000. The original
+checker still counts this as wrong. FTC 07 volume differs by 0.45436 mm³.
