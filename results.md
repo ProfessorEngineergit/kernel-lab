@@ -1601,3 +1601,9 @@ Both changes keep 61/69 constructed, zero wrong, and all NIST statuses.
 New tests cover seam location, volume and the overlay for overlapping holes.
 Against the initial constructed OCCT WASM run: 31.5x paired, 35.0x total,
 no paired result for offset. This is not a native-to-native comparison.
+
+## Shell panel
+WebKit hybrid 25/26. The new thickness reached the field, then a delayed blur
+handler restored the previous value. A second test reproduced this on blur
+alone. Cancel stale rollbacks on rebuild or a new edit. All four shell tests
+passed twice and pnpm check passed 1951 tests.
