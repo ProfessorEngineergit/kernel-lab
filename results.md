@@ -1667,3 +1667,10 @@ a local constructor in the OCCT path, corrected before measuring. Seven warm
 medians in ms (bzk/OCCT WASM): front 0.015/0.687, right 0.010/0.616,
 top 0.009/0.604, isometric 0.009/0.420, section 0.163/2.862.
 CAD 1958 passed. WebKit drawing 6/7. The fillet preview was missing.
+
+## Whole-body selection
+A fillet preview resolved the old edge against a new serial number. Reuse
+the immutable body and serial when all solids are selected, with a separate
+disposable handle. Reject foreign hashes before converting them to indices.
+WebKit drawing 6 to 7 of 7. CAD check 1959 passed. Selecting only a subset
+still renumbers topology.
