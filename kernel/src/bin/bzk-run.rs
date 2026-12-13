@@ -520,10 +520,11 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "extrude" => {
             let (o, xd, n, region) = profile(&mut t)?;
             let d = t.num()?;
-            if t.num()? != 0.0 {
-                return Err(Fail::Unsupported("taper".into()));
-            }
-            Ok(Shape::Prism(Prism::new(o, xd, n, region, 0.0, d)))
+            let angle = t.num()?.to_radians();
+            let solid = Shape::Prism(Prism::new(o, xd, n, region, 0.0, d));
+            if angle == 0.0 { return Ok(solid) }
+            let g = as_g(&solid)?.ok_or_else(|| Fail::Unsupported("taper".into()))?;
+            bzk::gplane::taper(&g, mul(n, d.signum()), angle).map(Shape::G).map_err(Fail::Unsupported)
         }
         "fuse" | "cut" | "intersect" => {
             let (a, b) = (t.int()?, t.int()?);
@@ -623,6 +624,14 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let n = t.int()?;
             let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
             corner_op(a, &picks, op == "fillet", size)
+        }
+        "draft" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("draft".into()))?;
+            let (angle, pull, origin) = (t.num()?, unit(t.p3()?), t.p3()?);
+            let picks: Vec<_> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let ids = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            let change = bzk::gplane::Change::Draft(pull, dot(pull, origin), angle);
+            bzk::gplane::edit(&g, &ids, change).map(Shape::G).map_err(Fail::Unsupported)
         }
         "shell" | "offsetFaces" | "removeFaces" => {
             let a = s(t.int()?)?;

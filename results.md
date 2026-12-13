@@ -1576,3 +1576,15 @@ support plane also handles a sphere at a point or a cylinder along a line.
 Both input orders tested, plus a nearby overlap. Constructed 58 to 59/69,
 zero wrong. NIST unchanged on both runs. In Bezier one solid with volume
 1000 + 150 pi, 0.428 vs 6.988 ms (7 after 2 warmups, WASM). Kernel 9 passed.
+
+## Planar editing
+For convex straight-edged solids, intersect the three incident planes at each
+vertex and require every other half-space to remain strict. Refuse collapsed
+corners. The bridge can also fill a through bore by removing both inner wires
+and its wall. The initial tapered extrusion bridge passed its volume check but
+broke both existing fallback tests. Keep tapered extrusions in OCCT for Bezier.
+The native runner supports taper as well as draft. Constructed 59 to 61/69,
+zero wrong. NIST unchanged. Kernel 10 passed. Direct calls, 7 after 2 warmups:
+20 x 16 x 10 block, top offset -2 and move +2: 2560 and 3840 mm³, 0.017/1.097
+and 0.011/1.311 ms. Four sides drafted by 5 degrees: 2895.2465 mm³,
+0.006/1.137 ms. Fill a tube: 360 pi mm³, 0.013/2.989 ms (bzk/OCCT WASM).
