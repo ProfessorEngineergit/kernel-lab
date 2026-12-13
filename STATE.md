@@ -1,8 +1,14 @@
 # State
 
+## Owner goals, 2026-12-13
+- Cover all OCCT functionality, including operations outside Bezier's current API.
+- Match or exceed OCCT reliability in each category. Report wrong answers and refusals separately.
+- Aim for at least 10x OCCT per category and 20x over all cases. Measure paired and total times.
+  OCCT comparisons alone cannot establish relative speed against Parasolid.
+
 ## 2026-12-13 local bridge
 - Baseline db4f98b, constructed: 56/69 pass, 13 refused, zero wrong. Native bzk vs occt-wasm 5.25.1: 25.9x total, 27.0x geometric mean (50 timed pairs). Not comparable to native OCCT.
-- CAD: planar face sweeps, including holes. Push and merged box pull tested against OCCT. Seamed joins and detached pulls fall back for naming. Plane split, reflection, scaling and STL now wired. Revolve accepts axial rectangles. Ellipse and cubic sweeps tested through STEP. Next: measurements and contact.
+- CAD: planar face sweeps, including holes. Push and merged box pull tested against OCCT. Seamed joins and detached pulls fall back for naming. Plane split, reflection, scaling and STL now wired. Revolve accepts axial rectangles. Ellipse and cubic sweeps tested through STEP. Measurements and contact cover basic analytic cases. Next: face ancestry.
 
 
 

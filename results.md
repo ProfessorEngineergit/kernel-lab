@@ -1513,3 +1513,11 @@ closed with a chord by 3. OCCT reads their exported STEP volumes as 30 pi and
 28.8 mm³ to five places. The bzk mass query still integrates the display mesh
 on extrusion surfaces. Seven-run median after two warmups for extrude alone:
 0.021/0.716 ms and 0.013/0.398 ms (bzk/OCCT WASM). No rebuild timing.
+
+## Local bridge: measurements and contact
+Previously refused. Direct calls on the tube, median of seven after two warmups,
+bzk/OCCT WASM in ms: wall 0.006/0.763, circular edge 0.003/0.043, faceCylinder
+0.004/0.152, end contact 0.003/6.289. Cylinder axes point in opposite directions
+with the origin at the corresponding end. Contact limited to axis-aligned blocks
+and coaxial cylinders or tubes. Planes bounded by lines and circles and complete
+cylinder walls measured without tessellation. Other trims still refuse.
