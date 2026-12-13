@@ -1566,3 +1566,13 @@ with the new blend because its prism had no 3D rims. Rebuild straight prisms
 with circular holes for this operation. This also covers a plate with 12 holes.
 Constructed 56 to 58 of 69, zero wrong. Partial arcs and arbitrary blends remain open.
 NIST 121 unchanged through all three iterations.
+
+## Corner contact
+A cylinder centred at the plate corner and resting on the top face failed at
+the seam. Retry the exact section with a different seam. The first attempt
+also took over a penetrating cut that hybrid.test.ts routes through OCCT.
+Restrict the retry to an exterior cap to preserve face names. A separating
+support plane also handles a sphere at a point or a cylinder along a line.
+Both input orders tested, plus a nearby overlap. Constructed 58 to 59/69,
+zero wrong. NIST unchanged on both runs. In Bezier one solid with volume
+1000 + 150 pi, 0.428 vs 6.988 ms (7 after 2 warmups, WASM). Kernel 9 passed.

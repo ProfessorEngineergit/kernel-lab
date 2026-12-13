@@ -8,6 +8,7 @@
 //! new edges. Anything the mesh cannot decide (an exact zero, a coincident face, a Newton step
 //! that does not converge, a result that is not a closed manifold) is reported as unsupported.
 
+mod contact;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -1505,7 +1506,8 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
-        let r = boolean_ops(a, b, op, 1e-3, true);
+        let r = boolean_ops(a, b, op, 1e-3, true)
+            .or_else(|e| contact::retry(a, b, op).ok_or(e));
         EXACT_MODE.with(|m| m.set(false));
         if std::env::var_os("BZK_TIME").is_some() {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
