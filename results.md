@@ -1617,3 +1617,10 @@ response per display operation up to 4 MiB each. Median repeated mesh and
 outline calls after warmup: 0.018/0.049 and 0.008/0.023 ms, bzk/OCCT WASM.
 Different tessellators (380 vs 504 triangles per tube). No cold speed claim.
 CAD check 1952 passed.
+
+## Nearby solids
+The assembly query now checks boxes before measuring a contact, preserves
+parent hashes and returns null at the candidate limit. Only axis-aligned
+blocks and coaxial tubes are classified. Two touching solids, median of
+seven after two warmups: 0.034 ms vs 12.804 for OCCT WASM. Also checked
+overlap and self exclusion. Unsupported pairs still use the hybrid fallback.
