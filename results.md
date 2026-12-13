@@ -1498,3 +1498,11 @@ signed mesh volume orientation. Scale 2 gives 2560 pi. Median of seven calls aft
 two warmups, Node, bzk WASM / OCCT WASM in ms: split 0.242/12.239, mirror
 0.013/0.089, scale 0.020/0.092, STL 0.280/0.466. Direct calls only. Transforms
 cover planes and cylinders, anisotropic scale only flat faces with straight edges.
+
+## Local bridge: revolution
+A radial rectangle makes an annular sector with a constant height. Reuse the
+line and arc sweep. Other profiles and helices still refuse. Full and quarter
+turns of the 40 x 60 rebuild sketch around Y give 96000 pi and 24000 pi mm³.
+Seven-run medians after two warmups: 360 degrees 1.621 vs 3.416 ms, 90 degrees
+0.779 vs 2.693 ms (bzk/OCCT WASM). Face and edge name sets match on both.
+An offset section also passes a negative quarter turn and a full turn.
