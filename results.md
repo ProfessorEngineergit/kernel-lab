@@ -1607,3 +1607,13 @@ WebKit hybrid 25/26. The new thickness reached the field, then a delayed blur
 handler restored the previous value. A second test reproduced this on blur
 alone. Cancel stale rollbacks on rebuild or a new edit. All four shell tests
 passed twice and pnpm check passed 1951 tests.
+
+## Per-solid mesh detail
+Previously no solid ranges or per-solid selection. A translated pair of tubes
+now has triangle, vertex and outline ranges. The second keeps face indices
+4 through 7. Check selection bounds, buffer ownership and disposal. Repeated
+queries were slower than OCCT (0.719 vs 0.050 ms). Reuse the last numeric
+response per display operation up to 4 MiB each. Median repeated mesh and
+outline calls after warmup: 0.018/0.049 and 0.008/0.023 ms, bzk/OCCT WASM.
+Different tessellators (380 vs 504 triangles per tube). No cold speed claim.
+CAD check 1952 passed.
