@@ -427,6 +427,30 @@ fn bbox_size(regions: &[&Region]) -> f64 {
     m
 }
 
+/// A disc on the inside of every straight outer edge cannot cross the
+/// boundary. Existing bores and new tools must also be pairwise clear.
+fn drill(a: &Region, b: &Region, tol: f64) -> Option<Region> {
+    let [shape] = a.as_slice() else { return None };
+    let (outer, _) = shape.split_first()?;
+    if outer.len() < 3 { return None }
+    let mut out = shape.clone();
+    for tool in b {
+        let [ring] = tool.as_slice() else { return None };
+        let [Seg::Arc { c, r, a: start, b: end, ccw: true }] = ring.as_slice() else { return None };
+        if start != end || !(*r > tol) { return None }
+        for edge in outer {
+            let &Seg::Line { a, b } = edge else { return None };
+            if !(cross2(sub2(b, a), sub2(*c, a)) > (r + tol) * dist2(a, b)) { return None }
+        }
+        for hole in &out[1..] {
+            let [Seg::Arc { c: q, r: s, a, b, ccw: false }] = hole.as_slice() else { return None };
+            if a != b || !(dist2(*c, *q) > r + s + tol) { return None }
+        }
+        out.push(vec![Seg::Arc { c: *c, r: *r, a: *start, b: *start, ccw: false }]);
+    }
+    Some(vec![out])
+}
+
 /// a (rule) b.
 pub fn boolean(a: &Region, b: &Region, rule: Rule) -> Result<Region, String> {
     match rule {
@@ -445,6 +469,11 @@ pub fn boolean(a: &Region, b: &Region, rule: Rule) -> Result<Region, String> {
         _ => {}
     }
     let size = bbox_size(&[a, b]).max(1e-9);
+    if rule == Rule::Difference {
+        if let Some(result) = drill(a, b, (1e-8 * size).max(5e-7)) {
+            return Ok(result);
+        }
+    }
     let mut ctx = Ctx { tol: (1e-9 * size).max(5e-8), carriers: vec![], edges: vec![], ends: vec![], max_r: 0.0 };
     let pa: Vec<Vec<P2>> = a.iter().flatten().map(|l| ctx.polygon(l)).filter(|p| p.len() >= 2).collect();
     let pb: Vec<Vec<P2>> = if rule == Rule::Subject { vec![] } else { b.iter().flatten().map(|l| ctx.polygon(l)).filter(|p| p.len() >= 2).collect() };

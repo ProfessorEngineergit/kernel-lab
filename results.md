@@ -1588,3 +1588,16 @@ zero wrong. NIST unchanged. Kernel 10 passed. Direct calls, 7 after 2 warmups:
 20 x 16 x 10 block, top offset -2 and move +2: 2560 and 3840 mm³, 0.017/1.097
 and 0.011/1.311 ms. Four sides drafted by 5 degrees: 2895.2465 mm³,
 0.006/1.137 ms. Fill a tube: 360 pi mm³, 0.013/2.989 ms (bzk/OCCT WASM).
+
+## Through-hole timing
+The full plate history took 11.566 ms vs OCCT WASM 51.410. Reusing the
+prism's circular wires when blending reduced it to 10.328 ms. Timing individual
+steps showed the first, sixth and twelfth cuts cost 0.306, 0.682 and 1.375 ms
+respectively (steps 2, 12, 24, first cut at step 2). The planar overlay kept
+reconstructing every hole. Append a clockwise circle instead when all boundaries
+are clear and every straight outer edge has the whole circle on the inside.
+The native history now takes 0.508 ms. The WASM bridge uses a different path.
+Both changes keep 61/69 constructed, zero wrong, and all NIST statuses.
+New tests cover seam location, volume and the overlay for overlapping holes.
+Against the initial constructed OCCT WASM run: 31.5x paired, 35.0x total,
+no paired result for offset. This is not a native-to-native comparison.

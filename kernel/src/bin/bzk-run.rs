@@ -805,9 +805,20 @@ fn drilled_prism(p: &Prism) -> Option<bzk::gbrep::GBrep> {
     for hole in holes {
         let [Seg::Arc { c, r, a, b, .. }] = hole.as_slice() else { return None };
         if a != b || *r <= 0.0 { return None }
-        let start = sub(point(*c), mul(p.z, h));
-        let tool = bzk::gprim::cylinder_brep(start, p.z, p.x, *r, 3. * h);
-        g = bzk::gbool::boolean(&g, &tool, bzk::gbool::BoolOp::Cut).ok()?;
+        // The region already contains the cut. Attach its wall directly
+        // and keep the circle's start as the seam. The two planar faces
+        // of poly::extrude are the bottom and top, in that order.
+        let radial = sub(point(*a), point(*c));
+        let mut wall = bzk::gprim::cylinder_brep(point(*c), p.z, unit(radial), *r, h);
+        wall.faces.truncate(1);
+        wall.faces[0].rev = true;
+        wall.shells.clear();
+        wall.solids.clear();
+        let (e, f) = (g.edges.len(), g.faces.len());
+        g = bzk::gprim::merge(&g, &wall);
+        g.faces[0].wires.push(vec![(e, true)]);
+        g.faces[1].wires.push(vec![(e + 1, false)]);
+        g.shells[0].push(f);
     }
     Some(g)
 }
@@ -1230,4 +1241,16 @@ fn main() {
         Err(Fail::Unsupported(m)) => println!("unsupported {m}"),
         Err(Fail::Error(m)) => println!("error {m}"),
     }
+}
+
+#[test]
+fn keep_the_profile_seam_when_building_a_bore() {
+    let points = [[0., 0.], [8., 0.], [8., 8.], [0., 8.]];
+    let outer = (0..4).map(|i| Seg::Line { a: points[i], b: points[(i+1)%4] }).collect();
+    let a = [4., 6.];
+    let hole = vec![Seg::Arc { c: [4., 4.], r: 2., a, b: a, ccw: false }];
+    let p = Prism::new([0.; 3], [1., 0., 0.], [0., 0., 1.], vec![vec![outer, hole]], -1., 2.);
+    let g = drilled_prism(&p).unwrap();
+    assert!(g.verts.iter().any(|v| v.p == [4., 6., -1.]));
+    assert!((bzk::gmass::volume(&g).unwrap() - 3. * (64. - 4. * std::f64::consts::PI)).abs() < 1e-7);
 }
