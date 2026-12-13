@@ -1624,3 +1624,13 @@ parent hashes and returns null at the candidate limit. Only axis-aligned
 blocks and coaxial tubes are classified. Two touching solids, median of
 seven after two warmups: 0.034 ms vs 12.804 for OCCT WASM. Also checked
 overlap and self exclusion. Unsupported pairs still use the hybrid fallback.
+
+## Cylinder edits
+Resize a straight extrusion's full cylindrical wall with a clearance check on
+both caps. Reject a radius that would pass another boundary. Outer 6 to 8
+and inner 2 to 4, height 10: volumes 600 pi and 200 pi. Reimported both
+with OCCT. Before, refused. Now median of seven after two warmups: 0.017
+vs 0.990 ms on the outside and 0.009 vs 1.023 inside (bzk/OCCT WASM).
+The geometry kernel interface has 66 named methods, including optional cancel.
+The adapter declares 53 compared with 36 at 60674cd4. Some return null for
+optional metadata and many operations accept only a subset of shapes.
