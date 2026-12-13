@@ -1506,3 +1506,10 @@ turns of the 40 x 60 rebuild sketch around Y give 96000 pi and 24000 pi mm³.
 Seven-run medians after two warmups: 360 degrees 1.621 vs 3.416 ms, 90 degrees
 0.779 vs 2.693 ms (bzk/OCCT WASM). Face and edge name sets match on both.
 An offset section also passes a negative quarter turn and a full turn.
+
+## Local bridge: ellipse and cubic profiles
+Both used to refuse. Sweep a rotated ellipse (radii 5 and 2) and a cubic arch
+closed with a chord by 3. OCCT reads their exported STEP volumes as 30 pi and
+28.8 mm³ to five places. The bzk mass query still integrates the display mesh
+on extrusion surfaces. Seven-run median after two warmups for extrude alone:
+0.021/0.716 ms and 0.013/0.398 ms (bzk/OCCT WASM). No rebuild timing.
