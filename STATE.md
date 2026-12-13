@@ -8,7 +8,7 @@
 
 ## 2026-12-13 local bridge
 - Baseline db4f98b, constructed: 56/69 pass, 13 refused, zero wrong. Native bzk vs occt-wasm 5.25.1: 25.9x total, 27.0x geometric mean (50 timed pairs). Not comparable to native OCCT.
-- CAD: planar face sweeps, including holes. Push and merged box pull tested against OCCT. Seamed joins and detached pulls fall back for naming. Plane split, reflection, scaling and STL now wired. Revolve accepts axial rectangles. Ellipse and cubic sweeps tested through STEP. Measurements and contact cover basic analytic cases. Face ancestry now passes the separate plug regressions. WebKit round measurement fixed. Shell now refuses inverted circular rims. NIST failures and holdout remain open. Next: circular blends.
+- CAD: planar face sweeps, including holes. Push and merged box pull tested against OCCT. Seamed joins and detached pulls fall back for naming. Plane split, reflection, scaling and STL now wired. Revolve accepts axial rectangles. Ellipse and cubic sweeps tested through STEP. Measurements and contact cover basic analytic cases. Face ancestry now passes the separate plug regressions. WebKit round measurement fixed. Shell now refuses inverted circular rims. NIST failures and holdout remain open. Full circular rims supported individually. Next: tangent booleans.
 
 
 

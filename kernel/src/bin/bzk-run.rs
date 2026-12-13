@@ -782,6 +782,27 @@ fn nearest<T: Clone>(mut c: Vec<(f64, T)>) -> Result<T, Fail> {
     }
 }
 
+/// Recover the complete circular rims of a planar extrusion with through holes.
+fn drilled_prism(p: &Prism) -> Option<bzk::gbrep::GBrep> {
+    let [sl] = p.slabs.as_slice() else { return None };
+    let [region] = sl.r.as_slice() else { return None };
+    let (outer, holes) = region.split_first()?;
+    if holes.is_empty() || outer.iter().any(Seg::is_arc) { return None }
+    let h = sl.z1 - sl.z0;
+    let base = add(p.o, mul(p.z, sl.z0));
+    let point = |uv: [f64; 2]| add(base, add(mul(p.x, uv[0]), mul(p.y, uv[1])));
+    let path = outer.iter().map(|e| point(e.a())).collect();
+    let mut g = bzk::gprim::from_poly(&extrude(&[path], mul(p.z, h)));
+    for hole in holes {
+        let [Seg::Arc { c, r, a, b, .. }] = hole.as_slice() else { return None };
+        if a != b || *r <= 0.0 { return None }
+        let start = sub(point(*c), mul(p.z, h));
+        let tool = bzk::gprim::cylinder_brep(start, p.z, p.x, *r, 3. * h);
+        g = bzk::gbool::boolean(&g, &tool, bzk::gbool::BoolOp::Cut).ok()?;
+    }
+    Some(g)
+}
+
 /// Fillet or chamfer of edges that are corners of a 2D section: edges along a prism's axis, or
 /// circular edges of a solid of revolution.
 fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
@@ -871,6 +892,9 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
                         // A cap edge: fine if the prism is also a solid of revolution.
                         if let Some(l) = Lathe::from_prism(p)? {
                             return corner_op(&Shape::Lathe(l), picks, fillet, size);
+                        }
+                        if let Some(g) = drilled_prism(p) {
+                            return corner_op(&Shape::G(g), picks, fillet, size);
                         }
                         return Err(Fail::Unsupported("fillet of an edge across the prism axis".into()));
                     }

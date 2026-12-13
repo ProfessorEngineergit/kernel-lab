@@ -78,8 +78,14 @@ impl W {
                 self.ent(&format!("CYLINDRICAL_SURFACE('',#{x},{})", r(*rad)))
             }
             Surface::Cone(a, rad, ang) => {
-                let x = self.ax2(a);
-                self.ent(&format!("CONICAL_SURFACE('',#{x},{},{})", r(*rad), r(*ang)))
+                // STEP needs a positive semi-angle. Reversing both parameters
+                // preserves the surface normal and the 3D trimming curves.
+                let x = if *ang < 0. {
+                    self.ax2(&Ax::new(a.o, mul(a.z, -1.), Some(a.x)))
+                } else {
+                    self.ax2(a)
+                };
+                self.ent(&format!("CONICAL_SURFACE('',#{x},{},{})", r(*rad), r(ang.abs())))
             }
             Surface::Sphere(a, rad) => {
                 let x = self.ax2(a);

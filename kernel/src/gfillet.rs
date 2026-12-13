@@ -77,6 +77,11 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    if let &[edge] = edges {
+        if matches!(g.edges[edge].curve, Some(Curve::Circle { .. })) {
+            return crate::grim::blend(g, edge, size, fillet);
+        }
+    }
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in &g.verts {
         for k in 0..3 {

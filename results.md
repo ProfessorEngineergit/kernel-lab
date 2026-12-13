@@ -1553,3 +1553,16 @@ and an eccentric bore, just below, at and above contact. For thickness 1, both
 kernels give 176 pi mm³, median shell call 0.207 vs 2.792 ms (7 after 2 warmups).
 CAD check 1947 passed, kernel 7 passed. No claim about holdout impact.
 No status changes across all 69 constructed and 121 NIST programs.
+
+## Circular blends
+Both ends of through bores and outside cylinder walls now accept a single full
+rim. Check radial and axial clearance before trimming. On the first attempt the
+external bevel lost 9 pi mm³ in STEP. Reverse the cone axis on output for a
+negative semi-angle. OCCT now reads all eight ring cases to five decimals.
+On the upper bore rim of the tube, fillet and chamfer took 0.018 and 0.012 ms
+vs OCCT WASM 1.551 and 1.421 ms (median of seven after two warmups).
+CAD check 1948 passed. Kernel 8 passed. The runner originally refused even
+with the new blend because its prism had no 3D rims. Rebuild straight prisms
+with circular holes for this operation. This also covers a plate with 12 holes.
+Constructed 56 to 58 of 69, zero wrong. Partial arcs and arbitrary blends remain open.
+NIST 121 unchanged through all three iterations.
