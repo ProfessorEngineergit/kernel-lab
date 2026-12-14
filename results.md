@@ -1830,3 +1830,22 @@ and 17.1x/5.4x holdout. Split 12.9x/10.0x and 11.8x/10.6x respectively.
 In Bezier, a transverse tube split produced two solids with volume 320 pi
 in both kernels. Median over eleven warm calls after two warm-ups was
 0.206 ms bzk and 11.394 ms OCCT WASM. This is one analytic example.
+
+## Natural spline boundaries on winding surfaces
+
+On development model 4211 the two refined edges pass through the surface
+knots. Projecting each sample introduced a ripple at the domain boundary.
+OCCT's import of the original file keeps that boundary straight in UV.
+Reconstruct it for non-rational polynomial spans through degree three
+when all surface knots align and interpolation agrees there. Require
+the entire deviation bound to stay within 0.01% of each surface chord.
+The initial convex hull over one whole curve span overestimated the error
+and changed nothing. Four subintervals tightened the bound without raising
+the limit. A missed knot or excessive deviation leaves the projection alone.
+This represents the natural boundary at the cost of a larger edge tolerance.
+
+Tight volume 2613671.878005274 to 2613672.028859400, matching the reference.
+Development mesh 94/7/4 to 95/7/3, full 1262/300/5. Holdout 1018/310/13
+unchanged. No pass lost. Native bzk vs OCCT WASM paired/total 19.2x/12.0x
+development and 17.6x/5.6x holdout. 19 Rust tests, 41 Bezier tests passed.
+The oblique split still fails the standard volume check in both kernels.

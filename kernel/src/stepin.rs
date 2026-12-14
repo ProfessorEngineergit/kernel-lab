@@ -5,6 +5,7 @@
 //! seam and a degenerate edge. Parameter curves are exact lines where the edge is an iso-line in
 //! its parameter, fitted cubic splines otherwise; edge tolerances cover the measured deviation.
 
+mod rim;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -592,7 +593,7 @@ impl<'a> Imp<'a> {
             let hint = self.vuv.get(&(f, ed.v0)).copied();
             let tq = std::time::Instant::now();
             let r = match &ed.curve {
-                Some(c) => pcurve(c, ed.t0, ed.t1, s, self.tol, hint),
+                Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
             let us = tq.elapsed().as_secs_f64() * 1e6;
