@@ -1,6 +1,10 @@
 # State
 
-## Current work — R1, open
+## Web work — I1a, ready
+
+See WORK.md. Start with a focused missing parameter curve case.
+
+## Local work — R1, open
 
 Claim the next row in [WORK.md](WORK.md). Follow [the active plan](PLAN.md). Reproduce development abc/00002464 on the retained build and isolate the sphere trim volume discrepancy. Compare oriented boundary contributions before changing import or integration. If blocked, record the evidence and take the next R1 case. Replace this entry at handoff.
 
