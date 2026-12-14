@@ -1255,6 +1255,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
         if !part.out.faces.is_empty() {
             assemble(&mut part.out, 2e-3 * scale)?;
             part.out.fix_tolerances();
+            crate::gcheck::check_closure(&part.out, crate::gcheck::Closure::Split)?;
         }
         part.origins.resize(part.out.faces.len(), None);
         origins.extend(part.origins);

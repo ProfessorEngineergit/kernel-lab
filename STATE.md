@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Per-shell split checks active. Development 1261/300/6 and holdout 1018/310/13. One development split and zero holdout splits wrong. Three new refusals, no lost passes since 5ea80a7.
 - Full comparison complete for 5ea80a7 vs OCCT WASM. Development 18.7x paired, 11.6x total. Holdout 17.1x paired, 5.4x total. No new wrong results vs db4f98b. Remaining development failures are four mesh, two split and one boolean. See results.md for category totals.
 - Aligned circular rims survive STEP import. Development 1261/299/7, holdout 1018/308/15. Bezier 99492c01. Five pure WebKit failures still open (local moves and exploded view).
 - STEP shell closure guard enabled. Development 1260/299/8 and holdout 1018/308/15 (pass/refused/wrong). Seven and thirteen former passes respectively now refuse vs pre-guard development and db4f98b holdout.

@@ -1596,69 +1596,8 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     if used.iter().any(|u| !u) && std::env::var_os("BZK_NO_IMPORT_COMPACT").is_none() {
         crate::gfillet::compact(&mut im.b);
     }
-    for shell in &im.b.shells {
-        if closure_error(&im.b, shell, 32) && closure_error(&im.b, shell, 128) {
-            return Err("STEP: shell closure exceeds tolerance".into());
-        }
-    }
+    crate::gcheck::check_closure(&im.b, crate::gcheck::Closure::Import)?;
     Ok(im.b)
-}
-
-/// Estimate the missing vector area along trims. Each gap contributes the
-/// oriented strip between the shared 3D edge and its image on the face.
-/// A closed shell has zero net vector area. In the divergence integral,
-/// shifting the origin by r changes volume by r dot area / 3. Refuse if
-/// a shift by half the bounding diagonal can cost a part per million of
-/// the enclosing box. Sample twice to avoid coarse quadrature artefacts.
-fn closure_error(g: &GBrep, shell: &[usize], samples: usize) -> bool {
-    let suspect = |e: usize| g.edges[e].tol > 1.5e-7;
-    if !shell.iter().any(|&i| g.faces[i].wires.iter().flatten().any(|&(e, _)| suspect(e))) {
-        return false;
-    }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    let mut area = [0.0; 3];
-    for &i in shell {
-        let f = &g.faces[i];
-        for &(e, fw) in f.wires.iter().flatten() {
-            let ed = &g.edges[e];
-            let Some(c) = &ed.curve else { continue };
-            let pc = ed.pcs.iter().find(|x| x.0 == i).map(|x| {
-                if fw { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) }
-            });
-            let n = if matches!(c, Curve::Line { .. }) && matches!(f.surf, Surface::Plane(_)) {
-                1
-            } else if suspect(e) { samples } else { 8 };
-            let mut last = None;
-            for k in 0..=n {
-                let t = ed.t0 + (ed.t1 - ed.t0) * (k as f64 / n as f64);
-                let p = c.at(t);
-                for j in 0..3 {
-                    lo[j] = lo[j].min(p[j]);
-                    hi[j] = hi[j].max(p[j]);
-                }
-                if !suspect(e) {
-                    continue;
-                }
-                let delta = if let Surface::Plane(ax) = &f.surf {
-                    mul(ax.z, dot(sub(ax.o, p), ax.z))
-                } else if let Some(pc) = pc {
-                    let [u, v] = pc.at(t);
-                    sub(f.surf.at(u, v), p)
-                } else {
-                    continue;
-                };
-                if let Some((q, prev)) = last {
-                    let tangent = add(sub(p, q), mul(sub(delta, prev), 0.5));
-                    let strip = cross(add(prev, delta), tangent);
-                    area = add(area, mul(strip, if fw ^ f.rev { 0.5 } else { -0.5 }));
-                }
-                last = Some((p, delta));
-            }
-        }
-    }
-    let [x, y, z] = sub(hi, lo);
-    len(area) * dist(lo, hi) > 6e-6 * x * y * z
 }
 
 /// A seam the file already has (an edge used forwards and backwards in one loop of a face on a

@@ -1793,3 +1793,20 @@ answers. It has not closed the reliability gap.
 | split | 190 | 154/169 (91%) | 2/21 (10%) | 2 | 32 | 12.1x (154) | 11.0x |
 | step | 95 | 80/93 (86%) | 1/2 (50%) | 2 | 12 | 29.3x (80) | 20.5x |
 | ALL | 1341 | 987/1175 (84%) | 31/166 (19%) | 15 | 308 | 17.1x (987) | 5.4x |
+
+## Check each shell after splitting, 2026-12-14
+
+A 10 mm cube with a lid slope of 1e-6 passes the whole-shell check.
+A 0.1 mm slice at the lid exposed the gap but was returned as valid.
+Check both outputs of the exact and paired boolean paths before returning.
+Keep the import criterion unchanged. For each cut shell use the largest
+shift along its vector area to an actual box corner. The half diagonal
+alone overestimated the effect on thin parts and flagged four passing
+development splits in a standalone probe. That variant was discarded.
+
+Native bzk against the same OCCT WASM run. Development split 187 passed,
+25 refused, 2 wrong to 187/26/1, paired 13.4x to 13.0x, total 10.0x to
+10.0x. Holdout split 156/32/2 to 156/34/0, paired 12.1x to 11.9x, total
+11.0x to 10.8x. Full development 1261/300/6, holdout 1018/310/13.
+Three wrong answers became refusals, no other status changed. The oblique
+split of 4211 remains wrong. Rust tests and 41 Bezier tests passed.

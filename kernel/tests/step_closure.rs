@@ -29,3 +29,23 @@ fn a_tilted_lid_cannot_be_healed_by_increasing_edge_tolerances() {
         );
     }
 }
+
+#[test]
+fn a_thin_slice_can_expose_a_gap_too_small_to_detect_on_the_whole_box() {
+    let mut g = box_brep(
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [10.0; 3],
+    );
+    let cut =
+        |body: &bzk::gbrep::GBrep| bzk::gsplit::split_plane(body, [0.0, 0.0, 9.9], [0.0, 0.0, 1.0]);
+    assert!(cut(&g).is_ok());
+    g.faces[1].surf = Surface::Plane(Ax::new([0.0, 0.0, 10.0], [1e-6, 0.0, 1.0], None));
+    let imported = stepin::import(stepout::export(&g).as_bytes()).unwrap();
+    assert_eq!(
+        cut(&imported).err().as_deref(),
+        Some("split: shell closure exceeds tolerance")
+    );
+}
