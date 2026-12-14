@@ -1674,3 +1674,9 @@ the immutable body and serial when all solids are selected, with a separate
 disposable handle. Reject foreign hashes before converting them to indices.
 WebKit drawing 6 to 7 of 7. CAD check 1959 passed. Selecting only a subset
 still renumbers topology.
+
+## Wrap on a cylindrical wall
+Rectangular profile only. Raised and recessed volumes match the circular
+segment integral and OCCT after STEP export. Seven warm medians in ms for
+bzk and OCCT WASM were 0.015 and 21.764 raised, 0.012 and 14.387 recessed.
+Bezier check passed 1960 tests. No general curved profiles or UI check.

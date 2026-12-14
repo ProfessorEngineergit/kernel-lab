@@ -1,5 +1,8 @@
 # State
 
+## 2026-12-14 local validation
+- Bezier ef1b7e38 supports rectangular tools wrapped on a cylinder. Both depth signs checked through STEP.
+
 ## Owner goals, 2026-12-13
 - Cover all OCCT functionality, including operations outside Bezier's current API.
 - Match or exceed OCCT reliability in each category. Report wrong answers and refusals separately.
