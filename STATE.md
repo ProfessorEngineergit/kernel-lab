@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Linear sweep volume uses the trim integral for affine trims and supported curves. Bezier 5d0d89c0 passes both profile regressions. Full development run in progress.
 - Bezier ef1b7e38 supports rectangular tools wrapped on a cylinder. Both depth signs checked through STEP.
 
 ## Owner goals, 2026-12-13

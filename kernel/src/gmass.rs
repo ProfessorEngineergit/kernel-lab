@@ -7,10 +7,11 @@
 //! For planes, cylinders, cones, spheres and tori F is a trigonometric polynomial in u, so P is
 //! closed-form; the boundary integral is Gauss-Legendre over short pieces of each edge use (exact
 //! for lines on planes, to rounding elsewhere for analytic edges, to the parameter curves' fit
-//! for spline ones). Other surfaces: None (the caller falls back to a mesh).
+//! for spline ones). Linear sweeps with straight parameter trims use the primitive in v.
+//! Other surfaces: None (the caller falls back to a mesh).
 
 use crate::gbrep::GBrep;
-use crate::geom::{dot, sub, Curve, PCurve, Surface, P2, P3};
+use crate::geom::{cross, dot, sub, Curve, PCurve, Surface, P2, P3};
 use std::f64::consts::PI;
 
 /// 8-point Gauss-Legendre nodes and weights on [-1, 1].
@@ -144,9 +145,51 @@ fn integrate4(ts: &[f64], f: &dyn Fn(f64) -> f64) -> f64 {
     sum
 }
 
+/// For S = C(u) + v D the integrand F = C . (C' x D) is independent
+/// of v. Green's theorem gives -v F du along each oriented trim.
+fn extrusion_term(g: &GBrep, fi: usize, curve: &Curve, dir: P3) -> Option<f64> {
+    let f = &g.faces[fi];
+    let mut sum = 0.0;
+    for &(e, fw) in f.wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let entry = ed.pcs.iter().find(|x| x.0 == fi)?;
+        let pc = if fw { &entry.1 } else { entry.2.as_ref().unwrap_or(&entry.1) };
+        let PCurve::Line { d, .. } = pc else { return None };
+        if d[0] == 0.0 {
+            continue;
+        }
+        let [u0, v0] = pc.at(ed.t0.min(ed.t1));
+        let u1 = pc.at(ed.t0.max(ed.t1))[0];
+        let (a, b) = (u0.min(u1), u0.max(u1));
+        let ts = match curve {
+            Curve::Line { .. } => vec![a, b],
+            Curve::Circle { .. } | Curve::Ellipse { .. } => pieces(a, b, &[], PI / 8.0),
+            // With affine v(u) the polynomial degree is at most twice the curve degree.
+            Curve::Nurbs(n) if !n.rational && !n.periodic && n.kn.deg <= 7 => {
+                let (lo, hi) = n.kn.domain();
+                if a < lo || b > hi {
+                    return None;
+                }
+                pieces(a, b, &n.kn.distinct().0, f64::INFINITY)
+            }
+            _ => return None,
+        };
+        let value = integrate(&ts, &|u| {
+            let (p, dp) = curve.d1(u);
+            let v = v0 + (u - u0) * d[1] / d[0];
+            -v * dot(p, cross(dp, dir))
+        });
+        sum += if fw == (u1 > u0) { value } else { -value };
+    }
+    sum.is_finite().then_some(if f.rev { -sum } else { sum })
+}
+
 /// Three times the signed volume contribution of face fi (face orientation applied).
 pub fn face_term(g: &GBrep, fi: usize) -> Option<f64> {
     let f = &g.faces[fi];
+    if let Surface::Extrusion(c, dir) = &f.surf {
+        return extrusion_term(g, fi, c, *dir);
+    }
     let pf = antiderivative(&f.surf)?;
     let mut sum = 0.0;
     for w in &f.wires {

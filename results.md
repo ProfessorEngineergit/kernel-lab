@@ -1680,3 +1680,14 @@ Rectangular profile only. Raised and recessed volumes match the circular
 segment integral and OCCT after STEP export. Seven warm medians in ms for
 bzk and OCCT WASM were 0.015 and 21.764 raised, 0.012 and 14.387 recessed.
 Bezier check passed 1960 tests. No general curved profiles or UI check.
+
+## Mass of linear sweeps
+Bezier measured the display mesh for both profiles. The ellipse gave
+94.140432 instead of 30 pi, the cubic arch 28.755525 instead of 144/5.
+Use the boundary integral of -v C dot (C' cross D) du on linear sweeps
+with affine parameter trims. Split polynomial B-splines at knots. Leave
+rational, periodic spline and nonlinear trim cases on the old path.
+Bezier 5d0d89c0 checks both volumes at six decimals, also off the origin
+in a tilted plane with negative distance. OCCT WASM confirms the positive
+cases through STEP. All 1960 Bezier tests and 12 Rust tests passed.
+Area and centre still use the mesh. No measurement timing yet.
