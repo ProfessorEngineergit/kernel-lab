@@ -1879,3 +1879,13 @@ Tilted, reversed and reimported cases pass. Same STEP mass calls in ms
 (bzk/OCCT WASM) ellipse 0.054/1.088 and arch 0.0073/1.341, median of
 eleven after two warm-ups. Bezier 1961 tests passed. WebKit measure,
 round and extrude 6/6 in each mode. Other surfaces still use mesh moments.
+
+### 2026-12-14 Bezier 3f584f5f, bounds
+
+The tilted elliptical prism was short by 0.015098 mm before and after STEP,
+the arch peaked at 2.307129 instead of 4/sqrt(3). Evaluate coordinate
+extrema within arc trims and polynomial spans. Seven decimal place tests
+pass. Other surface families retain mesh bounds. Direct tests 42 passed,
+pnpm check 1962 passed, WebKit 6 each bzk and hybrid. Warm STEP bounds
+medians in ms (11 samples, bzk / OCCT WASM) ellipse 0.004209 / 0.037375
+(8.9x), cubic 0.004750 / 0.400958 (84x).

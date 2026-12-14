@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Bezier 3f584f5f uses curve extrema for supported ruled solids. Ellipse and cubic STEP bounds pass.
 - STEP elliptical seams stay aligned. Bezier 4b9e059b integrates supported sweep areas and centres. Both regression sets unchanged.
 - Check split volume sensitivity. Development 1262/301/4. Both suites have zero wrong splits, with a slowdown from computing parent volume on spline input.
 - Natural spline boundaries fixed one development mesh result. Development 1262/300/5, holdout unchanged. The remaining oblique split is sensitive to the reference point.
