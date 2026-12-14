@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Matching ellipse rims use strips. Bezier 5950ce5a validates both display regressions. 1971 tests and 43 WebKit scenarios per mode passed. Case outcomes unchanged vs 67eccb7. See results.md for the 348 missing OCCT WASM passes.
 - Ellipse chords now follow both tangent and deflection limits in the eccentric rim test. Development unchanged, holdout 1019/309/13 passed/refused/wrong.
 - The torus mesh keeps interior diagonals off planar caps. UV chord checks on toroidal trims also remove all 22 fine ftc 11 display crossings. All 2908 case statuses unchanged. OCCT still reports a mesh failure.
 - Bezier 213645ca supports unequal setbacks on one straight convex edge. All 43 WebKit scenarios passed together in both modes. pnpm check 1969 passed.

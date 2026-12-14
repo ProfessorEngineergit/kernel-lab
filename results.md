@@ -2129,3 +2129,33 @@ the second run. The new mesh still has 10890 triangles.
 unchanged. Holdout 1019/309/13 passed/refused/wrong, one more pass
 and no new failures. Paired/total vs OCCT WASM 16.9x/9.5x and
 15.9x/5.1x under concurrent validation.
+
+### 2026-12-14 Straight walls between matching ellipse rims
+
+Join the two matching rims when their parameters agree, the sweep is
+normal, each chord meets deflection including endpoint error, and no
+local refinement or finite side cap is requested. The regression first
+counted 10462 wall triangles against 432 needed. With the strip the
+corner checks also exposed the triangulator's 2e-8 shift on the
+planar caps. Return projected plane coordinates. Both windings and all
+corner positions now pass. A separate 144-mesh sweep over two axes,
+four radii, three heights, three deflections and two labelling modes
+found no duplicate or unmatched edges. Peak sampled sag/limit 0.99918,
+peak turn 0.19984 rad on the labelled meshes.
+
+At the same rim accuracy the 20 by 2 ellipse extrusion now has 860
+triangles including caps. Median of 21 warm calls in Bezier, extrusion
+and display mesh 1.100 ms against 34.523 ms with OCCT WASM. Mesh alone
+1.086 against 33.935 ms. Tests in Bezier 5950ce5a fail on d6657fa
+(3084 distinct directed segments out of 3312 in the torus slice and
+excess ellipse sag). Both pass on the new binary. 29 Rust tests and
+1971 Bezier tests pass. One WebKit move test timed out entering the box
+tool. Complete rerun 43/43 in pure bzk and 43/43 in hybrid.
+
+All 2908 outcomes identical to 67eccb7. Development 1262/301/4,
+holdout 1019/309/13. Paired/total vs OCCT WASM 13.7x/6.8x and
+13.7x/4.3x during concurrent validation. No overall speedup inferred.
+Of 2539 OCCT WASM passes, 348 remain unmatched. Breakdown by category
+is 158 boolean, 32 fillet, 25 split, 24 chamfer, 24 mesh, 20 each
+for import, cut12, shell and step, 2 revolve and 1 each for loft,
+sweep and extrude. 90 bzk passes were not solved by OCCT WASM.

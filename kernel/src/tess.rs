@@ -428,6 +428,64 @@ fn edge_retry() -> bool {
     *G.get_or_init(|| std::env::var_os("BZK_NO_EDGE_RETRY").is_none())
 }
 
+// A rectangular extrusion with identical samples along both rims can
+// use the chords as a strip. Check the whole boundary before emitting
+// anything. Trimmed walls and subdivided rulings use the general mesh.
+fn ellipse_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, labels: bool) -> bool {
+    let Surface::Extrusion(c, dir) = &f.surf else { return false };
+    let Curve::Ellipse { ax, .. } = &**c else { return false };
+    if p.len() < 4 || p.len() % 2 != 0 || dot(ax.z, *dir).abs() < 1.0 - 1e-12 {
+        return false;
+    }
+    let n = p.len() / 2;
+    let (lo, hi) = (p[0].0[1], p[n].0[1]);
+    if hi <= lo {
+        return false;
+    }
+    let mut shortest = hi - lo;
+    let mut gap = 0.0_f64;
+    let mut sag = 0.0_f64;
+    for i in 0..n {
+        let ((a, j), (b, k)) = (p[i], p[p.len() - 1 - i]);
+        if a[0] != b[0] || a[1] != lo || b[1] != hi || j == k {
+            return false;
+        }
+        let q = f.surf.at(a[0], lo);
+        gap = gap.max(dist(q, m.pos[j as usize])).max(dist(f.surf.at(b[0], hi), m.pos[k as usize]));
+        if i > 0 {
+            let u = p[i - 1].0[0];
+            if a[0] <= u || a[0] - u > std::f64::consts::FRAC_PI_2
+                || p[i - 1].1 == j || p[p.len() - i].1 == k
+            {
+                return false;
+            }
+            // On a short ellipse arc the maximum sag is at the parameter
+            // midpoint. Translation along the ruling preserves this bound.
+            let mid = f.surf.at((u + a[0]) * 0.5, lo);
+            let prev = f.surf.at(u, lo);
+            shortest = shortest.min(dist(prev, q));
+            sag = sag.max(seg_point_dist(prev, q, mid));
+        }
+    }
+    if shortest <= 0.0 || gap > 1e-8 * shortest || sag + gap > defl {
+        return false;
+    }
+    for i in 1..n {
+        let j = p.len() - 1 - i;
+        for mut tri in [[p[i - 1], p[i], p[j]], [p[i - 1], p[j], p[j + 1]]] {
+            if f.rev {
+                tri.swap(1, 2);
+            }
+            m.idx.extend(tri.map(|v| v.1));
+            if labels {
+                m.tri_uv.push(tri.map(|v| v.0));
+            }
+            m.tri_face.push(fi as u32);
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], bad: &mut Option<usize>) -> Result<Mesh, String> {
     let mut m = Mesh::default();
@@ -625,6 +683,11 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             }
         }
         if polys.is_empty() {
+            continue;
+        }
+        if polys.len() == 1 && maxlen.is_infinite() && region.is_none() && spots.is_empty()
+            && ellipse_strip(&mut m, &polys[0], f, fi, defl, labels)
+        {
             continue;
         }
         let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
@@ -1011,7 +1074,16 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             if a == b2 || b2 == c || a == c {
                 continue;
             }
-            let uv = |k: usize| [v[k].position().x / su, v[k].position().y / sv];
+            // The perturbation used for triangulation is not a surface
+            // coordinate. A plane has a unique projection at each corner.
+            let uv = |k: usize| {
+                if let Some(ax) = plane {
+                    let p = sub(m.pos[v[k].data().g as usize], ax.o);
+                    [dot(p, ax.x), dot(p, ax.y)]
+                } else {
+                    [v[k].position().x / su, v[k].position().y / sv]
+                }
+            };
             if f.rev {
                 m.idx.extend_from_slice(&[a, c, b2]);
                 if labels {
