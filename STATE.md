@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Ellipse chords now follow both tangent and deflection limits in the eccentric rim test. Development unchanged, holdout 1019/309/13 passed/refused/wrong.
 - The torus mesh keeps interior diagonals off planar caps. UV chord checks on toroidal trims also remove all 22 fine ftc 11 display crossings. All 2908 case statuses unchanged. OCCT still reports a mesh failure.
 - Bezier 213645ca supports unequal setbacks on one straight convex edge. All 43 WebKit scenarios passed together in both modes. pnpm check 1969 passed.
 - At 143a4d6, development 1262/301/4 and holdout 1018/310/13 (passed/refused/wrong). No new wrong results vs db4f98b. Total factors vs OCCT WASM 11.3x and 5.1x. Category tables and lost passes in results.md.

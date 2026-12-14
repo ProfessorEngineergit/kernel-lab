@@ -57,43 +57,47 @@ pub fn with_nurbs_start<T>(n: usize, f: impl FnOnce() -> T) -> T {
 
 fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
     let uniform = |n: usize| (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect::<Vec<_>>();
-    match c {
-        Curve::Line { .. } => vec![t0, t1],
-        Curve::Circle { r, .. } => uniform(((t1 - t0) / arc_step(*r, defl, ang)).ceil().max(1.0) as usize),
-        Curve::Ellipse { a, b, .. } => uniform(((t1 - t0) / arc_step(b * b / a, defl, ang)).ceil().max(1.0) as usize),
+    let ts = match c {
+        Curve::Line { .. } => return vec![t0, t1],
+        Curve::Circle { r, .. } => return uniform(((t1 - t0) / arc_step(*r, defl, ang)).ceil().max(1.0) as usize),
+        Curve::Ellipse { a, b, .. } => {
+            // The ellipse chord is parallel to the tangent at its parameter
+            // midpoint. The sag there is maximal. Start with short arcs so
+            // the tangent turn cannot wrap, then check both limits below.
+            let step = arc_step(a.min(*b), defl, ang.min(std::f64::consts::FRAC_PI_2));
+            uniform(((t1 - t0) / step).ceil().max(1.0) as usize)
+        }
         Curve::Nurbs(n) => {
-            // Two samples per span to start, at most 64 (an intersection edge has hundreds of
-            // short spans; the subdivision below adds what the deflection needs).
+            // Start with two samples per span, at most 64.
             let spans = n.pw.len().saturating_sub(n.kn.deg).max(1);
-            let mut ts = uniform((2 * spans).min(NURBS_START.with(|c| c.get())));
-            let mut out = vec![t0];
-            let mut stack: Vec<(f64, f64, usize)> = Vec::new();
-            for w in ts.windows(2).rev() {
-                stack.push((w[0], w[1], 0));
-            }
-            while let Some((a, b, d)) = stack.pop() {
-                let (pa, da) = c.d1(a);
-                let (pb, db) = c.d1(b);
-                let m = 0.5 * (a + b);
-                let pm = c.at(m);
-                let chord = sub(pb, pa);
-                let cl = len(chord);
-                let off = if cl > 0.0 { len(cross(sub(pm, pa), chord)) / cl } else { dist(pm, pa) };
-                let turn = {
-                    let (la, lb) = (len(da), len(db));
-                    if la > 0.0 && lb > 0.0 { (dot(da, db) / (la * lb)).clamp(-1.0, 1.0).acos() } else { 0.0 }
-                };
-                if d < 14 && (off > defl || turn > ang) {
-                    stack.push((m, b, d + 1));
-                    stack.push((a, m, d + 1));
-                } else {
-                    out.push(b);
-                }
-            }
-            ts.clear();
-            out
+            uniform((2 * spans).min(NURBS_START.with(|c| c.get())))
+        }
+    };
+    let mut out = vec![t0];
+    let mut stack: Vec<(f64, f64, usize)> = Vec::new();
+    for w in ts.windows(2).rev() {
+        stack.push((w[0], w[1], 0));
+    }
+    while let Some((a, b, d)) = stack.pop() {
+        let (pa, da) = c.d1(a);
+        let (pb, db) = c.d1(b);
+        let m = 0.5 * (a + b);
+        let pm = c.at(m);
+        let chord = sub(pb, pa);
+        let cl = len(chord);
+        let off = if cl > 0.0 { len(cross(sub(pm, pa), chord)) / cl } else { dist(pm, pa) };
+        let turn = {
+            let (la, lb) = (len(da), len(db));
+            if la > 0.0 && lb > 0.0 { (dot(da, db) / (la * lb)).clamp(-1.0, 1.0).acos() } else { 0.0 }
+        };
+        if d < 14 && (off > defl || turn > ang) {
+            stack.push((m, b, d + 1));
+            stack.push((a, m, d + 1));
+        } else {
+            out.push(b);
         }
     }
+    out
 }
 
 /// Approximate scale of the parameters (lengths per unit u and v) over a face.

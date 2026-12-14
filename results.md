@@ -2110,3 +2110,22 @@ bzk returned 1344 triangles and no duplicates, OCCT WASM 1016 and
 28 duplicates. Median of 21 warm Bezier calls in ms, fresh model per
 call, bzk vs OCCT WASM, 6.907 vs 69.005 for revolve, split and mesh,
 6.692 vs 60.994 for meshing both halves alone.
+
+### 2026-12-14 Ellipse edge sampling
+
+A radius of curvature at the major tip used as the radius for uniform
+angular sampling gave the same 32 points per rim on a 20 by 2 ellipse
+at deflections 0.1, 0.01 and 0.001. The tangent turned by 1.105 rad
+at a 0.2 rad limit. At 0.001 the maximum chord deviation was 0.068946.
+Use the existing midpoint and tangent subdivision on short ellipse
+arcs. The maximum sag occurs at the parameter midpoint, whose tangent
+is parallel to the chord. The regression samples seven interior points
+per segment on both rims. At 0.001 the 216 samples now give 0.00099906
+and 0.15582 rad in the Bezier mesh. Extrusion plus display mesh median
+over 21 warm runs fell from 9.069 to 7.746 ms, OCCT WASM 34.484 ms in
+the second run. The new mesh still has 10890 triangles.
+
+28 Rust and 46 direct Bezier tests passed. Development 1262/301/4
+unchanged. Holdout 1019/309/13 passed/refused/wrong, one more pass
+and no new failures. Paired/total vs OCCT WASM 16.9x/9.5x and
+15.9x/5.1x under concurrent validation.
