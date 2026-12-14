@@ -2057,3 +2057,28 @@ face count and refusal for excessive setbacks. Median warm call over
 pnpm check 1969 passed. Final WebKit rerun 43/43 in pure bzk and
 43/43 hybrid including both gizmo tests, all five primitives, three
 conversion tests and the original 33 modelling cases.
+
+### 2026-12-14 Thin toroidal caps
+
+On the development ftc 11 turned intersection, a coarse display mesh
+had 23 edges with four incident triangles. A diagonal of a toroidal
+wall connecting two points on a planar trim also lay in the cap. A
+horizontal slice at 1.46 on a torus of radii 17.5 and 1.5 reproduced
+the duplicate at 0.035 deflection. Insert the diagonal midpoint on the
+surface and keep a midpoint on a short circular meridian seam. Requiring
+two distinct trim edges missed the case of one returning arc on ftc 11.
+Without the seam midpoint the slice at 1.499 still had two duplicate
+directed segments. Neither partial fix was retained.
+
+All 32 combinations of four heights, four deflections and both mesh
+paths had zero duplicate segments. The ftc 11 display mesh is manifold
+at diagonal / 2000, but at / 256000 still has 22 crossings. The
+independent OCCT mesh check still fails. Splitting one intersection
+edge artificially into 8 pieces happened to remove both OCCT crossings
+at / 16000, but 4 pieces gave three and 16 gave two. Discarded.
+
+26 Rust tests, 46 Bezier tests, 43 WebKit scenarios each in bzk and
+hybrid passed. No case changed status vs 143a4d6. Development
+1262/301/4 and holdout 1018/310/13 passed/refused/wrong. Native bzk
+vs OCCT WASM paired/total 16.9x/10.4x and 14.9x/4.7x respectively.
+Concurrent builds and tests make these timings approximate.

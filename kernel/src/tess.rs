@@ -487,6 +487,13 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             }
             _ => ts,
         };
+        // A short meridian seam can otherwise collapse onto a cap chord.
+        let mut ts = ts;
+        if ts.len() == 2 && matches!(e.curve, Some(Curve::Circle { .. }))
+            && e.pcs.iter().any(|(fi, _, pc)| pc.is_some() && matches!(b.faces[*fi].surf, Surface::Torus(..)))
+        {
+            ts.insert(1, (e.t0 + e.t1) * 0.5);
+        }
         let mut gi = Vec::with_capacity(ts.len());
         for (k, &t) in ts.iter().enumerate() {
             if k == 0 {
@@ -518,6 +525,18 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             }
         }
         es.push((ts, gi));
+    }
+    // Planes do not require parameter curves. Index their edges once.
+    let mut plane_of = Vec::new();
+    if b.faces.iter().any(|f| matches!(f.surf, Surface::Torus(..))) {
+        plane_of.resize(b.edges.len(), None);
+        for (fi, f) in b.faces.iter().enumerate() {
+            if matches!(f.surf, Surface::Plane(_)) {
+                for &(ei, _) in f.wires.iter().flatten() {
+                    plane_of[ei] = Some(fi);
+                }
+            }
+        }
     }
     let dbg = std::env::var_os("BZK_DEBUG_TESS").is_some();
     for (fi, f) in b.faces.iter().enumerate() {
@@ -822,6 +841,16 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
                 }
             }
             t_grid = t_face.elapsed().as_secs_f64() * 1e3;
+            // A diagonal between two samples on the same planar trim lies
+            // in the cap. Split it on the torus before both faces use it.
+            let mut caps: crate::fxhash::FxMap<usize, crate::fxhash::FxSet<u32>> = Default::default();
+            if matches!(surf, Surface::Torus(..)) {
+                for &(ei, _) in f.wires.iter().flatten() {
+                    if let Some(fi) = plane_of[ei] {
+                        caps.entry(fi).or_default().extend(es[ei].1.iter().copied());
+                    }
+                }
+            }
             // Refinement: split triangles whose centre leaves the surface by more than the
             // deflection.
             let (mut t_in, mut t_chk, mut t_ins) = (0.0, 0.0, 0.0);
@@ -861,6 +890,18 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
                 let mut adds: Vec<P2> = Vec::new();
                 for &fx in &cand {
                     let fh = cdt.face(fx);
+                    if !caps.is_empty() {
+                        for edge in fh.adjacent_edges() {
+                            let (a, b) = (edge.from(), edge.to());
+                            let (i, j) = (a.data().g, b.data().g);
+                            if i < j && !edge.is_constraint_edge()
+                                && caps.values().any(|cap| cap.contains(&i) && cap.contains(&j))
+                            {
+                                let (u, v) = (a.position(), b.position());
+                                adds.push([(u.x + v.x) * 0.5 / su, (u.y + v.y) * 0.5 / sv]);
+                            }
+                        }
+                    }
                     let vs = fh.vertices();
                     let p: [P3; 3] = vs.map(|v| m.pos[v.data().g as usize]);
                     let c3 = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
