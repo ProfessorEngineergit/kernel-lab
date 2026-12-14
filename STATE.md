@@ -1,6 +1,10 @@
 # State
 
 ## 2026-12-14 local validation
+- Bezier 213645ca supports unequal setbacks on one straight convex edge. All 43 WebKit scenarios passed together in both modes. pnpm check 1969 passed.
+- At 143a4d6, development 1262/301/4 and holdout 1018/310/13 (passed/refused/wrong). No new wrong results vs db4f98b. Total factors vs OCCT WASM 11.3x and 5.1x. Category tables and lost passes in results.md.
+- The three mesh volume mismatches remain open. Localized differences to cone trims, spherical and cylindrical faces. Reprojecting five edges in OCCT brings abc 1486 within tolerance. The original reference remains in force. The fourth development mismatch is a boolean mesh self-intersection.
+- Bezier still lacks IGES import and distributed meshing in pure bzk. Null responses for stored file metadata and mesh splitting do not count as coverage. Several modelling calls cover restricted profiles or topology. OCCT parity is open.
 - Bezier b8bd4308 sews closed convex STL input. Pure WebKit modelling 33/33. Hybrid 32/33 then timed-out sketch passed separately.
 - Bezier 87254d6c turns axial profiles into cones and frusta. 0a7918d8 turns circular profiles into spheres and tori. All five primitive controls and exploded view pass in bzk and hybrid. STEP regressions unchanged.
 - Bezier 2d5eb327 tilts convex planar walls at picked edges or corners and twists one quadrilateral. All 17 move tests pass in pure and hybrid WebKit.

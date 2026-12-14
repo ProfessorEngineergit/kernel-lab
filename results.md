@@ -1957,3 +1957,103 @@ three converter cases then passed in both modes.
 Alternating the old and new split runners per case (up to 11 repeats)
 gave 799.63 to 746.42 ms for 187 timed development splits, 537.88 to
 490.25 ms for 156 timed holdout splits. Equal status counts on all 404.
+
+### 2026-12-14 Development-only diagnosis of tight mesh volumes
+
+A proposed stricter rejection rule was tested outside the kernel. Project
+the integrated area gap onto the box extents and divide by six, then
+compare the resulting volume swing to 1e-7 mm times the surface area.
+At 128 samples it flags 23 development mesh cases, including 21 passes,
+and misses 1486. Discarded. No changes to the checker or references.
+
+For each of the three mismatches, compare OCCT 7.6.3 reading STEP with
+the same library reading bzk BREP. Sample 401 points on each edge use
+as in bench/tools/pcdist.cpp. The largest edge to surface discrepancies
+in mm were as follows.
+
+| Input | OCCT STEP | bzk BREP |
+| --- | ---: | ---: |
+| abc 1486 | 0.01099 | 0.000007296 |
+| abc 2464 | 0.0007071 | 0.0003441 |
+| nist ftc 07 | 0.03082 | 0.005924 |
+
+Comparing individual face volume integrals about a common origin with
+BRepGProp_Vinert at 1e-12 points to cone trims on 1486, the sphere on
+2464 and mainly cylinders and spheres on ftc 07. The common origin
+diagnostic differs from the checker on imperfect shells. Example on
+1486, face 30 is a quarter cone with radius and height 0.5. Lateral
+area pi * 0.5 * hypot(0.5, 0.5) / 4 = 0.277680184 mm², recovered by
+bzk, versus 0.277763318 mm² for the STEP import.
+
+bench/tools/reproj.cpp reprojected five edges on 1486 and changed the
+native OCCT volume from 1300.4835262 to 1300.48472625 mm³, within
+0.0000003 mm³ of bzk. Reprojection on 2464 gave 36898.2583287 mm³,
+still outside tolerance. It did not resolve ftc 07. All three remain
+counted as wrong. Smaller sampled gaps alone do not prove correctness.
+
+### 2026-12-14 Category totals at 143a4d6
+
+Native bzk against OCCT WASM. Paired is the geometric mean where both
+solved and recorded time. Total is the ratio of sums where both recorded
+time. Includes concurrent builds and tests. No Parasolid measurements.
+The bridge scenarios above have separate WASM timings.
+
+Development
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 634 | 503/580 (87%) | 30/54 (56%) | 1 | 100 | 15.4x (503) | 8.3x |
+| chamfer | 74 | 35/46 (76%) | 10/28 (36%) | 0 | 29 | 59.1x (35) | 43.6x |
+| cut12 | 107 | 95/102 (93%) | 1/5 (20%) | 0 | 11 | 15.5x (95) | 19.0x |
+| draft | 1 | 1/1 (100%) | – | 0 | 0 | 9.9x (1) | 9.9x |
+| extrude | 9 | 8/9 (89%) | – | 0 | 1 | 12.8x (8) | 6.9x |
+| fillet | 79 | 41/56 (73%) | 8/23 (35%) | 0 | 30 | 39.8x (40) | 26.9x |
+| import | 111 | 98/105 (93%) | 1/6 (17%) | 0 | 12 | 26.6x (98) | 24.6x |
+| loft | 3 | 2/3 (67%) | – | 0 | 1 | 67.4x (2) | 78.7x |
+| mesh | 105 | 95/105 (90%) | – | 3 | 7 | 15.1x (95) | 16.2x |
+| offset | 2 | – | 2/2 (100%) | 0 | 0 | – (0) | – |
+| rebuild | 1 | 1/1 (100%) | – | 0 | 0 | 80.7x (1) | 80.7x |
+| remove | 2 | 2/2 (100%) | – | 0 | 0 | 230.8x (2) | 261.0x |
+| revolve | 6 | 4/6 (67%) | – | 0 | 2 | 23.2x (4) | 18.8x |
+| shell | 109 | 33/44 (75%) | 3/65 (5%) | 0 | 73 | 35.0x (33) | 29.7x |
+| split | 214 | 184/194 (95%) | 3/20 (15%) | 0 | 27 | 11.3x (184) | 9.0x |
+| step | 105 | 98/105 (93%) | – | 0 | 7 | 27.1x (98) | 17.6x |
+| sweep | 2 | 1/2 (50%) | – | 0 | 1 | 42.8x (1) | 42.8x |
+| transform | 3 | 3/3 (100%) | – | 0 | 0 | 9.7x (3) | 9.8x |
+| ALL | 1567 | 1204/1364 (88%) | 58/203 (29%) | 4 | 301 | 17.8x (1203) | 11.3x |
+
+Holdout aggregates
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 558 | 439/520 (84%) | 10/38 (26%) | 5 | 104 | 12.8x (439) | 3.9x |
+| chamfer | 58 | 25/38 (66%) | 7/20 (35%) | 0 | 26 | 67.6x (25) | 53.0x |
+| cut12 | 95 | 73/86 (85%) | 4/9 (44%) | 2 | 16 | 14.3x (73) | 8.5x |
+| fillet | 58 | 26/43 (60%) | 6/15 (40%) | 0 | 26 | 60.4x (26) | 30.7x |
+| import | 98 | 82/95 (86%) | 1/3 (33%) | 1 | 14 | 29.9x (82) | 29.1x |
+| mesh | 95 | 81/95 (85%) | – | 2 | 12 | 16.1x (81) | 11.2x |
+| shell | 94 | 27/36 (75%) | 0/58 (0%) | 1 | 66 | 37.9x (27) | 10.4x |
+| split | 190 | 154/169 (91%) | 2/21 (10%) | 0 | 34 | 10.6x (154) | 9.5x |
+| step | 95 | 80/93 (86%) | 1/2 (50%) | 2 | 12 | 29.2x (80) | 20.7x |
+| ALL | 1341 | 987/1175 (84%) | 31/166 (19%) | 13 | 310 | 16.4x (987) | 5.1x |
+
+Against db4f98b, two wrong development cases now pass and six refuse.
+Seven passes now refuse and five refusals now pass. On holdout, 17
+wrong results and 13 passes now refuse. Neither suite has new wrong
+results. Combined counts are 2280 passes, 611 refusals and 17 wrong,
+against 2293, 573 and 42 at the start. OCCT WASM passes 2539.
+
+### 2026-12-14 Bezier 213645ca, asymmetric chamfers
+
+The adapter previously refused unequal distances. Cut with a plane
+through the two setbacks if only the edge endpoints lie outside.
+Require one straight edge on a convex polyhedron. Use the split face
+origins for history. Test both a fresh prism and an imported STEP box
+against OCCT on all 24 edges. The first face comparison rounded a
+diagonal normal to a coordinate axis. Use eight decimal places to
+distinguish the seven faces and compare every area, volume, generated
+face count and refusal for excessive setbacks. Median warm call over
+21 samples 0.191917 ms vs 3.065 ms OCCT WASM. Direct tests 46 passed,
+pnpm check 1969 passed. Final WebKit rerun 43/43 in pure bzk and
+43/43 hybrid including both gizmo tests, all five primitives, three
+conversion tests and the original 33 modelling cases.
