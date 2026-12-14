@@ -1040,12 +1040,16 @@ impl<'a> Imp<'a> {
                 }
             }
         }
-        // An old seam still references both circle vertices until compaction.
+        // An old seam still references both end vertices until compaction.
         // Reuse aligned ends without moving either vertex or splitting a rim.
-        if band && matches!(surf, Surface::Cyl(..)) && wires.len() == 2 && wires.iter().all(|w| {
+        if band && wires.len() == 2 && wires.iter().all(|w| {
             w.len() == 1 && {
                 let ed = &self.b.edges[w[0].0];
-                ed.v0 == ed.v1 && matches!(ed.curve, Some(Curve::Circle { .. }))
+                ed.v0 == ed.v1 && match (&surf, &ed.curve) {
+                    (Surface::Cyl(..), Some(Curve::Circle { .. })) => true,
+                    (Surface::Extrusion(c, _), Some(Curve::Ellipse { .. })) => matches!(**c, Curve::Ellipse { .. }),
+                    _ => false,
+                }
             }
         }) {
             let mut u = [0.0; 2];

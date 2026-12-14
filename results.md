@@ -1865,3 +1865,17 @@ unchanged. No wrong splits among 214 development and 190 holdout cases.
 27 and 34 splits refused. Split paired/total vs OCCT WASM fell from
 13.3x/10.2x to 11.6x/8.5x and 12.1x/11.0x to 10.6x/8.9x. The extra
 volume mesh on spline inputs is expensive. Follow up on that cost.
+
+## Elliptical seam and sweep measurements
+
+The STEP round trip split each elliptic rim at a second seam. Use the
+aligned vertices of both rims on an elliptical extrusion. The regression
+now reads two closed ellipses instead of four arcs. All 1567 development
+and 1341 holdout statuses unchanged. Bezier 4b9e059b measures cap moments
+and rectangular sweep walls from the curves. The arch now has area 55.2
+and centroid y = 9/7. The ellipse area is 131.871190859 by integrating
+its speed, previously 131.751312 before export and 131.753055 after import.
+Tilted, reversed and reimported cases pass. Same STEP mass calls in ms
+(bzk/OCCT WASM) ellipse 0.054/1.088 and arch 0.0073/1.341, median of
+eleven after two warm-ups. Bezier 1961 tests passed. WebKit measure,
+round and extrude 6/6 in each mode. Other surfaces still use mesh moments.

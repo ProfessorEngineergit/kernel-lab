@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- STEP elliptical seams stay aligned. Bezier 4b9e059b integrates supported sweep areas and centres. Both regression sets unchanged.
 - Check split volume sensitivity. Development 1262/301/4. Both suites have zero wrong splits, with a slowdown from computing parent volume on spline input.
 - Natural spline boundaries fixed one development mesh result. Development 1262/300/5, holdout unchanged. The remaining oblique split is sensitive to the reference point.
 - STEP import checks sampled winding boundaries before sewing. Detached cylinder regression passes. No status change vs e43a38f. Native bzk vs OCCT WASM 11.8x total development, 5.4x holdout.
