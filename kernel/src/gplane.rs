@@ -5,6 +5,8 @@ const TOL: f64 = 1e-7;
 pub enum Change {
     Offset(f64),
     Translate(P3),
+    /// Point and outward unit normal for each selected face, in selection order.
+    Planes(Vec<(P3, P3)>),
     /// Unit pull vector, height of the neutral plane, angle in radians.
     Draft(P3, f64, f64),
 }
@@ -40,6 +42,19 @@ pub fn edit(g: &GBrep, selected: &[usize], change: Change) -> Result<GBrep, Stri
     {
         return Err(BAD.into());
     }
+    if let Change::Planes(ref targets) = change {
+        if targets.len() != selected.len()
+            || selected
+                .iter()
+                .enumerate()
+                .any(|(i, f)| selected[..i].contains(f))
+            || targets.iter().any(|(p, n)| {
+                !p.iter().chain(n).all(|x| x.is_finite()) || (len(*n) - 1.).abs() > 1e-10
+            })
+        {
+            return Err("invalid replacement planes".into());
+        }
+    }
     let mut out = g.clone();
     let mut at = vec![Vec::new(); g.verts.len()];
     let mut planes = Vec::new();
@@ -59,8 +74,9 @@ pub fn edit(g: &GBrep, selected: &[usize], change: Change) -> Result<GBrep, Stri
         if g.verts.iter().any(|v| dot(n, sub(v.p, p)) > TOL) {
             return Err(BAD.into());
         }
-        if selected.contains(&i) {
+        if let Some(index) = selected.iter().position(|&id| id == i) {
             match change {
+                Change::Planes(ref targets) => (p, n) = targets[index],
                 Change::Translate(by) => p = add(p, by),
                 Change::Offset(d) => p = madd(p, n, d),
                 Change::Draft(z, h, a) => {

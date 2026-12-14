@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Bezier 2d5eb327 tilts convex planar walls at picked edges or corners and twists one quadrilateral. All 17 move tests pass in pure and hybrid WebKit.
 - Reuse the split input mesh for negligible drift. Identical outcomes on 2908 cases. Split total 9.0x development and 9.7x holdout.
 - Bezier 3f584f5f uses curve extrema for supported ruled solids. Ellipse and cubic STEP bounds pass.
 - STEP elliptical seams stay aligned. Bezier 4b9e059b integrates supported sweep areas and centres. Both regression sets unchanged.

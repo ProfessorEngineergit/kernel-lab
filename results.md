@@ -1900,3 +1900,19 @@ No status changes. Split total against OCCT WASM 8.4x to 9.0x and
 8.6x to 9.7x. All categories paired / total 18.2x / 11.6x and
 16.9x / 4.1x, down from 19.0x / 11.8x and 17.1x / 5.3x during
 concurrent builds. No overall speedup established.
+
+### 2026-12-14 Independent plane edits, Bezier 2d5eb327
+
+The face-only bridge rejected edge and vertex moves. Accept a different
+target plane per face, preserving topology and rejecting collapse. A
+turned edge can form one bilinear wall. Its first mesh lacked parameter
+curves. Map each edge to the correct oriented side of the parameter
+square. Check the fixed base and the STEP volume through OCCT. Curved
+neighbours and simultaneous twists remain unsupported.
+23 Rust tests, 43 direct tests, 1963 pnpm check, 17/17 WebKit in each
+mode (four formerly failing pure bzk cases). Median ms, 21 samples after
+two warm-ups, bzk / OCCT WASM at the Bezier interface: lifted edge
+0.02571 / 1.95404, corner 0.017625 / 1.70808, turned edge 0.035584 /
+13.21367. CLI status unchanged across all 2908 cases. Paired / total
+18.1x / 11.4x development and 16.4x / 5.0x holdout. Split totals
+8.8x and 8.4x, so the prior speed difference needs isolated repeats.
