@@ -1018,6 +1018,25 @@ impl<'a> Imp<'a> {
                 }
             }
         }
+        // An old seam still references both circle vertices until compaction.
+        // Reuse aligned ends without moving either vertex or splitting a rim.
+        if band && matches!(surf, Surface::Cyl(..)) && wires.len() == 2 && wires.iter().all(|w| {
+            w.len() == 1 && {
+                let ed = &self.b.edges[w[0].0];
+                ed.v0 == ed.v1 && matches!(ed.curve, Some(Curve::Circle { .. }))
+            }
+        }) {
+            let mut u = [0.0; 2];
+            for (j, w) in wires.iter().enumerate() {
+                let (e, fw) = w[0];
+                let pc = self.base_pc(e, f).0.clone();
+                u[j] = ends(&pc, &self.b.edges[e], fw).0[dir];
+            }
+            if red(u[0] - u[1]).abs() < 1e-10 {
+                blocked.clear();
+                ring_u = Some(u[ia]);
+            }
+        }
         // A closed B-spline surface is not periodic beyond its domain in OCCT: its seam is the
         // domain's end.
         let nurbs_end = match &surf {

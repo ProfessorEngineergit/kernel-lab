@@ -1709,3 +1709,25 @@ cases now refuse. Holdout totals at db4f98b and with closure are
 1031/280/30 and 1018/308/15. No new wrong result in either comparison.
 Keep the guard because avoiding a wrong solid takes precedence over
 returning one. The lost cases remain open. No model-specific exceptions.
+
+## Keep aligned cylinder rims intact
+The original seam still held both vertices during STEP import. The
+replacement seam split both full circles in half. Keep the existing
+angular position on an unperforated cylinder if both circle ends line
+up. The tilted cylinder regression went from four arcs to two complete
+circles. Both rims of Bezier's fixture now accept a round of radius 1.
+Bezier 99492c01 passed all 1961 tests. WebKit pure bzk 27/33 before,
+then the failing rim test passed alone in bzk and hybrid. Four local
+move tests and the exploded view remain unresolved in pure bzk.
+
+Development 1260/299/8 to 1261/299/7. The tight volume check for
+abc/00003331/tessellate now passes. All 1341 holdout statuses unchanged.
+The run immediately before closure was 1031/281/29, so the guard itself
+changed 14 wrong and 13 passing results to refusals.
+
+Bezier, eleven warm medians after two warm-ups, in ms (bzk/OCCT WASM).
+Cylinder STEP import 0.214/1.901, single rim fillet 0.025/1.162.
+Mass on the same STEP files, ellipse 1.300/1.094, cubic 1.012/1.358.
+A separate direct OCCT extrusion of the ellipse measured 94.601886
+instead of 30 pi, so only matching STEP inputs were timed for mass.
+The ellipse still misses the speed target.
