@@ -965,6 +965,27 @@ impl<'a> Imp<'a> {
             .ok_or_else(|| "seam: split lost".to_string())
     }
 
+    /// Check the original loop before the new seam connects it to the
+    /// other end. A point on that seam says nothing about either rim.
+    fn detached_loop(&mut self, f: usize, wire: &[(usize, bool)]) -> bool {
+        let tol = self.tol.max(1e-7);
+        wire.iter().all(|&(e, _)| {
+            self.base_pc(e, f);
+            let (pc, dev) = &self.pcs[&(e, f)];
+            if *dev <= tol {
+                return false;
+            }
+            let edge = &self.b.edges[e];
+            let Some(curve) = &edge.curve else { return false };
+            let surf = &self.b.faces[f].surf;
+            (0..=32).all(|k| {
+                let t = edge.t0 + (edge.t1 - edge.t0) * (k as f64 / 32.0);
+                let [u, v] = pc.at(t);
+                dist(curve.at(t), surf.at(u, v)) > tol
+            })
+        })
+    }
+
     /// Joins two loops winding once around the surface (in direction `dir`) with a seam, or
     /// closes one such loop at the singular point `pole` with a seam and a degenerate edge. The
     /// seam runs from the loop going around forwards toward the face (its left side), at a
@@ -1317,6 +1338,11 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                     };
                     if n > 2 {
                         return Err("STEP: more than two loops around".into());
+                    }
+                    for (wire, winding) in wires.iter().zip(&wind) {
+                        if winding[dir] != 0 && im.detached_loop(fi, wire) {
+                            return Err("STEP: a winding boundary is detached from its surface".into());
+                        }
                     }
                     im.seam_face(fi, &mut wires, &wind, dir, pole)?;
                     break;

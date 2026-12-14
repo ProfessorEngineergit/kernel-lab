@@ -49,3 +49,19 @@ fn a_thin_slice_can_expose_a_gap_too_small_to_detect_on_the_whole_box() {
         Some("split: shell closure exceeds tolerance")
     );
 }
+
+#[test]
+fn closing_the_seam_must_not_hide_a_detached_circular_boundary() {
+    let mut g = bzk::gprim::cylinder_brep([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 10.0, 15.0);
+    let read = |g: &bzk::gbrep::GBrep| stepin::import(stepout::export(g).as_bytes());
+    assert!(read(&g).is_ok());
+    // The gaps at opposite ends cancel in the shell's net vector area.
+    let Surface::Cyl(_, radius) = &mut g.faces[0].surf else {
+        unreachable!()
+    };
+    *radius += 0.001;
+    assert_eq!(
+        read(&g).err().as_deref(),
+        Some("STEP: a winding boundary is detached from its surface")
+    );
+}

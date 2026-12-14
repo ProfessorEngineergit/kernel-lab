@@ -1810,3 +1810,23 @@ Native bzk against the same OCCT WASM run. Development split 187 passed,
 11.0x to 10.8x. Full development 1261/300/6, holdout 1018/310/13.
 Three wrong answers became refusals, no other status changed. The oblique
 split of 4211 remains wrong. Rust tests and 41 Bezier tests passed.
+
+## Check winding boundaries before sewing a seam
+
+A cylinder whose supporting wall radius was 0.001 mm larger than both
+cap radii passed the shell check as the two gaps cancelled. Check each
+original winding loop before adding a seam. Refuse when all samples on
+all its edges miss the surface beyond fitting tolerance. This is a sampled
+test. It misses intermittent gaps. The remaining oblique split on 4211
+has regularly spaced points of agreement with deviations up to 0.000324
+mm between them. A whole-model refusal would also lose ten passing cases
+on that model. A probe using relative area mismatch on each rim flagged
+eleven development inputs, including small holes. That rule was discarded.
+
+16 Rust tests and 41 focused Bezier tests passed. No status changed
+relative to e43a38f on either full suite. Development 1261/300/6, holdout
+1018/310/13. Native bzk vs OCCT WASM paired/total 18.8x/11.8x development
+and 17.1x/5.4x holdout. Split 12.9x/10.0x and 11.8x/10.6x respectively.
+In Bezier, a transverse tube split produced two solids with volume 320 pi
+in both kernels. Median over eleven warm calls after two warm-ups was
+0.206 ms bzk and 11.394 ms OCCT WASM. This is one analytic example.
