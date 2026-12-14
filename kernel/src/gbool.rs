@@ -1478,7 +1478,7 @@ fn local_refine() -> bool {
 pub type BooleanResult = (GBrep, Vec<(usize, usize)>);
 
 pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult> {
-    boolean_with_ops(a, b, &[op], false).map(|mut v| v.remove(0))
+    boolean_with_ops(a, b, &[op], false, &mut None).map(|mut v| v.remove(0))
 }
 
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
@@ -1489,16 +1489,17 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 /// shares no sample positions with the first (for tools that are all meshed at that resolution,
 /// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
 pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
-    boolean_with_ops(a, b, &[op], jitter).map(|mut v| v.remove(0).0)
+    boolean_with_ops(a, b, &[op], jitter, &mut None).map(|mut v| v.remove(0).0)
 }
 
 /// Two booleans of the same pair (the two halves of a split, say) from one section.
 pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)> {
-    let mut v = boolean_with_ops(a, b, &ops, false)?;
+    let mut coarse_volume = None;
+    let mut v = boolean_with_ops(a, b, &ops, false, &mut coarse_volume)?;
     let y = v.pop().unwrap();
     let x = v.pop().unwrap();
     if matches!(ops, [BoolOp::Common, BoolOp::Cut] | [BoolOp::Cut, BoolOp::Common]) {
-        crate::gcheck::check_partition(a, [&x.0, &y.0])?;
+        crate::gcheck::check_partition(a, [&x.0, &y.0], coarse_volume)?;
     } else {
         for part in [&x.0, &y.0] {
             crate::gcheck::check_closure(part, crate::gcheck::Closure::Split)?;
@@ -1507,13 +1508,13 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     Ok((x.0, y.0))
 }
 
-fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<BooleanResult>> {
+fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
-        let r = boolean_ops(a, b, op, 1e-3, true)
+        let r = boolean_ops(a, b, op, 1e-3, true, coarse_volume)
             .or_else(|e| contact::retry(a, b, op).ok_or(e));
         EXACT_MODE.with(|m| m.set(false));
         if std::env::var_os("BZK_TIME").is_some() {
@@ -1544,7 +1545,7 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
         i += 1;
         let t0 = std::time::Instant::now();
         SPOT.with(|c| c.set(None));
-        let mut r = boolean_ops(a, b, op, rel, false);
+        let mut r = boolean_ops(a, b, op, rel, false, coarse_volume);
         if std::env::var_os("BZK_TIME").is_some() {
             match &r { Ok(_) => eprintln!("bool rel {rel}: done in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel}: failed in {:.2} ms: {e}", t0.elapsed().as_secs_f64() * 1e3) }
         }
@@ -1559,7 +1560,7 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
                 let e0 = e0.clone();
                 let spots = [crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 }];
                 let t1 = std::time::Instant::now();
-                let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false));
+                let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false, coarse_volume));
                 if std::env::var_os("BZK_TIME").is_some() {
                     match &r2 { Ok(_) => eprintln!("bool rel {rel} with a spot: done in {:.2} ms", t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with a spot: failed in {:.2} ms: {e}", t1.elapsed().as_secs_f64() * 1e3) }
                 }
@@ -1595,12 +1596,12 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
 }
 
 fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
-    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0).0)
+    boolean_ops(a, b, &[op], rel, exact, &mut None).map(|mut v| v.remove(0).0)
 }
 
 /// The boolean of a and b for each of ops: the section and the face pieces once, then each
 /// result's selection and assembly.
-fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<BooleanResult>> {
+fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     // Mesh resolution relative to the parts' size.
     let scale = boolean_scale(a, b);
     if std::env::var_os("BZK_DEBUG").is_some() {
@@ -1715,6 +1716,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     }
     let (ra, rb) = (grown(b), grown(a));
     let sa = side(a, defl, 0.25, 50.0 * defl, ra.as_deref())?;
+    if ops.len() == 2 {
+        *coarse_volume = Some(crate::gcheck::mesh_volume(&sa.m));
+    }
     lap("mesh a");
     let sb = side(b, defl, 0.25, 50.0 * defl, rb.as_deref())?;
     lap("mesh b");

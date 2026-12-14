@@ -135,5 +135,5 @@ pub(super) fn retry(a: &GBrep, b: &GBrep, ops: &[BoolOp]) -> Option<Vec<BooleanR
     } else {
         (&moved, p)
     };
-    super::boolean_ops(l, r, ops, 1e-3, true).ok()
+    super::boolean_ops(l, r, ops, 1e-3, true, &mut None).ok()
 }

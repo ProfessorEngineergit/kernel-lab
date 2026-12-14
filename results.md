@@ -1889,3 +1889,14 @@ pass. Other surface families retain mesh bounds. Direct tests 42 passed,
 pnpm check 1962 passed, WebKit 6 each bzk and hybrid. Warm STEP bounds
 medians in ms (11 samples, bzk / OCCT WASM) ellipse 0.004209 / 0.037375
 (8.9x), cubic 0.004750 / 0.400958 (84x).
+
+### 2026-12-14 Split drift screening
+
+Use the closed classification mesh for the volume scale when estimated
+drift is below 0.1 ppm. Retain the finer estimate near the rejection
+threshold. Test the estimate far from the origin. 22 Rust tests passed.
+Development 1262/301/4, holdout 1018/310/13 (pass/refused/wrong).
+No status changes. Split total against OCCT WASM 8.4x to 9.0x and
+8.6x to 9.7x. All categories paired / total 18.2x / 11.6x and
+16.9x / 4.1x, down from 19.0x / 11.8x and 17.1x / 5.3x during
+concurrent builds. No overall speedup established.

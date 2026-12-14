@@ -188,10 +188,21 @@ pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<P3, String> {
     Ok(total)
 }
 
+/// Signed tetrahedra about a nearby reference keep roundoff small even
+/// when the input is far from the world origin.
+pub(crate) fn mesh_volume(mesh: &crate::tess::Mesh) -> f64 {
+    let Some(&origin) = mesh.pos.first() else { return 0. };
+    let p = |i: u32| sub(mesh.pos[i as usize], origin);
+    let sum = mesh.idx.chunks_exact(3)
+        .map(|t| dot(p(t[0]), cross(p(t[1]), p(t[2]))))
+        .sum::<f64>();
+    sum.abs() / 6.
+}
+
 /// Changes of reference cancel on closed shells. If the two parts have
 /// different local origins, even small gaps can change their combined
 /// volume appreciably, especially for thin walls.
-pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2]) -> Result<(), String> {
+pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2], coarse_volume: Option<f64>) -> Result<(), String> {
     let areas = [check_closure(parts[0], Closure::Split)?, check_closure(parts[1], Closure::Split)?];
     if areas == [[0.; 3]; 2] || parent.verts.is_empty() || parts.iter().any(|g| g.verts.is_empty()) {
         return Ok(());
@@ -211,12 +222,15 @@ pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2]) -> Result<(), 
     let volume = if let Some(v) = crate::gmass::volume(parent) {
         v.abs()
     } else {
-        // Only a scale for the error estimate. Integrate the mesh in
-        // local coordinates so the result is stable far from the origin.
+        // A mesh already used to classify faces or trace a section
+        // suffices to screen negligible drift. Keep the finer volume
+        // estimate for anything within a factor ten of the threshold.
+        if coarse_volume.is_some_and(|v| v.is_finite() && estimate < 1e-7 * v) {
+            return Ok(());
+        }
         let (lo, hi) = crate::gprim::bbox(parent);
         let mesh = crate::tess::tessellate(parent, dist(lo, hi).max(1e-6) * 1e-3, 0.15)?;
-        let p = |i: u32| sub(mesh.pos[i as usize], origin);
-        mesh.idx.chunks_exact(3).map(|t| dot(p(t[0]), cross(p(t[1]), p(t[2])))).sum::<f64>().abs() / 6.
+        mesh_volume(&mesh)
     };
     // Refine borderline cases before refusing. The coarse strip sum
     // can underestimate a gap when sample points coincide with knots.
@@ -293,4 +307,11 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
         Closure::Split => dot(area.map(f64::abs), [x, y, z]),
     };
     (area, shift > 6e-6 * x * y * z)
+}
+
+#[test]
+fn mesh_volume_is_stable_far_from_the_origin() {
+    let g = crate::gprim::box_brep([1e9; 3], [1.,0.,0.], [0.,1.,0.], [0.,0.,1.], [2.,3.,5.]);
+    let mesh = crate::tess::tessellate(&g, 0.01, 0.1).unwrap();
+    assert!((mesh_volume(&mesh) - 30.).abs() < 1e-10);
 }

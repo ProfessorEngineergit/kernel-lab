@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Reuse the split input mesh for negligible drift. Identical outcomes on 2908 cases. Split total 9.0x development and 9.7x holdout.
 - Bezier 3f584f5f uses curve extrema for supported ruled solids. Ellipse and cubic STEP bounds pass.
 - STEP elliptical seams stay aligned. Bezier 4b9e059b integrates supported sweep areas and centres. Both regression sets unchanged.
 - Check split volume sensitivity. Development 1262/301/4. Both suites have zero wrong splits, with a slowdown from computing parent volume on spline input.

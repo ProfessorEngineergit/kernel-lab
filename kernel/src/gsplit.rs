@@ -851,6 +851,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
         whole: Option<usize>,
     }
     let mut plans: Vec<FacePlan> = Vec::with_capacity(g.faces.len());
+    let mut coarse_volume = None;
     let mut mesh_sign: Option<Vec<(f64, f64)>> = None;
     for (fi, f) in g.faces.iter().enumerate() {
         let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
@@ -963,7 +964,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
                 } else {
                     0
                 };
-                let ms = mesh_sign.get_or_insert_with(|| face_ranges(g, &pl, scale));
+                let ms = mesh_sign.get_or_insert_with(|| face_ranges(g, &pl, scale, &mut coarse_volume));
                 let (mn, mx) = ms[fi];
                 let defl = 2e-3 * scale;
                 let sd = if sd != 0 { sd } else if mn > 2.0 * defl { 1 } else if mx < -2.0 * defl { -1 } else { 0 };
@@ -1262,7 +1263,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
     }
     let above = res.pop().unwrap();
     let below = res.pop().unwrap();
-    crate::gcheck::check_partition(g, [&below, &above])?;
+    crate::gcheck::check_partition(g, [&below, &above], coarse_volume)?;
     Ok((below, above, origins))
 }
 
@@ -1337,9 +1338,10 @@ fn section_side(g: &GBrep, e: usize, p: &Piece, uses: &[(usize, bool)], pl: &Pl)
 }
 
 /// Per face: the range of h over its display mesh.
-fn face_ranges(g: &GBrep, pl: &Pl, scale: f64) -> Vec<(f64, f64)> {
+fn face_ranges(g: &GBrep, pl: &Pl, scale: f64, coarse_volume: &mut Option<f64>) -> Vec<(f64, f64)> {
     let mut r = vec![(f64::INFINITY, f64::NEG_INFINITY); g.faces.len()];
     if let Ok(m) = tessellate_labeled(g, 2e-3 * scale, 0.5, f64::INFINITY, None) {
+        *coarse_volume = Some(crate::gcheck::mesh_volume(&m));
         for t in 0..m.idx.len() / 3 {
             let f = m.tri_face[t] as usize;
             for k in 0..3 {
