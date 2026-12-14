@@ -1,4 +1,134 @@
-# Plan
+# Standalone CAD kernel development plan
+
+Effective 2026-12-14. Follow the active item in STATE.md. The earlier design proposals
+below are background. This order takes precedence over their phase order.
+
+The deliverable is an independent Rust geometry kernel usable by Bezier and other
+desktop applications. Keep model operations, tolerances, topology and history in
+the library. Keep units, data conversion and host handles explicit at the boundary.
+No production path may invoke OCCT, including file readers and mesh generation.
+Use public OCCT and FreeCAD sources to understand semantics and difficult inputs.
+Record the revision and design choice for each comparison. Implement independently.
+
+## Work order
+
+Take the first actionable item. When blocked, record the precise obstacle and the
+condition for resuming, then take the next independent item. Revisit wrong answers
+first whenever new evidence is available. Do not repeat a discarded experiment.
+
+1. **R1 — wrong answers.** Start with development abc/00002464. Compare the STEP
+   sphere's surface integral with its oriented trim loops and the reference volume.
+   Isolate the first divergence in import, trimming or integration. Reprojection
+   alone did not settle it. Then isolate the cone in abc/00001486, the cylinder
+   and sphere trims in nist_ftc_07_asme1_rd and intersect-turned-copy in
+   nist_ftc_11_asme1_rb. Distinguish reference mesh failures from kernel defects.
+   Correct or narrowly refuse unsupported geometry. A refusal remains a feature gap.
+   Use only aggregate holdout outcomes. Develop related cases independently.
+2. **I1 — unblock STEP.** Start with abc/00000307. Derive a missing parameter curve
+   on the supporting surface and verify the lifted curve, orientation and endpoints.
+   Next unwrap periodic trims in 785, 2293 and 3475, resolve the open UV wire in
+   2326 and isolate shell closure in 2710 and 4058. These seven files block 58
+   development cases including 28 booleans. Track downstream outcomes separately.
+3. **I2 — fast file opening.** Profile bytes to entities, references, topology,
+   first display and first editable solid separately. Reuse shared geometry and
+   assembly instances, avoid repeated parsing and transfers, then parallelise
+   independent bodies where useful. Preserve names, colours, units and placements.
+   Compare cold file opens and warm in-memory reads separately.
+4. **E1 — general extrusion.** Audit existing support first. Cover vertices, edges,
+   open wires, planar faces with inner loops, nested profiles and multiple islands.
+   Support oblique vectors, reversed and symmetric extents, taper and termination
+   at a face or the next solid. Preserve analytic lines, arcs, ellipses and splines.
+   Return generated side faces and cap ancestry. Use the same primitive for pad,
+   pocket, additive and subtractive edits. Carry a pocket through a profile edit.
+5. **B1 — intersections and topology.** Start with the 26 development cases blocked
+   by degenerate contact. Classify tangent, coincident and crossing regions before
+   splitting. Share intersection curves and vertices. Handle seams and cavities.
+   Reuse this for split, cut, fuse, common, fragments and partitions.
+6. **F1 — finishing and direct edits.** Resolve hole rims and curved edge chains,
+   corner transitions, variable fillets, asymmetric chamfers, face offsets,
+   thickening, shell openings, face removal, cylinder resize and neutral-plane draft.
+7. **A1 — close the Bezier contract.** Implement absent readers and mesh transport,
+   replace unconditional nulls, then close partial input families in every row below.
+   Carry stable face and edge references through rebuild, save and reopen. Check
+   stored names against the reference host. Wire each earlier feature as it lands.
+8. **G1–G6 — extend beyond Bezier.** Add each missing family below to the public
+   library. Start a second caller as soon as E1 is usable. Use it throughout.
+9. **P1 — remove remaining slow paths.** Rank by total time and worst cases per
+   category. Prioritise repeated intersections, rebuilds and meshing. Measure the
+   cost of conversions and host transfers. Apply speed work throughout I1–G6.
+
+## Bezier contract
+
+Reconcile against the live GeometryKernel interface after changes. At entry,
+importIges, meshPacket and adoptMeshes are absent. splitForMeshing, importKept,
+importNames and importColours always return null. The other 58 have varying
+coverage. Track supported inputs, outstanding restrictions and evidence per row.
+Optional cancellation must release temporary work without invalidating live shapes.
+
+| Family | Required methods |
+| --- | --- |
+| Drawing | sectionDrawing sectionByPlane projectDrawing flatOutlines |
+| Construction | extrude extrudeFace loft sweep wrapTool revolve |
+| Set operations | fuse partition partitionByHashes solidFaceGroups compound combine duplicate contact contactsNear splitByPlane cut intersect |
+| Placement | translate rotate moveParts scale mirror |
+| Editing | offsetFaces draftFaces rimBand fillet removeFaces chamfer shell resizeCylinder |
+| Identity and queries | faceCylinder subShapes describeFaces faceHashes measureFaces measureShape massProperties bounds sharedEdge sharedVertex facePlane |
+| Display | tessellate extractEdges tessellateSolids extractSolidEdges splitForMeshing meshPacket adoptMeshes |
+| Exchange | exportStep exportStepFile exportStl importStep importIges importMesh importKept importNames importColours |
+| Lifetime | dispose liveShapeCount flushStore |
+
+## General kernel coverage
+
+Keep an expandable inventory in STATE.md. Pin the FreeCAD and OCCT revisions used
+for the inventory. Map each geometry-dependent command and underlying public
+operation to inputs, outputs, history, implementation and remaining restrictions.
+Include capabilities absent from both hosts by surveying OCCT modules separately.
+Mark application-only responsibilities explicitly. The following groups seed
+that inventory. Neither these examples nor the Bezier method count prove parity.
+
+- **G1 Geometry and topology.** 2D and 3D primitives, conics, rational and periodic
+  curves and surfaces, knots, interpolation, approximation, continuity, derivatives,
+  projection, extrema and intersections. Oriented uses, trims, seams, tolerances,
+  sewing, classification, containment, shape validity and generated or deleted IDs.
+- **G2 Part and Part Design.** Primitives, partial and full revolutions, grooves,
+  ruled surfaces, multisection lofts, guide paths, pipe frames, helices, threads,
+  holes, ribs, tapers, patterns, transformed copies and dependent feature rebuilds.
+- **G3 Surface and wire tools.** Sketch geometry conversion, offsets, trimming,
+  extension, splitting, joining, boundary fills, patches, continuity constraints,
+  curve networks and solidification. Leave the host constraint solver untouched.
+- **G4 Drawing, assembly and analysis.** Hidden lines, silhouettes, sections,
+  projected curves, dimension references, instances, nested placements, linked
+  parts, interference, clearance, closest points, curvature and inertia.
+- **G5 Exchange and display.** STEP assemblies and attributes, IGES, B-rep
+  persistence, mesh formats, adaptive watertight tessellation, normals, edge
+  selection, incremental updates and mapped identities across round trips.
+- **G6 Independent integration.** Expose a versioned native API with explicit
+  ownership, errors and cancellation. Build a small external caller without
+  Bezier or OCCT. Open a part, add a pad, cut a pocket, round an edge, change
+  a dimension, resolve references, mesh and export. Cover Windows, Linux,
+  macOS and the WebAssembly bridge. Track FreeCAD adapter work separately.
+
+## Completion and handoff
+
+- Count usable operations and input families. An API stub, fallback, incorrect
+  solid or blanket refusal earns no credit. Preserve exact geometry where possible.
+  Full ABI emulation, automatic repair, documentation and extensive certification
+  are outside this first functional milestone.
+- Reproduce a defect, add a focused failing case, implement the smallest general
+  fix and run the existing regression gates. Record passes, refusals, wrong answers
+  and lost passes separately. Never change baselines or inspect holdout models.
+  Keep a feature open if slower in Bezier than OCCT or if evidence is missing.
+- Aim for zero wrong results, every OCCT success and at least half its failures
+  solved. Target at least 10× per category and 20× overall on matched work.
+  Report native against native and WASM against WASM separately. Mixed runs are
+  diagnostic only. A Parasolid lead requires a direct comparable measurement.
+- End each step with results.md evidence and one current STATE.md entry giving
+  item, change, limitations and the next reproducible action. Commit locally by
+  concern. Preserve unrelated work and never run competing writers.
+
+---
+
+# Earlier plan and design notes
 
 Goal: faster than OCCT by a margin that is safe against published claims about Parasolid
 (Parasolid itself cannot be run here), and at least as reliable as OCCT in every category.
