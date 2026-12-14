@@ -2159,3 +2159,72 @@ Of 2539 OCCT WASM passes, 348 remain unmatched. Breakdown by category
 is 158 boolean, 32 fillet, 25 split, 24 chamfer, 24 mesh, 20 each
 for import, cut12, shell and step, 2 revolve and 1 each for loft,
 sweep and extrude. 90 bzk passes were not solved by OCCT WASM.
+
+### 2026-12-14 Matched cylinder grids for boolean meshes
+
+The long cylinder test first missed the face coordinates by 4.24e-7.
+Build the grid directly for a single rectangular wire with every rim
+and ruling sample already aligned to the requested grid. Require a
+finite side cap, no refinement spots and at least 512 cells. Reuse
+the boundary indices including the periodic seam. The test checks
+corner coordinates, normals, oriented edge incidence and the volume
+of a regular polygon prism.
+
+On abc 3047 cut-shifted-copy, median of three alternating native runs
+2376.7 to 1287.8 ms under load. Different triangulations gave different
+BREP text. The checker found one valid solid with a closed manifold
+mesh and no crossings. All 13 development outcomes for that input
+were unchanged. In Bezier the median of three warm cuts on fresh
+results was 1177.9 to 719.3 ms. OCCT WASM took 230.4 ms in the second
+run. The outlier remains slower than OCCT.
+
+30 Rust tests and 48 direct Bezier tests passed. All 2908 classifications
+unchanged vs 99bca0c. Against the starting revision db4f98b the original
+42 wrong results are now 2 passes, 23 refusals and 17 still wrong.
+20 original passes now refuse and 6 original refusals now pass. No
+new wrong results. Current totals 2281 passed, 610 refused, 17 wrong.
+No Parasolid measurements. Native bzk vs OCCT WASM below, including
+concurrent work. Individual categories with few samples are noisy.
+
+corpus
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 634 | 503/580 (87%) | 30/54 (56%) | 1 | 100 | 15.0x (503) | 8.1x |
+| chamfer | 74 | 35/46 (76%) | 10/28 (36%) | 0 | 29 | 54.9x (35) | 41.2x |
+| cut12 | 107 | 95/102 (93%) | 1/5 (20%) | 0 | 11 | 15.0x (95) | 18.7x |
+| draft | 1 | 1/1 (100%) | – | 0 | 0 | 4.2x (1) | 4.2x |
+| extrude | 9 | 8/9 (89%) | – | 0 | 1 | 6.0x (8) | 3.3x |
+| fillet | 79 | 41/56 (73%) | 8/23 (35%) | 0 | 30 | 38.3x (40) | 24.5x |
+| import | 111 | 98/105 (93%) | 1/6 (17%) | 0 | 12 | 26.3x (98) | 20.5x |
+| loft | 3 | 2/3 (67%) | – | 0 | 1 | 31.3x (2) | 36.5x |
+| mesh | 105 | 95/105 (90%) | – | 3 | 7 | 14.8x (95) | 13.6x |
+| offset | 2 | – | 2/2 (100%) | 0 | 0 | – (0) | – |
+| rebuild | 1 | 1/1 (100%) | – | 0 | 0 | 49.0x (1) | 49.0x |
+| remove | 2 | 2/2 (100%) | – | 0 | 0 | 143.5x (2) | 162.8x |
+| revolve | 6 | 4/6 (67%) | – | 0 | 2 | 15.2x (4) | 14.4x |
+| shell | 109 | 33/44 (75%) | 3/65 (5%) | 0 | 73 | 34.0x (33) | 29.8x |
+| split | 214 | 184/194 (95%) | 3/20 (15%) | 0 | 27 | 11.2x (184) | 7.6x |
+| step | 105 | 98/105 (93%) | – | 0 | 7 | 26.9x (98) | 18.1x |
+| sweep | 2 | 1/2 (50%) | – | 0 | 1 | 19.4x (1) | 19.4x |
+| transform | 3 | 3/3 (100%) | – | 0 | 0 | 4.3x (3) | 4.1x |
+| ALL | 1567 | 1204/1364 (88%) | 58/203 (29%) | 4 | 301 | 17.2x (1203) | 10.9x |
+
+holdout
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 558 | 439/520 (84%) | 11/38 (29%) | 5 | 103 | 12.0x (439) | 3.6x |
+| chamfer | 58 | 25/38 (66%) | 7/20 (35%) | 0 | 26 | 61.4x (25) | 51.1x |
+| cut12 | 95 | 73/86 (85%) | 4/9 (44%) | 2 | 16 | 13.5x (73) | 8.8x |
+| fillet | 58 | 26/43 (60%) | 6/15 (40%) | 0 | 26 | 56.0x (26) | 32.9x |
+| import | 98 | 82/95 (86%) | 1/3 (33%) | 1 | 14 | 27.0x (82) | 24.0x |
+| mesh | 95 | 81/95 (85%) | – | 2 | 12 | 14.4x (81) | 8.9x |
+| shell | 94 | 27/36 (75%) | 0/58 (0%) | 1 | 66 | 39.1x (27) | 11.9x |
+| split | 190 | 154/169 (91%) | 2/21 (10%) | 0 | 34 | 9.6x (154) | 7.2x |
+| step | 95 | 80/93 (86%) | 1/2 (50%) | 2 | 12 | 26.4x (80) | 18.0x |
+| ALL | 1341 | 987/1175 (84%) | 32/166 (19%) | 13 | 309 | 15.2x (987) | 4.7x |
+
+WebKit after this change, seven extrusion, hole and rounding scenarios
+passed in pure bzk. Hybrid timed out once waiting for the first box
+distance field. All seven passed together on an unchanged rerun.

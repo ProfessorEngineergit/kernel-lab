@@ -1,6 +1,8 @@
 # State
 
 ## 2026-12-14 local validation
+- The finite cylinder grid reduces abc 3047 cut-shifted-copy from 1178 to 719 ms in Bezier, still slower than OCCT WASM at 230 ms. Development 1262/301/4, holdout 1019/309/13. Native bzk total factors vs OCCT WASM 10.9x and 4.7x. All 17 remaining wrong results were already wrong at db4f98b. Two former wrong results now pass and 23 refuse.
+- At Bezier 5950ce5a, GeometryKernel has 65 required methods. Missing importIges, meshPacket and adoptMeshes. splitForMeshing, importKept, importNames and importColours return null. The other 58 entries include limited support. This list measures the adapter only, not OCCT parity.
 - Matching ellipse rims use strips. Bezier 5950ce5a validates both display regressions. 1971 tests and 43 WebKit scenarios per mode passed. Case outcomes unchanged vs 67eccb7. See results.md for the 348 missing OCCT WASM passes.
 - Ellipse chords now follow both tangent and deflection limits in the eccentric rim test. Development unchanged, holdout 1019/309/13 passed/refused/wrong.
 - The torus mesh keeps interior diagonals off planar caps. UV chord checks on toroidal trims also remove all 22 fine ftc 11 display crossings. All 2908 case statuses unchanged. OCCT still reports a mesh failure.

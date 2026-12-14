@@ -428,6 +428,66 @@ fn edge_retry() -> bool {
     *G.get_or_init(|| std::env::var_os("BZK_NO_EDGE_RETRY").is_none())
 }
 
+// A rectangular cylinder in UV with the same regular samples on all
+// four sides needs only the cells between them. The perimeter check
+// excludes holes, partial rows and any unequal samples at a seam.
+fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usize, defl: f64, ang: f64, cap: f64) -> bool {
+    let Surface::Cyl(_, r) = f.surf else { return false };
+    if !cap.is_finite() || cap <= 0.0 || r <= 0.0 {
+        return false;
+    }
+    let (width, height) = (bb[2] - bb[0], bb[3] - bb[1]);
+    let du = arc_step(r, defl, ang).min(cap / r);
+    let nx = (width / du).ceil() as usize;
+    let ny = (height / cap).ceil() as usize;
+    if !(2..=400).contains(&nx) || !(2..=400).contains(&ny) || nx * ny < 512
+        || p.len() != 2 * (nx + ny)
+    {
+        return false;
+    }
+    let (dx, dy) = (width / nx as f64, height / ny as f64);
+    let coord = |i: usize, j: usize| [bb[0] + dx * i as f64, bb[1] + dy * j as f64];
+    let close = |a: P2, b: P2| (a[0] - b[0]).abs() < 1e-8 * dx && (a[1] - b[1]).abs() < 1e-8 * dy;
+    let Some(start) = p.iter().position(|v| close(v.0, coord(0,0))) else { return false };
+    let edge = |k: usize| p[(k + start) % p.len()];
+    for k in 0..p.len() {
+        let (i, j) = if k < nx { (k, 0) }
+            else if k < nx + ny { (nx, k - nx) }
+            else if k < 2 * nx + ny { (2 * nx + ny - k, ny) }
+            else { (0, p.len() - k) };
+        if !close(edge(k).0, coord(i, j)) {
+            return false;
+        }
+    }
+    let mut row = vec![([0., 0.], 0); nx + 1];
+    for j in 0..=ny {
+        let mut left = row[0];
+        for i in 0..=nx {
+            let v = if j == 0 { edge(i) }
+                else if j == ny { edge(2 * nx + ny - i) }
+                else if i == 0 { edge(p.len() - j) }
+                else if i == nx { edge(nx + j) }
+                else {
+                    let uv = coord(i, j);
+                    let g = m.pos.len() as u32;
+                    m.pos.push(f.surf.at(uv[0], uv[1]));
+                    (uv, g)
+                };
+            if i > 0 && j > 0 {
+                for mut t in [[left, row[i], v], [left, v, row[i - 1]]] {
+                    if f.rev { t.swap(1, 2); }
+                    m.idx.extend(t.map(|x| x.1));
+                    m.tri_uv.push(t.map(|x| x.0));
+                    m.tri_face.push(fi as u32);
+                }
+            }
+            left = row[i];
+            row[i] = v;
+        }
+    }
+    true
+}
+
 // A rectangular extrusion with identical samples along both rims can
 // use the chords as a strip. Check the whole boundary before emitting
 // anything. Trimmed walls and subdivided rulings use the general mesh.
@@ -693,6 +753,11 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
         let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for p in polys.iter().flatten() {
             bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
+        }
+        if labels && spots.is_empty() && polys.len() == 1
+            && cylinder_grid(&mut m, &polys[0], bb, f, fi, defl, ang, fcap[fi])
+        {
+            continue;
         }
         let (su, sv) = if plane.is_some() { (1.0, 1.0) } else { scales(surf, bb) };
         // Display meshes of a cylinder or cone: a triangle's deflection depends on its span in u
