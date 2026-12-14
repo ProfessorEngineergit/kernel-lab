@@ -2228,3 +2228,39 @@ holdout
 WebKit after this change, seven extrusion, hole and rounding scenarios
 passed in pure bzk. Hybrid timed out once waiting for the first box
 distance field. All seven passed together on an unchanged rerun.
+
+### 2026-12-14 File transfer and STEP review
+
+Bezier d87ef671 sends STEP and STL as bytes to one owned WASM buffer.
+The previous call expanded each byte into a JS double and then a WASM
+double before converting it back. The allocation test failed on the
+old path. Exercise a large UTF-8 comment, an offset binary STL view,
+empty inputs, subsequent imports, disposal and a prism of volume 30.
+1973 tests passed in pnpm check, four WebKit conversions and round
+picks passed per mode. After restoring the retained kernel, 50 direct
+tests passed. Alternating both bridges, median of 11 warm calls in ms
+including encoding, with byte-identical STEP exports on these models.
+
+| Development input | Previous | Direct bytes |
+|---|---:|---:|
+| abc 3047 | 3.575 | 2.514 |
+| abc 1356 | 47.043 | 43.747 |
+| nist ctc 04 | 26.661 | 21.216 |
+
+Discarded a separate trial sharing polynomial rows during spline
+inversion. A two-span test took 631 patch lookups before and at most
+90 after. All 99 accepted development imports produced byte-identical
+BREP text and the other 12 returned the same refusals. Native timing
+across the 99 did not improve (203.76 to 205.08 ms). Six alternating
+runs of 13 imports each on 1356 rose from 28.70 to 32.69 ms. Removed
+the trial and rebuilt the Bezier module at 2bf503c. The full trial
+regression does not determine the retained baseline.
+
+Of 160 development cases solved by OCCT WASM alone, 58 first fail
+while reading seven STEP inputs. These are counts of blocked tests,
+not guaranteed gains. abc 307 has a missing parameter curve (11).
+785, 2293 and 3475 exceed one period (6, 6, 5). 2326 has an open
+parameter wire (10). 2710 and 4058 fail shell closure (11, 9).
+Twenty-eight of those 58 tests are booleans. Another 26 cases
+stop at degenerate mesh contact (22 boolean, 4 split). No individual
+holdout models were inspected.
