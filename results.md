@@ -1940,3 +1940,20 @@ Test both clean solids and that rejection. 25 Rust tests passed.
 All 2908 outcomes unchanged vs 12abae0. Development 1262/301/4,
 holdout 1018/310/13. Paired / total factors vs OCCT WASM were
 17.8x / 11.3x and 16.4x / 5.1x under concurrent test load.
+
+### 2026-12-14 Bezier b8bd4308, closed STL
+
+Import ASCII and binary triangle streams with exact shared coordinates.
+Recover one outer wire per coplanar region. Check outward half-spaces,
+paired sides and Euler counts. Refuse open, non-convex and mixed winding
+input. Cube in both formats has six faces, twelve edges, 1000 mm³ after
+STEP read by OCCT. Also tested a 64-sided inverted fan and a dent.
+Median of 21 warm calls (ms bzk / OCCT WASM) ASCII cube 0.0695 /
+1.8818, binary 0.034 / 1.2873. pnpm check 1968 passed. WebKit pure
+33/33 vs 27/33 before the rim, local move and round solid changes.
+Hybrid 32/33 with a sketch timeout during a rebuild. The sketch and
+three converter cases then passed in both modes.
+
+Alternating the old and new split runners per case (up to 11 repeats)
+gave 799.63 to 746.42 ms for 187 timed development splits, 537.88 to
+490.25 ms for 156 timed holdout splits. Equal status counts on all 404.
