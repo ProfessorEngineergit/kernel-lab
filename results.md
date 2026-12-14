@@ -1691,3 +1691,21 @@ Bezier 5d0d89c0 checks both volumes at six decimals, also off the origin
 in a tilted plane with negative distance. OCCT WASM confirms the positive
 cases through STEP. All 1960 Bezier tests and 12 Rust tests passed.
 Area and centre still use the mesh. No measurement timing yet.
+
+## STEP shell closure, 2026-12-14
+Increasing edge tolerances accepted a lid tilted by 0.001 across a 10 mm
+box. The test reproduces this both near zero and at a 10000 mm offset.
+Estimate the vector area of strips between edge and face traces per shell.
+Reject a large imbalance confirmed at two sample densities. The threshold
+is one part per million of the sampled bounding box volume for a reference
+shift of half its diagonal. The estimate can miss cancelling gaps and is
+sensitive to the shape and orientation of the box. It is not a proof of
+closure. Maximum edge deviation alone would reject many more sound cases.
+
+Native bzk, unchanged checker. Development pass/refused/wrong was
+1262/293/12 at db4f98b, 1267/288/12 both before and after the mass fix,
+1260/299/8 with closure enabled. Four wrong and seven formerly passing
+cases now refuse. Holdout totals at db4f98b and with closure are
+1031/280/30 and 1018/308/15. No new wrong result in either comparison.
+Keep the guard because avoiding a wrong solid takes precedence over
+returning one. The lost cases remain open. No model-specific exceptions.
