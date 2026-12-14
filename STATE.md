@@ -1,7 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
-- The torus mesh keeps interior diagonals off planar caps. All 2908 case statuses unchanged. The fine ftc 11 display mesh still has 22 crossings. OCCT verification is still open.
+- The torus mesh keeps interior diagonals off planar caps. UV chord checks on toroidal trims also remove all 22 fine ftc 11 display crossings. All 2908 case statuses unchanged. OCCT still reports a mesh failure.
 - Bezier 213645ca supports unequal setbacks on one straight convex edge. All 43 WebKit scenarios passed together in both modes. pnpm check 1969 passed.
 - At 143a4d6, development 1262/301/4 and holdout 1018/310/13 (passed/refused/wrong). No new wrong results vs db4f98b. Total factors vs OCCT WASM 11.3x and 5.1x. Category tables and lost passes in results.md.
 - The three mesh volume mismatches remain open. Localized differences to cone trims, spherical and cylindrical faces. Reprojecting five edges in OCCT brings abc 1486 within tolerance. The original reference remains in force. The fourth development mismatch is a boolean mesh self-intersection.

@@ -2082,3 +2082,31 @@ hybrid passed. No case changed status vs 143a4d6. Development
 1262/301/4 and holdout 1018/310/13 passed/refused/wrong. Native bzk
 vs OCCT WASM paired/total 16.9x/10.4x and 14.9x/4.7x respectively.
 Concurrent builds and tests make these timings approximate.
+
+### 2026-12-14 Deflection on toroidal intersection edges
+
+The straight segment in the triangulator's parameter plane could leave
+the sampled 3D chord by more than the deflection. Interior refinement
+cannot move a constrained edge. Subdivide shared spline samples on a
+torus if the surface at the UV midpoint exceeds the chord bound.
+A vertical cut 15.9 from the axis on the 17.5 by 1.5 ring missed by
+0.0011790995 at 0.001 before the change. The new test checks all its
+torus edge segments. A scratch prototype with the arguments to the
+point distance function reversed over-subdivided and was discarded.
+
+The ftc 11 turned intersection has no proper crossings in the bzk
+display mesh at diagonal / 2000, / 16000, / 64000 and / 256000
+(previously 22 at the last setting). All four meshes are closed,
+manifold and oriented. OCCT still generates a crossing independently,
+so this remains a failed benchmark. No status changed on 2908 cases.
+Development 1262/301/4 and holdout 1018/310/13 passed/refused/wrong.
+Native bzk vs OCCT WASM paired/total 17.1x/10.6x and 16.0x/4.9x
+under concurrent validation.
+
+27 Rust tests, 46 Bezier tests and 43 WebKit scenarios in each mode
+passed. For a revolved ring split at 1.46, count directed segments by
+identical Float32 positions in the small piece at 0.035 and 0.2 rad.
+bzk returned 1344 triangles and no duplicates, OCCT WASM 1016 and
+28 duplicates. Median of 21 warm Bezier calls in ms, fresh model per
+call, bzk vs OCCT WASM, 6.907 vs 69.005 for revolve, split and mesh,
+6.692 vs 60.994 for meshing both halves alone.

@@ -391,6 +391,34 @@ fn seg_point_dist(a: P3, b: P3, p: P3) -> f64 {
     dist(add(a, mul(ab, t)), p)
 }
 
+// A straight chord in UV need not follow the intersection curve in space.
+// Refining the incident triangles cannot move a constrained edge. Subdivide
+// the shared samples first, measuring just the surface bending so a fixed
+// mismatch between the edge and its parameter curve cannot force a retry.
+fn trim_samples(ts: Vec<f64>, pc: &PCurve, surf: &Surface, defl: f64) -> Result<Vec<f64>, String> {
+    let mut out = Vec::with_capacity(ts.len());
+    out.push(ts[0]);
+    let mut stack = Vec::new();
+    for w in ts.windows(2) {
+        stack.push((w[0], w[1], 0));
+        while let Some((a, b, depth)) = stack.pop() {
+            let (u, v) = (pc.at(a), pc.at(b));
+            let p = surf.at((u[0] + v[0]) * 0.5, (u[1] + v[1]) * 0.5);
+            if seg_point_dist(surf.at(u[0], u[1]), surf.at(v[0], v[1]), p) <= defl {
+                out.push(b);
+            } else {
+                let t = (a + b) * 0.5;
+                if depth == 8 || t == a || t == b {
+                    return Err("tessellate: trim exceeds deflection".into());
+                }
+                stack.push((t, b, depth + 1));
+                stack.push((a, t, depth + 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn edge_retry() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_EDGE_RETRY").is_none())
@@ -493,6 +521,14 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             && e.pcs.iter().any(|(fi, _, pc)| pc.is_some() && matches!(b.faces[*fi].surf, Surface::Torus(..)))
         {
             ts.insert(1, (e.t0 + e.t1) * 0.5);
+        }
+        if matches!(e.curve, Some(Curve::Nurbs(_))) {
+            for (fi, pc, _) in &e.pcs {
+                let surf = &b.faces[*fi].surf;
+                if matches!(surf, Surface::Torus(..)) {
+                    ts = trim_samples(ts, pc, surf, defl)?;
+                }
+            }
         }
         let mut gi = Vec::with_capacity(ts.len());
         for (k, &t) in ts.iter().enumerate() {
