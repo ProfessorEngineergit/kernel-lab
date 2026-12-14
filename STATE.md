@@ -2,7 +2,7 @@
 
 ## Current work — R1, open
 
-Follow [the active plan](PLAN.md). Reproduce development abc/00002464 on the retained build and isolate the sphere trim volume discrepancy. Compare oriented boundary contributions before changing import or integration. If blocked, record the evidence and take the next R1 case. Replace this entry at handoff.
+Claim the next row in [WORK.md](WORK.md). Follow [the active plan](PLAN.md). Reproduce development abc/00002464 on the retained build and isolate the sphere trim volume discrepancy. Compare oriented boundary contributions before changing import or integration. If blocked, record the evidence and take the next R1 case. Replace this entry at handoff.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.
