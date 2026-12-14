@@ -1731,3 +1731,65 @@ Mass on the same STEP files, ellipse 1.300/1.094, cubic 1.012/1.358.
 A separate direct OCCT extrusion of the ellipse measured 94.601886
 instead of 30 pi, so only matching STEP inputs were timed for mass.
 The ellipse still misses the speed target.
+
+## Full local comparison, 2026-12-14
+
+Native bzk 5ea80a7 vs OCCT WASM. These are not native OCCT or Parasolid
+comparisons. The standard runner used up to five repetitions. Jobs ran
+concurrently, so small timing changes can be noise. Paired speed is the
+geometric mean on successful timed pairs. Total speed sums times where
+both drivers report a time, including failed cases. Refusals can shorten
+the run. Neither metric measures the time to solve every case.
+
+| Set | bzk revision | Pass | Refused | Wrong | Paired | Total |
+|---|---|---:|---:|---:|---:|---:|
+| Development | db4f98b | 1262 | 293 | 12 | 17.8x | 10.9x |
+| Development | 5ea80a7 | 1261 | 299 | 7 | 18.7x | 11.6x |
+| Holdout | db4f98b | 1031 | 280 | 30 | 16.3x | 4.8x |
+| Holdout | 5ea80a7 | 1018 | 308 | 15 | 17.1x | 5.4x |
+
+OCCT WASM on development had 1364 passes, 98 returned results that failed
+checks, 98 errors, 5 timeouts and 2 refusals. Holdout had 1175 passes,
+90 returned results that failed checks, 65 errors and 11 timeouts.
+The goal script groups errors and timeouts with failures. No new wrong
+result for bzk against db4f98b. The guard trades coverage for fewer wrong
+answers. It has not closed the reliability gap.
+
+### Development
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 634 | 503/580 (87%) | 30/54 (56%) | 1 | 100 | 15.9x (503) | 8.5x |
+| chamfer | 74 | 35/46 (76%) | 10/28 (36%) | 0 | 29 | 58.5x (35) | 44.6x |
+| cut12 | 107 | 95/102 (93%) | 1/5 (20%) | 0 | 11 | 15.9x (95) | 18.9x |
+| draft | 1 | 1/1 (100%) | – | 0 | 0 | 9.1x (1) | 9.1x |
+| extrude | 9 | 8/9 (89%) | – | 0 | 1 | 12.5x (8) | 9.4x |
+| fillet | 79 | 41/56 (73%) | 8/23 (35%) | 0 | 30 | 41.8x (40) | 28.5x |
+| import | 111 | 98/105 (93%) | 1/6 (17%) | 0 | 12 | 27.1x (98) | 25.0x |
+| loft | 3 | 2/3 (67%) | – | 0 | 1 | 68.6x (2) | 80.2x |
+| mesh | 105 | 94/105 (90%) | – | 4 | 7 | 15.4x (94) | 16.3x |
+| offset | 2 | – | 2/2 (100%) | 0 | 0 | – (0) | – |
+| rebuild | 1 | 1/1 (100%) | – | 0 | 0 | 62.6x (1) | 62.6x |
+| remove | 2 | 2/2 (100%) | – | 0 | 0 | 237.8x (2) | 269.4x |
+| revolve | 6 | 4/6 (67%) | – | 0 | 2 | 29.2x (4) | 28.6x |
+| shell | 109 | 33/44 (75%) | 3/65 (5%) | 0 | 73 | 36.1x (33) | 30.6x |
+| split | 214 | 184/194 (95%) | 3/20 (15%) | 2 | 25 | 13.4x (184) | 10.0x |
+| step | 105 | 98/105 (93%) | – | 0 | 7 | 27.7x (98) | 20.1x |
+| sweep | 2 | 1/2 (50%) | – | 0 | 1 | 43.4x (1) | 43.4x |
+| transform | 3 | 3/3 (100%) | – | 0 | 0 | 9.9x (3) | 9.9x |
+| ALL | 1567 | 1203/1364 (88%) | 58/203 (29%) | 7 | 299 | 18.7x (1202) | 11.6x |
+
+### Holdout aggregates
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 558 | 439/520 (84%) | 10/38 (26%) | 5 | 104 | 13.2x (439) | 4.1x |
+| chamfer | 58 | 25/38 (66%) | 7/20 (35%) | 0 | 26 | 66.8x (25) | 53.1x |
+| cut12 | 95 | 73/86 (85%) | 4/9 (44%) | 2 | 16 | 14.4x (73) | 9.0x |
+| fillet | 58 | 26/43 (60%) | 6/15 (40%) | 0 | 26 | 62.7x (26) | 34.5x |
+| import | 98 | 82/95 (86%) | 1/3 (33%) | 1 | 14 | 30.6x (82) | 29.1x |
+| mesh | 95 | 81/95 (85%) | – | 2 | 12 | 16.0x (81) | 11.4x |
+| shell | 94 | 27/36 (75%) | 0/58 (0%) | 1 | 66 | 41.5x (27) | 11.9x |
+| split | 190 | 154/169 (91%) | 2/21 (10%) | 2 | 32 | 12.1x (154) | 11.0x |
+| step | 95 | 80/93 (86%) | 1/2 (50%) | 2 | 12 | 29.3x (80) | 20.5x |
+| ALL | 1341 | 987/1175 (84%) | 31/166 (19%) | 15 | 308 | 17.1x (987) | 5.4x |
