@@ -192,3 +192,38 @@ pub fn from_poly(s: &crate::poly::Solid) -> GBrep {
     g.solids.push(vec![0]);
     g
 }
+
+/// The two closed seams meet at the outside equator. Each appears in
+/// both directions on the boundary of the parameter square.
+pub fn torus_brep(ax: Ax, major: f64, minor: f64) -> GBrep {
+    use std::f64::consts::TAU;
+    let mut g = GBrep::default();
+    let tol = TOL;
+    g.verts.push(GVert {
+        p: madd(ax.o, ax.x, major + minor),
+        tol,
+    });
+    let seam = |ax, r, a, b, d| GEdge {
+        curve: Some(Curve::Circle { ax, r }),
+        v0: 0,
+        v1: 0,
+        t0: 0.,
+        t1: TAU,
+        tol,
+        pcs: vec![(0, PCurve::Line { o: a, d }, Some(PCurve::Line { o: b, d }))],
+    };
+    g.edges
+        .push(seam(ax, major + minor, [0., 0.], [0., TAU], [1., 0.]));
+    let meridian = Ax::new(madd(ax.o, ax.x, major), mul(ax.y, -1.), Some(ax.x));
+    g.edges
+        .push(seam(meridian, minor, [TAU, 0.], [0., 0.], [0., 1.]));
+    g.faces.push(GFace {
+        surf: Surface::Torus(ax, major, minor),
+        rev: false,
+        wires: vec![vec![(0, true), (1, true), (0, false), (1, false)]],
+        tol,
+    });
+    g.shells.push(vec![0]);
+    g.solids.push(vec![0]);
+    g
+}

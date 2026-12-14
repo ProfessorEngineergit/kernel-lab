@@ -1916,3 +1916,27 @@ two warm-ups, bzk / OCCT WASM at the Bezier interface: lifted edge
 13.21367. CLI status unchanged across all 2908 cases. Paired / total
 18.1x / 11.4x development and 16.4x / 5.0x holdout. Split totals
 8.8x and 8.4x, so the prior speed difference needs isolated repeats.
+
+### 2026-12-14 Bezier 0a7918d8 and 87254d6c, turned profiles
+
+The rectangle-only bridge refused spheres, tori and cones. Full turns
+now support axial half disks, disks clear of the axis, axial triangles
+and trapezoids. Test imported volume in OCCT and bzk, face counts at
+the apex, surface area, centroid, bounds and tessellation. Keep the
+two circular loft sections on the same frustum construction path.
+Direct 44 then 45, pnpm check 1964 then 1965 passed. WebKit wall and
+exploded view 3/3, primitive controls 5/5, each mode. Median Bezier call
+times in ms over 21 repeats after two warm-ups (bzk / OCCT WASM) sphere
+0.00646 / 0.507, torus 0.00433 / 0.463, cone 0.00796 / 0.429, narrowing
+frustum 0.00642 / 0.484, expanding frustum 0.00742 / 0.379.
+
+### 2026-12-14 Single-face STEP seams
+
+Removing the sole sphere seam left no wire. Rebuild only when the file
+has one closed round face and the oriented circular arcs and vertices
+match the primitive. Reject a detached seam endpoint on those surfaces.
+The first version still let the general importer accept a damaged torus.
+Test both clean solids and that rejection. 25 Rust tests passed.
+All 2908 outcomes unchanged vs 12abae0. Development 1262/301/4,
+holdout 1018/310/13. Paired / total factors vs OCCT WASM were
+17.8x / 11.3x and 16.4x / 5.1x under concurrent test load.

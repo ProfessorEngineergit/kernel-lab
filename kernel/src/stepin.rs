@@ -6,6 +6,7 @@
 //! its parameter, fitted cubic splines otherwise; edge tolerances cover the measured deviation.
 
 mod rim;
+mod closed;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -1265,6 +1266,12 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         let si = im.b.shells.len() - 1;
         im.b.solids.push(vec![si]);
         all_faces.extend(face_ids);
+    }
+    if all_faces.len() == 1 && all_faces[0].1.is_empty() {
+        if let Some(full) = closed::rebuild(&im.b) {
+            return Ok(full);
+        }
+        closed::check_seam_ends(&im.b)?;
     }
     // Edges through a pole or apex are split there: a parameter curve cannot cross it.
     for fi in 0..im.b.faces.len() {
