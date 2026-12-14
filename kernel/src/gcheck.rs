@@ -172,14 +172,60 @@ pub(crate) enum Closure {
     Split,
 }
 
-pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<(), String> {
+pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<P3, String> {
+    let mut total = [0.; 3];
     for shell in &g.shells {
-        if closure_error(g, shell, 32, mode) && closure_error(g, shell, 128, mode) {
+        let (area, exceeds) = closure_error(g, shell, 32, mode);
+        total = add(total, area);
+        if exceeds && closure_error(g, shell, 128, mode).1 {
             let op = match mode {
                 Closure::Import => "STEP",
                 Closure::Split => "split",
             };
             return Err(format!("{op}: shell closure exceeds tolerance"));
+        }
+    }
+    Ok(total)
+}
+
+/// Changes of reference cancel on closed shells. If the two parts have
+/// different local origins, even small gaps can change their combined
+/// volume appreciably, especially for thin walls.
+pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2]) -> Result<(), String> {
+    let areas = [check_closure(parts[0], Closure::Split)?, check_closure(parts[1], Closure::Split)?];
+    if areas == [[0.; 3]; 2] || parent.verts.is_empty() || parts.iter().any(|g| g.verts.is_empty()) {
+        return Ok(());
+    }
+    let mean = |g: &GBrep| {
+        let p = g.verts[0].p;
+        let sum = g.verts.iter().fold([0.; 3], |a, v| add(a, sub(v.p, p)));
+        madd(p, sum, 1. / g.verts.len() as f64)
+    };
+    let origin = mean(parent);
+    let shift = parts.map(|g| sub(mean(g), origin));
+    let drift = |a: [P3; 2]| (dot(a[0], shift[0]) + dot(a[1], shift[1])).abs() / 3.;
+    let estimate = drift(areas);
+    if estimate == 0. {
+        return Ok(());
+    }
+    let volume = if let Some(v) = crate::gmass::volume(parent) {
+        v.abs()
+    } else {
+        // Only a scale for the error estimate. Integrate the mesh in
+        // local coordinates so the result is stable far from the origin.
+        let (lo, hi) = crate::gprim::bbox(parent);
+        let mesh = crate::tess::tessellate(parent, dist(lo, hi).max(1e-6) * 1e-3, 0.15)?;
+        let p = |i: u32| sub(mesh.pos[i as usize], origin);
+        mesh.idx.chunks_exact(3).map(|t| dot(p(t[0]), cross(p(t[1]), p(t[2])))).sum::<f64>().abs() / 6.
+    };
+    // Refine borderline cases before refusing. The coarse strip sum
+    // can underestimate a gap when sample points coincide with knots.
+    if estimate > 0.5e-6 * volume {
+        let fine = parts.map(|g| g.shells.iter().fold([0.; 3], |a, shell| {
+            add(a, closure_error(g, shell, 128, Closure::Split).0)
+        }));
+        if drift(fine) > 1e-6 * volume {
+            return Err("split: volume depends on the reference point".into());
         }
     }
     Ok(())
@@ -191,10 +237,10 @@ pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<(), String> {
 /// shifting the origin by r changes volume by r dot area / 3. Refuse if
 /// a shift from the box centre can cost a part per million of
 /// the enclosing box. Sample twice to avoid coarse quadrature artefacts.
-fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> bool {
+fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (P3, bool) {
     let suspect = |e: usize| g.edges[e].tol > 1.5e-7;
     if !shell.iter().any(|&i| g.faces[i].wires.iter().flatten().any(|&(e, _)| suspect(e))) {
-        return false;
+        return ([0.; 3], false);
     }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -246,5 +292,5 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> b
         // a reference point outside the box along the area vector.
         Closure::Split => dot(area.map(f64::abs), [x, y, z]),
     };
-    shift > 6e-6 * x * y * z
+    (area, shift > 6e-6 * x * y * z)
 }

@@ -1497,8 +1497,12 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     let mut v = boolean_with_ops(a, b, &ops, false)?;
     let y = v.pop().unwrap();
     let x = v.pop().unwrap();
-    for part in [&x.0, &y.0] {
-        crate::gcheck::check_closure(part, crate::gcheck::Closure::Split)?;
+    if matches!(ops, [BoolOp::Common, BoolOp::Cut] | [BoolOp::Cut, BoolOp::Common]) {
+        crate::gcheck::check_partition(a, [&x.0, &y.0])?;
+    } else {
+        for part in [&x.0, &y.0] {
+            crate::gcheck::check_closure(part, crate::gcheck::Closure::Split)?;
+        }
     }
     Ok((x.0, y.0))
 }

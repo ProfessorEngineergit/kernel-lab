@@ -1849,3 +1849,19 @@ Development mesh 94/7/4 to 95/7/3, full 1262/300/5. Holdout 1018/310/13
 unchanged. No pass lost. Native bzk vs OCCT WASM paired/total 19.2x/12.0x
 development and 17.6x/5.6x holdout. 19 Rust tests, 41 Bezier tests passed.
 The oblique split still fails the standard volume check in both kernels.
+
+## Split mass balance
+
+For a surface strip imbalance A, changing the divergence integral's
+reference by d changes volume by dot(A,d)/3. Compare the parent vertex
+mean and each output's vertex mean. A thin and a thick tube with the
+same radial mismatch exercise both outcomes. The 4211 oblique split
+changes volume by about 2.615 mm³ using edge-use centres. Its reference
+also fails the OCCT WASM split. Refuse when the estimate with unique
+vertices exceeds a part per million of the input volume after refinement.
+
+Development 1262/301/4 (one wrong to refused), holdout 1018/310/13
+unchanged. No wrong splits among 214 development and 190 holdout cases.
+27 and 34 splits refused. Split paired/total vs OCCT WASM fell from
+13.3x/10.2x to 11.6x/8.5x and 12.1x/11.0x to 10.6x/8.9x. The extra
+volume mesh on spline inputs is expensive. Follow up on that cost.

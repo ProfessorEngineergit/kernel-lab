@@ -1,6 +1,7 @@
 # State
 
 ## 2026-12-14 local validation
+- Check split volume sensitivity. Development 1262/301/4. Both suites have zero wrong splits, with a slowdown from computing parent volume on spline input.
 - Natural spline boundaries fixed one development mesh result. Development 1262/300/5, holdout unchanged. The remaining oblique split is sensitive to the reference point.
 - STEP import checks sampled winding boundaries before sewing. Detached cylinder regression passes. No status change vs e43a38f. Native bzk vs OCCT WASM 11.8x total development, 5.4x holdout.
 - Per-shell split checks active. Development 1261/300/6 and holdout 1018/310/13. One development split and zero holdout splits wrong. Three new refusals, no lost passes since 5ea80a7.
