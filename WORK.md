@@ -24,6 +24,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1d | local | done | Validate STEP spline weights and knots before expansion. |
 | R1e | local | done | Resolve solid units and refuse conflicting scales. |
 | I2d | local | done | Traverse dense and sparse STEP records directly in numeric order. |
+| I2e | local | active at 25e938e | Apply rigid STEP placements to repeated solid instances. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
