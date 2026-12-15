@@ -14,7 +14,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
 | E1c | local | done | Convex plates with round bores, either direction. |
 | E1d | local | done | Diverging drafted walls share one rim and retain two solids. |
-| E1e | local | ready | Fuse overlapping negative drafts while retaining cap subdivisions. |
+| E1e | local | active at f8544cc | Fuse overlapping negative drafts while retaining cap subdivisions. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
