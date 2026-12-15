@@ -46,6 +46,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1h | local | done | Reject polygon intersections, backtracking and nested holes. |
 | R1i | local | done | Reject non-finite curve data and arc overflow. |
 | R1j | local | done | Stabilize loop orientation and cap measurements for distant sketch origins. |
+| R1k | local | active at 868a896 | Check full ellipse and polygon containment in either order. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
