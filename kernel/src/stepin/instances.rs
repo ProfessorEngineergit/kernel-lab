@@ -223,8 +223,11 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
                     read_shells(reader, std::slice::from_ref(&shells[index]))?,
                 );
             }
-            let body = prototypes[&id].moved(&Motion { pt: &pt, dir: &dir });
-            crate::gprim::append(&mut out, &body);
+            crate::gprim::append(
+                &mut out,
+                &prototypes[&id],
+                Some(&Motion { pt: &pt, dir: &dir }),
+            );
             count += 1;
         }
         if count == 0 {

@@ -2538,3 +2538,17 @@ the analytic and bzk aggregate (140, 0, 20) mm, volume 96000 mm³.
 plus the placement probe. Both full regressions unchanged vs df65585,
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
 Each development import comparison 99 byte identical, 12 refusals unchanged.
+
+### 2026-12-15 I2i direct occurrence placement
+
+1000 mapped boxes allocated 13245033 then 9189033 cumulative bytes
+in the debug allocator probe. Warm Bezier medians in ms on 13 rotating
+runs after two warmups, previous / current / OCCT WASM. Two boxes
+0.241 / 0.209 / 4.257, four nested boxes 0.226 / 0.226 / 4.416,
+1000 boxes 3.584 / 2.775 / 19.179. Checked volume, area and centre x.
+
+57 Rust tests including byte comparison on a seamed cylinder and 53
+Bezier checks including the timing probe. 99 development BREP results
+byte identical, same 12 refusals. All 2908 outcomes unchanged vs
+a3b8d7e, development 1262/301/4 and holdout 1019/309/13 passed,
+refused and wrong.

@@ -29,7 +29,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2f | local | done | Compose nested rigid occurrences and reject cycles. |
 | I2g | local | done | Import mapped rigid occurrences with explicit axes. |
 | I2h | local | done | Scale assembly frames and part definitions independently. |
-| I2i | local | active at cdbf11b | Place occurrences directly into the output topology. |
+| I2i | local | done | Place occurrences directly into the output topology. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

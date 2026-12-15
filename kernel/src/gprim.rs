@@ -114,16 +114,23 @@ pub fn sphere_brep(c: P3, z: P3, x: P3, r: f64) -> GBrep {
 /// Both B-reps in one (their solids side by side).
 pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
     let mut g = a.clone();
-    append(&mut g, b);
+    append(&mut g, b, None);
     g
 }
 
-/// Append an occurrence without copying previously placed solids.
-pub(crate) fn append(g: &mut GBrep, b: &GBrep) {
+/// Place an occurrence while rebasing indices. The rigid motion leaves
+/// parameter curves and surface coordinates unchanged.
+pub(crate) fn append(g: &mut GBrep, b: &GBrep, motion: Option<&Motion>) {
     let (nv, ne, nf, ns) = (g.verts.len(), g.edges.len(), g.faces.len(), g.shells.len());
-    g.verts.extend(b.verts.iter().cloned());
+    g.verts.extend(b.verts.iter().map(|v| GVert {
+        p: motion.map_or(v.p, |m| (m.pt)(v.p)), ..*v
+    }));
     g.edges.extend(b.edges.iter().map(|e| {
-        let mut e = e.clone();
+        let mut e = GEdge {
+            curve: e.curve.as_ref().map(|c| motion.map_or_else(|| c.clone(), |m| c.moved(m))),
+            pcs: e.pcs.clone(),
+            ..*e
+        };
         e.v0 += nv;
         e.v1 += nv;
         for pc in &mut e.pcs {
@@ -132,7 +139,11 @@ pub(crate) fn append(g: &mut GBrep, b: &GBrep) {
         e
     }));
     g.faces.extend(b.faces.iter().map(|f| {
-        let mut f = f.clone();
+        let mut f = GFace {
+            surf: motion.map_or_else(|| f.surf.clone(), |m| f.surf.moved(m)),
+            wires: f.wires.clone(),
+            ..*f
+        };
         for w in &mut f.wires {
             for u in w {
                 u.0 += ne;
@@ -231,4 +242,18 @@ pub fn torus_brep(ax: Ax, major: f64, minor: f64) -> GBrep {
     g.shells.push(vec![0]);
     g.solids.push(vec![0]);
     g
+}
+
+#[test]
+fn placing_a_seamed_occurrence_matches_moving_then_merging() {
+    let z = [0., 0., 1.];
+    let x = [1., 0., 0.];
+    let part = cylinder_brep([1., 2., 3.], z, x, 2., 4.);
+    let dir = |p: P3| [-p[1], p[0], p[2]];
+    let pt = |p| add(dir(p), [10., 0., 5.]);
+    let motion = Motion { pt: &pt, dir: &dir };
+    let expected = merge(&part, &part.moved(&motion));
+    let mut placed = part.clone();
+    append(&mut placed, &part, Some(&motion));
+    assert_eq!(placed.to_occt(), expected.to_occt());
 }

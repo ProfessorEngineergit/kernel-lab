@@ -4,12 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2h complete
+## Local work — I2i complete
 
-Explicit mapped placements and assembly units work per representation.
-Next remove redundant topology copies when expanding repeated instances.
-Cartesian transformation operators and mixed scales on one definition
-are still unsupported. Assembly geometry has no editable product tree.
+Occurrence placement uses one topology copy. Next cover explicit rigid
+Cartesian transformation operators on mapped STEP items. Keep the
+web reservation for missing parameter curves separate.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
