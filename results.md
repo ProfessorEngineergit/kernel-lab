@@ -2619,3 +2619,13 @@ Local CAD 468d8b7c. I2p setup, restored through outlines 19.30 to 1.77 ms
 24.92 bzk vs 216.48 OCCT WASM (8.7x). Cache limited to the last result
 per operation up to 4 MiB each. 40 focused checks including measurement,
 1995 full tests and the STEP WebKit smoke test in bzk and hybrid passed.
+
+## I2r — first display of planar assemblies
+
+CAD 07c0646d. I2p setup, 1000 boxes, fresh through outlines 24.92 to
+17.43 ms vs 219.02 ms OCCT WASM (12.6x). Read alone 4.02 vs 19.53 ms
+(4.9x), mesh 11.32 vs 184.49 ms, outlines 1.60 vs 11.59 ms. Kept 1.68 ms.
+Batching applies to contiguous planar solids with straight edges up to
+65536 edges. Display buffers byte-identical on 99 development imports
+and three assembly probes, same 12 refusals. 73 focused, 1996 full
+tests and two WebKit STEP scenarios per mode (bzk, hybrid) passed.

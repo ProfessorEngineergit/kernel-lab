@@ -38,7 +38,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2o | local | done | Resolve STEP names and colours by source ID in Bezier. |
 | I2p | local | done | First display dominated by tessellation. |
 | I2q | local | done | Reuse mesh and outlines for restored STEP handles. |
-| I2r | local | active at b240bf1 | Avoid per-solid topology copies during assembly display. |
+| I2r | local | done | Batch straight planar assemblies and trace outlines in place. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
