@@ -2657,3 +2657,14 @@ or exceeded 1e-5 times max(1, previous area) in per-face area differences.
 in each mode, 63 Rust tests passed. 99 development BREP results byte-identical.
 Same outcomes as I2n, development 1262/301/4 and holdout 1019/309/13
 passed/refused/wrong.
+
+## R1f — straight extrusions
+
+CAD cab60163. NaN height returned a handle before the fix. Fifteen invalid
+inputs now refuse without a live body. Two separated holes on a tilted disk
+gave volume 161π in both directions, also checked with OCCT WASM. Warm ms
+for negative and positive distances (51 after four warmups) fell from
+0.0147/0.0145 to 0.0082/0.0071 vs 0.817/0.738 OCCT WASM. 77 focused,
+2000 full tests and two WebKit extrusion scenarios per mode passed.
+Nested circular islands and separate disks are refused by this single-solid
+path. Mixed polygon and circle containment still needs a separate check.

@@ -4,14 +4,15 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2t
+## Local work — R1f
 
 STEP source IDs follow solid order. Local Bezier reuses one opted-in body,
 keeps names and colours by file key until flush, and maps repeated solids.
 Per-placement style overrides remain open. Restored handles share
 bounded display data. Straight planar assemblies now mesh together.
 Rendering uses shared rim samples for circular caps and cylinder walls.
-Next check reversed and oblique extrusion variants with interior loops.
+Tilted straight circular extrusions checked in both directions. Next check
+circular holes against polygon edges, including concave corners.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
