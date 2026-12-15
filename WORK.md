@@ -36,6 +36,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2m | local | done | Reuse one STEP body per Bezier session. |
 | I2n | local | active at d8de6b6 | Track STEP solid IDs in occurrence order for part metadata. |
 | I2o | local | done | Resolve STEP names and colours by source ID in Bezier. |
+| I2p | local | active at 968720f | Profile first display of repeated STEP parts. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
