@@ -114,7 +114,13 @@ pub fn sphere_brep(c: P3, z: P3, x: P3, r: f64) -> GBrep {
 /// Both B-reps in one (their solids side by side).
 pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
     let mut g = a.clone();
-    let (nv, ne, nf, ns) = (a.verts.len(), a.edges.len(), a.faces.len(), a.shells.len());
+    append(&mut g, b);
+    g
+}
+
+/// Append an occurrence without copying previously placed solids.
+pub(crate) fn append(g: &mut GBrep, b: &GBrep) {
+    let (nv, ne, nf, ns) = (g.verts.len(), g.edges.len(), g.faces.len(), g.shells.len());
     g.verts.extend(b.verts.iter().cloned());
     g.edges.extend(b.edges.iter().map(|e| {
         let mut e = e.clone();
@@ -136,7 +142,6 @@ pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
     }));
     g.shells.extend(b.shells.iter().map(|s| s.iter().map(|x| x + nf).collect()));
     g.solids.extend(b.solids.iter().map(|s| s.iter().map(|x| x + ns).collect()));
-    g
 }
 
 /// Corners of a B-rep's vertex box.

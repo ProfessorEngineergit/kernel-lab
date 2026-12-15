@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2d complete
+## Local work — I2e complete
 
-Sparse STEP scans improved. Dense import overhead remains. Next handle
-STEP solid placements and repeated instances without silently flattening
-assemblies. Mixed scales still require separate representation imports.
+Direct B-rep occurrences import with explicit rigid frames. Next cover
+nested STEP assemblies with path composition and cycle checks. Mapped
+items, mixed scales and nested assemblies currently refuse.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

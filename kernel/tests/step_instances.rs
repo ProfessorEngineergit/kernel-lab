@@ -1,0 +1,155 @@
+use bzk::{
+    gmass::volume,
+    gprim::{bbox, box_brep},
+    stepin, stepout,
+};
+
+fn assembly() -> String {
+    located(stepout::export(&box_brep(
+        [0.; 3],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [2., 3., 4.],
+    )))
+}
+
+fn located(source: String) -> String {
+    placed(source, false)
+}
+
+fn placed(source: String, shifted: bool) -> String {
+    let id = |name: &str| {
+        source
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .0
+    };
+    let rep = id("=ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let origin = id("=SHAPE_DEFINITION_REPRESENTATION");
+    let axis = source
+        .lines()
+        .rev()
+        .find(|l| l.contains("=AXIS2_PLACEMENT_3D"))
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .0;
+    let custom = format!(
+        "#930=CARTESIAN_POINT('',(1.,2.,3.));\n{axis}=AXIS2_PLACEMENT_3D('',#930,#906,#907);"
+    );
+    let axis_line = source
+        .lines()
+        .find(|line| line.starts_with(&format!("{axis}=")))
+        .unwrap();
+    let ctx = id("GLOBAL_UNIT_ASSIGNED_CONTEXT");
+    let product = id("=PRODUCT_DEFINITION(");
+    let pc = id("=PRODUCT_CONTEXT(");
+    let pdc = id("=PRODUCT_DEFINITION_CONTEXT(");
+    let mut extra = format!(
+        "
+#900=PRODUCT('pair','pair','',({pc}));
+#901=PRODUCT_DEFINITION_FORMATION('','',#900);
+#902=PRODUCT_DEFINITION('design','',#901,{pdc});
+#903=PRODUCT_DEFINITION_SHAPE('','',#902);
+#904=SHAPE_REPRESENTATION('',(#910,#920),{ctx});
+#905=SHAPE_DEFINITION_REPRESENTATION(#903,#904);
+#906=DIRECTION('',(0.,0.,1.));
+#907=DIRECTION('',(0.,1.,0.));
+#908=CARTESIAN_POINT('',(10.,0.,0.));
+#909=CARTESIAN_POINT('',(20.,0.,0.));
+#910=AXIS2_PLACEMENT_3D('',#908,#906,#907);
+#920=AXIS2_PLACEMENT_3D('',#909,#906,#907);"
+    );
+    for i in [91, 92] {
+        extra+=&format!("
+#{i}1=ITEM_DEFINED_TRANSFORMATION('','',{axis},#{i}0);
+#{i}2=(REPRESENTATION_RELATIONSHIP('','',{rep},#904)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{i}1)SHAPE_REPRESENTATION_RELATIONSHIP());
+#{i}3=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{i}','','',#902,{product},$);
+#{i}4=PRODUCT_DEFINITION_SHAPE('','',#{i}3);
+#{i}5=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{i}2,#{i}4);");
+    }
+    let source = if shifted {
+        source.replace(axis_line, &custom)
+    } else {
+        source.clone()
+    };
+    source.replace(
+        &format!("{origin}=SHAPE_DEFINITION_REPRESENTATION"),
+        &format!("{extra}\n{origin}=SHAPE_DEFINITION_REPRESENTATION"),
+    )
+}
+
+#[test]
+fn repeated_placements_replace_the_unlocated_prototype() {
+    let src = assembly();
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 2);
+    assert_eq!(bbox(&g), ([7., 0., 0.], [20., 2., 4.]));
+    assert!((volume(&g).unwrap() - 48.).abs() < 1e-8);
+    let back = stepin::import(stepout::export(&g).as_bytes()).unwrap();
+    assert_eq!(bbox(&back), bbox(&g));
+    assert_eq!(back.solids.len(), 2);
+}
+
+#[test]
+fn unresolved_targets_must_not_return_an_unplaced_part() {
+    for bad in ["#9999", "#906"] {
+        let src = assembly().replace(",#910);", &format!(",{bad});"));
+        assert!(stepin::import(src.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn round_parts_keep_local_seams_at_both_locations() {
+    let cylinder = bzk::gprim::cylinder_brep([0.; 3], [0., 0., 1.], [1., 0., 0.], 2., 4.);
+    let src = located(stepout::export(&cylinder));
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 2);
+    assert!((volume(&g).unwrap() - 32. * std::f64::consts::PI).abs() < 1e-7);
+    for e in &g.edges {
+        for (f, _, _) in &e.pcs {
+            assert!(
+                g.faces[*f]
+                    .wires
+                    .iter()
+                    .flatten()
+                    .any(|&(i, _)| std::ptr::eq(e, &g.edges[i]))
+            );
+        }
+    }
+}
+
+#[test]
+fn reject_orphan_transformations() {
+    let src = assembly()
+        .lines()
+        .filter(|l| {
+            !l.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                && !l.contains("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(stepin::import(src.as_bytes()).is_err());
+}
+
+#[test]
+fn express_target_placement_in_the_source_frame() {
+    // Change only the part representation's frame, leaving the box fixed.
+    let rotated = placed(
+        stepout::export(&box_brep(
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [2., 3., 4.],
+        )),
+        true,
+    );
+    let g = stepin::import(rotated.as_bytes()).unwrap();
+    // In the rotated frame (x,y,z) becomes (y-2,1-x,z-3).
+    assert_eq!(bbox(&g), ([-2., -19., -3.], [0., -6., 1.]));
+}

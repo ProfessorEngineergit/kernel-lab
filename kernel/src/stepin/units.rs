@@ -80,7 +80,7 @@ fn factor(file: &File, r: &Val, depth: usize) -> R<Option<(Kind, f64)>> {
     Ok(Some((kind, scale)))
 }
 
-fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
+pub(super) fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
     let Some(g) = e.part("GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
         return Ok((1., 1.));
     };

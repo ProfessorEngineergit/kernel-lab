@@ -2487,3 +2487,21 @@ to 10.278, 31.458 to 30.993. Original ids, median of 101, 1.947 to
 outputs byte identical, 12 refusals unchanged. All 2908 outcomes
 unchanged vs 3e9038b, development 1262/301/4 and holdout 1019/309/13
 passed/refused/wrong.
+
+### 2026-12-15 I2e rigid STEP placements
+
+A repeated 2 by 3 by 4 part used to return a single unplaced solid.
+The initial transform order failed for a shifted or rotated source
+frame. Expressing the target in the source frame matched OCCT WASM
+volume, area and centroid for eight frame combinations. The pair has
+48 mm³, 104 mm² and centre (13.5, 1, 2) mm for the default source.
+Native OCCT 7.6.3 confirmed volume. Warm Bezier median of 31 imports
+after two warmups, bzk 0.162 ms and OCCT WASM 3.900 ms on this pair.
+
+49 Rust tests including cylinder seams, round trip and orphan refusal.
+53 Bezier checks including the pair, plus the eight-frame comparison.
+Both runs unchanged vs 25e938e on 2908 outcomes, development 1262/301/4
+and holdout 1019/309/13 passed/refused/wrong. Final development BREP
+comparison 99 byte identical and 12 unchanged refusals. The importer
+builds each prototype once and materialises each occurrence separately.
+It preserves geometry only, without an editable assembly tree.

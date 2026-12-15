@@ -5,6 +5,7 @@
 //! seam and a degenerate edge. Parameter curves are exact lines where the edge is an iso-line in
 //! its parameter, fitted cubic splines otherwise; edge tolerances cover the measured deviation.
 
+mod instances;
 mod rim;
 mod spline;
 mod units;
@@ -38,6 +39,13 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 }
 
 impl<'a> Imp<'a> {
+    fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
+        Self {
+            f, len, ang, tol, b: GBrep::default(),
+            verts: FxMap::default(), edges: FxMap::default(),
+            pcs: FxMap::default(), vuv: FxMap::default(),
+        }
+    }
     fn ent(&self, r: &Val) -> R<&'a Ent> {
         let id = r.r().ok_or("STEP: reference expected")?;
         self.f.get(id).ok_or_else(|| format!("STEP: #{id} missing"))
@@ -1159,17 +1167,27 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     let _budget = crate::budget::guard();
     let file = step::parse(src)?;
     let mut contexts = units::Contexts::default();
-    let mut im = Imp { f: &file, len: 1., ang: 1., b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7) };
-    // Solids.
+    let tol = std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7);
+    let mut im = Imp::new(&file, 1., 1., tol);
+    let mut assembly = false;
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
     for e in file.records() {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
-            "MANIFOLD_SOLID_BREP" => e.args()[1].clone(),
+            "MANIFOLD_SOLID_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
+                assembly = true;
+                continue;
+            }
+            _ if e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") => {
+                assembly = true;
+                continue;
+            }
+            "MAPPED_ITEM" => return Err("STEP: mapped items unsupported".into()),
             "BREP_WITH_VOIDS" => return Err("STEP: solids with voids unsupported".into()),
             _ => continue,
         };
-        let sh = im.ent(&shell)?;
+        let sh = im.ent(shell)?;
         let fl = args(sh, "CLOSED_SHELL")?[1].list().ok_or("STEP: shell faces")?;
         let mut faces = Vec::new();
         for fr in fl {
@@ -1186,8 +1204,16 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         return Err("STEP: no solid".into());
     }
     (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
+    if assembly {
+        return instances::place(&im, &shells_in);
+    }
+    read_shells(im, &shells_in)
+}
+
+fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
+    let file = im.f;
     let mut all_faces: Vec<(usize, Vec<usize>)> = Vec::new();
-    for sh in &shells_in {
+    for sh in shells_in {
         let mut face_ids = Vec::new();
         for &(fid, ori) in sh {
             let fe = file.get(fid).ok_or("STEP: face missing")?;
