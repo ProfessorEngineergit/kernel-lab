@@ -21,6 +21,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2b | local | done | STEP stage medians recorded. |
 | I2c | local | done | Skip superseded spline fit samples and retain unchanged neighbours. |
 | R1c | local | done | Reject incomplete solid coordinates and invalid directions. |
+| R1d | local | active at 9a9372b | Validate STEP spline weights and knot data before construction. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
