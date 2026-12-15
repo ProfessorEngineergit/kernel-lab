@@ -2602,3 +2602,12 @@ A product attached only to the parent assembly does not name its children.
 With the store cleared each call, warm medians over 31 calls after two warmups
 were 2.597 ms for geometry and 3.799 ms including retention and metadata
 with a supplied key. No per-occurrence style overrides or disk persistence.
+
+## I2p — first display in Bezier
+
+1000 placed boxes, 12000 triangles and 12000 edge polylines in both readers.
+Medians in ms of seven after two warmups, precomputed file key. STEP read,
+solid groups, mesh, outlines and total (median measured separately) for bzk
+including metadata 3.97/0.40/15.75/3.59/23.83, OCCT WASM plain import
+19.27/2.64/181.58/10.98/214.94. No worker transfer or rendering. Restoring
+bzk by key still took 19.30 through outlines because each handle remeshed.
