@@ -2383,3 +2383,15 @@ extrusion scenarios per mode. No standalone library change.
 Next probe, 12 by 8 plate and central radius 1 disk, height 5, -5 degrees.
 bzk refuses contact. OCCT returned one solid with nine faces, volume
 525.020043 mm³, area 419.809412 mm² and centre height 2.572470 mm.
+
+### 2026-12-15 E1f expanding plate plug
+
+Bezier 3c0d2430. Previously refused. Nine faces and the E1e plate
+reference values reproduced. Both operand orders, STEP readers, names
+and a neighbouring bore checked. Fuse median of 41 warm calls, bzk
+0.03825 ms and OCCT WASM 12.80529 ms. 1989 tests passed and three
+WebKit extrusion scenarios in each mode. Library unchanged.
+
+E1g probe. Centre a 6 by 4 hole in a 12 by 8 rectangle. Height 5,
+angles ±5 degrees. OCCT volumes 294.383502 and 425.616498 mm³ match
+5 times (72 minus 150 times the signed tangent). bzk refuses.
