@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2e complete
+## Local work — I2f complete
 
-Direct B-rep occurrences import with explicit rigid frames. Next cover
-nested STEP assemblies with path composition and cycle checks. Mapped
-items, mixed scales and nested assemblies currently refuse.
+Nested rigid STEP occurrences now compose along each path. Next handle
+mapped items with explicit representation maps. Mixed scales still
+refuse. Geometry is materialised without an editable assembly tree.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

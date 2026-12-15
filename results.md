@@ -2505,3 +2505,16 @@ and holdout 1019/309/13 passed/refused/wrong. Final development BREP
 comparison 99 byte identical and 12 unchanged refusals. The importer
 builds each prototype once and materialises each occurrence separately.
 It preserves geometry only, without an editable assembly tree.
+
+### 2026-12-15 I2f nested STEP occurrences
+
+Two copies of the rotated pair previously refused. Four solids now
+match native OCCT 7.6.3 volume 96 mm³ and OCCT WASM area 208 mm²,
+centroid (149, 13.5, 2) mm. Cyclic placements refuse. Warm Bezier
+median in ms, bzk / OCCT WASM on this example, 31 calls under build
+load 0.517 / 4.042, repeat with 101 calls 0.195 / 2.186.
+
+51 Rust tests and 53 focused Bezier checks including the assembly.
+99 byte-identical development BREP results and 12 unchanged refusals.
+All 2908 outcomes unchanged vs ce7892d. Development 1262/301/4 and
+holdout 1019/309/13 passed/refused/wrong.

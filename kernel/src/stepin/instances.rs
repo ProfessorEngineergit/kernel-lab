@@ -1,5 +1,33 @@
-//! One assembly level with rigid, explicitly located B-rep parts.
+//! Rigid STEP assembly occurrences with explicitly located B-rep parts.
 use super::*;
+use crate::fxhash::FxSet;
+
+fn rotate(frame: Ax, v: P3) -> P3 {
+    add(
+        mul(frame.x, v[0]),
+        add(mul(frame.y, v[1]), mul(frame.z, v[2])),
+    )
+}
+
+fn compose(parent: Ax, local: Ax) -> Ax {
+    Ax {
+        o: add(parent.o, rotate(parent, local.o)),
+        x: rotate(parent, local.x),
+        y: rotate(parent, local.y),
+        z: rotate(parent, local.z),
+    }
+}
+
+// Express the target axes and displacement in the source coordinates.
+fn relative(a: Ax, b: Ax) -> Ax {
+    let dir = |v| [dot(v, a.x), dot(v, a.y), dot(v, a.z)];
+    Ax {
+        o: a.local(b.o),
+        x: dir(b.x),
+        y: dir(b.y),
+        z: dir(b.z),
+    }
+}
 
 fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     let items = rep
@@ -51,9 +79,8 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
             _ => {}
         }
     }
-    let mut prototypes = FxMap::default();
-    let mut out = GBrep::default();
-    let mut root = None;
+    let mut children: FxMap<u32, Vec<(u32, Ax)>> = FxMap::default();
+    let mut placed = FxSet::default();
     for link in links {
         crate::budget::check("STEP assembly")?;
         let [rel, shape] = link.args() else {
@@ -81,26 +108,58 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
         };
         let parent = im.ent(target)?;
         let target_id = target.r().ok_or("STEP: missing parent representation")?;
-        if parent.name() != "SHAPE_REPRESENTATION"
-            || root.replace(target_id).is_some_and(|id| id != target_id)
-        {
-            return Err("STEP: expected one assembly root".into());
+        if parent.name() != "SHAPE_REPRESENTATION" {
+            return Err("STEP: unsupported assembly parent".into());
         }
         let child = im.ent(source)?;
+        let source_id = source.r().ok_or("STEP: missing part representation")?;
+        let local = relative(frame(im, child, from)?, frame(im, parent, to)?);
+        children
+            .entry(target_id)
+            .or_default()
+            .push((source_id, local));
+        placed.insert(source_id);
+    }
+    if !usages.is_empty() || !relations.is_empty() {
+        return Err("STEP: unlinked assembly component".into());
+    }
+    let mut roots = children.keys().filter(|id| !placed.contains(*id));
+    let &root = roots.next().ok_or("STEP: missing assembly root")?;
+    if roots.next().is_some() {
+        return Err("STEP: multiple assembly roots".into());
+    }
+    let mut out = GBrep::default();
+    let mut prototypes = FxMap::default();
+    let mut expanded = FxSet::default();
+    let mut path = FxSet::default();
+    let identity = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
+    // Track the active path separately from visited definitions. A shared
+    // subassembly can appear on many paths but never twice on the same one.
+    let mut stack = vec![(root, identity, 0usize)];
+    while let Some((id, world, next)) = stack.pop() {
+        crate::budget::check("STEP assembly")?;
+        if let Some(edges) = children.get(&id) {
+            if next == 0 {
+                if !path.insert(id) {
+                    return Err("STEP: cyclic assembly".into());
+                }
+                expanded.insert(id);
+            }
+            if let Some(&(child, local)) = edges.get(next) {
+                stack.push((id, world, next + 1));
+                stack.push((child, compose(world, local), 0));
+            } else {
+                path.remove(&id);
+            }
+            continue;
+        }
+        let child = im.f.get(id).ok_or("STEP: missing part definition")?;
         let items = args(child, "ADVANCED_BREP_SHAPE_REPRESENTATION")?
             .get(1)
             .and_then(Val::list)
             .ok_or("STEP: missing part items")?;
-        let a = frame(im, child, from)?;
-        let b = frame(im, parent, to)?;
-        // Express the target frame in the source coordinate system.
-        // Transform directions without the displacement of either origin.
-        let dir = |v: P3| {
-            let w = add(mul(b.x, v[0]), add(mul(b.y, v[1]), mul(b.z, v[2])));
-            [dot(w, a.x), dot(w, a.y), dot(w, a.z)]
-        };
-        let offset = a.local(b.o);
-        let pt = |p| add(offset, dir(p));
+        let dir = |v| rotate(world, v);
+        let pt = |p| add(world.o, dir(p));
         let mut count = 0;
         for item in items {
             let id = item.r().ok_or("STEP: missing part reference")?;
@@ -127,7 +186,7 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
             return Err("STEP: empty assembly part".into());
         }
     }
-    if prototypes.len() != parts.len() || !usages.is_empty() || !relations.is_empty() {
+    if prototypes.len() != parts.len() || expanded.len() != children.len() {
         return Err("STEP: unplaced assembly component".into());
     }
     Ok(out)

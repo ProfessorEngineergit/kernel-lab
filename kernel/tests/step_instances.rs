@@ -153,3 +153,56 @@ fn express_target_placement_in_the_source_frame() {
     // In the rotated frame (x,y,z) becomes (y-2,1-x,z-3).
     assert_eq!(bbox(&g), ([-2., -19., -3.], [0., -6., 1.]));
 }
+
+fn nested() -> String {
+    let source = assembly().replace("('',(#910,#920),#", "('',(#910,#920,#940),#");
+    let extra = "
+#940=AXIS2_PLACEMENT_3D('',#941,#906,#942);
+#941=CARTESIAN_POINT('',(0.,0.,0.));
+#942=DIRECTION('',(1.,0.,0.));
+#950=PRODUCT('group','group','',(#3));
+#951=PRODUCT_DEFINITION_FORMATION('','',#950);
+#952=PRODUCT_DEFINITION('design','',#951,#6);
+#953=PRODUCT_DEFINITION_SHAPE('','',#952);
+#954=SHAPE_REPRESENTATION('',(#960,#970),#13);
+#955=SHAPE_DEFINITION_REPRESENTATION(#953,#954);
+#958=CARTESIAN_POINT('',(100.,0.,0.));
+#959=CARTESIAN_POINT('',(200.,0.,0.));
+#960=AXIS2_PLACEMENT_3D('',#958,#906,#907);
+#970=AXIS2_PLACEMENT_3D('',#959,#906,#907);";
+    let mut links = extra.to_string();
+    for i in [96, 97] {
+        links+=&format!("
+#{i}1=ITEM_DEFINED_TRANSFORMATION('','',#940,#{i}0);
+#{i}2=(REPRESENTATION_RELATIONSHIP('','',#904,#954)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{i}1)SHAPE_REPRESENTATION_RELATIONSHIP());
+#{i}3=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{i}','','',#952,#902,$);
+#{i}4=PRODUCT_DEFINITION_SHAPE('','',#{i}3);
+#{i}5=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{i}2,#{i}4);");
+    }
+    source.replace("ENDSEC;\nEND-ISO", &format!("{links}\nENDSEC;\nEND-ISO"))
+}
+
+#[test]
+fn compose_nested_rotations_for_each_occurrence() {
+    let src = nested();
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 4);
+    assert_eq!(bbox(&g), ([98., 7., 0.], [200., 20., 4.]));
+    assert!((volume(&g).unwrap() - 96.).abs() < 1e-8);
+}
+
+#[test]
+fn reject_cyclic_placements() {
+    let cycle = nested()
+        .replace("#904,#954)", "#904,#904)")
+        .replace("#940,#960", "#940,#910")
+        .replace("#940,#970", "#940,#920");
+    assert!(stepin::import(cycle.as_bytes()).is_err());
+    let reachable = nested()
+        .replacen("#904,#954)", "#904,#904)", 1)
+        .replace("#940,#960", "#940,#910");
+    assert_eq!(
+        stepin::import(reachable.as_bytes()).unwrap_err(),
+        "STEP: cyclic assembly"
+    );
+}

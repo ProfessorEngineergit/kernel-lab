@@ -25,7 +25,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1e | local | done | Resolve solid units and refuse conflicting scales. |
 | I2d | local | done | Traverse dense and sparse STEP records directly in numeric order. |
 | I2e | local | done | One-level rigid STEP occurrences with shared prototype construction. |
-| I2f | local | active at ce7892d | Compose nested assembly frames and reject cycles. |
+| I2f | local | done | Compose nested rigid occurrences and reject cycles. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
