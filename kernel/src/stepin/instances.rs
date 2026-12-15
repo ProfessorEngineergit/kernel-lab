@@ -72,7 +72,26 @@ fn cartesian(im: &Imp, parent: &Ent, operator: &Ent) -> R<Ax> {
     if matches!((x, y, z), (Val::Null, Val::Null, Val::Null)) {
         return Ok(Ax::new(o, [0., 0., 1.], Some([1., 0., 0.])));
     }
-    let (x, y, z) = (reader.dir(x)?, reader.dir(y)?, reader.dir(z)?);
+    let x = reader.dir(x)?;
+    // Two perpendicular directions determine the remaining axis of a
+    // proper rotation. Check the supplied pair before normalising it.
+    let complete = |a, b| {
+        if dot(a, b).abs() > 1e-12 {
+            return Err("STEP: non-orthogonal Cartesian axes");
+        }
+        Ok(unit(cross(a, b)))
+    };
+    let (y, z) = match (y, z) {
+        (Val::Null, z) => {
+            let z = reader.dir(z)?;
+            (complete(z, x)?, z)
+        }
+        (y, Val::Null) => {
+            let y = reader.dir(y)?;
+            (y, complete(x, y)?)
+        }
+        _ => (reader.dir(y)?, reader.dir(z)?),
+    };
     let frame = Ax::new(o, z, Some(x));
     if dist(frame.x, x) > 1e-12 || dist(frame.y, y) > 1e-12 {
         return Err("STEP: expected right-handed orthogonal Cartesian axes".into());

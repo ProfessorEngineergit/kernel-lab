@@ -387,3 +387,28 @@ fn never_approximate_a_non_rigid_operator_as_a_rotation() {
         assert!(stepin::import(bad.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn recover_the_missing_axis_of_a_rigid_operator() {
+    let src = cartesian_map();
+    for (y, z) in [("#811", "$"), ("$", "#810"), ("#810", "$"), ("$", "#166")] {
+        let data = src
+            .replace("#803,#811,", &format!("#803,{y},"))
+            .replace(",1.,#810)", &format!(",1.,{z})"));
+        let g = stepin::import(data.as_bytes()).unwrap();
+        let tilted = y == "#810" || z == "#166";
+        let bounds = if tilted {
+            ([10., 0., 0.], [24., 2., 3.])
+        } else {
+            ([7., 0., 0.], [20., 2., 4.])
+        };
+        assert_eq!(bbox(&g), bounds);
+        assert!((volume(&g).unwrap() - 48.).abs() < 1e-8);
+    }
+    for (y, z) in [("#803", "$"), ("$", "#803"), ("$", "$")] {
+        let data = src
+            .replace("#803,#811,", &format!("#803,{y},"))
+            .replace(",1.,#810)", &format!(",1.,{z})"));
+        assert!(stepin::import(data.as_bytes()).is_err());
+    }
+}
