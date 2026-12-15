@@ -32,7 +32,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2i | local | done | Place occurrences directly into the output topology. |
 | I2j | local | done | Import full Cartesian rotations and translations. |
 | I2k | local | done | Complete XY and XZ operator frames. Web offer: resolve YZ-only orientation against the format semantics. |
-| I2l | local | active at 5c301fc | Import default axes on STEP placements. |
+| I2l | local | done | Default axes on coordinate planes. |
 | I2m | local | done | Reuse one STEP body per Bezier session. |
 | I2n | local | active at d8de6b6 | Track STEP solid IDs in occurrence order for part metadata. |
 

@@ -2576,3 +2576,15 @@ Local CAD 6c1cb81e. Missing kept import reproduced, then 67 focused and
 of 31 calls after two warmups were 2.605 ms for reparsing, 0.275 ms with
 text hashing and 0.0012 ms by key. In-memory body acquisition only, no
 display, disk persistence or OCCT comparison. Zero live handles after disposal.
+
+## I2l — STEP placement defaults
+
+Verified eight two-box frames (volume 48, area 104, transformed centres)
+against native OCCT 7.6.3 and OCCT WASM. Missing X for tilted normals
+remains refused. Warm Bezier medians in ms (31 after two warmups under
+build load), bzk/OCCT WASM, both omitted 0.369/2.693 (7.3x), X only
+0.087/1.922, normals +Z +X +Y -X -Y -Z respectively 0.074/1.995,
+0.070/2.085, 0.066/2.007, 0.064/1.866, 0.063/1.797 and 0.065/1.772.
+61 Rust and 53 focused Bezier checks passed. Development BREP comparison
+unchanged (99 byte-identical, 12 refused). Same outcomes as I2k, development
+1262/301/4 and holdout 1019/309/13 passed/refused/wrong.

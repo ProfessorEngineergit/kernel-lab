@@ -412,3 +412,34 @@ fn recover_the_missing_axis_of_a_rigid_operator() {
         assert!(stepin::import(data.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn placement_defaults_preserve_translation_and_explicit_axes() {
+    let source = mapped().replace(
+        "DATA;",
+        "DATA;
+#812=DIRECTION('',(-1.,0.,0.));
+#813=DIRECTION('',(0.,-1.,0.));
+#814=DIRECTION('',(0.,0.,-1.));
+#815=DIRECTION('',(0.,1.,1.));",
+    );
+    for (axes, bounds) in [
+        ("$,$", ([10., 0., 0.], [22., 3., 4.])),
+        ("$,#803", ([7., 0., 0.], [20., 2., 4.])),
+        ("#810,$", ([10., 0., 0.], [22., 3., 4.])),
+        ("#166,$", ([10., -3., 0.], [24., 0., 2.])),
+        ("#803,$", ([10., 0., 0.], [23., 4., 2.])),
+        ("#812,$", ([6., -3., -2.], [20., 0., 0.])),
+        ("#813,$", ([10., -4., -2.], [23., 0., 0.])),
+        ("#814,$", ([8., 0., -4.], [20., 3., 0.])),
+    ] {
+        let data = source.replace("#810,#803)", &format!("{axes})"));
+        let g = stepin::import(data.as_bytes()).unwrap();
+        assert_eq!(bbox(&g), bounds);
+        assert_eq!(g.solids.len(), 2);
+    }
+    for axes in ["*,*", "1.,$", "$,#810", "#9999,$", "#815,$"] {
+        let data = source.replace("#810,#803)", &format!("{axes})"));
+        assert!(stepin::import(data.as_bytes()).is_err());
+    }
+}

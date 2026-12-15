@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2l, I2n
+## Local work — I2n
 
-Default placement axes in regression. Bezier reuses one opted-in STEP
+Coordinate-plane default axes supported. Bezier reuses one opted-in STEP
 body until replacement or flush. Next expose source IDs in solid order
 for names and colours, including repeated occurrences.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib

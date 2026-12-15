@@ -50,7 +50,23 @@ fn placement(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     let [_, o, z, x] = a else {
         return Err("STEP: incomplete placement".into());
     };
-    let (o, z, x) = (im.point(o)?, im.dir(z)?, im.dir(x)?);
+    let o = im.point(o)?;
+    let z = if matches!(z, Val::Null) {
+        [0., 0., 1.]
+    } else {
+        im.dir(z)?
+    };
+    // Omitted reference directions on coordinate planes follow the STEP
+    // reader's signed frame convention. A tilted frame needs an explicit X.
+    let x = if matches!(x, Val::Null) {
+        match z {
+            [0., 0., sign] => [sign, 0., 0.],
+            [sign, 0., 0.] | [0., sign, 0.] => [0., 0., sign],
+            _ => return Err("STEP: tilted placement needs reference direction".into()),
+        }
+    } else {
+        im.dir(x)?
+    };
     if len(cross(z, x)) <= 1e-12 {
         return Err("STEP: parallel placement axes".into());
     }
