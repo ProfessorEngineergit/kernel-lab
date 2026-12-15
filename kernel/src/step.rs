@@ -3,6 +3,7 @@
 //! Only the DATA section is read. Values are kept as a small tree; references are entity ids.
 //! Entity names and enumeration values are shared per file (one allocation per distinct name).
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 #[derive(Clone, Debug)]
@@ -67,22 +68,25 @@ impl Ent {
 
 pub struct File {
     idx: Vec<u32>,
+    sparse: BTreeMap<u32, u32>,
     pub ents: Vec<Ent>,
 }
 
 impl File {
     pub fn get(&self, id: u32) -> Option<&Ent> {
-        let i = *self.idx.get(id as usize)?;
+        let i = *self.idx.get(id as usize).or_else(|| self.sparse.get(&id))?;
         if i == u32::MAX { None } else { Some(&self.ents[i as usize]) }
     }
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.idx.iter().enumerate().filter(|(_, i)| **i != u32::MAX).map(|(id, _)| id as u32)
+            .chain(self.sparse.keys().copied())
     }
 }
 
 struct P<'a> {
     s: &'a [u8],
     i: usize,
+    recent: [Option<Rc<str>>; 64],
     names: std::collections::HashMap<&'a [u8], Rc<str>>,
 }
 
@@ -124,26 +128,34 @@ impl<'a> P<'a> {
     }
     fn intern(&mut self, a: usize, b: usize) -> Rc<str> {
         let k: &'a [u8] = &self.s[a..b];
-        if let Some(r) = self.names.get(k) {
-            return r.clone();
+        // Most files repeat a small vocabulary of entity names and flags.
+        let slot = (k.len() * 7 + k.first().copied().unwrap_or(0) as usize) & 63;
+        if let Some(r) = &self.recent[slot] {
+            if r.as_bytes() == k { return r.clone(); }
         }
-        let r: Rc<str> = Rc::from(String::from_utf8_lossy(k).as_ref());
-        self.names.insert(k, r.clone());
-        r
+        let r = self.names.entry(k).or_insert_with(|| Rc::from(String::from_utf8_lossy(k).as_ref()));
+        self.recent[slot] = Some(r.clone());
+        r.clone()
     }
-    fn uint(&mut self) -> u32 {
+    fn uint(&mut self) -> Result<u32, String> {
+        let start = self.i;
         let mut v: u32 = 0;
         while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
-            v = v * 10 + (self.s[self.i] - b'0') as u32;
+            v = v.checked_mul(10)
+                .and_then(|n| n.checked_add((self.s[self.i] - b'0') as u32))
+                .ok_or_else(|| format!("STEP: entity number too large at byte {start}"))?;
             self.i += 1;
         }
-        v
+        if start == self.i {
+            return Err(format!("STEP: missing entity number at byte {start}"));
+        }
+        Ok(v)
     }
     fn val(&mut self) -> Result<Val, String> {
         match self.peek() {
             b'#' => {
                 self.i += 1;
-                Ok(Val::Ref(self.uint()))
+                Ok(Val::Ref(self.uint()?))
             }
             b'\'' => {
                 self.i += 1;
@@ -240,14 +252,18 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 
 pub fn parse(src: &[u8]) -> Result<File, String> {
     let start = find(src, b"DATA;").ok_or("STEP: no DATA section")? + 5;
-    let mut p = P { s: src, i: start, names: Default::default() };
+    let mut p = P { s: src, i: start, recent: std::array::from_fn(|_| None), names: Default::default() };
+    // A fixed split preserves numeric iteration order even for forward references.
+    // Keep the dense index proportional to input size, independent of the largest id.
+    let dense_limit = (src.len() / 8).max(256);
+    let mut sparse = BTreeMap::new();
     let mut idx: Vec<u32> = Vec::new();
     let mut ents = Vec::with_capacity(src.len() / 64);
     loop {
         match p.peek() {
             b'#' => {
                 p.i += 1;
-                let id = p.uint();
+                let id = p.uint()?;
                 p.eat(b'=')?;
                 let ent = if p.peek() == b'(' {
                     p.i += 1;
@@ -272,10 +288,18 @@ pub fn parse(src: &[u8]) -> Result<File, String> {
                     Ent { name, args, more: Vec::new() }
                 };
                 p.eat(b';')?;
-                if idx.len() <= id as usize {
-                    idx.resize(id as usize + 1, u32::MAX);
+                let slot = if (id as usize) < dense_limit {
+                    if idx.len() <= id as usize {
+                        idx.resize(id as usize + 1, u32::MAX);
+                    }
+                    &mut idx[id as usize]
+                } else {
+                    sparse.entry(id).or_insert(u32::MAX)
+                };
+                if *slot != u32::MAX {
+                    return Err(format!("STEP: duplicate entity #{id}"));
                 }
-                idx[id as usize] = ents.len() as u32;
+                *slot = ents.len() as u32;
                 ents.push(ent);
             }
             0 => break,
@@ -288,5 +312,5 @@ pub fn parse(src: &[u8]) -> Result<File, String> {
             }
         }
     }
-    Ok(File { idx, ents })
+    Ok(File { idx, sparse, ents })
 }

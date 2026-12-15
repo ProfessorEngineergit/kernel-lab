@@ -2295,3 +2295,22 @@ FTC 11 turned intersection rebuilt with cylgrid. OCCT WASM at diagonal
 divided by 16000, 32000 and 64000 returned 2, 0 and 0 crossings on the
 same BREP. All three meshes closed, oriented and manifold. Both checks
 remain failed. No thresholds, geometry or checker changes.
+
+### 2026-12-15 STEP entity lookup
+
+Duplicate IDs silently redirected earlier references. Reject duplicates,
+absent digits and u32 overflow. Use a sorted sparse tail for large IDs.
+Parsing and iterating two entities ending at 5000000 fell from 772 to
+1.17 microseconds (median of three batches of 20). On 100 ABC inputs
+the first trial regressed 56.48 to 59.84 ms. Cache repeated names with
+full byte equality. Final alternating median of 12 batches 54.53 to
+50.96 ms. All 90 successful ABC BREP outputs byte identical, same 10 refusals.
+
+Both trials unchanged across 2908 outcomes vs cylgrid. Development
+1262/301/4 and holdout 1019/309/13 pass/refused/wrong. Nine Rust and
+two Bezier import tests passed. Bezier WASM string imports in ms, median
+of 13 after two warmups under load, previous / new / OCCT WASM.
+3047 2.43 / 2.20 / 56.47, 1356 34.97 / 34.64 / 642.13, ctc 04
+16.75 / 16.36 / 178.07. Ctc 04 has 517 solid faces in both readers.
+OCCT also returns a separate planar face outside the solid. Open shell
+import remains incomplete. Solid tight volumes differ by 0.00939 mm³.
