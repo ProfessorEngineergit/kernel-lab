@@ -15,7 +15,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1c | local | done | Convex plates with round bores, either direction. |
 | E1d | local | done | Diverging drafted walls share one rim and retain two solids. |
 | E1e | local | done | Circular draft overlap preserves six faces and both cap parents. |
-| E1f | local | ready | Generalise the overlapping plug to a convex plate with a bore. |
+| E1f | local | active at b644719 | Generalise the overlapping plug to a convex plate with a bore. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
