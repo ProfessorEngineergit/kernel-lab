@@ -1454,7 +1454,9 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     let mut fit: f64 = 0.0;
     // Per piece: checked already (its worst fit error and deviation), or to be checked.
     let mut known: Vec<Option<(f64, f64)>> = vec![None; pts.len() - 1];
-    for _round in 0..12 {
+    const ROUNDS: usize = 12;
+    for round in 0..ROUNDS {
+        let can_recheck = round + 1 < ROUNDS && pts.len() <= 2048;
         fit = 0.0;
         let mut add_at: Vec<usize> = Vec::new();
         dev = 0.0;
@@ -1477,6 +1479,11 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 let (sq, e) = s.fit_at(ct, q, tol);
                 worst = worst.max(e);
                 pdev = pdev.max(dist(sq, ct));
+                // A failed piece is replaced and both children checked anew.
+                // At either limit the current maxima still decide acceptance.
+                if e > tol && can_recheck {
+                    break;
+                }
             }
             dev = dev.max(pdev);
             // A piece that fits stays as it is (its Hermite data do not change).
@@ -1500,11 +1507,12 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             ders.insert(i + 1, deriv(t, uv));
             known[i] = None;
             known.insert(i + 1, None);
-            // Neighbours may take differenced derivatives from the new point.
-            if i > 0 {
+            // Only a finite difference at the shared end uses the new point.
+            // The right end moved to i + 2 when the midpoint was inserted.
+            if i > 0 && ders[i].is_none() {
                 known[i - 1] = None;
             }
-            if i + 2 < known.len() {
+            if i + 2 < known.len() && ders[i + 2].is_none() {
                 known[i + 2] = None;
             }
         }
@@ -1560,4 +1568,30 @@ impl PCurve {
             }
         }
     }
+}
+
+#[test]
+fn adaptive_projection_retains_the_oblique_cylinder_section() {
+    // The projected major radius is 5 * 0.8 = 4. Height varies as 3 cos(t),
+    // so the cubic fit needs more subdivisions near the two extrema.
+    let s = Surface::Cyl(Ax::new([0.; 3], [0., 0., 1.], None), 4.);
+    let c = Curve::Ellipse {
+        ax: Ax::new([0.; 3], [-0.6, 0., 0.8], Some([0.8, 0., 0.6])),
+        a: 5.,
+        b: 4.,
+    };
+    let tol = 1e-7;
+    let (pc, dev) = pcurve_fit(&c, 0., TAU, &s, tol, None);
+    let PCurve::Spline { ref knots, .. } = pc else { panic!("expected adaptive fit") };
+    assert!(knots.len() > 17);
+    let mut worst: f64 = 0.;
+    for span in knots.windows(2) {
+        for f in [0.25, 0.5, 0.75] {
+            let t = span[0] + (span[1] - span[0]) * f;
+            let [u, v] = pc.at(t);
+            worst = worst.max(dist(s.at(u, v), c.at(t)));
+        }
+    }
+    assert!(worst <= tol);
+    assert_eq!(dev, worst);
 }
