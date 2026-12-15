@@ -80,7 +80,7 @@ fn factor(file: &File, r: &Val, depth: usize) -> R<Option<(Kind, f64)>> {
     Ok(Some((kind, scale)))
 }
 
-pub(super) fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
+fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
     let Some(g) = e.part("GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
         return Ok((1., 1.));
     };
@@ -106,13 +106,14 @@ pub(super) fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
 }
 
 // A presentation context may precede the solid and use a different scale.
-// The importer currently shares one coordinate system across all solids.
+// Each solid definition must have a unique scale across its occurrences.
 #[derive(Default)]
 pub(super) struct Contexts<'a> {
     selected: Option<(f64, f64)>,
     fallback: Option<&'a Ent>,
     ambiguous: bool,
-    assigned: FxMap<u32, ()>,
+    assigned: FxMap<u32, (f64, f64)>,
+    mixed: bool,
 }
 
 impl<'a> Contexts<'a> {
@@ -138,31 +139,35 @@ impl<'a> Contexts<'a> {
         let Some(items) = args.get(1).and_then(Val::list) else {
             return Ok(());
         };
-        let mut has_solid = false;
-        for id in items.iter().filter_map(Val::r) {
-            if file
-                .get(id)
-                .is_some_and(|item| item.name() == "MANIFOLD_SOLID_BREP")
+        let mut solids = items
+            .iter()
+            .filter_map(Val::r)
+            .filter(|&id| {
+                file.get(id)
+                    .is_some_and(|item| item.name() == "MANIFOLD_SOLID_BREP")
+            })
+            .peekable();
+        if solids.peek().is_none() {
+            return Ok(());
+        }
+        let scale = representation_units(file, e)?;
+        for id in solids {
+            if self
+                .assigned
+                .insert(id, scale)
+                .is_some_and(|old| old != scale)
             {
-                self.assigned.insert(id, ());
-                has_solid = true;
+                return Err("STEP: conflicting units for one solid".into());
             }
         }
-        if has_solid {
-            let ctx = args
-                .get(2)
-                .and_then(Val::r)
-                .and_then(|id| file.get(id))
-                .ok_or("STEP: missing solid context")?;
-            let scale = context(file, ctx)?;
-            if self.selected.replace(scale).is_some_and(|old| old != scale) {
-                return Err("STEP: mixed solid units".into());
-            }
-        }
+        self.mixed |= self.selected.replace(scale).is_some_and(|old| old != scale);
         Ok(())
     }
 
     pub fn resolve(self, file: &File, solids: usize) -> R<(f64, f64)> {
+        if self.mixed {
+            return Err("STEP: mixed solid units outside assembly".into());
+        }
         if self.ambiguous && self.assigned.len() != solids {
             return Err("STEP: ambiguous solid context".into());
         }
@@ -171,4 +176,14 @@ impl<'a> Contexts<'a> {
         }
         self.fallback.map_or(Ok((1., 1.)), |e| context(file, e))
     }
+}
+
+pub(super) fn representation_units(file: &File, rep: &Ent) -> R<(f64, f64)> {
+    let ctx = rep
+        .args()
+        .get(2)
+        .and_then(Val::r)
+        .and_then(|id| file.get(id))
+        .ok_or("STEP: missing representation context")?;
+    context(file, ctx)
 }

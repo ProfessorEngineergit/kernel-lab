@@ -1202,10 +1202,10 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     if shells_in.is_empty() {
         return Err("STEP: no solid".into());
     }
-    (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
     if assembly {
         return instances::place(&im, &shells_in);
     }
+    (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
     read_shells(im, &shells_in)
 }
 

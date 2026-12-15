@@ -38,23 +38,14 @@ fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     if axis.r().is_none() || !items.iter().any(|v| v.r() == axis.r()) {
         return Err("STEP: placement outside its representation".into());
     }
-    check_units(im, rep)?;
-    placement(im, axis)
+    placement(im, rep, axis)
 }
 
-fn check_units(im: &Imp, rep: &Ent) -> R<()> {
-    let ctx = im.ent(
-        rep.args()
-            .get(2)
-            .ok_or("STEP: missing representation context")?,
-    )?;
-    if units::context(im.f, ctx)? != (im.len, im.ang) {
-        return Err("STEP: mixed placement units".into());
-    }
-    Ok(())
-}
-
-fn placement(im: &Imp, axis: &Val) -> R<Ax> {
+// Convert the origin in the frame's own units before composing rigid motions.
+// Directions are dimensionless and the prototype is already in millimetres.
+fn placement(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
+    let (len_scale, angle_scale) = units::representation_units(im.f, rep)?;
+    let im = Imp::new(im.f, len_scale, angle_scale, im.tol);
     let a = args(im.ent(axis)?, "AXIS2_PLACEMENT_3D")?;
     let [_, o, z, x] = a else {
         return Err("STEP: incomplete placement".into());
@@ -158,8 +149,7 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
             };
             let child = im.ent(source)?;
             let source_id = source.r().ok_or("STEP: missing mapped source")?;
-            check_units(im, parent)?;
-            let local = relative(frame(im, child, origin)?, placement(im, target)?);
+            let local = relative(frame(im, child, origin)?, placement(im, parent, target)?);
             children
                 .entry(parent_id)
                 .or_default()
@@ -226,7 +216,8 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
             // Build each definition once. Every occurrence has its own topology,
             // including the face indices of its parameter curves.
             if !prototypes.contains_key(&id) {
-                let reader = Imp::new(im.f, im.len, im.ang, im.tol);
+                let (length, angle) = units::representation_units(im.f, child)?;
+                let reader = Imp::new(im.f, length, angle, im.tol);
                 prototypes.insert(
                     id,
                     read_shells(reader, std::slice::from_ref(&shells[index]))?,

@@ -266,3 +266,75 @@ fn refuse_incomplete_representation_maps() {
         assert!(stepin::import(src.as_bytes()).is_err());
     }
 }
+
+fn with_centimetres(src: &str) -> String {
+    src.replace("DATA;", "DATA;
+#820=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#821,#10,#11))REPRESENTATION_CONTEXT('',''));
+#821=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));")
+}
+
+#[test]
+fn placement_distances_use_their_own_context() {
+    for src in [assembly(), mapped(), nested()] {
+        let mixed = with_centimetres(&src)
+            .lines()
+            .map(|line| {
+                if line.contains("=SHAPE_REPRESENTATION(") {
+                    line.replace(",#13);", ",#820);")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let g = stepin::import(mixed.as_bytes()).unwrap();
+        if g.solids.len() == 2 {
+            assert_eq!(bbox(&g), ([97., 0., 0.], [200., 2., 4.]));
+        } else {
+            assert_eq!(g.solids.len(), 4);
+            assert_eq!(bbox(&g), ([998., 97., 0.], [2000., 200., 4.]));
+        }
+        assert!((volume(&g).unwrap() - 24. * g.solids.len() as f64).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn distinct_parts_can_share_topology_in_different_units() {
+    let src = with_centimetres(&mapped())
+        .replace(
+            "#807=MAPPED_ITEM('',#800,#805);",
+            "
+#830=MANIFOLD_SOLID_BREP('',#162);
+#831=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#830,#167),#820);
+#832=REPRESENTATION_MAP(#167,#831);
+#807=MAPPED_ITEM('',#832,#805);",
+        )
+        .replace("(20.,0.,0.)", "(200.,0.,0.)");
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 2);
+    assert_eq!(bbox(&g), ([7., 0., 0.], [200., 20., 40.]));
+    assert!((volume(&g).unwrap() - 24024.).abs() < 1e-7);
+    assert!(stepin::import(src.replace("(#830,#167)", "(#163,#167)").as_bytes()).is_err());
+}
+
+#[test]
+fn nested_centimetre_parts_keep_both_millimetre_offsets() {
+    let source = with_centimetres(&nested());
+    let src = source
+        .lines()
+        .map(|line| {
+            if line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION") {
+                line.replace(",#13);", ",#820);")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let g = stepin::import(src.as_bytes()).unwrap();
+    // Two quarter turns give a 20 by 30 by 40 mm box extending
+    // backwards from each (parent x, child x, 0) occurrence.
+    assert_eq!(bbox(&g), ([80., -20., 0.], [200., 20., 40.]));
+    assert_eq!(g.solids.len(), 4);
+    assert!((volume(&g).unwrap() - 96000.).abs() < 1e-7);
+}
