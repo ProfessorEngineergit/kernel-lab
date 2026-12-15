@@ -40,7 +40,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2q | local | done | Reuse mesh and outlines for restored STEP handles. |
 | I2r | local | done | Batch straight planar assemblies and trace outlines in place. |
 | I2s | local | done | Share the display cache budget. Web offer: assess rigid prototype mesh reuse with transformed normals. |
-| I2t | local | active at d7047d2 | Isolate cylinder cap and wall mesh costs and accelerate circular caps. |
+| I2t | local | active at d7047d2 | Accelerate circular caps and regular single-row cylinder walls for display. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
