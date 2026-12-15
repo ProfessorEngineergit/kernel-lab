@@ -34,10 +34,11 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2k | local | done | Complete XY and XZ operator frames. Web offer: resolve YZ-only orientation against the format semantics. |
 | I2l | local | done | Default axes on coordinate planes. |
 | I2m | local | done | Reuse one STEP body per Bezier session. |
-| I2n | local | active at d8de6b6 | Track STEP solid IDs in occurrence order for part metadata. |
+| I2n | local | done | Return STEP solid IDs in occurrence order. |
 | I2o | local | done | Resolve STEP names and colours by source ID in Bezier. |
 | I2p | local | done | First display dominated by tessellation. |
 | I2q | local | done | Reuse mesh and outlines for restored STEP handles. |
+| I2r | local | active at b240bf1 | Avoid per-solid topology copies during assembly display. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
