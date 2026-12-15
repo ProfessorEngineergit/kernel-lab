@@ -4,13 +4,13 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1e
+## Local work — E1f
 
-Bezier 557d542c handles rim contact between diverging circular drafts.
-Negative draft still refuses. Reproduced with the ring and centre in
-taper.test.ts. Preserve the two base and three top faces when the walls
-overlap. Check the outer radius still encloses the expanding plug.
-Compare names, STEP and mass before replacing the hybrid fallback test.
+Bezier 63b7d6be handles overlapping circular drafts. The equivalent
+plate case still refuses. Reuse cap partitioning with variable side
+counts. Check plug clearance against all side planes at both ends.
+Ensure mass uses the planar hull after removing the last conical wall.
+Compare both operand orders, STEP, names and cap history.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

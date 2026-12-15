@@ -2369,3 +2369,17 @@ At -2 degrees bzk still refuses. OCCT returned one solid, 582.102330 mm³.
 Cap areas at z=0 were 100.530965 and 12.566371 mm². At z=5 they were
 104.919238, 4.388273 and 10.468010 mm². The overlapping annulus is its
 own face. Do not return two intersecting solids.
+
+### 2026-12-15 E1e expanding circular profiles
+
+Bezier 63b7d6be. Negative draft previously refused. Both pull directions
+and both operand orders now match the six reference areas, total volume
+and centroid. Both readers recover one solid after STEP exchange. Named
+edges and faces agree. The overlap has two parents. The reference case
+above took 0.0238 ms bzk versus 22.35 ms OCCT WASM for fuse alone
+(median of 41 warm calls under load). 1987 tests passed and three WebKit
+extrusion scenarios per mode. No standalone library change.
+
+Next probe, 12 by 8 plate and central radius 1 disk, height 5, -5 degrees.
+bzk refuses contact. OCCT returned one solid with nine faces, volume
+525.020043 mm³, area 419.809412 mm² and centre height 2.572470 mm.
