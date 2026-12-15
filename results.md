@@ -2611,3 +2611,11 @@ solid groups, mesh, outlines and total (median measured separately) for bzk
 including metadata 3.97/0.40/15.75/3.59/23.83, OCCT WASM plain import
 19.27/2.64/181.58/10.98/214.94. No worker transfer or rendering. Restoring
 bzk by key still took 19.30 through outlines because each handle remeshed.
+
+## I2q — restored STEP display
+
+Local CAD 468d8b7c. I2p setup, restored through outlines 19.30 to 1.77 ms
+(10.9x), including mesh 0.52 and outlines 0.81. Same counts. Fresh totals
+24.92 bzk vs 216.48 OCCT WASM (8.7x). Cache limited to the last result
+per operation up to 4 MiB each. 40 focused checks including measurement,
+1995 full tests and the STEP WebKit smoke test in bzk and hybrid passed.

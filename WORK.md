@@ -37,7 +37,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2n | local | active at d8de6b6 | Track STEP solid IDs in occurrence order for part metadata. |
 | I2o | local | done | Resolve STEP names and colours by source ID in Bezier. |
 | I2p | local | done | First display dominated by tessellation. |
-| I2q | local | active at dfb1789 | Share display buffers among handles of one kept STEP body. |
+| I2q | local | done | Reuse mesh and outlines for restored STEP handles. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

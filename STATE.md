@@ -8,8 +8,8 @@ See WORK.md. Start with a focused missing parameter curve case.
 
 STEP source IDs follow solid order. Local Bezier reuses one opted-in body,
 keeps names and colours by file key until flush, and maps repeated solids.
-Per-placement style overrides remain open. Next reuse display data for
-restored handles, preserving independent disposal and output buffers.
+Per-placement style overrides remain open. Restored handles share
+bounded display data. Next isolate first tessellation cost for flat parts.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
