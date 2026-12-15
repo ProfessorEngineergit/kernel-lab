@@ -12,7 +12,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I1a | web | ready | Reproduce abc/00000307 and recover missing STEP parameter curves with verified bounds. |
 | E1a | local | done | Circular and convex polygon taper in the local bridge. |
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
-| E1c | local | active at 95b6254 | Draft convex polygon profiles with round holes. |
+| E1c | local | done | Convex plates with round bores, either direction. |
+| E1d | local | ready | Reproduce multi-region tapered unions at the shared base rim. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

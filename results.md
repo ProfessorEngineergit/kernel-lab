@@ -2343,3 +2343,14 @@ WebKit straight extrusion scenarios passed in each mode. Library unchanged.
 E1c probe. 12 by 8 rectangle with a central radius 1 bore, height 5.
 At +5 and -5 degrees OCCT matches analytic 413.950131 and 515.181482
 mm³. bzk refuses the mixed loops.
+
+### 2026-12-15 E1c drafted plates
+
+Previously refused. Local Bezier ffa59afb drafts convex polygons with
+round bores, checking side and bore clearances at both caps. Signed
+tetrahedra and frustum moments replace mesh estimates (area error
+0.000328 mm² on the +5 degree reference). STEP round trips in both
+readers agree on volume, area and centre for forward and reverse pulls.
+At 8 degrees, height 5, one bore, 41 warm calls under load gave median
+0.0445 ms bzk and 5.213 ms OCCT WASM. 1985 tests passed and three
+WebKit straight extrusion scenarios passed in each mode. Library unchanged.
