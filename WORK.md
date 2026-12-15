@@ -6,6 +6,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 
 | ID | Owner | Status | Next action |
 | --- | --- | --- | --- |
+| Coordination | local | ongoing | Local work prioritises repetitive implementation and long validation runs. Web work prioritises difficult problems and can also cover routine tasks. Both roles can take a full workload. Claim each task before editing. |
 | R1a | local | reference discrepancy | Full circle isolated, original check still fails. |
 | R1b | local | reference discrepancy | FTC 07 trims and FTC 11 mesh isolated. Both checks still fail. |
 | I2a | local | done | Sparse STEP IDs and name cache verified. |
