@@ -18,7 +18,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1f | local | done | Expanding plugs preserve adjacent plate bores. |
 | E1g | local | done | Convex frames with separated polygonal openings in Bezier. |
 | E1h | local | done | Standalone frame draft with common end planes. |
-| I2b | local | active at 31d83cf | Profile STEP decoding and topology construction. |
+| I2b | local | done | STEP stage medians recorded. |
+| I2c | local | active at f81a73c | Reduce spline projection work without changing trim checks. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

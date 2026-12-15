@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1h complete
+## Local work — I2c
 
-Bezier bf17a92a uses gplane::taper_frame for polygonal openings.
-Next profile STEP import by stage. Keep the multiple winding and
-open wire refusals until the trim geometry can be verified.
+Bezier bf17a92a uses gplane::taper_frame. Profile repeated spline
+evaluations in geom on ABC 1356. Keep STEP rim recovery separate
+from I1a. Compare retained BREP bytes and full outcome counts.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

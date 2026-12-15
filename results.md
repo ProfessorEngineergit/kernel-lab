@@ -2412,3 +2412,19 @@ vs idfast. Development 1262/301/4 and holdout 1019/309/13 passed,
 refused and wrong. E1g warm medians repeated at +5 and -5 degrees
 in Bezier bf17a92a, bzk 0.02854 and 0.02300 ms vs OCCT WASM 1.83112
 and 1.67846 ms. This measures one rectangular frame only.
+
+### 2026-12-15 I2b native STEP import stages
+
+Instrumented release copy of 31d83cf. Nine warm medians in ms after
+one warmup, input bytes resident. Independent column medians include
+timer overhead. Total includes dropping the decoded file.
+
+| ABC | Parse | Shell lookup | Topology | Poles and seams | UV wires and curves | Tolerances and cleanup | Closure | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1356 | 3.216 | .036 | 2.388 | 5.194 | 11.489 | .067 | .745 | 23.821 |
+| 3047 | .709 | .010 | .113 | .148 | .075 | .036 | .001 | 1.228 |
+| 220 | 2.569 | .040 | 1.014 | .113 | 1.514 | .134 | .004 | 5.946 |
+
+Separate debug run on 1356 spent 15.70 ms fitting 453 spline trims
+and 0.43 ms fitting 321 lines across stages. 1216 refused a missing
+parameter curve. Cold open and display times remain unmeasured.
