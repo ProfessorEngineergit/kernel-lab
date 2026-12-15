@@ -2354,3 +2354,18 @@ readers agree on volume, area and centre for forward and reverse pulls.
 At 8 degrees, height 5, one bore, 41 warm calls under load gave median
 0.0445 ms bzk and 5.213 ms OCCT WASM. 1985 tests passed and three
 WebKit straight extrusion scenarios passed in each mode. Library unchanged.
+
+### 2026-12-15 E1d shared circular rim
+
+Bezier 557d542c. Two concentric regions at +2 degrees formerly refused.
+Separate unconnected shells gave four missing edge names. Sharing the
+rim and vertex preserves all names and two solids. Radii 6 and 2, height
+5 give 538.219596 mm³ and seven faces in both readers. STEP round trip
+preserves the solids and volume. Fuse median after warmup over 41 calls
+under load 0.0344 ms bzk / 24.449 ms OCCT WASM. 1987 tests passed and
+three WebKit extrusion scenarios in each mode. Library unchanged.
+
+At -2 degrees bzk still refuses. OCCT returned one solid, 582.102330 mm³.
+Cap areas at z=0 were 100.530965 and 12.566371 mm². At z=5 they were
+104.919238, 4.388273 and 10.468010 mm². The overlapping annulus is its
+own face. Do not return two intersecting solids.
