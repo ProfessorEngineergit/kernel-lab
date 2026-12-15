@@ -44,6 +44,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1f | local | done | Reject invalid frames, heights and conflicting circular rims. |
 | R1g | local | done | Check circular clearance against finite polygon edges. |
 | R1h | local | done | Reject polygon intersections, backtracking and nested holes. |
+| R1i | local | active at 66f509b | Reject non-finite curve coordinates in profile input. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
