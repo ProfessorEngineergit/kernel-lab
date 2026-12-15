@@ -2518,3 +2518,23 @@ load 0.517 / 4.042, repeat with 101 calls 0.195 / 2.186.
 99 byte-identical development BREP results and 12 unchanged refusals.
 All 2908 outcomes unchanged vs ce7892d. Development 1262/301/4 and
 holdout 1019/309/13 passed/refused/wrong.
+
+### 2026-12-15 I2g and I2h STEP maps and scales
+
+Both previously refused. I2g repeated mapped boxes now match OCCT
+WASM centres for standard, translated and rotated source frames. Native
+OCCT 7.6.3 volume 48 mm³ for all three. Warm Bezier medians in ms on
+31 imports after two warmups, bzk / OCCT WASM, 0.157 / 4.167,
+0.136 / 2.157 and 0.093 / 2.049 respectively.
+
+I2h centimetre parent with millimetre parts, same protocol. Map
+0.155 / 3.859, direct pair 0.097 / 2.110, nested 0.112 / 2.136.
+Six mixed cases agreed on area and volume. Five centres matched OCCT
+WASM. For the nested centimetre parts in millimetre parents, OCCT WASM
+gave (145, 1.25, 20). Native OCCT centres (90 or 190, ±5, 20) confirm
+the analytic and bzk aggregate (140, 0, 20) mm, volume 96000 mm³.
+
+53 then 56 Rust tests passed. Each Bezier run passed 52 existing checks
+plus the placement probe. Both full regressions unchanged vs df65585,
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+Each development import comparison 99 byte identical, 12 refusals unchanged.

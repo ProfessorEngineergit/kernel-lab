@@ -4,11 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2f complete
+## Local work — I2h complete
 
-Nested rigid STEP occurrences now compose along each path. Next handle
-mapped items with explicit representation maps. Mixed scales still
-refuse. Geometry is materialised without an editable assembly tree.
+Explicit mapped placements and assembly units work per representation.
+Next remove redundant topology copies when expanding repeated instances.
+Cartesian transformation operators and mixed scales on one definition
+are still unsupported. Assembly geometry has no editable product tree.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
