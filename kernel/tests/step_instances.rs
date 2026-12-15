@@ -443,3 +443,36 @@ fn placement_defaults_preserve_translation_and_explicit_axes() {
         assert!(stepin::import(data.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn source_ids_follow_solid_order_and_repeat_for_instances() {
+    for (src, ids) in [
+        (mapped(), vec![163, 163]),
+        (nested(), vec![163; 4]),
+        (
+            mapped().replace(
+                "#807=MAPPED_ITEM('',#800,#805);",
+                "#830=MANIFOLD_SOLID_BREP('',#162);
+#831=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#830,#167),#13);
+#832=REPRESENTATION_MAP(#167,#831);
+#807=MAPPED_ITEM('',#832,#805);",
+            ),
+            vec![163, 830],
+        ),
+        (
+            stepout::export(&box_brep(
+                [0.; 3],
+                [1., 0., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [2., 3., 4.],
+            ))
+            .replace("#163=", "#90000000=MANIFOLD_SOLID_BREP('',#162);\n#163="),
+            vec![163, 90000000],
+        ),
+    ] {
+        let (g, sources) = stepin::import_with_sources(src.as_bytes()).unwrap();
+        assert_eq!(sources.len(), g.solids.len());
+        assert_eq!(sources, ids);
+    }
+}

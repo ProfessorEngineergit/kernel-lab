@@ -1164,6 +1164,18 @@ impl<'a> Imp<'a> {
 }
 
 pub fn import(src: &[u8]) -> R<GBrep> {
+    read(src, None)
+}
+
+/// Return the MANIFOLD_SOLID_BREP entity number for each output solid.
+/// Repeated occurrences share a source number, in placement order.
+pub fn import_with_sources(src: &[u8]) -> R<(GBrep, Vec<u32>)> {
+    let mut ids = Vec::new();
+    let g = read(src, Some(&mut ids))?;
+    Ok((g, ids))
+}
+
+fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     let _budget = crate::budget::guard();
     let file = step::parse(src)?;
     let mut contexts = units::Contexts::default();
@@ -1171,7 +1183,7 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     let mut im = Imp::new(&file, 1., 1., tol);
     let mut assembly = false;
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
-    for e in file.records() {
+    for (id, e) in file.numbered() {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
             "MANIFOLD_SOLID_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
@@ -1197,13 +1209,20 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                 faces.push((fr.r().unwrap(), true));
             }
         }
+        if let Some(ids) = &mut sources {
+            ids.push(id);
+        }
         shells_in.push(faces);
     }
     if shells_in.is_empty() {
         return Err("STEP: no solid".into());
     }
     if assembly {
-        return instances::place(&im, &shells_in);
+        // Assembly occurrences replace the list of prototype solids.
+        if let Some(ids) = &mut sources {
+            ids.clear();
+        }
+        return instances::place(&im, &shells_in, sources);
     }
     (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
     read_shells(im, &shells_in)

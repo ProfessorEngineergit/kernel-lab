@@ -79,9 +79,13 @@ impl File {
     }
     /// Visit entities by numeric id without looking each id up a second time.
     pub fn records(&self) -> impl Iterator<Item = &Ent> + '_ {
-        self.idx.iter().filter(|&&slot| slot != u32::MAX)
-            .chain(self.sparse.values())
-            .map(|&slot| &self.ents[slot as usize])
+        self.numbered().map(|(_, e)| e)
+    }
+    pub(crate) fn numbered(&self) -> impl Iterator<Item = (u32, &Ent)> + '_ {
+        self.idx.iter().enumerate().filter(|(_, slot)| **slot != u32::MAX)
+            .map(|(id, &slot)| (id as u32, slot))
+            .chain(self.sparse.iter().map(|(&id, &slot)| (id, slot)))
+            .map(|(id, slot)| (id, &self.ents[slot as usize]))
     }
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.idx.iter().enumerate().filter(|(_, i)| **i != u32::MAX).map(|(id, _)| id as u32)

@@ -2588,3 +2588,17 @@ build load), bzk/OCCT WASM, both omitted 0.369/2.693 (7.3x), X only
 61 Rust and 53 focused Bezier checks passed. Development BREP comparison
 unchanged (99 byte-identical, 12 refused). Same outcomes as I2k, development
 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## I2n, I2o — STEP source IDs and placed part metadata
+
+62 Rust tests passed. Development BREP comparison unchanged (99 identical,
+12 refused). No outcome changes vs I2l, development 1262/301/4 and holdout
+1019/309/13 passed/refused/wrong.
+
+Local CAD 5890e826 passed 77 focused and 1994 full checks. Two WebKit STEP
+scenarios passed serially in bzk, hybrid and OCCT after a parallel hybrid
+undo timeout. A labelled prototype produced 1000 names with six faces each.
+A product attached only to the parent assembly does not name its children.
+With the store cleared each call, warm medians over 31 calls after two warmups
+were 2.597 ms for geometry and 3.799 ms including retention and metadata
+with a supplied key. No per-occurrence style overrides or disk persistence.

@@ -115,7 +115,11 @@ fn cartesian(im: &Imp, parent: &Ent, operator: &Ent) -> R<Ax> {
     Ok(frame)
 }
 
-pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
+pub(super) fn place(
+    im: &Imp,
+    shells: &[Vec<(u32, bool)>],
+    mut sources: Option<&mut Vec<u32>>,
+) -> R<GBrep> {
     let mut parts = FxMap::default();
     let mut usages = FxMap::default();
     let mut relations = FxMap::default();
@@ -291,6 +295,9 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
                 &prototypes[&id],
                 Some(&Motion { pt: &pt, dir: &dir }),
             );
+            if let Some(ids) = &mut sources {
+                ids.push(id);
+            }
             count += 1;
         }
         if count == 0 {
