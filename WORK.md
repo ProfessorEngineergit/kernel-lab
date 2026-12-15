@@ -31,6 +31,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2h | local | done | Scale assembly frames and part definitions independently. |
 | I2i | local | done | Place occurrences directly into the output topology. |
 | I2j | local | active at f6d60e5 | Read explicit rigid Cartesian operators on mapped STEP items. |
+| I2k | local | active at bbf11ab | Import rigid operators with two explicit axes. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
