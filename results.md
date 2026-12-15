@@ -2452,3 +2452,25 @@ string import medians, 13 alternating calls after two warmups, same
 column order with both bzk versions in WASM. ABC 1356 32.67 / 28.86 /
 594.26, ABC 3047 2.109 / 2.114 / 55.74, CTC 04 16.05 / 14.89 / 166.89.
 The CTC 04 standalone face remains absent in both bzk versions.
+
+### 2026-12-15 R1d and R1e STEP spline and unit checks
+
+R1d previously accepted missing rational weights and truncated fractional
+multiplicities. Check both axes and the full weight grid before evaluation.
+Weighted line and surface midpoints have x = 2/3. All 90 accepted ABC
+imports byte identical and 10 refusals unchanged. 40 Rust tests passed.
+
+R1e a preceding metre context changed a 2 mm box to 2000 mm. Respect the
+solid representation and reject inconsistent scales. OCCT 7.6.3 confirmed
+box volumes for hecto, deca, kilo, milli and micro. 99 accepted ABC and
+NIST outputs byte identical, 12 refusals unchanged. 43 Rust tests passed.
+Each step passed 53 Bezier checks including the timing probe. Each full
+run unchanged vs b2f0092, development 1262/301/4, holdout 1019/309/13
+passed/refused/wrong.
+
+Warm Bezier STEP medians in ms under load, 13 alternating calls after
+two warmups. Before / after / OCCT WASM. R1d ABC 3047 2.12/2.09/59.25,
+1356 28.20/28.26/580.95, CTC 04 14.86/14.77/166.51. R1e ABC 3047
+2.14/2.31/61.27, 1356 29.16/29.25/600.92, CTC 04 14.68/14.46/165.80.
+A separate 101-call repeat on 3047 measured 1.836 to 1.917 ms. Retain
+the unit checks for correctness and revisit their cost.

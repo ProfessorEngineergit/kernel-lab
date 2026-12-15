@@ -4,10 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2c and R1c complete
+## Local work — R1d and R1e complete
 
-At b2f0092 STEP rejects malformed solid triples. Next check spline
-weights and multiplicities for silent defaults before further tuning.
+Spline validation and solid context scaling retained. Next reduce the
+unit lookup cost on ABC 3047 without losing context checks. Mixed
+scales still need separate per-representation imports.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
