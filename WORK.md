@@ -20,6 +20,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1h | local | done | Standalone frame draft with common end planes. |
 | I2b | local | done | STEP stage medians recorded. |
 | I2c | local | active at f81a73c | Reduce spline projection work without changing trim checks. |
+| R1c | local | active at ba8ab81 | Reject missing or nonnumeric STEP solid coordinates. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
