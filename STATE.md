@@ -4,12 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1b
+## Local work — E1c
 
-Bezier 60a7a937 supports tapered disks and convex straight profiles.
-The annulus still refuses. Use opposite radius changes for holes. Preserve
-hybrid fallback coverage for a genuinely unsupported profile. Four development
-failures remain open. See results.md for the reference discrepancies.
+Bezier 0b495363 supports tapered circular holes in disks. Selecting both
+the ring and its centre still needs a union. Next use gplane taper on the
+outer polygon and round_wall for bores. Check clearance against each side
+at both ends. See results.md for the reproduced mixed profile.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

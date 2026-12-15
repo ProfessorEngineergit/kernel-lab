@@ -2329,3 +2329,17 @@ rebuild. No library change or corpus rerun.
 Next case, concentric radii 6 and 2, height ±5. OCCT at +2 and -2 degrees
 gives 480.713458 and 524.596191 mm³ in both directions. These match
 pi times 5 times (32 minus 8 times the signed radial inset). bzk refuses.
+
+### 2026-12-15 E1b annular draft
+
+Bezier 0b495363. Formerly refused. Signed circular taper with multiple
+bores checks both caps. Replaced mesh centroid (error 0.000265 mm on
+the 10 mm ring at 2 degrees) with signed frustum moments, including
+rims split at STEP seams. Area, volume and centroid match after import
+by both readers. Median of 41 warm calls, height 5 at 8 degrees, bzk
+0.00929 ms versus OCCT WASM 1.17333 ms. 1981 tests passed and three
+WebKit straight extrusion scenarios passed in each mode. Library unchanged.
+
+E1c probe. 12 by 8 rectangle with a central radius 1 bore, height 5.
+At +5 and -5 degrees OCCT matches analytic 413.950131 and 515.181482
+mm³. bzk refuses the mixed loops.
