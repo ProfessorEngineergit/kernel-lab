@@ -2629,3 +2629,12 @@ Batching applies to contiguous planar solids with straight edges up to
 65536 edges. Display buffers byte-identical on 99 development imports
 and three assembly probes, same 12 refusals. 73 focused, 1996 full
 tests and two WebKit STEP scenarios per mode (bzk, hybrid) passed.
+
+## I2s — repeated cylinder display
+
+CAD 249d8666. The 1000-cylinder mesh exceeded the old 4 MiB per-call
+limit. Sharing the same 16 MiB total reduced restored time through
+outlines from 65.54 to 3.66 ms. Fresh 70.22 before, 71.56 after vs
+174.20 OCCT WASM (2.4x). Same I2p timing method. Different mesh densities
+(bzk 120000 triangles and 2000 outlines, OCCT 164000 and 3000 including
+additional lines). 1997 tests and STEP WebKit smoke in both modes passed.
