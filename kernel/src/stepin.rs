@@ -7,6 +7,7 @@
 
 mod rim;
 mod spline;
+mod units;
 mod closed;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -326,60 +327,6 @@ impl<'a> Imp<'a> {
         }
         Ok(Ok(uses))
     }
-}
-
-fn unit_factor(f: &File, r: &Val, depth: usize) -> Option<(char, f64)> {
-    if depth > 4 {
-        return None;
-    }
-    let e = f.get(r.r()?)?;
-    let kind = if e.has("LENGTH_UNIT") { 'l' } else if e.has("PLANE_ANGLE_UNIT") { 'a' } else { '?' };
-    if let Some(si) = e.part("SI_UNIT") {
-        let pre = si.first().and_then(|p| p.en()).unwrap_or("");
-        let name = si.get(1).and_then(|p| p.en()).unwrap_or("");
-        let pf = match pre {
-            "MILLI" => 1e-3,
-            "CENTI" => 1e-2,
-            "DECI" => 1e-1,
-            "MICRO" => 1e-6,
-            "NANO" => 1e-9,
-            "KILO" => 1e3,
-            _ => 1.0,
-        };
-        return Some(match name {
-            "METRE" => ('l', pf * 1000.0),
-            "RADIAN" => ('a', pf),
-            _ => (kind, pf),
-        });
-    }
-    if let Some(cb) = e.part("CONVERSION_BASED_UNIT") {
-        let m = f.get(cb.get(1)?.r()?)?;
-        let ma = m.args();
-        let v = ma.first()?.num()?;
-        let (_, base) = unit_factor(f, ma.get(1)?, depth + 1)?;
-        return Some((kind, v * base));
-    }
-    None
-}
-
-fn units(f: &File) -> (f64, f64) {
-    let (mut l, mut a) = (None, None);
-    for id in f.ids() {
-        let e = f.get(id).unwrap();
-        if let Some(g) = e.part("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
-            for u in g.first().and_then(|x| x.list()).unwrap_or(&[]) {
-                match unit_factor(f, u, 0) {
-                    Some(('l', x)) if l.is_none() => l = Some(x),
-                    Some(('a', x)) if a.is_none() => a = Some(x),
-                    _ => {}
-                }
-            }
-            if l.is_some() {
-                break;
-            }
-        }
-    }
-    (l.unwrap_or(1.0), a.unwrap_or(1.0))
 }
 
 /// Start and end of an edge use in a face's parameter space (base parameter curve).
@@ -1211,12 +1158,13 @@ impl<'a> Imp<'a> {
 pub fn import(src: &[u8]) -> R<GBrep> {
     let _budget = crate::budget::guard();
     let file = step::parse(src)?;
-    let (len, ang) = units(&file);
-    let mut im = Imp { f: &file, len, ang, b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7) };
+    let mut contexts = units::Contexts::default();
+    let mut im = Imp { f: &file, len: 1., ang: 1., b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7) };
     // Solids.
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
     for id in file.ids() {
         let e = file.get(id).unwrap();
+        contexts.observe(&file, e)?;
         let shell = match e.name() {
             "MANIFOLD_SOLID_BREP" => e.args()[1].clone(),
             "BREP_WITH_VOIDS" => return Err("STEP: solids with voids unsupported".into()),
@@ -1238,6 +1186,7 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     if shells_in.is_empty() {
         return Err("STEP: no solid".into());
     }
+    (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
     let mut all_faces: Vec<(usize, Vec<usize>)> = Vec::new();
     for sh in &shells_in {
         let mut face_ids = Vec::new();
