@@ -1175,7 +1175,7 @@ pub fn import(src: &[u8]) -> R<GBrep> {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
             "MANIFOLD_SOLID_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
-            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
+            "MAPPED_ITEM" | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                 assembly = true;
                 continue;
             }
@@ -1183,7 +1183,6 @@ pub fn import(src: &[u8]) -> R<GBrep> {
                 assembly = true;
                 continue;
             }
-            "MAPPED_ITEM" => return Err("STEP: mapped items unsupported".into()),
             "BREP_WITH_VOIDS" => return Err("STEP: solids with voids unsupported".into()),
             _ => continue,
         };

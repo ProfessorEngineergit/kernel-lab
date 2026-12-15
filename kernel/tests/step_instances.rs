@@ -206,3 +206,63 @@ fn reject_cyclic_placements() {
         "STEP: cyclic assembly"
     );
 }
+
+fn mapped() -> String {
+    let source = stepout::export(&box_brep(
+        [0.; 3],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [2., 3., 4.],
+    ));
+    let rep = source
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION"))
+        .unwrap();
+    let (definition, items) = rep.split_once('=').unwrap();
+    let (items, context) = items.rsplit_once(",#").unwrap();
+    let axis = items.rsplit_once(",#").unwrap().1.trim_end_matches(')');
+    let link = source
+        .lines()
+        .find(|line| line.contains("=SHAPE_DEFINITION_REPRESENTATION"))
+        .unwrap();
+    let head = link.rsplit_once(',').unwrap().0;
+    source.replace(
+        link,
+        &format!(
+            "
+#800=REPRESENTATION_MAP(#{axis},{definition});
+#801=CARTESIAN_POINT('',(10.,0.,0.));
+#802=CARTESIAN_POINT('',(20.,0.,0.));
+#803=DIRECTION('',(0.,1.,0.));
+#810=DIRECTION('',(0.,0.,1.));
+#804=AXIS2_PLACEMENT_3D('',#801,#810,#803);
+#805=AXIS2_PLACEMENT_3D('',#802,#810,#803);
+#806=MAPPED_ITEM('',#800,#804);
+#807=MAPPED_ITEM('',#800,#805);
+#808=SHAPE_REPRESENTATION('',(#806,#807),#{context}
+{head},#808);"
+        ),
+    )
+}
+
+#[test]
+fn mapped_occurrences_use_the_shared_source_once_per_target() {
+    let src = mapped();
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 2);
+    assert_eq!(bbox(&g), ([7., 0., 0.], [20., 2., 4.]));
+    assert!((volume(&g).unwrap() - 48.).abs() < 1e-8);
+}
+
+#[test]
+fn refuse_incomplete_representation_maps() {
+    for src in [
+        mapped().replace("#800,#804", "#800,#899"),
+        mapped().replace("#800,#805", "#800,#802"),
+        mapped().replace("(#806,#807)", "(#806)"),
+        mapped().replace("#810,#803", "#810,#810"),
+    ] {
+        assert!(stepin::import(src.as_bytes()).is_err());
+    }
+}

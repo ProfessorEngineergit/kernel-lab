@@ -38,6 +38,11 @@ fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     if axis.r().is_none() || !items.iter().any(|v| v.r() == axis.r()) {
         return Err("STEP: placement outside its representation".into());
     }
+    check_units(im, rep)?;
+    placement(im, axis)
+}
+
+fn check_units(im: &Imp, rep: &Ent) -> R<()> {
     let ctx = im.ent(
         rep.args()
             .get(2)
@@ -46,6 +51,10 @@ fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     if units::context(im.f, ctx)? != (im.len, im.ang) {
         return Err("STEP: mixed placement units".into());
     }
+    Ok(())
+}
+
+fn placement(im: &Imp, axis: &Val) -> R<Ax> {
     let a = args(im.ent(axis)?, "AXIS2_PLACEMENT_3D")?;
     let [_, o, z, x] = a else {
         return Err("STEP: incomplete placement".into());
@@ -62,6 +71,8 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
     let mut usages = FxMap::default();
     let mut relations = FxMap::default();
     let mut links = Vec::new();
+    let mut maps = FxSet::default();
+    let mut parents = Vec::new();
     // Numeric order is the order used to gather shells in the reader.
     for id in im.f.ids() {
         let e = im.f.get(id).unwrap();
@@ -76,6 +87,10 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
                 usages.insert(id, ());
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => links.push(e),
+            "MAPPED_ITEM" => {
+                maps.insert(id);
+            }
+            "SHAPE_REPRESENTATION" => parents.push((id, e)),
             _ => {}
         }
     }
@@ -122,6 +137,45 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
     }
     if !usages.is_empty() || !relations.is_empty() {
         return Err("STEP: unlinked assembly component".into());
+    }
+    // A mapped item's target is referenced directly and need not be
+    // listed separately among the parent representation's items.
+    let mut used = FxSet::default();
+    for (parent_id, parent) in parents {
+        let Some(items) = parent.args().get(1).and_then(Val::list) else {
+            continue;
+        };
+        for item in items {
+            let Some(id) = item.r().filter(|id| maps.contains(id)) else {
+                continue;
+            };
+            used.insert(id);
+            let [_, map, target] = im.ent(item)?.args() else {
+                return Err("STEP: incomplete mapped item".into());
+            };
+            let [origin, source] = args(im.ent(map)?, "REPRESENTATION_MAP")? else {
+                return Err("STEP: incomplete representation map".into());
+            };
+            let child = im.ent(source)?;
+            let source_id = source.r().ok_or("STEP: missing mapped source")?;
+            check_units(im, parent)?;
+            let local = relative(frame(im, child, origin)?, placement(im, target)?);
+            children
+                .entry(parent_id)
+                .or_default()
+                .push((source_id, local));
+            placed.insert(source_id);
+        }
+        if children.contains_key(&parent_id) {
+            for item in items {
+                if !matches!(im.ent(item)?.name(), "AXIS2_PLACEMENT_3D" | "MAPPED_ITEM") {
+                    return Err("STEP: unsupported assembly root item".into());
+                }
+            }
+        }
+    }
+    if used.len() != maps.len() {
+        return Err("STEP: unplaced mapped item".into());
     }
     let mut roots = children.keys().filter(|id| !placed.contains(*id));
     let &root = roots.next().ok_or("STEP: missing assembly root")?;
