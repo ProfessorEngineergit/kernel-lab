@@ -39,6 +39,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2p | local | done | First display dominated by tessellation. |
 | I2q | local | done | Reuse mesh and outlines for restored STEP handles. |
 | I2r | local | done | Batch straight planar assemblies and trace outlines in place. |
+| I2s | local | active at 338a671 | Measure and reduce display cost for repeated cylindrical parts. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
