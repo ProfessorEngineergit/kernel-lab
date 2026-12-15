@@ -77,6 +77,12 @@ impl File {
         let i = *self.idx.get(id as usize).or_else(|| self.sparse.get(&id))?;
         if i == u32::MAX { None } else { Some(&self.ents[i as usize]) }
     }
+    /// Visit entities by numeric id without looking each id up a second time.
+    pub fn records(&self) -> impl Iterator<Item = &Ent> + '_ {
+        self.idx.iter().filter(|&&slot| slot != u32::MAX)
+            .chain(self.sparse.values())
+            .map(|&slot| &self.ents[slot as usize])
+    }
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.idx.iter().enumerate().filter(|(_, i)| **i != u32::MAX).map(|(id, _)| id as u32)
             .chain(self.sparse.keys().copied())

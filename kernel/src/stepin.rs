@@ -1162,8 +1162,7 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     let mut im = Imp { f: &file, len: 1., ang: 1., b: GBrep::default(), verts: FxMap::default(), edges: FxMap::default(), pcs: FxMap::default(), vuv: FxMap::default(), tol: std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7) };
     // Solids.
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
-    for id in file.ids() {
-        let e = file.get(id).unwrap();
+    for e in file.records() {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
             "MANIFOLD_SOLID_BREP" => e.args()[1].clone(),

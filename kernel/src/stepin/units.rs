@@ -116,6 +116,7 @@ pub(super) struct Contexts<'a> {
 }
 
 impl<'a> Contexts<'a> {
+    #[inline]
     pub fn observe(&mut self, file: &File, e: &'a Ent) -> R<()> {
         if e.has("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
             self.ambiguous |= self.fallback.is_some();
@@ -129,6 +130,10 @@ impl<'a> Contexts<'a> {
         ) {
             return Ok(());
         }
+        self.representation(file, e)
+    }
+
+    fn representation(&mut self, file: &File, e: &Ent) -> R<()> {
         let args = e.args();
         let Some(items) = args.get(1).and_then(Val::list) else {
             return Ok(());

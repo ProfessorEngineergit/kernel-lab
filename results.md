@@ -2474,3 +2474,16 @@ two warmups. Before / after / OCCT WASM. R1d ABC 3047 2.12/2.09/59.25,
 2.14/2.31/61.27, 1356 29.16/29.25/600.92, CTC 04 14.68/14.46/165.80.
 A separate 101-call repeat on 3047 measured 1.836 to 1.917 ms. Retain
 the unit checks for correctness and revisit their cost.
+
+### 2026-12-15 I2d STEP record traversal
+
+Iterate slots in numeric order without a second lookup. Scanning 50000
+names, median of 25, dense 55 to 34 microseconds, sparse 1828 to 131.
+Bezier WASM warm imports in ms, ABC 3047 / 220 / 1356. With ids shifted
+by 100000000, median of 31 alternating runs, 2.738 to 2.555, 11.094
+to 10.278, 31.458 to 30.993. Original ids, median of 101, 1.947 to
+1.953, 8.205 to 8.158, 28.905 to 28.906. No material dense gain.
+44 Rust tests and two Bezier import tests passed. 99 development BREP
+outputs byte identical, 12 refusals unchanged. All 2908 outcomes
+unchanged vs 3e9038b, development 1262/301/4 and holdout 1019/309/13
+passed/refused/wrong.

@@ -23,7 +23,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1c | local | done | Reject incomplete solid coordinates and invalid directions. |
 | R1d | local | done | Validate STEP spline weights and knots before expansion. |
 | R1e | local | done | Resolve solid units and refuse conflicting scales. |
-| I2d | local | active at 7898571 | Measure and reduce STEP context lookup overhead. |
+| I2d | local | done | Traverse dense and sparse STEP records directly in numeric order. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

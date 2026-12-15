@@ -39,3 +39,11 @@ fn names_with_the_same_length_and_initial_stay_distinct() {
         assert_eq!(entity.args()[0].en(), Some(flag));
     }
 }
+
+#[test]
+fn records_keep_numeric_order_across_both_indexes() {
+    let file =
+        parse(b"DATA;#5000000=LAST();#7=SECOND();#1=FIRST();#4000000=THIRD();ENDSEC;").unwrap();
+    let names = file.records().map(|e| e.name()).collect::<Vec<_>>();
+    assert_eq!(names, ["FIRST", "SECOND", "THIRD", "LAST"]);
+}
