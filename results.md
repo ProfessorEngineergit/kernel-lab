@@ -2668,3 +2668,14 @@ for negative and positive distances (51 after four warmups) fell from
 2000 full tests and two WebKit extrusion scenarios per mode passed.
 Nested circular islands and separate disks are refused by this single-solid
 path. Mixed polygon and circle containment still needs a separate check.
+
+## R1g, R1h — mixed rims and polygonal holes
+
+CAD 65837f38. A bore in a notch and an opening spanning both arms of a U
+were accepted. Sixteen invalid cases now refuse. Valid tilted profiles
+keep both pull directions. Warm medians in ms (51 after four warmups),
+previous/current/OCCT WASM for a notched plate 0.0117/0.0111/0.928,
+mixed bores 0.0107/0.0117/0.875 and a U with holes 0.0171/0.0188/1.310.
+All three volumes matched. 81 focused and 2004 full tests passed. Three
+WebKit scenarios passed per mode after a hybrid sketch selection timeout
+and a clean repeat. No claim for loops containing arcs or splines.

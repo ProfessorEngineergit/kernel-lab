@@ -42,8 +42,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2s | local | done | Share the display cache budget. Web offer: assess rigid prototype mesh reuse with transformed normals. |
 | I2t | local | done | Mesh circular caps and closed cylinder strips for display. |
 | R1f | local | done | Reject invalid frames, heights and conflicting circular rims. |
-| R1g | local | active at 2e1e587 | Check circle and polygon containment for straight extrusions. |
-| R1h | local | active at d8d5078 | Check polygonal openings for crossings and nesting in straight extrusions. |
+| R1g | local | done | Check circular clearance against finite polygon edges. |
+| R1h | local | done | Reject polygon intersections, backtracking and nested holes. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

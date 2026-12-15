@@ -4,15 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1f
+## Local work — R1g, R1h
 
-STEP source IDs follow solid order. Local Bezier reuses one opted-in body,
-keeps names and colours by file key until flush, and maps repeated solids.
-Per-placement style overrides remain open. Restored handles share
-bounded display data. Straight planar assemblies now mesh together.
-Rendering uses shared rim samples for circular caps and cylinder walls.
-Tilted straight circular extrusions checked in both directions. Next check
-circular holes against polygon edges, including concave corners.
+Straight extrusions check contacts and containment between polygonal
+and circular rims. Curved segments still need separate checks. Next
+reject non-finite arc, ellipse and spline inputs in the profile reader.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
