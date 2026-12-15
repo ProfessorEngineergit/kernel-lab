@@ -10,7 +10,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1b | local | reference discrepancy | FTC 07 trims and FTC 11 mesh isolated. Both checks still fail. |
 | I2a | local | done | Sparse STEP IDs and name cache verified. |
 | I1a | web | ready | Reproduce abc/00000307 and recover missing STEP parameter curves with verified bounds. |
-| E1a | local | active at 28765ec | Reproduce tapered profile refusal. Start with analytic circles and straight walls. |
+| E1a | local | done | Circular and convex polygon taper in the local bridge. |
+| E1b | local | ready | Add tapered annuli. Check both cap clearances and reverse pulls. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

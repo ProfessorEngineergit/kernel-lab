@@ -4,11 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1a
+## Local work — E1b
 
-R1 diagnostics in results.md. Keep all four original failures. FTC 07 also has
-a 0.005924 mm gap on spline face 126. Investigate separately from the analytic
-trims. I2a complete. Next reproduce the taper refusal in the Bezier adapter and compare signed draft distances with the reference. Keep construction in the library.
+Bezier 60a7a937 supports tapered disks and convex straight profiles.
+The annulus still refuses. Use opposite radius changes for holes. Preserve
+hybrid fallback coverage for a genuinely unsupported profile. Four development
+failures remain open. See results.md for the reference discrepancies.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

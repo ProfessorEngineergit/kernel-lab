@@ -2314,3 +2314,18 @@ of 13 after two warmups under load, previous / new / OCCT WASM.
 16.75 / 16.36 / 178.07. Ctc 04 has 517 solid faces in both readers.
 OCCT also returns a separate planar face outside the solid. Open shell
 import remains incomplete. Solid tight volumes differ by 0.00939 mm³.
+
+### 2026-12-15 E1a signed taper
+
+Previously every nonzero taper refused. Local Bezier 60a7a937 uses a
+frustum for a disk and gplane taper for convex polygons. Signed distances
+and angles match analytic volumes and OCCT. Collapsed caps refuse.
+Median of 41 warm calls after nine warmups, height 5 and 8 degrees, ms
+bzk / OCCT WASM. Disk 0.00371 / 0.37842, rectangle 0.01225 / 0.68263.
+pnpm check passed 1979 tests. WebKit extrude-result passed three scenarios
+in each mode, covering straight cuts. Draft tested through the API and
+rebuild. No library change or corpus rerun.
+
+Next case, concentric radii 6 and 2, height ±5. OCCT at +2 and -2 degrees
+gives 480.713458 and 524.596191 mm³ in both directions. These match
+pi times 5 times (32 minus 8 times the signed radial inset). bzk refuses.
