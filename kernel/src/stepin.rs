@@ -6,6 +6,7 @@
 //! its parameter, fitted cubic splines otherwise; edge tolerances cover the measured deviation.
 
 mod rim;
+mod spline;
 mod closed;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -80,22 +81,19 @@ impl<'a> Imp<'a> {
         let (deg, poles, mults, knots) = if let Some(a) = e.part("B_SPLINE_CURVE_WITH_KNOTS").filter(|a| a.len() >= 9) {
             (&a[1], &a[2], &a[6], &a[7])
         } else {
-            let b = args(e, "B_SPLINE_CURVE")?;
-            let k = args(e, "B_SPLINE_CURVE_WITH_KNOTS")?;
+            let b = args(e, "B_SPLINE_CURVE")?.get(..4).ok_or("STEP: incomplete spline curve")?;
+            let k = args(e, "B_SPLINE_CURVE_WITH_KNOTS")?.get(..2).ok_or("STEP: incomplete curve knots")?;
             (&b[0], &b[1], &k[0], &k[1])
         };
-        let deg = Self::num(deg)? as usize;
-        let poles: Vec<P3> = poles.list().ok_or("STEP: poles")?.iter().map(|p| self.point(p)).collect::<R<_>>()?;
-        let mults: Vec<usize> = mults.list().ok_or("STEP: mults")?.iter().map(|m| m.num().unwrap_or(0.0) as usize).collect();
-        let knots: Vec<f64> = knots.list().ok_or("STEP: knots")?.iter().map(|m| m.num().unwrap_or(0.0)).collect();
-        let w: Option<Vec<f64>> = match e.part("RATIONAL_B_SPLINE_CURVE") {
-            Some(a) => Some(a[0].list().ok_or("STEP: weights")?.iter().map(|x| x.num().unwrap_or(1.0)).collect()),
+        let points = poles.list().ok_or("STEP: poles")?;
+        let axis = spline::Axis::read(deg, mults, knots, points.len())?;
+        let w = match e.part("RATIONAL_B_SPLINE_CURVE") {
+            Some([weights]) => Some(spline::weights(weights, points.len())?),
+            Some(_) => return Err("STEP: missing curve weights".into()),
             None => None,
         };
-        if deg == 0 || deg > 15 || mults.iter().sum::<usize>() != poles.len() + deg + 1 {
-            return Err("STEP: inconsistent B-spline curve".into());
-        }
-        Ok(Curve::Nurbs(Box::new(Nurbs::new(deg, &poles, w.as_deref(), &knots, &mults))))
+        let poles = points.iter().map(|p| self.point(p)).collect::<R<Vec<_>>>()?;
+        Ok(Curve::Nurbs(Box::new(Nurbs::new(axis.degree, &poles, w.as_deref(), &axis.knots, &axis.mults))))
     }
     fn curve(&self, r: &Val) -> R<Curve> {
         let e = self.ent(r)?;
@@ -187,32 +185,31 @@ impl<'a> Imp<'a> {
         let (ud, vd, poles, um, vm, uk, vk) = if let Some(a) = e.part("B_SPLINE_SURFACE_WITH_KNOTS").filter(|a| a.len() >= 13) {
             (&a[1], &a[2], &a[3], &a[8], &a[9], &a[10], &a[11])
         } else {
-            let b = args(e, "B_SPLINE_SURFACE")?;
-            let k = args(e, "B_SPLINE_SURFACE_WITH_KNOTS")?;
+            let b = args(e, "B_SPLINE_SURFACE")?.get(..3).ok_or("STEP: incomplete spline surface")?;
+            let k = args(e, "B_SPLINE_SURFACE_WITH_KNOTS")?.get(..4).ok_or("STEP: incomplete surface knots")?;
             (&b[0], &b[1], &b[2], &k[0], &k[1], &k[2], &k[3])
         };
-        let (ud, vd) = (Self::num(ud)? as usize, Self::num(vd)? as usize);
         let rows = poles.list().ok_or("STEP: poles")?;
-        let nl = |v: &Val| -> Vec<f64> { v.list().map(|l| l.iter().map(|x| x.num().unwrap_or(0.0)).collect()).unwrap_or_default() };
-        let um: Vec<usize> = nl(um).iter().map(|x| *x as usize).collect();
-        let vm: Vec<usize> = nl(vm).iter().map(|x| *x as usize).collect();
-        let ku = Knots::from_mults(ud, &nl(uk), &um);
-        let kv = Knots::from_mults(vd, &nl(vk), &vm);
-        let (nu, nv) = (ku.n(), kv.n());
-        if ud == 0 || vd == 0 || ud > 15 || vd > 15 || rows.len() != nu {
+        let nu = rows.len();
+        let nv = rows.first().and_then(Val::list).ok_or("STEP: missing pole row")?.len();
+        if !rows.iter().all(|row| row.list().is_some_and(|r| r.len() == nv)) {
             return Err("STEP: inconsistent B-spline surface".into());
         }
-        let wrows: Option<Vec<Vec<f64>>> = e.part("RATIONAL_B_SPLINE_SURFACE").map(|a| a[0].list().map(|l| l.iter().map(nl).collect()).unwrap_or_default());
+        let ku = spline::Axis::read(ud, um, uk, nu)?.expanded();
+        let kv = spline::Axis::read(vd, vm, vk, nv)?.expanded();
+        let wrows = match e.part("RATIONAL_B_SPLINE_SURFACE") {
+            Some([w]) => Some(w.list().filter(|r| r.len() == nu).ok_or("STEP: invalid weight grid")?),
+            Some(_) => return Err("STEP: missing surface weights".into()),
+            None => None,
+        };
         let mut pw = Vec::with_capacity(nu * nv);
         let mut rational = false;
         for (i, row) in rows.iter().enumerate() {
             let row = row.list().ok_or("STEP: pole row")?;
-            if row.len() != nv {
-                return Err("STEP: inconsistent B-spline surface".into());
-            }
+            let weights = wrows.map(|r| spline::weights(&r[i], nv)).transpose()?;
             for (j, p) in row.iter().enumerate() {
                 let p = self.point(p)?;
-                let w = wrows.as_ref().and_then(|w| w.get(i).and_then(|r| r.get(j)).copied()).unwrap_or(1.0);
+                let w = weights.as_ref().map_or(1., |r| r[j]);
                 if (w - 1.0).abs() > 1e-15 {
                     rational = true;
                 }
@@ -1683,3 +1680,6 @@ fn drop_seams(wires: Vec<Vec<(usize, bool)>>) -> Vec<Vec<(usize, bool)>> {
     }
     out
 }
+
+#[cfg(test)]
+mod spline_tests;
