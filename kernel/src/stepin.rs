@@ -41,19 +41,32 @@ impl<'a> Imp<'a> {
         self.f.get(id).ok_or_else(|| format!("STEP: #{id} missing"))
     }
     fn num(v: &Val) -> R<f64> { v.num().ok_or_else(|| "STEP: number expected".to_string()) }
-    fn triple(v: &Val) -> R<P3> {
-        let l = v.list().ok_or("STEP: list expected")?;
-        let g = |i: usize| l.get(i).and_then(|x| x.num()).unwrap_or(0.0);
-        Ok([g(0), g(1), g(2)])
+    // Only solid geometry passes through here. A missing component is
+    // not a zero coordinate, even when the remaining shell still closes.
+    fn triple(e: &Ent, kind: &str) -> R<P3> {
+        let Some([x, y, z]) = args(e, kind)?.get(1).and_then(Val::list) else {
+            return Err(format!("STEP: expected three components in {kind}"));
+        };
+        let p = [Self::num(x)?, Self::num(y)?, Self::num(z)?];
+        if !p.iter().all(|v| v.is_finite()) {
+            return Err(format!("STEP: nonfinite component in {kind}"));
+        }
+        Ok(p)
     }
     fn point(&self, r: &Val) -> R<P3> {
-        let e = self.ent(r)?;
-        let p = Self::triple(&args(e, "CARTESIAN_POINT")?[1])?;
-        Ok(mul(p, self.len))
+        let p = mul(Self::triple(self.ent(r)?, "CARTESIAN_POINT")?, self.len);
+        if !p.iter().all(|v| v.is_finite()) {
+            return Err("STEP: point outside numeric range".into());
+        }
+        Ok(p)
     }
     fn dir(&self, r: &Val) -> R<P3> {
-        let e = self.ent(r)?;
-        Ok(unit(Self::triple(&args(e, "DIRECTION")?[1])?))
+        let d = Self::triple(self.ent(r)?, "DIRECTION")?;
+        let length = len(d);
+        if length == 0. || !length.is_finite() {
+            return Err("STEP: invalid direction ratios".into());
+        }
+        Ok(mul(d, 1. / length))
     }
     fn ax2(&self, r: &Val) -> R<Ax> {
         let e = self.ent(r)?;
