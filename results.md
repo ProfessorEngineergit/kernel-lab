@@ -2395,3 +2395,10 @@ WebKit extrusion scenarios in each mode. Library unchanged.
 E1g probe. Centre a 6 by 4 hole in a 12 by 8 rectangle. Height 5,
 angles ±5 degrees. OCCT volumes 294.383502 and 425.616498 mm³ match
 5 times (72 minus 150 times the signed tangent). bzk refuses.
+
+Bezier bbb806cf reproduces both volumes, areas and centres in either
+pull direction. Both STEP readers, face names and two openings checked.
+Median of 41 warm extrusions at +5 and -5 degrees respectively, bzk
+0.059 and 0.041 ms, OCCT WASM 1.648 and 1.678 ms. 1991 tests passed
+and three WebKit scenarios per mode. Filling both regions still refuses
+in pure bzk. Library unchanged.

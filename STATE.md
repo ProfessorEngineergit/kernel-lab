@@ -4,11 +4,10 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1g
+## Local work — E1h
 
-Bezier 3c0d2430 preserves adjacent bores in a tapered plate union.
-A polygonal opening still refuses. Draft the inside with the opposite
-angle and check both ends before combining the walls.
+Bezier bbb806cf drafts polygonal frames. Move the frame operation to
+the library and identify caps independently of face order.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

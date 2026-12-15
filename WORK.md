@@ -16,7 +16,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1d | local | done | Diverging drafted walls share one rim and retain two solids. |
 | E1e | local | done | Circular draft overlap preserves six faces and both cap parents. |
 | E1f | local | done | Expanding plugs preserve adjacent plate bores. |
-| E1g | local | active at 5b8fcd6 | Draft a convex frame with a polygonal opening. |
+| E1g | local | done | Convex frames with separated polygonal openings in Bezier. |
+| E1h | local | active at 0c46627 | Expose frame draft in the standalone library. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
