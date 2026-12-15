@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2l
+## Local work — I2l, I2n
 
-Cartesian operator rotations, translations and XY/XZ axis pairs work.
-Next cover default AXIS2_PLACEMENT_3D axes. Keep mirrored, scaled
-and ambiguous operator frames refused.
+Default placement axes in regression. Bezier reuses one opted-in STEP
+body until replacement or flush. Next expose source IDs in solid order
+for names and colours, including repeated occurrences.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

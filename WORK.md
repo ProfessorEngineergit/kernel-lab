@@ -33,7 +33,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2j | local | done | Import full Cartesian rotations and translations. |
 | I2k | local | done | Complete XY and XZ operator frames. Web offer: resolve YZ-only orientation against the format semantics. |
 | I2l | local | active at 5c301fc | Import default axes on STEP placements. |
-| I2m | local | active at 8c23e6b | Reuse the last STEP import in a Bezier session. |
+| I2m | local | done | Reuse one STEP body per Bezier session. |
+| I2n | local | active at d8de6b6 | Track STEP solid IDs in occurrence order for part metadata. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

@@ -2568,3 +2568,11 @@ refused. Native OCCT ignored the rotated Y direction in the probe.
 the comparison. Each development comparison retained 99 byte-identical
 BREP outputs and 12 refusals. Both regressions unchanged vs f6d60e5,
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## I2m — Bezier STEP reuse
+
+Local CAD 6c1cb81e. Missing kept import reproduced, then 67 focused and
+1992 full checks passed. On 1000 placements (volume 24000), warm medians
+of 31 calls after two warmups were 2.605 ms for reparsing, 0.275 ms with
+text hashing and 0.0012 ms by key. In-memory body acquisition only, no
+display, disk persistence or OCCT comparison. Zero live handles after disposal.
