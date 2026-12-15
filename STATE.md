@@ -6,7 +6,7 @@ See WORK.md. Start with a focused missing parameter curve case.
 
 ## Local work — R1, open
 
-Claim the next row in [WORK.md](WORK.md). Follow [the active plan](PLAN.md). Reproduce development abc/00002464 on the retained build and isolate the sphere trim volume discrepancy. Compare oriented boundary contributions before changing import or integration. If blocked, record the evidence and take the next R1 case. Replace this entry at handoff.
+R1a isolated in results.md. Keep the original failure. Next R1b in [WORK.md](WORK.md). Compare one cylinder or sphere trim at a time in ftc 07 using the original STEP and the retained BREP.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

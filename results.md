@@ -2264,3 +2264,18 @@ parameter wire (10). 2710 and 4058 fail shell closure (11, 9).
 Twenty-eight of those 58 tests are booleans. Another 26 cases
 stop at degenerate mesh contact (22 boolean, 4 split). No individual
 holdout models were inspected.
+
+### 2026-12-15 R1a, abc 2464
+
+tightvol reproduced 36898.257880673169 mm³ on the STEP reference and
+36898.259872641720 on the retained BREP (limit 0.000891). The spherical
+face area difference was 0.00039421 mm². The full circle alone contributed
+about 0.00039566 mm² between its radially projected 3D edge and the STEP
+reader's trim (4096 oriented spherical strips).
+
+Run bench/tools/sphere_trim.cpp on each input with OCCT 7.6.3. Replacing
+only that parameter curve in memory at 256 and 1024 intervals gave STEP
+volumes 36898.25995828 and 36898.25995843. The BREP moved less than
+0.0000005. The 3D circle lay on the sphere within 2.3e-14 mm at samples.
+This isolates a reference trim discrepancy without proving the whole solid.
+No kernel or checker changes. Original failure retained. No timing run.
