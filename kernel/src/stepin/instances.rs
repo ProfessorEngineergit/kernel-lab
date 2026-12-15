@@ -57,6 +57,29 @@ fn placement(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
     Ok(Ax::new(o, z, Some(x)))
 }
 
+// Unlike two axis placements, a Cartesian mapping target already
+// describes the full motion. Its origin is in the receiving context.
+fn cartesian(im: &Imp, parent: &Ent, operator: &Ent) -> R<Ax> {
+    let [_, _, _, x, y, origin, scale, z] = operator.args() else {
+        return Err("STEP: incomplete Cartesian operator".into());
+    };
+    if !matches!(scale, Val::Null) && scale.num() != Some(1.) {
+        return Err("STEP: non-unit Cartesian scale".into());
+    }
+    let (length, angle) = units::representation_units(im.f, parent)?;
+    let reader = Imp::new(im.f, length, angle, im.tol);
+    let o = reader.point(origin)?;
+    if matches!((x, y, z), (Val::Null, Val::Null, Val::Null)) {
+        return Ok(Ax::new(o, [0., 0., 1.], Some([1., 0., 0.])));
+    }
+    let (x, y, z) = (reader.dir(x)?, reader.dir(y)?, reader.dir(z)?);
+    let frame = Ax::new(o, z, Some(x));
+    if dist(frame.x, x) > 1e-12 || dist(frame.y, y) > 1e-12 {
+        return Err("STEP: expected right-handed orthogonal Cartesian axes".into());
+    }
+    Ok(frame)
+}
+
 pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
     let mut parts = FxMap::default();
     let mut usages = FxMap::default();
@@ -149,7 +172,12 @@ pub(super) fn place(im: &Imp, shells: &[Vec<(u32, bool)>]) -> R<GBrep> {
             };
             let child = im.ent(source)?;
             let source_id = source.r().ok_or("STEP: missing mapped source")?;
-            let local = relative(frame(im, child, origin)?, placement(im, parent, target)?);
+            let source_frame = frame(im, child, origin)?;
+            let target_item = im.ent(target)?;
+            let local = match target_item.name() {
+                "CARTESIAN_TRANSFORMATION_OPERATOR_3D" => cartesian(im, parent, target_item)?,
+                _ => relative(source_frame, placement(im, parent, target)?),
+            };
             children
                 .entry(parent_id)
                 .or_default()

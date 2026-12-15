@@ -338,3 +338,52 @@ fn nested_centimetre_parts_keep_both_millimetre_offsets() {
     assert_eq!(g.solids.len(), 4);
     assert!((volume(&g).unwrap() - 96000.).abs() < 1e-7);
 }
+
+fn cartesian_map() -> String {
+    let mut src = mapped().replace("DATA;", "DATA;\n#811=DIRECTION('',(-1.,0.,0.));");
+    for id in [801, 802] {
+        src = src.replace(
+            &format!("AXIS2_PLACEMENT_3D('',#{id},#810,#803)"),
+            &format!("CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',#803,#811,#{id},1.,#810)"),
+        );
+    }
+    src
+}
+
+#[test]
+fn rigid_cartesian_maps_supply_the_complete_transform() {
+    let src = cartesian_map();
+    for data in [
+        src.clone(),
+        src.replace(",1.,#810)", ",$,#810)"),
+        src.replace(
+            "#167=AXIS2_PLACEMENT_3D('',#164,#165,#166)",
+            "#167=AXIS2_PLACEMENT_3D('',#802,#810,#803)",
+        ),
+    ] {
+        let g = stepin::import(data.as_bytes()).unwrap();
+        assert_eq!(bbox(&g), ([7., 0., 0.], [20., 2., 4.]));
+        assert_eq!(g.solids.len(), 2);
+        assert!((volume(&g).unwrap() - 48.).abs() < 1e-8);
+    }
+    let translated = src
+        .replace("#803,#811,", "$,$,")
+        .replace(",1.,#810)", ",$,$)");
+    assert_eq!(
+        bbox(&stepin::import(translated.as_bytes()).unwrap()),
+        ([10., 0., 0.], [22., 3., 4.])
+    );
+}
+
+#[test]
+fn never_approximate_a_non_rigid_operator_as_a_rotation() {
+    let src = cartesian_map();
+    for bad in [
+        src.replace(",1.,#810)", ",2.,#810)"),
+        src.replace("#803,#811,", "#803,#803,"),
+        src.replace("(-1.,0.,0.)", "(1.,0.,0.)"),
+        src.replace("#803,#811,", "#803,#899,"),
+    ] {
+        assert!(stepin::import(bad.as_bytes()).is_err());
+    }
+}
