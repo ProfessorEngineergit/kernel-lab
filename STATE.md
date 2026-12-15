@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2i complete
+## Local work — I2l
 
-Occurrence placement uses one topology copy. Next cover explicit rigid
-Cartesian transformation operators on mapped STEP items. Keep the
-web reservation for missing parameter curves separate.
+Cartesian operator rotations, translations and XY/XZ axis pairs work.
+Next cover default AXIS2_PLACEMENT_3D axes. Keep mirrored, scaled
+and ambiguous operator frames refused.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

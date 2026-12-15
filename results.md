@@ -2552,3 +2552,19 @@ Bezier checks including the timing probe. 99 development BREP results
 byte identical, same 12 refusals. All 2908 outcomes unchanged vs
 a3b8d7e, development 1262/301/4 and holdout 1019/309/13 passed,
 refused and wrong.
+
+### 2026-12-15 I2j and I2k Cartesian STEP operators
+
+Previously refused. Native OCCT 7.6.3 and OCCT WASM confirm rigid
+mapping targets apply directly, including shifted and rotated map
+origins. The two boxes have volume 48 mm³. Warm Bezier medians in ms
+over 31 calls after two warmups, bzk / OCCT WASM. Full frames with
+standard, shifted and rotated origins 0.170/4.451, 0.092/2.463 and
+0.091/2.296. Translation 0.075/2.321. XY and XZ pairs 0.430/4.039
+and 0.090/2.106, tilted 0.074/2.032 and 0.072/2.044. YZ-only stays
+refused. Native OCCT ignored the rotated Y direction in the probe.
+
+59 then 60 Rust tests passed. Each Bezier run passed 53 checks including
+the comparison. Each development comparison retained 99 byte-identical
+BREP outputs and 12 refusals. Both regressions unchanged vs f6d60e5,
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
