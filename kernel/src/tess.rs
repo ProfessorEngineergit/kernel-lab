@@ -259,7 +259,7 @@ fn inside_faces(cdt: &Cdt) -> Vec<bool> {
 }
 
 pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    mesh(b, defl, ang, false, f64::INFINITY, None)
+    mesh(b, defl, ang, Output::Plain, f64::INFINITY, None)
 }
 
 /// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
@@ -267,7 +267,17 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
 /// mesh's crossings with another mesh follow the true intersection closely.
 pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
     let _budget = crate::budget::guard();
-    mesh(b, defl, ang, true, maxlen, region)
+    mesh(b, defl, ang, Output::Labeled, maxlen, region)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Output { Plain, Labeled, Display }
+
+/// Face and UV labels for rendering. Edge provenance and boolean refinement
+/// are not needed by the renderer.
+pub fn tessellate_display(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
+    let _budget = crate::budget::guard();
+    mesh(b, defl, ang, Output::Display, f64::INFINITY, None)
 }
 
 /// A box around a face: its edges' samples, grown by how far the surface can bulge past them.
@@ -341,7 +351,7 @@ fn grid_shift() -> bool {
     *G.get_or_init(|| std::env::var_os("BZK_NOGRIDSHIFT").is_none())
 }
 
-fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
     // A face whose sampled boundary crosses itself in its parameter plane (a coarse sampling of
     // nearby edges): its edges are sampled 4 times as densely and the mesh is made again (at most
     // three times); other faces keep their sampling. Only for the labelled meshes of booleans: a
@@ -351,8 +361,8 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Optio
     let mut tries = 0;
     loop {
         let mut bad: Option<usize> = None;
-        match mesh_once(b, defl, ang, labels, maxlen, region, &mult, &mut bad) {
-            Err(e) if labels && tries < 3 && bad.is_some() && edge_retry() => {
+        match mesh_once(b, defl, ang, output, maxlen, region, &mult, &mut bad) {
+            Err(e) if output != Output::Plain && tries < 3 && bad.is_some() && edge_retry() => {
                 for &(ei, _) in b.faces[bad.unwrap()].wires.iter().flatten() {
                     mult[ei] *= 4;
                 }
@@ -428,19 +438,58 @@ fn edge_retry() -> bool {
     *G.get_or_init(|| std::env::var_os("BZK_NO_EDGE_RETRY").is_none())
 }
 
+// A single full circular rim has no holes. Keep the same samples as the
+// adjoining wall and check every sector before adding the centre.
+fn display_disc(m: &mut Mesh, b: &GBrep, p: &[(P2, u32)], fi: usize) -> bool {
+    let f = &b.faces[fi];
+    let Surface::Plane(plane) = f.surf else { return false };
+    let [wire] = f.wires.as_slice() else { return false };
+    let [(ei, _)] = wire.as_slice() else { return false };
+    let edge = &b.edges[*ei];
+    let Some(Curve::Circle { ax, r }) = &edge.curve else { return false };
+    if edge.v0 != edge.v1 || p.len() < 3 || !(*r > 0.)
+        || (edge.t1 - edge.t0 - std::f64::consts::TAU).abs() > 1e-12
+        || dot(ax.z, plane.z).abs() < 1. - 1e-12 {
+        return false;
+    }
+    let q = sub(ax.o, plane.o);
+    let uv = [dot(q, plane.x), dot(q, plane.y)];
+    let pos = f.surf.at(uv[0], uv[1]);
+    if dist(pos, ax.o) > 1e-10 * r { return false; }
+    for i in 0..p.len() {
+        let a = sub(m.pos[p[i].1 as usize], pos);
+        let b = sub(m.pos[p[(i + 1) % p.len()].1 as usize], pos);
+        if !(dot(cross(a, b), plane.z) > 0.) || (len(a) - r).abs() > 1e-10 * r
+            || dot(a, plane.z).abs() > 1e-10 * r {
+            return false;
+        }
+    }
+    let centre = (uv, m.pos.len() as u32);
+    m.pos.push(pos);
+    for i in 0..p.len() {
+        let mut t = [centre, p[i], p[(i + 1) % p.len()]];
+        if f.rev { t.swap(1, 2); }
+        m.idx.extend(t.map(|x| x.1));
+        m.tri_uv.push(t.map(|x| x.0));
+        m.tri_face.push(fi as u32);
+    }
+    true
+}
+
 // A rectangular cylinder in UV with the same regular samples on all
 // four sides needs only the cells between them. The perimeter check
 // excludes holes, partial rows and any unequal samples at a seam.
-fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usize, defl: f64, ang: f64, cap: f64) -> bool {
+fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usize, defl: f64, ang: f64, cap: f64, display: bool) -> bool {
     let Surface::Cyl(_, r) = f.surf else { return false };
-    if !cap.is_finite() || cap <= 0.0 || r <= 0.0 {
+    let strip = display && cap == f64::INFINITY;
+    if (!strip && !cap.is_finite()) || cap <= 0.0 || r <= 0.0 {
         return false;
     }
     let (width, height) = (bb[2] - bb[0], bb[3] - bb[1]);
     let du = arc_step(r, defl, ang).min(cap / r);
     let nx = (width / du).ceil() as usize;
-    let ny = (height / cap).ceil() as usize;
-    if !(2..=400).contains(&nx) || !(2..=400).contains(&ny) || nx * ny < 512
+    let ny = if strip { 1 } else { (height / cap).ceil() as usize };
+    if !(2..=400).contains(&nx) || (!strip && (!(2..=400).contains(&ny) || nx * ny < 512))
         || p.len() != 2 * (nx + ny)
     {
         return false;
@@ -456,6 +505,16 @@ fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usi
             else if k < 2 * nx + ny { (2 * nx + ny - k, ny) }
             else { (0, p.len() - k) };
         if !close(edge(k).0, coord(i, j)) {
+            return false;
+        }
+    }
+    if strip {
+        // Only a full turn with the same seam on both sides. A partial
+        // trim may follow the rectangle in UV while its 3D edges depart.
+        if (width - std::f64::consts::TAU).abs() > 1e-10
+            || edge(0).1 != edge(nx).1 || edge(nx + 1).1 != edge(2 * nx + 1).1
+            || p.iter().any(|&([u, v], id)| dist(f.surf.at(u, v), m.pos[id as usize]) > 1e-10 * r)
+        {
             return false;
         }
     }
@@ -547,7 +606,8 @@ fn ellipse_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], bad: &mut Option<usize>) -> Result<Mesh, String> {
+fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], bad: &mut Option<usize>) -> Result<Mesh, String> {
+    let labels = output != Output::Plain;
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
     // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
@@ -668,7 +728,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
                 }
             }
         }
-        if labels {
+        if output == Output::Labeled {
             for k in 1..ts.len() {
                 let (a, c) = (gi[k - 1], gi[k]);
                 if a == c {
@@ -745,6 +805,11 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
         if polys.is_empty() {
             continue;
         }
+        if output == Output::Display && spots.is_empty() && polys.len() == 1
+            && display_disc(&mut m, b, &polys[0], fi)
+        {
+            continue;
+        }
         if polys.len() == 1 && maxlen.is_infinite() && region.is_none() && spots.is_empty()
             && ellipse_strip(&mut m, &polys[0], f, fi, defl, labels)
         {
@@ -755,7 +820,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, labels: bool, maxlen: f64, region: 
             bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
         }
         if labels && spots.is_empty() && polys.len() == 1
-            && cylinder_grid(&mut m, &polys[0], bb, f, fi, defl, ang, fcap[fi])
+            && cylinder_grid(&mut m, &polys[0], bb, f, fi, defl, ang, fcap[fi], output == Output::Display)
         {
             continue;
         }

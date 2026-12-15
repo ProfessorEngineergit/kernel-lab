@@ -2638,3 +2638,22 @@ outlines from 65.54 to 3.66 ms. Fresh 70.22 before, 71.56 after vs
 174.20 OCCT WASM (2.4x). Same I2p timing method. Different mesh densities
 (bzk 120000 triangles and 2000 outlines, OCCT 164000 and 3000 including
 additional lines). 1997 tests and STEP WebKit smoke in both modes passed.
+
+## I2t — circular caps and full cylindrical strips
+
+A tilted cylinder exposed the difference between perturbed triangulation
+coordinates and exact rim UVs. Display now shares the seam and cap samples.
+Native medians over 11 batches of 1000, in ms, previous labelled vs display:
+whole 39.68/4.31, caps 12.50/2.75, wall 29.26/2.99 (each includes edge work).
+Measurement and boolean callers retain the original labelled triangulation.
+
+CAD c1f58334, I2s setup. Fresh through outlines 71.56 to 17.25 ms vs 174.04
+OCCT WASM (10.1x). Mesh alone 11.35 vs 144.57, read alone 3.56 vs 16.79.
+Restored 2.80 ms. Different meshes at default settings, 84000 vs 164000
+triangles. Five probes matched the unbatched display buffers. Of 99 readable
+development files, 64 changed mesh, none increased unpaired directed edges
+or exceeded 1e-5 times max(1, previous area) in per-face area differences.
+12 refusals unchanged. 77 focused checks, 1998 full tests, 3 WebKit scenarios
+in each mode, 63 Rust tests passed. 99 development BREP results byte-identical.
+Same outcomes as I2n, development 1262/301/4 and holdout 1019/309/13
+passed/refused/wrong.
