@@ -4,10 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1h
+## Local work — E1h complete
 
-Bezier bbb806cf drafts polygonal frames. Move the frame operation to
-the library and identify caps independently of face order.
+Bezier bf17a92a uses gplane::taper_frame for polygonal openings.
+Next profile STEP import by stage. Keep the multiple winding and
+open wire refusals until the trim geometry can be verified.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

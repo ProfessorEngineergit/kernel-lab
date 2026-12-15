@@ -2402,3 +2402,13 @@ Median of 41 warm extrusions at +5 and -5 degrees respectively, bzk
 0.059 and 0.041 ms, OCCT WASM 1.648 and 1.678 ms. 1991 tests passed
 and three WebKit scenarios per mode. Filling both regions still refuses
 in pure bzk. Library unchanged.
+
+### 2026-12-15 E1h standalone frame draft
+
+Cap order independent. Refuse mismatched end planes, touching walls
+and uncertified separation. All 35 Rust and 1991 Bezier tests passed,
+three WebKit extrusion scenarios per mode. All 2908 outcomes unchanged
+vs idfast. Development 1262/301/4 and holdout 1019/309/13 passed,
+refused and wrong. E1g warm medians repeated at +5 and -5 degrees
+in Bezier bf17a92a, bzk 0.02854 and 0.02300 ms vs OCCT WASM 1.83112
+and 1.67846 ms. This measures one rectangular frame only.

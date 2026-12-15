@@ -30,3 +30,27 @@ fn tilt_at_edge() {
     assert!(edit(&g, &[top], Change::Planes(vec![])).is_err());
     assert!(edit(&g, &[top], Change::Planes(vec![([0.; 3], [0.; 3])])).is_err());
 }
+
+#[test]
+fn frame_draft() {
+    use bzk::gplane::taper_frame;
+    let z = [0., 0., 1.];
+    let prism =
+        |x, y, w, h, depth| box_brep([x, y, 0.], [1., 0., 0.], [0., 1., 0.], z, [w, h, depth]);
+    let outer = prism(0., 0., 12., 8., 5.);
+    let hole = prism(3., 2., 6., 4., 5.);
+    let angle = 5_f64.to_radians();
+    for axis in [z, [0., 0., -1.]] {
+        for a in [angle, -angle] {
+            let frame = taper_frame(&outer, std::slice::from_ref(&hole), axis, a).unwrap();
+            assert_eq!(frame.faces.len(), 10);
+            assert_eq!(frame.shells, vec![(0..10).collect::<Vec<_>>()]);
+            assert!((volume(&frame).unwrap() - 5. * (72. - 150. * a.tan())).abs() < 1e-8);
+        }
+    }
+    let slot = |x| prism(x, 2., 3., 4., 5.);
+    assert!(taper_frame(&outer, &[slot(2.), slot(7.)], z, angle).is_ok());
+    assert!(taper_frame(&outer, &[slot(2.), slot(5.5)], z, angle).is_err());
+    assert!(taper_frame(&outer, &[slot(0.5)], z, angle).is_err());
+    assert!(taper_frame(&outer, &[prism(3., 2., 6., 4., 4.)], z, angle).is_err());
+}

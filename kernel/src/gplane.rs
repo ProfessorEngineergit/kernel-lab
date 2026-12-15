@@ -140,3 +140,111 @@ pub fn edit(g: &GBrep, selected: &[usize], change: Change) -> Result<GBrep, Stri
     }
     Ok(out)
 }
+
+/// Draft aligned convex right prisms with common end planes. The outer
+/// walls lean inward for positive angles (radians), the openings outward.
+/// Pull is a unit vector pointing away from the unchanged cap.
+pub fn taper_frame(outer: &GBrep, holes: &[GBrep], pull: P3, angle: f64) -> Result<GBrep, String> {
+    struct Draft {
+        body: GBrep,
+        caps: [usize; 2],
+        heights: [f64; 2],
+        walls: Vec<(P3, P3)>,
+    }
+    impl Draft {
+        fn outside(&self, other: &Self) -> bool {
+            self.walls
+                .iter()
+                .any(|&(o, n)| other.body.verts.iter().all(|v| dot(n, sub(v.p, o)) > TOL))
+        }
+    }
+    let draft = |g: &GBrep, a| -> Result<Draft, String> {
+        let body = taper(g, pull, a)?;
+        let mut caps = [usize::MAX; 2];
+        let mut heights = [0.; 2];
+        let mut walls = Vec::new();
+        for (i, face) in g.faces.iter().enumerate() {
+            let Surface::Plane(ax) = face.surf else {
+                return Err(BAD.into());
+            };
+            let sign = if face.rev { -1. } else { 1. };
+            let alignment = sign * dot(ax.z, pull);
+            if alignment.abs() < 1e-12 {
+                let Surface::Plane(w) = body.faces[i].surf else {
+                    return Err(BAD.into());
+                };
+                walls.push((w.o, mul(w.z, sign)));
+            } else {
+                let end = usize::from(alignment > 0.);
+                if caps[end] != usize::MAX {
+                    return Err(BAD.into());
+                }
+                caps[end] = i;
+                heights[end] = dot(ax.o, pull);
+            }
+        }
+        if caps.contains(&usize::MAX) || heights[1] - heights[0] <= TOL {
+            return Err("expected two distinct prism caps".into());
+        }
+        Ok(Draft {
+            body,
+            caps,
+            heights,
+            walls,
+        })
+    };
+    let mut frame = draft(outer, angle)?;
+    let mut openings = Vec::new();
+    for prism in holes {
+        let hole = draft(prism, -angle)?;
+        if (0..2).any(|i| (frame.heights[i] - hole.heights[i]).abs() > TOL) {
+            return Err("opening must span the same end planes".into());
+        }
+        // Every point lies in the convex hull of the two rims. One
+        // separating plane suffices to certify clearance over the pull.
+        if !frame
+            .walls
+            .iter()
+            .all(|&(o, n)| hole.body.verts.iter().all(|v| dot(n, sub(v.p, o)) < -TOL))
+        {
+            return Err("opening reaches a drafted wall".into());
+        }
+        if openings
+            .iter()
+            .any(|other| !hole.outside(other) && !other.outside(&hole))
+        {
+            return Err("cannot separate drafted openings".into());
+        }
+        openings.push(hole);
+    }
+    for hole in openings {
+        let start = frame.body.faces.len();
+        frame.body = crate::gprim::merge(&frame.body, &hole.body);
+        // edit cleared the parameter curves. Removing the two redundant
+        // cap faces therefore leaves no stale face references on edges.
+        for i in 0..2 {
+            let src = &frame.body.faces[start + hole.caps[i]];
+            let mut wire = src.wires[0].clone();
+            let dst = &mut frame.body.faces[frame.caps[i]];
+            if dst.rev == hole.body.faces[hole.caps[i]].rev {
+                wire.reverse();
+                for (_, fw) in &mut wire {
+                    *fw = !*fw;
+                }
+            }
+            dst.wires.push(wire);
+        }
+        let mut caps = hole.caps;
+        caps.sort_unstable();
+        for id in caps.into_iter().rev() {
+            frame.body.faces.remove(start + id);
+        }
+        for f in &mut frame.body.faces[start..] {
+            f.rev = !f.rev;
+        }
+        frame.body.solids.truncate(1);
+        frame.body.shells.truncate(1);
+        frame.body.shells[0].extend(start..frame.body.faces.len());
+    }
+    Ok(frame.body)
+}
