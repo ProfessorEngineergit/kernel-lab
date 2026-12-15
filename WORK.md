@@ -6,7 +6,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 
 | ID | Owner | Status | Next action |
 | --- | --- | --- | --- |
-| R1a | local | ready | Isolate the sphere trim volume error in abc/00002464. |
+| R1a | local | active at 4ca538d | Isolate the sphere trim volume error in abc/00002464. |
 | I1a | web | ready | Reproduce abc/00000307 and recover missing STEP parameter curves with verified bounds. |
 | E1a | local | queued | Identify the first unsupported extrusion family. |
 
