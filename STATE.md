@@ -4,11 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2c
+## Local work — I2c and R1c complete
 
-Bezier bf17a92a uses gplane::taper_frame. Profile repeated spline
-evaluations in geom on ABC 1356. Keep STEP rim recovery separate
-from I1a. Compare retained BREP bytes and full outcome counts.
+At b2f0092 STEP rejects malformed solid triples. Next check spline
+weights and multiplicities for silent defaults before further tuning.
+On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
+directory in the Node process and verify tightvol produces a number first.
 
 ## 2026-12-14 local validation
 - Retained kernel 2bf503c, Bezier d87ef671. File input now uses bytes. Discarded spline search trial. Seven development STEP inputs block 58 of 160 missing OCCT WASM passes. See results.md for the groups.

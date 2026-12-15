@@ -2428,3 +2428,27 @@ timer overhead. Total includes dropping the decoded file.
 Separate debug run on 1356 spent 15.70 ms fitting 453 spline trims
 and 0.43 ms fitting 321 lines across stages. 1216 refused a missing
 parameter curve. Cold open and display times remain unmeasured.
+
+### 2026-12-15 I2c and R1c STEP projection and coordinates
+
+6421a8a. A tilted cylinder section required 709 fit samples before and
+487 after, same 124 pieces and deviation. The 360 synthetic projections
+retained all poles, knots and deviations. b2f0092. Replacing the lower
+x coordinates of a 4 by 3 by 4 box with missing values moved a wall
+and yielded 60 instead of 48 mm³. The reader now refuses that input.
+
+Combined run vs 31d83cf. All 90 accepted ABC imports byte identical,
+same ten refusals. 37 Rust tests and 53 focused Bezier checks including
+the timing probe passed. Discarded the interrupted run and a run where
+tightvol could not load libTKBRep and empty output read as zero.
+Repeated with local OCCT 7.6.3 libraries for the checker. All 2908
+outcomes unchanged, development 1262/301/4 and holdout 1019/309/13
+passed/refused/wrong.
+
+Summed import ms on shared timed passes, native before / after / OCCT
+WASM, development 98 pairs 155.61 / 134.69 / 4038.43, holdout 82 pairs
+98.28 / 87.78 / 3117.85. Separate runs under varying load. Bezier WASM
+string import medians, 13 alternating calls after two warmups, same
+column order with both bzk versions in WASM. ABC 1356 32.67 / 28.86 /
+594.26, ABC 3047 2.109 / 2.114 / 55.74, CTC 04 16.05 / 14.89 / 166.89.
+The CTC 04 standalone face remains absent in both bzk versions.
