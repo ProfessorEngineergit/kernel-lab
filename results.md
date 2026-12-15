@@ -2679,3 +2679,16 @@ mixed bores 0.0107/0.0117/0.875 and a U with holes 0.0171/0.0188/1.310.
 All three volumes matched. 81 focused and 2004 full tests passed. Three
 WebKit scenarios passed per mode after a hybrid sketch selection timeout
 and a clean repeat. No claim for loops containing arcs or splines.
+
+## R1i, R1j — profile coordinates
+
+CAD 8b07250d. Five invalid curve cases refuse. A six-unit square with a
+unit bore at local offsets ±1e9 was misclassified. Translating the area
+sum alone gave volume 15.708 instead of 164.292. Recentring all planar
+measurements moved a development result by 1.52e-7 relative, discarded.
+Anchor only newly extruded caps at risk of cancellation. Both offsets now
+match analytic area, centre and volume, with OCCT WASM volume confirmation.
+Warm negative/positive offset pulls in ms (51 after four warmups) were
+0.0106/0.0097 vs 0.725/0.669 OCCT WASM. Development import measurements
+unchanged for all 99 readable files, 12 refusals. 83 focused, 2006 full
+tests and three WebKit scenarios per mode passed.

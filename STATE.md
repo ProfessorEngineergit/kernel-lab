@@ -4,11 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1g, R1h
+## Local work — R1i, R1j
 
-Straight extrusions check contacts and containment between polygonal
-and circular rims. Curved segments still need separate checks. Next
-reject non-finite arc, ellipse and spline inputs in the profile reader.
+Straight extrusions check polygon and circle boundaries. Remote sketch
+origins no longer cancel outer loop areas. Next check full ellipses
+inside polygonal boundaries using local unit-circle coordinates.
+Web offer in I2s remains open.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
