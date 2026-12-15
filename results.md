@@ -2279,3 +2279,19 @@ volumes 36898.25995828 and 36898.25995843. The BREP moved less than
 0.0000005. The 3D circle lay on the sphere within 2.3e-14 mm at samples.
 This isolates a reference trim discrepancy without proving the whole solid.
 No kernel or checker changes. Original failure retained. No timing run.
+
+### 2026-12-15 NIST reference sensitivity
+
+FTC 07 tight volume difference 0.454057 mm³, limit 0.0391. In memory only,
+interpolate the projected circle trims on spheres and ellipse trims on
+cylinders at equal parameter intervals. Unwrap against the original UV.
+Require sampled 3D projection gap at most 1e-7 mm and old error above 1e-5.
+At 256 intervals face 50 alone changes reference volume by +0.099619,
+165 by -0.092420. All 18 sphere and 16 cylinder trims together change it by
+-0.470495 (1024 intervals -0.470520). Remaining difference 0.016463.
+No qualifying trims on bzk. This does not resolve spline surface gaps.
+
+FTC 11 turned intersection rebuilt with cylgrid. OCCT WASM at diagonal
+divided by 16000, 32000 and 64000 returned 2, 0 and 0 crossings on the
+same BREP. All three meshes closed, oriented and manifold. Both checks
+remain failed. No thresholds, geometry or checker changes.
