@@ -2870,3 +2870,20 @@ using curve styles or unrelated properties. Metadata matched across
 checks 2070/2071/2072 passed. The socket screw timeout passed alone
 and on full retry. WebKit STEP import passed with bzk and hybrid each
 time. OPFS skipped there. No kernel changes.
+
+## R1v, I2ar–au — STEP shell topology and preview
+
+Incomplete topology could panic, missing orientations defaulted to
+forward and an empty shell could add a phantom solid. All four Rust
+regressions now pass (80 total). Development 1262/301/4 and holdout
+1019/309/13 pass/refuse/wrong, no transitions. 99 development BREP
+outputs byte-identical, 12 unchanged refusals. Warm sector import
+0.129 to 0.127 ms vs 3.531 ms OCCT WASM, 51 measured runs.
+
+Local CAD 170ae0dd, 4cf03f77, b1df7cf4, c9073d75. Nine malformed
+variants leave the previous solid available. Shell colours stay on
+their own faces. Metadata unchanged across 111 development files.
+A faceted tetrahedron now previews six distinct edges and two open
+triangles show five. No editable faceted import yet. Preview median
+for 100 boxes 13.85 to 14.01 ms. Full checks 2073/2074/2075/2076
+passed and WebKit STEP import passed in both modes. OPFS skipped.

@@ -264,7 +264,7 @@ impl<'a> Imp<'a> {
             return Ok(v);
         }
         let e = self.ent(r)?;
-        let p = self.point(&args(e, "VERTEX_POINT")?[1])?;
+        let p = self.point(args(e, "VERTEX_POINT")?.get(1).ok_or("STEP: missing vertex point")?)?;
         self.b.verts.push(GVert { p, tol: 1e-7 });
         let v = self.b.verts.len() - 1;
         self.verts.insert(id, v);
@@ -277,7 +277,7 @@ impl<'a> Imp<'a> {
             return Ok(x);
         }
         let e = self.ent(r)?;
-        let a = args(e, "EDGE_CURVE")?;
+        let a = args(e, "EDGE_CURVE")?.get(..5).ok_or("STEP: incomplete edge curve")?;
         let va = self.vertex(&a[1])?;
         let vb = self.vertex(&a[2])?;
         let (mut c, forward) = self.oriented_curve(&a[3])?;
@@ -344,16 +344,17 @@ impl<'a> Imp<'a> {
     fn bound(&mut self, r: &Val) -> R<Result<Vec<(usize, bool)>, usize>> {
         let e = self.ent(r)?;
         let a = e.part("FACE_OUTER_BOUND").or_else(|| e.part("FACE_BOUND")).ok_or("STEP: face bound")?;
-        let ori = a[2].flag().unwrap_or(true);
+        let ori = a.get(2).and_then(Val::flag).ok_or("STEP: bound orientation")?;
         let l = self.ent(&a[1])?;
         if let Some(vl) = l.part("VERTEX_LOOP") {
-            return Ok(Err(self.vertex(&vl[1])?));
+            return Ok(Err(self.vertex(vl.get(1).ok_or("STEP: missing loop vertex")?)?));
         }
         let la = args(l, "EDGE_LOOP")?;
         let mut uses = Vec::new();
-        for oe in la[1].list().ok_or("STEP: loop edges")? {
+        let edges = la.get(1).and_then(Val::list).filter(|v| !v.is_empty()).ok_or("STEP: loop edges")?;
+        for oe in edges {
             let o = self.ent(oe)?;
-            let oa = args(o, "ORIENTED_EDGE")?;
+            let oa = args(o, "ORIENTED_EDGE")?.get(..5).ok_or("STEP: incomplete oriented edge")?;
             let (ei, same) = self.edge(&oa[3])?;
             let fl = oa[4].flag().ok_or("STEP: edge orientation")?;
             uses.push((ei, fl == same));
@@ -1230,14 +1231,16 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
             _ => continue,
         };
         let sh = im.ent(shell)?;
-        let fl = args(sh, "CLOSED_SHELL")?[1].list().ok_or("STEP: shell faces")?;
+        let fl = args(sh, "CLOSED_SHELL")?.get(1).and_then(Val::list)
+            .filter(|v| !v.is_empty()).ok_or("STEP: shell faces")?;
         let mut faces = Vec::new();
         for fr in fl {
             let fe = im.ent(fr)?;
             if let Some(oa) = fe.part("ORIENTED_FACE") {
-                faces.push((oa[2].r().ok_or("STEP: oriented face")?, oa[3].flag().unwrap_or(true)));
+                let orientation = oa.get(3).and_then(Val::flag).ok_or("STEP: face orientation")?;
+                faces.push((oa[2].r().ok_or("STEP: oriented face")?, orientation));
             } else {
-                faces.push((fr.r().unwrap(), true));
+                faces.push((fr.r().ok_or("STEP: face reference")?, true));
             }
         }
         if let Some(ids) = &mut sources {
@@ -1267,6 +1270,7 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
         for &(fid, ori) in sh {
             let fe = file.get(fid).ok_or("STEP: face missing")?;
             let a = fe.part("ADVANCED_FACE").or_else(|| fe.part("FACE_SURFACE")).ok_or_else(|| format!("STEP: face {} unsupported", fe.name()))?;
+            let a = a.get(..4).ok_or("STEP: incomplete face")?;
             let surf = im.surface(&a[2])?;
             let same = a[3].flag().ok_or("STEP: face sense")?;
             let mut wires = Vec::new();

@@ -87,11 +87,11 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ao | local | done | Resolve rooted STEP style overrides in reference order. Web offer: extend occurrence IDs for context-dependent styling. |
 | I2ap | local | done | Read named surface colours and validate RGB components. |
 | I2aq | local | done | Separate rendering colours from related surface properties. |
-| R1v | local | active at 0f17b0f | Reject malformed STEP shell topology and missing orientation flags. |
-| I2ar | local | active at 39f745a | Check cached STEP bodies survive malformed topology in Bezier. |
-| I2as | local | active at 207037c | Limit shell styles to their own faces and inherit oriented shell colours. |
-| I2at | local | active at 0bf29ef | Follow oriented STEP shells in preview without fixed traversal depth. |
-| I2au | local | active at 78784f0 | Preview faceted STEP solids and polygon loops with shared edges. |
+| R1v | local | done | Reject empty shells, missing orientations and incomplete topology. |
+| I2ar | local | done | Verify recovery and the kept shape after malformed STEP imports. |
+| I2as | local | done | Apply STEP colours per shell and inherit oriented shell styles. |
+| I2at | local | done | Visit oriented shell topology once, including cycles. |
+| I2au | local | done | Preview shared polygon rims. Web offer: construct validated solid topology from faceted STEP shells. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
