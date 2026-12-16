@@ -93,6 +93,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2at | local | done | Visit oriented shell topology once, including cycles. |
 | I2au | local | done | Preview shared polygon rims. Web offer: construct validated solid topology from faceted STEP shells. |
 | R1w | local | active at 06e252f | Refuse incomplete STEP geometry and unsupported solids in mixed files. |
+| I2av | local | active at da3f25c | Exercise mixed STEP imports and invalid analytic records across cached and direct reads. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
