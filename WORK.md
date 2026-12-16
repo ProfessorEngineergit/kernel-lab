@@ -79,6 +79,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1u | local | active at bc0672d | Resolve trimmed STEP edge orientation through nested curve wrappers. |
 | I2ah | local | active at 067e283 | Propagate reversed STEP trims through outline wrappers and verify against bzk. |
 | I2ai | local | active at 2a79778 | Guard STEP outline conic frames and radii. |
+| I2aj | local | active at 0471bec | Keep missing STEP curve references from shifting preview fields. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
