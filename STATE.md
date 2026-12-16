@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2z, I2aa, I2ab, I2ac
+## Local work — I2ad, I2ae, I2af, I2ag
 
-Bezier previews follow nested rigid maps. Next check STEP relationship whitespace, missing references and explicit tilted frames. Mixed-unit previews and persistent OPFS import remain open.
+Explicit mixed-unit STEP maps now preview in millimetres. Next check trim orientation through STEP curve wrappers and missing conic frames. Unassigned mixed units and persistent OPFS import remain open.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

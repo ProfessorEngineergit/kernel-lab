@@ -2825,3 +2825,14 @@ were wrong. All 96 rigid variants now match bzk bounds. Median preview
 of 100 boxes 13.46 to 13.39 ms over 21 warm runs. Full checks
 2042/2045/2048/2050, 35 final focused and WebKit STEP import in both
 modes passed. WebKit skips OPFS. Local adapter only.
+
+## I2ad–ag — STEP frames, reversed edges and mixed units
+
+CAD abecdf98, a8c0e551, 727fb61a, eda353e7. Relationship comments
+previously lost placements. Reversed quarter arcs could span three
+quarters. Mixed contexts previously produced no outline. Now 288
+placement and scale combinations match bzk bounds, including 192
+mixed-unit variants. A nested translation also matches. Median for
+100 preview boxes 13.44 to 13.47 ms (21 warm runs). Full checks
+2052/2054/2058/2060 and 45 final focused tests passed. WebKit STEP
+import passed in both modes each time. OPFS skipped there. CAD only.
