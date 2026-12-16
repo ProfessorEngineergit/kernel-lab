@@ -73,6 +73,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ab | local | done | Express assembly targets in the source frame. |
 | I2ac | local | done | Match coordinate plane defaults. Web offer: YZ-only operator semantics. |
 | I2ad | local | active at 7b8c369 | Handle whitespace, quoted delimiters and incomplete STEP assembly links. |
+| I2ae | local | active at d23ae20 | Compare tilted frame projections and reject degenerate directions. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
