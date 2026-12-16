@@ -108,6 +108,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2az | local | done | Retain exact preview vertices and refuse inconsistent arcs. |
 | I2ba | local | done | Reuse local traces across representations. |
 | E1q | local | done | Check edited pockets on imported blocks and STEP round trips. |
+| E1r | local | active at a89ebe1 | Check pocket edits on rotated and mirrored STEP supports with reversed cuts. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
