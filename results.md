@@ -2781,3 +2781,18 @@ arc pairs and 800 single rims. Median ms before/after/OCCT WASM
 0.00796/0.00929/0.40833. Focused 104/107/109, full 2027/2030/2032
 and four WebKit per mode each passed. Native bridge test passed.
 Unresolved contacts are refused. Adjacent edges still need separate checks.
+
+## R1t, I2u — STEP conversion chains
+
+Invalid length and angle measures previously scaled solids. Seven unit
+tests now cover simple and complex records, a seven-link chain, cycles
+and conflicting scales. CAD 0cd8e977 checks both import modes and
+restoration after refusal. Prism volume 30 mm³ or 491611.92 mm³ in
+inches. Warm medians in ms (51 after four warmups, old/new/OCCT WASM)
+mm 0.111/0.110/3.073, inch 0.061/0.074/1.664.
+72 Rust, 110 focused, 2033 full checks passed. STEP import passed in
+both browsers and modes. WebKit skips the OPFS test. Chromium OPFS
+passed in hybrid only. Pure bzk retains one in-memory shape and writes
+no persistent BREP. Resume with a lossless, versioned kernel codec.
+Development BREP 99 identical, 12 refused. No status changes vs E1l
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.

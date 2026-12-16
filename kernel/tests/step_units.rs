@@ -79,3 +79,81 @@ fn conversion_based_lengths_require_a_positive_length_factor() {
     }
     assert!(stepin::import(src.replace(".METRE.", ".RADIAN.").as_bytes()).is_err());
 }
+
+fn conversion(measure: &str) -> String {
+    fixture()
+        .replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('inch',#9000)")
+        .replace("DATA;", &format!("DATA;\n#9000={measure};\n#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));"))
+}
+
+#[test]
+fn check_measure_entity_and_value_dimensions_independently() {
+    for record in [
+        "MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(25.4),#9001)",
+        "PLANE_ANGLE_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)",
+        "(MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)PLANE_ANGLE_MEASURE_WITH_UNIT())",
+        "LENGTH_MEASURE_WITH_UNIT(MASS_MEASURE(25.4),#9001)",
+        "MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4,1.),#9001)",
+        "MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001,1.)",
+        "UNKNOWN_ENTITY(LENGTH_MEASURE(25.4),#9001)",
+    ] {
+        assert!(
+            stepin::import(conversion(record).as_bytes()).is_err(),
+            "{record}"
+        );
+    }
+    for record in [
+        "MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)",
+        "LENGTH_MEASURE_WITH_UNIT(POSITIVE_LENGTH_MEASURE(25.4),#9001)",
+        "(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001))",
+    ] {
+        assert_eq!(width(&conversion(record)), 50.8);
+    }
+}
+
+#[test]
+fn angle_conversion_must_agree_with_the_declared_unit() {
+    let src = fixture()
+        .replace(
+            "SI_UNIT($,.RADIAN.)",
+            "CONVERSION_BASED_UNIT('degree',#9000)",
+        )
+        .replace(
+            "DATA;",
+            "DATA;
+#9000=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#9001);
+#9001=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));",
+        );
+    assert_eq!(width(&src), 2.);
+    assert!(
+        stepin::import(
+            src.replace("PLANE_ANGLE_MEASURE(", "LENGTH_MEASURE(")
+                .as_bytes()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn follow_acyclic_conversions_and_reject_cycles() {
+    let mut records = String::new();
+    for i in 0..6 {
+        let id = 9100 + 2 * i;
+        records.push_str(&format!("#{id}=(CONVERSION_BASED_UNIT('double',#{})LENGTH_UNIT()NAMED_UNIT(*));\n#{}=MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#{});\n",id+1,id+1,id+2));
+    }
+    records.push_str("#9112=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));");
+    let src = conversion("MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#9100)")
+        .replace("DATA;", &format!("DATA;\n{records}"));
+    assert_eq!(width(&src), 2. * 3. * 64.);
+    let cycle = src.replace("#9112);", "#9102);");
+    assert!(stepin::import(cycle.as_bytes()).is_err());
+}
+
+#[test]
+fn refuse_a_unit_with_two_scale_sources() {
+    let src = conversion("MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)").replace(
+        "CONVERSION_BASED_UNIT('inch',#9000)",
+        "CONVERSION_BASED_UNIT('inch',#9000)SI_UNIT(.MILLI.,.METRE.)",
+    );
+    assert!(stepin::import(src.as_bytes()).is_err());
+}

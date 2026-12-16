@@ -62,8 +62,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1q | local | done | Check polygons against bounded chords of mixed paths. |
 | R1r | local | done | Check separate curved rims with adaptive chord pairs. |
 | R1s | local | done | Check nonadjacent edges in mixed paths. Web offer: adjacent segments crossing away from their shared endpoint. |
-| R1t | local | active at 64858d6 | Check STEP conversion dimensions and chained measure records. |
-| I2u | local | active at 74a17cb | Verify converted STEP scales across Bezier byte and string imports. |
+| R1t | local | done | Check STEP conversion dimensions and follow acyclic conversion chains. |
+| I2u | local | done | Verify converted scales and retained geometry after invalid input. |
 | I2v | local | active at 6a64c3c | Keep quoted labels and comments out of STEP metadata references. |
 | I2w | local | active at 69c98f1 | Share STEP statement boundaries with the preview and protect quoted coordinates. |
 | I2x | local | active at e3c0af7 | Resolve STEP preview scales from referenced length units instead of matching labels. |

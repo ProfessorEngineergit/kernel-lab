@@ -31,53 +31,110 @@ enum Kind {
     Angle,
 }
 
-fn factor(file: &File, r: &Val, depth: usize) -> R<Option<(Kind, f64)>> {
-    if depth > 4 {
-        return Err("STEP: nested unit conversion".into());
-    }
-    let e = r
-        .r()
-        .and_then(|id| file.get(id))
-        .ok_or("STEP: missing unit")?;
-    let declared = match (e.has("LENGTH_UNIT"), e.has("PLANE_ANGLE_UNIT")) {
-        (true, false) => Some(Kind::Length),
-        (false, true) => Some(Kind::Angle),
-        (false, false) => None,
-        _ => return Err("STEP: ambiguous unit".into()),
+fn conversion(m: &Ent, kind: Kind) -> R<(f64, u32)> {
+    let (expected, other) = match kind {
+        Kind::Length => ("LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
+        Kind::Angle => ("PLANE_ANGLE_MEASURE_WITH_UNIT", "LENGTH_MEASURE_WITH_UNIT"),
     };
-    if let Some(si) = e.part("SI_UNIT") {
-        let (kind, base) = match si.get(1).and_then(Val::en) {
-            Some("METRE") => (Kind::Length, 1000.),
-            Some("RADIAN") => (Kind::Angle, 1.),
-            _ if declared.is_none() => return Ok(None),
-            _ => return Err("STEP: unsupported geometric unit".into()),
-        };
-        if declared.is_some_and(|d| d != kind) {
-            return Err("STEP: inconsistent SI unit".into());
+    if m.has(other) {
+        return Err("STEP: inconsistent measure dimension".into());
+    }
+    let args = m.part("MEASURE_WITH_UNIT").or_else(|| m.part(expected));
+    let Some([value, unit]) = args else {
+        return Err("STEP: invalid conversion measure".into());
+    };
+    // A generic numeric accessor would erase the value's dimension.
+    let number = match value {
+        Val::Typed(name, values) => {
+            let valid = match kind {
+                Kind::Length => matches!(
+                    &**name,
+                    "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE"
+                ),
+                Kind::Angle => matches!(
+                    &**name,
+                    "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE"
+                ),
+            };
+            let [Val::Num(v)] = values.as_slice() else {
+                return Err("STEP: invalid typed conversion factor".into());
+            };
+            if !valid {
+                return Err("STEP: inconsistent conversion value".into());
+            }
+            *v
         }
-        return Ok(Some((kind, base * prefix(&si[0])?)));
-    }
-    let Some(kind) = declared else {
-        return Ok(None);
+        Val::Num(v) => *v,
+        _ => return Err("STEP: missing conversion factor".into()),
     };
-    let m = e
-        .part("CONVERSION_BASED_UNIT")
-        .and_then(|a| a.get(1))
-        .and_then(Val::r)
-        .and_then(|id| file.get(id))
-        .ok_or("STEP: missing unit conversion")?;
-    let a = m.part("MEASURE_WITH_UNIT").unwrap_or(m.args());
-    let v = a
-        .first()
-        .and_then(Val::num)
-        .ok_or("STEP: missing conversion factor")?;
-    let (base_kind, base) = factor(file, a.get(1).ok_or("STEP: missing base unit")?, depth + 1)?
-        .ok_or("STEP: unsupported base unit")?;
-    let scale = v * base;
-    if kind != base_kind || !scale.is_finite() || scale <= 0. {
-        return Err("STEP: inconsistent unit conversion".into());
+    if !number.is_finite() || number <= 0. {
+        return Err("STEP: invalid conversion factor".into());
     }
-    Ok(Some((kind, scale)))
+    Ok((number, unit.r().ok_or("STEP: missing base unit")?))
+}
+
+fn factor(file: &File, r: &Val) -> R<Option<(Kind, f64)>> {
+    let mut id = r.r().ok_or("STEP: missing unit")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut factors = Vec::<f64>::new();
+    let mut required = None;
+    loop {
+        let e = file.get(id).ok_or("STEP: missing unit")?;
+        let declared = match (e.has("LENGTH_UNIT"), e.has("PLANE_ANGLE_UNIT")) {
+            (true, false) => Some(Kind::Length),
+            (false, true) => Some(Kind::Angle),
+            (false, false) => None,
+            _ => return Err("STEP: ambiguous unit".into()),
+        };
+        if let Some(si) = e.part("SI_UNIT") {
+            if e.has("CONVERSION_BASED_UNIT") {
+                return Err("STEP: conflicting unit scale sources".into());
+            }
+            let (kind, base) = match si.get(1).and_then(Val::en) {
+                Some("METRE") => (Kind::Length, 1000.),
+                Some("RADIAN") => (Kind::Angle, 1.),
+                _ if declared.is_none() && required.is_none() => return Ok(None),
+                _ => return Err("STEP: unsupported geometric unit".into()),
+            };
+            if declared.is_some_and(|d| d != kind) {
+                return Err("STEP: inconsistent SI unit".into());
+            }
+            if required.is_some_and(|expected| expected != kind) {
+                return Err("STEP: inconsistent base unit".into());
+            }
+            // Apply the innermost conversion first, preserving rounding order.
+            let mut scale = base * prefix(&si[0])?;
+            for v in factors.into_iter().rev() {
+                scale *= v;
+                if !scale.is_finite() || scale <= 0. {
+                    return Err("STEP: invalid converted scale".into());
+                }
+            }
+            return Ok(Some((kind, scale)));
+        }
+        let Some(kind) = declared else {
+            if required.is_some() {
+                return Err("STEP: unsupported base unit".into());
+            }
+            return Ok(None);
+        };
+        if required.is_some_and(|expected| expected != kind) {
+            return Err("STEP: inconsistent conversion dimension".into());
+        }
+        if !seen.insert(id) {
+            return Err("STEP: cyclic unit conversion".into());
+        }
+        let m = e
+            .part("CONVERSION_BASED_UNIT")
+            .and_then(|a| a.get(1))
+            .and_then(Val::r)
+            .and_then(|id| file.get(id))
+            .ok_or("STEP: missing unit conversion")?;
+        let (v, next) = conversion(m, kind)?;
+        factors.push(v);
+        required = Some(kind);
+        id = next;
+    }
 }
 
 fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
@@ -90,7 +147,7 @@ fn context(file: &File, e: &Ent) -> R<(f64, f64)> {
         .and_then(Val::list)
         .ok_or("STEP: invalid unit assignment")?
     {
-        let Some((kind, scale)) = factor(file, u, 0)? else {
+        let Some((kind, scale)) = factor(file, u)? else {
             continue;
         };
         let slot = if kind == Kind::Length {

@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1q, R1r, R1s
+## Local work — R1t, I2u
 
-Bezier rejects overlapping mixed paths and nonadjacent self-contacts. Web offer: adjacent edges crossing away from their shared endpoint. Next check STEP conversion measure types and nested factors.
+STEP conversions reject conflicting dimensions and cycles. Preview and metadata checks in progress. Web offer: a versioned lossless BREP codec for persistent imports.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
