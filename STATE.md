@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1v, I2ar–au
+## Local work — R1w, I2av, R1x, R1y, E1p, R1z, R1aa, I2aw
 
-Shell topology checks now protect the kept STEP body. Faceted solids and shell models have preview support only. Next check mixed files for silently omitted solids and validate truncated analytic geometry records.
+Mixed unsupported solids now refuse instead of disappearing. Straight segmented sweeps work for one section outline. Next check STEP radii and degenerate reference axes, then spline outline precision. Context-specific colours still require occurrence identities.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

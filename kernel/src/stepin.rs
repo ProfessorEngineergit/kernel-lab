@@ -78,9 +78,17 @@ impl<'a> Imp<'a> {
         }
         Ok(mul(d, 1. / length))
     }
+    fn vector_dir(&self, r: &Val) -> R<P3> {
+        let v = args(self.ent(r)?, "VECTOR")?;
+        let magnitude = v.get(2).and_then(Val::num).ok_or("STEP: missing vector magnitude")?;
+        if !magnitude.is_finite() || magnitude <= 0. {
+            return Err("STEP: invalid vector magnitude".into());
+        }
+        self.dir(&v[1])
+    }
     fn ax2(&self, r: &Val) -> R<Ax> {
         let e = self.ent(r)?;
-        let a = args(e, "AXIS2_PLACEMENT_3D")?;
+        let a = args(e, "AXIS2_PLACEMENT_3D")?.get(..4).ok_or("STEP: incomplete placement")?;
         let o = self.point(&a[1])?;
         let z = if matches!(a.get(2), Some(Val::Ref(_))) { self.dir(&a[2])? } else { [0.0, 0.0, 1.0] };
         let x = if matches!(a.get(3), Some(Val::Ref(_))) { Some(self.dir(&a[3])?) } else { None };
@@ -140,11 +148,18 @@ impl<'a> Imp<'a> {
     }
     fn basis_curve(&self, e: &Ent) -> R<Curve> {
         let a = e.args();
+        let required = match e.name() {
+            "LINE" | "CIRCLE" => 3,
+            "ELLIPSE" => 4,
+            _ => 0,
+        };
+        if a.len() < required {
+            return Err(format!("STEP: incomplete {}", e.name()));
+        }
         Ok(match e.name() {
             "LINE" => {
                 let p = self.point(&a[1])?;
-                let v = self.ent(&a[2])?;
-                let d = self.dir(&args(v, "VECTOR")?[1])?;
+                let d = self.vector_dir(&a[2])?;
                 Curve::Line { p, d }
             }
             "CIRCLE" => Curve::Circle { ax: self.ax2(&a[1])?, r: Self::num(&a[2])? * self.len },
@@ -163,8 +178,43 @@ impl<'a> Imp<'a> {
         })
     }
     fn surface(&self, r: &Val) -> R<Surface> {
-        let e = self.ent(r)?;
+        let mut e = self.ent(r)?;
+        let mut offsets = Vec::new();
+        let mut seen = crate::fxhash::FxSet::default();
+        while e.name() == "OFFSET_SURFACE" {
+            let a = e.args().get(..4).ok_or("STEP: incomplete offset surface")?;
+            let id = a[1].r().ok_or("STEP: offset basis reference")?;
+            if !seen.insert(id) {
+                return Err("STEP: cyclic offset surface".into());
+            }
+            offsets.push(Self::num(&a[2])? * self.len);
+            e = self.ent(&a[1])?;
+        }
+        let mut base = self.surface_record(e)?;
+        // Apply each displacement from the innermost surface outwards.
+        for distance in offsets.into_iter().rev() {
+            let d = if std::env::var_os("BZK_OFFSET_NEG").is_some() { -distance } else { distance };
+            base = match base {
+                Surface::Plane(ax) => Surface::Plane(Ax { o: add(ax.o, mul(ax.z, d)), ..ax }),
+                Surface::Cyl(ax, r) if r + d > 0.0 => Surface::Cyl(ax, r + d),
+                Surface::Sphere(ax, r) if r + d > 0.0 => Surface::Sphere(ax, r + d),
+                Surface::Extrusion(c, v) => Surface::Extrusion(Box::new(offset_curve(&c, v, d)?), v),
+                _ => return Err("STEP: offset of this surface unsupported".into()),
+            };
+        }
+        Ok(base)
+    }
+    fn surface_record(&self, e: &Ent) -> R<Surface> {
         let a = e.args();
+        let required = match e.name() {
+            "PLANE" => 2,
+            "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE" | "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => 3,
+            "CONICAL_SURFACE" | "TOROIDAL_SURFACE" => 4,
+            _ => 0,
+        };
+        if a.len() < required {
+            return Err(format!("STEP: incomplete {}", e.name()));
+        }
         let l = self.len;
         Ok(match e.name() {
             "PLANE" => Surface::Plane(self.ax2(&a[1])?),
@@ -194,30 +244,17 @@ impl<'a> Imp<'a> {
                         }
                     }
                 }
-                let v = self.ent(&a[2])?;
-                Surface::Extrusion(Box::new(c), self.dir(&args(v, "VECTOR")?[1])?)
+                Surface::Extrusion(Box::new(c), self.vector_dir(&a[2])?)
             }
             "SURFACE_OF_REVOLUTION" => {
                 let c = self.curve(&a[1])?;
                 let ax = self.ent(&a[2])?;
-                let aa = args(ax, "AXIS1_PLACEMENT")?;
+                let aa = args(ax, "AXIS1_PLACEMENT")?.get(..3).ok_or("STEP: incomplete axis")?;
                 let o = self.point(&aa[1])?;
                 let d = if matches!(aa.get(2), Some(Val::Ref(_))) { self.dir(&aa[2])? } else { [0.0, 0.0, 1.0] };
                 Surface::Revolution(Box::new(c), o, d)
             }
             _ if e.has("B_SPLINE_SURFACE_WITH_KNOTS") => self.nurbs_surface(e)?,
-            "OFFSET_SURFACE" => {
-                // The basis surface moved by d along its normal (du x dv), same parameters.
-                let base = self.surface(&a[1])?;
-                let d = Self::num(&a[2])? * l * if std::env::var_os("BZK_OFFSET_NEG").is_some() { -1.0 } else { 1.0 };
-                match base {
-                    Surface::Plane(ax) => Surface::Plane(Ax { o: add(ax.o, mul(ax.z, d)), ..ax }),
-                    Surface::Cyl(ax, r) if r + d > 0.0 => Surface::Cyl(ax, r + d),
-                    Surface::Sphere(ax, r) if r + d > 0.0 => Surface::Sphere(ax, r + d),
-                    Surface::Extrusion(c, v) => Surface::Extrusion(Box::new(offset_curve(&c, v, d)?), v),
-                    _ => return Err("STEP: offset of this surface unsupported".into()),
-                }
-            }
             n => return Err(format!("STEP: surface {n} unsupported")),
         })
     }
@@ -1228,6 +1265,12 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
                 continue;
             }
             "BREP_WITH_VOIDS" => return Err("STEP: solids with voids unsupported".into()),
+            "FACETED_BREP" | "CSG_SOLID" | "EXTRUDED_AREA_SOLID" | "REVOLVED_AREA_SOLID" => {
+                return Err(format!("STEP: solid {} unsupported", e.name()));
+            }
+            _ if e.has("SOLID_MODEL") || e.has("FACETED_BREP") || e.has("BREP_WITH_VOIDS") => {
+                return Err("STEP: unsupported complex solid".into());
+            }
             _ => continue,
         };
         let sh = im.ent(shell)?;

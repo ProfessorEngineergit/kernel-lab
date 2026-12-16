@@ -92,14 +92,14 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2as | local | done | Apply STEP colours per shell and inherit oriented shell styles. |
 | I2at | local | done | Visit oriented shell topology once, including cycles. |
 | I2au | local | done | Preview shared polygon rims. Web offer: construct validated solid topology from faceted STEP shells. |
-| R1w | local | active at 06e252f | Refuse incomplete STEP geometry and unsupported solids in mixed files. |
-| I2av | local | active at da3f25c | Exercise mixed STEP imports and invalid analytic records across cached and direct reads. |
-| R1x | local | active at 4a6ec8a | Validate Bezier translations, rotation axes, origins and angles before allocating new handles. |
-| R1y | local | active at d9f93bb | Disambiguate shared topology across separate Bezier shapes. |
-| E1p | local | active at 706c929 | Carry a profile along connected collinear sweep segments with extrusion. |
-| R1z | local | active at 1254056 | Check Bezier loft, revolution and wrap profile frames before axis construction. |
-| R1aa | local | active at ddd65bd | Enforce chord and tangent limits on elliptical and circular Bezier outlines. |
-| I2aw | local | active at 3f039c4 | Compare conic outline selection and cached restore across assembly scales and deflections. |
+| R1w | local | done | Reject incomplete analytic records, cyclic offsets and mixed files containing unsupported solid kinds. |
+| I2av | local | done | Verify retained STEP imports after invalid analytic records. |
+| R1x | local | done | Validate rigid motion inputs and reject point overflow. |
+| R1y | local | done | Keep shared corners within one body serial. |
+| E1p | local | done | Sweep a section along a connected straight chain. Web offer: curved spine frames and section transport. |
+| R1z | local | done | Validate loft, revolution and wrap frames. |
+| R1aa | local | done | Respect chord and tangent limits on conic outlines within the sampling budget. |
+| I2aw | local | done | Verify restored, selected and reversed STEP outline ranges. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

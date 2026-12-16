@@ -2887,3 +2887,35 @@ A faceted tetrahedron now previews six distinct edges and two open
 triangles show five. No editable faceted import yet. Preview median
 for 100 boxes 13.85 to 14.01 ms. Full checks 2073/2074/2075/2076
 passed and WebKit STEP import passed in both modes. OPFS skipped.
+
+## R1w, I2av — STEP geometry checks
+
+Mixed files lost faceted or CSG bodies. Short analytic records could
+panic and a zero-length vector was accepted. These cases now refuse.
+Offset chains resolve iteratively and cycles refuse. Rust 84 passed.
+Development 1262/301/4 and holdout 1019/309/13 pass/refuse/wrong,
+no transitions. Development BREP comparison 99 identical, 12 refused.
+Local CAD 70813932 retains the previous shape across 16 bad inputs.
+Warm sector import 0.129 to 0.128 ms vs OCCT WASM 3.153 ms (51 runs).
+
+## R1x–z, E1p — Bezier motions and profile frames
+
+Local CAD fe9b0681 and bda8f136. Fourteen invalid motions and six
+cross-body corner queries previously returned handles. Now none do.
+Rotation/translation medians 6.33/4.62 to 4.62/4.46 µs vs OCCT WASM
+73.83/11.37 µs. CAD 00ae9a02 and a35221f2 validate section frames
+and sweep connected straight spines. Three segments previously refused.
+Both directions give volume 48π. One/three segments 5.54/7.50 µs
+vs OCCT WASM 502.54/432.79 µs (101 measured runs each).
+
+## R1aa, I2aw — Bezier conic outlines
+
+Local CAD 17d58822 and 50da9975. Ellipse sag/turn 0.02165 mm/0.778 rad
+now within 0.0002 mm/0.04 rad. Circular sag was 0.000376 mm. A request
+above 65536 segments per conic refuses. New-body edge extraction
+ellipse/circle 0.013/0.044 to 0.155/0.054 ms vs OCCT WASM 282.3/45.0 ms
+(51 medians after rerunning the temporary timing probe separately).
+Twelve scale and deflection combinations preserve restored and reordered
+ranges. CAD checks 2076/2077/2078/2081/2082/2083/2084 passed. WebKit
+STEP import, rotated grounding, circle, arc and ellipse passed in both
+modes. WebKit skipped OPFS. CAD changes local only.
