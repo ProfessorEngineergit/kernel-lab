@@ -55,6 +55,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1m | local | active at a239d89 | Check thin extruded rims bounded by arcs in the CAD adapter. |
 | E1n | local | active at 656c08e | Check circular bores against complete rims made from multiple arcs. |
 | E1o | local | active at a3edf7a | Validate full elliptical profiles assembled from multiple arcs. |
+| R1m | local | active at ba60e45 | Reject zero-area curved loops and collapsed line edges in mixed profiles. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
