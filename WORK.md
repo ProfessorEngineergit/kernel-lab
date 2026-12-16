@@ -49,6 +49,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1k | local | done | Check full ellipses against polygon rims. |
 | R1l | local | done | Bound complete ellipse and circle pairs, including rotated bores. |
 | E1i | local | done | Fuse separated planar components with overlapping aggregate bounds. |
+| E1j | local | active at 0af3a38 | Prove separation of capped cylindrical and polygonal extrusions by component bounds. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
