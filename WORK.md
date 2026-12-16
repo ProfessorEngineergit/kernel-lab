@@ -96,6 +96,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2av | local | active at da3f25c | Exercise mixed STEP imports and invalid analytic records across cached and direct reads. |
 | R1x | local | active at 4a6ec8a | Validate Bezier translations, rotation axes, origins and angles before allocating new handles. |
 | R1y | local | active at d9f93bb | Disambiguate shared topology across separate Bezier shapes. |
+| E1p | local | active at 706c929 | Carry a profile along connected collinear sweep segments with extrusion. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
