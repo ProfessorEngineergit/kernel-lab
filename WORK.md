@@ -83,6 +83,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ak | local | active at 121dc7e | Avoid per-face scratch storage in STEP metadata expansion. |
 | I2al | local | active at 42f888d | Resolve STEP part names through linked representations and cycles. |
 | I2am | local | active at 022d77d | Skip STEP signature voting when bzk supplies exact source IDs. |
+| I2an | local | active at 979e927 | Measure early STEP geometry filtering in metadata scans. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
