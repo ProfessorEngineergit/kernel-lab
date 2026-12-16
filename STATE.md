@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1l
+## Local work — E1m, E1n, E1o, R1m
 
-Separated spline extrusions use conservative control hulls. Web offer: trimmed curve intersections when the boxes overlap.
+Bezier validates split circles and same-axis ellipses, preserves separate walls and rejects collapsed mixed edges. Next check partial arcs against circular bores. Web offer: general trimmed spline intersections and overlapping solid boxes.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

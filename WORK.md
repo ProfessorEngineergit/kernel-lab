@@ -52,10 +52,10 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1j | local | done | Bound circular extrusion rims by their complete circles. |
 | E1k | local | done | Cover rotated ellipses and ruled sides in disjoint fuses. |
 | E1l | local | done | Bound positive-weight spline edges for disjoint extrusions. |
-| E1m | local | active at a239d89 | Check thin extruded rims bounded by arcs in the CAD adapter. |
-| E1n | local | active at 656c08e | Check circular bores against complete rims made from multiple arcs. |
-| E1o | local | active at a3edf7a | Validate full elliptical profiles assembled from multiple arcs. |
-| R1m | local | active at ba60e45 | Reject zero-area curved loops and collapsed line edges in mixed profiles. |
+| E1m | local | done | Integrate curved loop area before assigning holes. |
+| E1n | local | done | Check split circular rims and preserve individual walls. |
+| E1o | local | done | Check split elliptical rims with matching axes. |
+| R1m | local | done | Reject collapsed mixed edges and zero-area loops. Web offer: arbitrary trimmed curve intersections. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

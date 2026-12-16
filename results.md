@@ -2740,3 +2740,18 @@ combined volume 90. Previously the first pair failed. Two fusions took
 68 Rust tests, 90 focused, 2013 full and four WebKit per mode passed.
 Development BREP 99 identical, 12 refused. No status changes vs E1k,
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## E1m–o, R1m — Bezier curved boundaries
+
+CAD c6ea53e6 fixed a reversed 9.99 bore inside two radius-10 arcs.
+Volume alone missed it. Signed integrals checked in both directions.
+f2b842da and 5f109f95 reject touching or nested holes and repeated
+turns on split circles and ellipses. All 720 combinations matched
+analytic acceptance and volume. fea55a7c rejects four previously
+accepted collapsed or retraced profiles. Warm extrusion medians in ms
+(before/after/OCCT WASM, 101 after four warmups) thin rim
+0.0115/0.00871/0.857, split circle validation 0.00967/0.00913/0.897,
+split oval 0.0153/0.0145/1.298 and cubic 0.00908/0.00871/0.4175.
+Oval volume 117.809725 analytically vs 117.898203 OCCT WASM.
+Full checks 2014/2016/2018/2019, four WebKit per mode each, final
+96 focused and one native adapter test passed. CAD changes local only.
