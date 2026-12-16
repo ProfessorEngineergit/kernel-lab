@@ -76,6 +76,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ae | local | done | Validate tilted placement directions independently from points. |
 | I2af | local | done | Preserve reversed arc and spline edge orientation. |
 | I2ag | local | done | Normalize geometry and placements independently for explicit mixed-unit contexts. Web offer: persistent BREP codec. |
+| R1u | local | active at bc0672d | Resolve trimmed STEP edge orientation through nested curve wrappers. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
