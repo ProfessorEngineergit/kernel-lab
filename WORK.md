@@ -75,6 +75,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ad | local | active at 7b8c369 | Handle whitespace, quoted delimiters and incomplete STEP assembly links. |
 | I2ae | local | active at d23ae20 | Compare tilted frame projections and reject degenerate directions. |
 | I2af | local | active at 7b8c469 | Preserve reversed conic and spline edge orientation in STEP outlines. |
+| I2ag | local | active at 44f8e47 | Resolve mixed STEP length units on explicit assembly contexts. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
