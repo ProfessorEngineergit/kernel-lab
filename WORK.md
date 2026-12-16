@@ -71,6 +71,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2z | local | active at 33d46f4 | Resolve deep STEP placement chains and decline cyclic previews. |
 | I2aa | local | active at d1a2cd4 | Place mapped STEP previews using explicit Cartesian operator axes. |
 | I2ab | local | active at 89cd317 | Check nonidentity source frames against actual mapped solids. |
+| I2ac | local | active at a110a26 | Match signed STEP placement defaults on coordinate planes. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
