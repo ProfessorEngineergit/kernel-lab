@@ -56,6 +56,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1n | local | done | Check split circular rims and preserve individual walls. |
 | E1o | local | done | Check split elliptical rims with matching axes. |
 | R1m | local | done | Reject collapsed mixed edges and zero-area loops. Web offer: arbitrary trimmed curve intersections. |
+| R1n | local | active at aebfe3b | Check circular bores against mixed arc and line rims. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
