@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2ad, I2ae, I2af, I2ag
+## Local work — R1u, I2ah, I2ai, I2aj, I2ak, I2al, I2am, I2an
 
-Explicit mixed-unit STEP maps now preview in millimetres. Next check trim orientation through STEP curve wrappers and missing conic frames. Unassigned mixed units and persistent OPFS import remain open.
+STEP edge direction now includes nested trim senses. Reversed swept bases refuse. Next check STEP style overrides and repeated placement colours. Persistent BREP storage remains open.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

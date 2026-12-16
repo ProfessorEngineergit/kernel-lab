@@ -105,7 +105,40 @@ impl<'a> Imp<'a> {
         Ok(Curve::Nurbs(Box::new(Nurbs::new(axis.degree, &poles, w.as_deref(), &axis.knots, &axis.mults))))
     }
     fn curve(&self, r: &Val) -> R<Curve> {
-        let e = self.ent(r)?;
+        let (curve, forward) = self.oriented_curve(r)?;
+        if !forward {
+            return Err("STEP: reversed swept surface basis unsupported".into());
+        }
+        Ok(curve)
+    }
+    // EDGE_CURVE sense is relative to the outermost wrapper. Each
+    // reversed trim flips its direction relative to the analytic basis.
+    fn oriented_curve(&self, r: &Val) -> R<(Curve, bool)> {
+        let mut e = self.ent(r)?;
+        let mut forward = true;
+        let mut seen = crate::fxhash::FxSet::default();
+        loop {
+            let a = e.args();
+            match e.name() {
+                "TRIMMED_CURVE" => {
+                    let sense = a.get(4).and_then(Val::flag).ok_or("STEP: missing trim sense")?;
+                    forward = forward == sense;
+                }
+                "INTERSECTION_CURVE" if a.get(3).and_then(Val::en) == Some("CURVE_3D") => {}
+                "SURFACE_CURVE" | "SEAM_CURVE" => {}
+                _ => return Ok((self.basis_curve(e)?, forward)),
+            }
+            let next = a.get(1).ok_or("STEP: missing curve basis")?;
+            // The common case is a single wrapper. Allocate only for nested ones.
+            let basis = self.ent(next)?;
+            if matches!(basis.name(), "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "TRIMMED_CURVE")
+                && !seen.insert(next.r().ok_or("STEP: curve basis reference")?) {
+                return Err("STEP: cyclic curve wrappers".into());
+            }
+            e = basis;
+        }
+    }
+    fn basis_curve(&self, e: &Ent) -> R<Curve> {
         let a = e.args();
         Ok(match e.name() {
             "LINE" => {
@@ -126,8 +159,6 @@ impl<'a> Imp<'a> {
             }
             "B_SPLINE_CURVE_WITH_KNOTS" => self.nurbs_curve(e)?,
             _ if e.has("B_SPLINE_CURVE_WITH_KNOTS") => self.nurbs_curve(e)?,
-            "SURFACE_CURVE" | "SEAM_CURVE" => self.curve(&a[1])?,
-            "TRIMMED_CURVE" => self.curve(&a[1])?,
             n => return Err(format!("STEP: curve {n} unsupported")),
         })
     }
@@ -249,8 +280,8 @@ impl<'a> Imp<'a> {
         let a = args(e, "EDGE_CURVE")?;
         let va = self.vertex(&a[1])?;
         let vb = self.vertex(&a[2])?;
-        let mut c = self.curve(&a[3])?;
-        let same = a[4].flag().ok_or("STEP: edge sense")?;
+        let (mut c, forward) = self.oriented_curve(&a[3])?;
+        let same = a[4].flag().ok_or("STEP: edge sense")? == forward;
         let (v0, v1) = if same { (va, vb) } else { (vb, va) };
         let (p0, p1) = (self.b.verts[v0].p, self.b.verts[v1].p);
         let closed = v0 == v1;

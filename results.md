@@ -2836,3 +2836,26 @@ mixed-unit variants. A nested translation also matches. Median for
 100 preview boxes 13.44 to 13.47 ms (21 warm runs). Full checks
 2052/2054/2058/2060 and 45 final focused tests passed. WebKit STEP
 import passed in both modes each time. OPFS skipped there. CAD only.
+
+## R1u, I2ah–an — STEP trim direction and placed metadata
+
+A reversed trim plus reversed edge used to refuse a quarter sector.
+Descending parameters now give 75π/4 in both readers. Median warm
+Bezier import 0.126 ms vs OCCT WASM 1.877 ms (51 runs). Plain input
+0.130 to 0.128 ms. With contradictory ascending trim bounds bzk uses
+edge vertices (58.905) while OCCT gives 19.635. Bound validation remains
+open. Rust 76 passed. Development 1262/301/4, holdout 1019/309/13
+(pass/refuse/wrong), no transitions. 99 development BREP outputs
+byte-identical and 12 refusals unchanged.
+
+Local CAD df81fa7c, 6e014710, 4cb9d0d1, 110020d3. Incomplete conics
+and poles now give chords, overflow refuses. Preview of 100 boxes
+13.56 to 13.68 ms. CAD 5aed35e7, 969668f6, f54c376a handle ambiguous
+names and skip signature matching by source ID. Metadata for 1000
+placements of 500 faces each, half unknown: unstyled 7.66 to 0.043 ms,
+one face override 7.92 to 0.397 ms, solid colour 7.65 to 0.172 ms
+(21 warm medians). Across 111 development files the metadata matched
+and total scan time was flat (4.847 to 4.845 s). Discarded regex
+prefilter (4.92 to 5.43 s) and direct prefix checks (4.86 to 4.84 s).
+Full CAD checks 2062/2064/2064/2067/2068/2069/2069 passed.
+WebKit STEP import passed with bzk and hybrid, OPFS skipped there.

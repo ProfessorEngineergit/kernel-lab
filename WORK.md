@@ -76,14 +76,14 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ae | local | done | Validate tilted placement directions independently from points. |
 | I2af | local | done | Preserve reversed arc and spline edge orientation. |
 | I2ag | local | done | Normalize geometry and placements independently for explicit mixed-unit contexts. Web offer: persistent BREP codec. |
-| R1u | local | active at bc0672d | Resolve trimmed STEP edge orientation through nested curve wrappers. |
-| I2ah | local | active at 067e283 | Propagate reversed STEP trims through outline wrappers and verify against bzk. |
-| I2ai | local | active at 2a79778 | Guard STEP outline conic frames and radii. |
-| I2aj | local | active at 0471bec | Keep missing STEP curve references from shifting preview fields. |
-| I2ak | local | active at 121dc7e | Avoid per-face scratch storage in STEP metadata expansion. |
-| I2al | local | active at 42f888d | Resolve STEP part names through linked representations and cycles. |
-| I2am | local | active at 022d77d | Skip STEP signature voting when bzk supplies exact source IDs. |
-| I2an | local | active at 979e927 | Measure early STEP geometry filtering in metadata scans. |
+| R1u | local | done | Compose STEP trim and edge direction. Web offer: validate trim bounds against edge endpoints and reparameterize reversed swept bases. |
+| I2ah | local | done | Follow trim direction in outlines and quarter-sector imports. |
+| I2ai | local | done | Check conic frames, radii and viewport coordinates. |
+| I2aj | local | done | Keep incomplete references out of spline and arc previews. |
+| I2ak | local | done | Expand placed colours directly into a lazy buffer. |
+| I2al | local | done | Resolve linked product names with deterministic ties. |
+| I2am | local | done | Skip signature voting for source-addressed metadata. |
+| I2an | local | done | Discard geometry prefilters without a consistent development-file gain. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
