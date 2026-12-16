@@ -89,6 +89,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2aq | local | done | Separate rendering colours from related surface properties. |
 | R1v | local | active at 0f17b0f | Reject malformed STEP shell topology and missing orientation flags. |
 | I2ar | local | active at 39f745a | Check cached STEP bodies survive malformed topology in Bezier. |
+| I2as | local | active at 207037c | Limit shell styles to their own faces and inherit oriented shell colours. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
