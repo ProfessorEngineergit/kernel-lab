@@ -4,11 +4,12 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1i
+## Local work — E1j, E1k
 
-WebKit text extrusion works with separate planar solids. Next cover
-separated circular extrusions using conservative bounds per solid.
-Web offer: trimmed arcs and spline loop intersections.
+Separated straight, circular and elliptical extrusions can fuse even
+when aggregate bounds overlap. Next include polynomial spline profiles
+using conservative control hulls. Web offer: trimmed curve intersections
+when the component boxes overlap.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

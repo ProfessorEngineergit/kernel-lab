@@ -2719,3 +2719,15 @@ both. 65 Rust, 88 focused Bezier and 2011 full checks passed. Four WebKit
 curve scenarios passed in each mode including the original text case.
 Development BREP 99 identical, 12 refused. No status changes vs I2t,
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## E1j, E1k — separated curved extrusions
+
+The third tilted cylinder and the first pair of ellipses failed to fuse.
+Three components now keep nine faces. Two fusions, warm medians in ms
+(31 after four warmups) bzk/OCCT WASM 0.0241/2.117 for circles,
+0.0195/4.223 for ellipses. Volumes match 60π and 120π analytically.
+OCCT WASM returned 378.179 for the latter vs 376.991. Bounds checked
+against 360 points and a near-overlap. CAD daf745eb, 67 Rust tests,
+89 focused, 2012 full checks, four WebKit scenarios per mode passed.
+Development BREP 99 identical, 12 refused. No status changes vs E1i,
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.

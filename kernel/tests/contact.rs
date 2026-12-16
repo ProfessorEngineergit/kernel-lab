@@ -47,3 +47,23 @@ fn separate_components_fuse_even_when_their_combined_bounds_overlap() {
         assert_eq!(origins, expected);
     }
 }
+
+#[test]
+fn tilted_cylinders_keep_nonintersecting_components_and_rims() {
+    let x = [1., 0., 0.];
+    let axis = [0., 0.6, 0.8];
+    let rod = |p| cylinder_brep(p, axis, x, 2., 5.);
+    let pair = bzk::gprim::merge(&rod([0.; 3]), &rod([12., 15., 0.]));
+    let tool = rod([12., 0., 0.]);
+    for (a, b) in [(&pair, &tool), (&tool, &pair)] {
+        let (g, origins) = bzk::gbool::boolean_with_origins(a, b, BoolOp::Fuse).unwrap();
+        assert_eq!(g.solids.len(), 3);
+        assert_eq!(origins.len(), 9);
+        assert!((volume(&g).unwrap() - 60. * PI).abs() < 1e-8);
+        for (id, e) in g.edges.iter().enumerate() {
+            for &(fi, _, _) in &e.pcs {
+                assert!(g.faces[fi].wires.iter().flatten().any(|&(i, _)| i == id));
+            }
+        }
+    }
+}

@@ -138,14 +138,24 @@ pub(super) fn retry(a: &GBrep, b: &GBrep, ops: &[BoolOp]) -> Option<Vec<BooleanR
     super::boolean_ops(l, r, ops, 1e-3, true, &mut None).ok()
 }
 
-/// Only straight planar solids attain all coordinate extrema at vertices.
+fn conic(edge: &GEdge) -> Option<(Ax, f64, f64)> {
+    match edge.curve {
+        Some(Curve::Circle { ax, r }) => Some((ax, r, r)),
+        Some(Curve::Ellipse { ax, a, b }) => Some((ax, a, b)),
+        _ => None,
+    }
+}
+
+/// On planes, cylinders and linear extrusions a coordinate reaches its extrema on a boundary:
+/// it is affine along a ruling, including constant coordinates. Enclose
+/// conic trims by the complete ellipse, never just their seam vertices.
 /// Expand each box by topology tolerances so near contact still goes through
 /// the normal section and classification code.
-fn planar_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
+fn component_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
     if g.solids.is_empty()
         || g.edges
             .iter()
-            .any(|e| !matches!(e.curve, Some(Curve::Line { .. })))
+            .any(|e| !matches!(e.curve, Some(Curve::Line { .. })) && conic(e).is_none())
     {
         return None;
     }
@@ -158,11 +168,23 @@ fn planar_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
         for &shell in solid {
             for &fi in g.shells.get(shell)? {
                 let face = g.faces.get(fi)?;
-                if seen[fi] || !matches!(face.surf, Surface::Plane(_)) || !face.tol.is_finite() {
+                if seen[fi]
+                    || !matches!(
+                        face.surf,
+                        Surface::Plane(_) | Surface::Cyl(..) | Surface::Extrusion(..)
+                    )
+                    || !face.tol.is_finite()
+                {
                     return None;
                 }
                 seen[fi] = true;
-                if face.wires.is_empty() || face.wires.iter().any(|w| w.len() < 3) {
+                let short_line_wire = |wire: &Vec<(usize, bool)>| {
+                    wire.len() < 3
+                        && !wire
+                            .iter()
+                            .any(|&(ei, _)| g.edges.get(ei).and_then(conic).is_some())
+                };
+                if face.wires.is_empty() || face.wires.iter().any(short_line_wire) {
                     return None;
                 }
                 for &(ei, forward) in face.wires.iter().flatten() {
@@ -174,6 +196,20 @@ fn planar_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
                     }
                     *owner = part;
                     *used |= direction;
+                    if let Some((ax, a, b)) = conic(edge) {
+                        if !a.is_finite() || !b.is_finite() || a <= 0. || b <= 0. {
+                            return None;
+                        }
+                        for k in 0..3 {
+                            let radius = (a * ax.x[k]).hypot(b * ax.y[k]);
+                            let extent = radius + edge.tol.max(face.tol).max(1e-7);
+                            if !extent.is_finite() || !ax.o[k].is_finite() {
+                                return None;
+                            }
+                            lo[k] = lo[k].min(ax.o[k] - extent);
+                            hi[k] = hi[k].max(ax.o[k] + extent);
+                        }
+                    }
                     for id in [edge.v0, edge.v1] {
                         let v = g.verts.get(id)?;
                         if !v.tol.is_finite()
@@ -200,8 +236,8 @@ fn planar_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
 }
 
 pub(super) fn separate_fuse(a: &GBrep, b: &GBrep) -> Option<BooleanResult> {
-    let left = planar_boxes(a)?;
-    let right = planar_boxes(b)?;
+    let left = component_boxes(a)?;
+    let right = component_boxes(b)?;
     let (small, large) = if left.len() <= right.len() {
         (left, right)
     } else {
@@ -240,4 +276,27 @@ fn separate_fuse_requires_clearance_and_closed_planar_components() {
     assert!(separate_fuse(&a, &open).is_none());
     let cylinder = cylinder_brep([4., 0., 0.], z, x, 4., 1.);
     assert!(separate_fuse(&a, &cylinder).is_none());
+}
+
+#[test]
+fn tilted_ellipse_boxes_cover_extrema_between_seam_vertices() {
+    use crate::gprim::cylinder_brep;
+    let mut g = cylinder_brep([0.; 3], [0., 0., 1.], [0.6, 0.8, 0.], 5., 3.);
+    for edge in &mut g.edges[..2] {
+        let Some(Curve::Circle { ax, .. }) = edge.curve else {
+            unreachable!()
+        };
+        edge.curve = Some(Curve::Ellipse { ax, a: 5., b: 2. });
+    }
+    let rim = g.edges[0].curve.clone().unwrap();
+    g.faces[0].surf = Surface::Extrusion(Box::new(rim.clone()), [0., 0., 1.]);
+    let (lo, hi) = component_boxes(&g).unwrap()[0];
+    for i in 0..360 {
+        let p = rim.at((i as f64).to_radians());
+        assert!((0..3).all(|k| lo[k] <= p[k] && hi[k] >= p[k]));
+    }
+    let mut offset = [0.; 3];
+    offset[1] = 8.;
+    let other = cylinder_brep(offset, [0., 0., 1.], [1., 0., 0.], 4., 3.);
+    assert!(separate_fuse(&g, &other).is_none());
 }
