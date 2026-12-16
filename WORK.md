@@ -97,6 +97,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1x | local | active at 4a6ec8a | Validate Bezier translations, rotation axes, origins and angles before allocating new handles. |
 | R1y | local | active at d9f93bb | Disambiguate shared topology across separate Bezier shapes. |
 | E1p | local | active at 706c929 | Carry a profile along connected collinear sweep segments with extrusion. |
+| R1z | local | active at 1254056 | Check Bezier loft, revolution and wrap profile frames before axis construction. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
