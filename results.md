@@ -2859,3 +2859,14 @@ and total scan time was flat (4.847 to 4.845 s). Discarded regex
 prefilter (4.92 to 5.43 s) and direct prefix checks (4.86 to 4.84 s).
 Full CAD checks 2062/2064/2064/2067/2068/2069/2069 passed.
 WebKit STEP import passed with bzk and hybrid, OPFS skipped there.
+
+## I2ao–aq — STEP style precedence and colour variants
+
+Local CAD d2eee0e2, 1a36efc2 and 60965cd5. Reversed definition order
+previously lost overrides. A rooted chain now preserves its last
+colour, including black. Named and rendering colours resolve without
+using curve styles or unrelated properties. Metadata matched across
+111 development files (4.86 vs 4.89 s, single scan each). Full CAD
+checks 2070/2071/2072 passed. The socket screw timeout passed alone
+and on full retry. WebKit STEP import passed with bzk and hybrid each
+time. OPFS skipped there. No kernel changes.

@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1u, I2ah, I2ai, I2aj, I2ak, I2al, I2am, I2an
+## Local work — I2ao, I2ap, I2aq
 
-STEP edge direction now includes nested trim senses. Reversed swept bases refuse. Next check STEP style overrides and repeated placement colours. Persistent BREP storage remains open.
+Repeated STEP solids inherit source styles. Context-dependent overrides still need an occurrence path beyond the shared source ID. Next check oriented shell colour inheritance and malformed STEP shell references.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
