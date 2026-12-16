@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1m, E1n, E1o, R1m
+## Local work — R1n, R1o, R1p
 
-Bezier validates split circles and same-axis ellipses, preserves separate walls and rejects collapsed mixed edges. Next check partial arcs against circular bores. Web offer: general trimmed spline intersections and overlapping solid boxes.
+Bezier checks mixed paths against complete circles and ellipses. Next check polygonal openings against curved walls. Web offer: two trimmed spline loops, including tangency.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

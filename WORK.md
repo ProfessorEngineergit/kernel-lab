@@ -56,9 +56,9 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1n | local | done | Check split circular rims and preserve individual walls. |
 | E1o | local | done | Check split elliptical rims with matching axes. |
 | R1m | local | done | Reject collapsed mixed edges and zero-area loops. Web offer: arbitrary trimmed curve intersections. |
-| R1n | local | active at aebfe3b | Check circular bores against mixed arc and line rims. |
-| R1o | local | active at c1e9fad | Extend circular clearance checks to cubic and elliptical segments. |
-| R1p | local | active at 1618fa1 | Check full elliptical openings against trimmed curved walls. |
+| R1n | local | done | Check partial arcs against disks and circular holes. |
+| R1o | local | done | Bound cubic and elliptic chord errors against disks. |
+| R1p | local | done | Check elliptical holes against mixed rims. Web offer: intersect two trimmed spline loops. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

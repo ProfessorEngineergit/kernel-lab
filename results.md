@@ -2755,3 +2755,17 @@ split oval 0.0153/0.0145/1.298 and cubic 0.00908/0.00871/0.4175.
 Oval volume 117.809725 analytically vs 117.898203 OCCT WASM.
 Full checks 2014/2016/2018/2019, four WebKit per mode each, final
 96 focused and one native adapter test passed. CAD changes local only.
+
+## R1n–p — conic openings on curved walls
+
+CAD a032e672, 54405c62, a30f48ae reject 9, 10 and 7 invalid
+extrusions previously accepted. Bounded chord refinement refuses
+unresolved clearance. Two analytical sweeps of 1200 cases each matched
+acceptance and volume for circular and elliptical bores across rotated
+90°, 180° and 270° segments, both windings, heights and loop orders.
+Warm medians in ms (101 after four warmups, previous/new/OCCT WASM)
+semicircle 0.00808/0.00858/0.727, near-tangent cubic
+0.01196/0.01538/0.745, tilted oval 0.00992/0.01075/0.838.
+Last volume 192.42255 analytically vs 192.41859 OCCT WASM.
+Focused 98/100/102 and full 2021/2023/2025 passed. Native bridge
+test and four WebKit per mode passed each time. CAD only.
