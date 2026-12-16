@@ -106,6 +106,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1ad | local | active at 0f22394 | Trace trimmed polynomial spline spans and preserve internal knots in STEP display. |
 | I2ay | local | active at d820acb | Compare adaptive STEP outlines and selection counts over development files. |
 | I2az | local | active at 3bfaa79 | Keep STEP preview arcs attached to their vertices. |
+| I2ba | local | active at 7cde70c | Reuse STEP preview traces across representations with separate placements and units. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
