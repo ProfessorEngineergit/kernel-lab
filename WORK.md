@@ -59,9 +59,9 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1n | local | done | Check partial arcs against disks and circular holes. |
 | R1o | local | done | Bound cubic and elliptic chord errors against disks. |
 | R1p | local | done | Check elliptical holes against mixed rims. Web offer: intersect two trimmed spline loops. |
-| R1q | local | active at 7ce0b71 | Check polygonal openings against trimmed curved paths. |
-| R1r | local | active at 46e3b84 | Use bounded chord pairs for separate curved paths. Web offer: adjacent segment self-intersections. |
-| R1s | local | active at 296b8c1 | Reject nonadjacent contacts within a mixed extrusion loop. |
+| R1q | local | done | Check polygons against bounded chords of mixed paths. |
+| R1r | local | done | Check separate curved rims with adaptive chord pairs. |
+| R1s | local | done | Check nonadjacent edges in mixed paths. Web offer: adjacent segments crossing away from their shared endpoint. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

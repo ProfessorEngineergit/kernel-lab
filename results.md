@@ -2769,3 +2769,15 @@ semicircle 0.00808/0.00858/0.727, near-tangent cubic
 Last volume 192.42255 analytically vs 192.41859 OCCT WASM.
 Focused 98/100/102 and full 2021/2023/2025 passed. Native bridge
 test and four WebKit per mode passed each time. CAD only.
+
+## R1q–s — mixed profile contacts
+
+Local CAD a34ef001, f6b7bfde, c1386bf4. Previously accepted 24 invalid
+polygon/curve cases, 19 invalid curved pairs and six self-contacts.
+The new checks refuse them and preserve narrow clearances. Analytic
+sweeps matched acceptance and volume for 1200 polygon cases, 1200
+arc pairs and 800 single rims. Median ms before/after/OCCT WASM
+(101 after four warmups) 0.01033/0.01483/0.80596, 0.00958/0.01383/0.78517,
+0.00796/0.00929/0.40833. Focused 104/107/109, full 2027/2030/2032
+and four WebKit per mode each passed. Native bridge test passed.
+Unresolved contacts are refused. Adjacent edges still need separate checks.

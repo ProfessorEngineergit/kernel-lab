@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1n, R1o, R1p
+## Local work — R1q, R1r, R1s
 
-Bezier checks mixed paths against complete circles and ellipses. Next check polygonal openings against curved walls. Web offer: two trimmed spline loops, including tangency.
+Bezier rejects overlapping mixed paths and nonadjacent self-contacts. Web offer: adjacent edges crossing away from their shared endpoint. Next check STEP conversion measure types and nested factors.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
