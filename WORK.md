@@ -59,6 +59,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1n | local | done | Check partial arcs against disks and circular holes. |
 | R1o | local | done | Bound cubic and elliptic chord errors against disks. |
 | R1p | local | done | Check elliptical holes against mixed rims. Web offer: intersect two trimmed spline loops. |
+| R1q | local | active at 7ce0b71 | Check polygonal openings against trimmed curved paths. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
