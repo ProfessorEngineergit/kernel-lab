@@ -70,6 +70,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2y | local | done | Follow oriented faces for preview edges and inherited colour overrides. |
 | I2z | local | active at 33d46f4 | Resolve deep STEP placement chains and decline cyclic previews. |
 | I2aa | local | active at d1a2cd4 | Place mapped STEP previews using explicit Cartesian operator axes. |
+| I2ab | local | active at 89cd317 | Check nonidentity source frames against actual mapped solids. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
