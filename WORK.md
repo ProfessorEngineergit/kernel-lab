@@ -86,6 +86,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2an | local | done | Discard geometry prefilters without a consistent development-file gain. |
 | I2ao | local | active at 283f3e9 | Resolve same-target STEP style overrides in reference order. |
 | I2ap | local | active at fc5c221 | Read named STEP surface colours and validate RGB fields. |
+| I2aq | local | active at 3fa8ce5 | Read STEP rendering surface colours without picking unrelated property references. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
