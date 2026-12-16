@@ -62,6 +62,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1q | local | done | Check polygons against bounded chords of mixed paths. |
 | R1r | local | done | Check separate curved rims with adaptive chord pairs. |
 | R1s | local | done | Check nonadjacent edges in mixed paths. Web offer: adjacent segments crossing away from their shared endpoint. |
+| R1t | local | active at 64858d6 | Check STEP conversion dimensions and chained measure records. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
