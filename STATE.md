@@ -4,12 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1i, R1j
+## Local work — R1k, R1l
 
-Straight extrusions check polygon and circle boundaries. Remote sketch
-origins no longer cancel outer loop areas. Next check full ellipses
-inside polygonal boundaries using local unit-circle coordinates.
-Web offer in I2s remains open.
+Complete conics and straight rims checked. Text extrusion in WebKit
+isolated a disjoint fuse failure. E1i now in regression. Web offer:
+exact tests for trimmed arc and spline intersections remain open.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

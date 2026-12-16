@@ -2692,3 +2692,17 @@ Warm negative/positive offset pulls in ms (51 after four warmups) were
 0.0106/0.0097 vs 0.725/0.669 OCCT WASM. Development import measurements
 unchanged for all 99 readable files, 12 refusals. 83 focused, 2006 full
 tests and three WebKit scenarios per mode passed.
+
+## R1k, R1l — elliptical extrusion boundaries
+
+CAD 091c35b4. Tangency, intersections and nested openings accepted before.
+Fifteen invalid cases now refuse. The first subdivision attempt also refused
+a valid concentric rim at scale 0.9999998. A bound on the transformed
+radius keeps it. All 864 rotation, scale and clearance probes passed.
+Unresolved pairs refuse after 8192 intervals. No coverage for partial arcs.
+Warm pulls in ms (51 after four warmups), previous/current/OCCT WASM:
+ellipse inside box 0.0144/0.0104/0.872, slot inside ellipse 0.0128/0.0111/0.833,
+round bore inside ellipse 0.0099/0.0082/0.636. Analytic volumes and bzk
+299.4690, 92.5310, 87.9646. OCCT WASM differed at 299.2400, 92.7666,
+88.2408. That volume comparison failed. 2011 full checks passed.
+WebKit exposed a separate text failure tracked in E1i.
