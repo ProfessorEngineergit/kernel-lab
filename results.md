@@ -2814,3 +2814,14 @@ CAD 36dcb139. Six oriented faces previously gave an empty box preview.
 The outline now matches the direct box and both inherited and explicit
 face colours survive. 24 focused and 2039 full checks passed. WebKit
 STEP import passed in both modes. OPFS skipped there.
+
+## I2z–ac — STEP assembly previews
+
+CAD 47fb6abf, 1577ccbf, b4918614, 01c62b54. A 40-level assembly
+previously stopped after 34 transforms. Now 1000 levels compose and
+cycles return no preview. Rotated source minimum changed from (2,-33,1)
+to (-3,-32,1), matching bzk and OCCT WASM. Five signed axis defaults
+were wrong. All 96 rigid variants now match bzk bounds. Median preview
+of 100 boxes 13.46 to 13.39 ms over 21 warm runs. Full checks
+2042/2045/2048/2050, 35 final focused and WebKit STEP import in both
+modes passed. WebKit skips OPFS. Local adapter only.

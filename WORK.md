@@ -68,10 +68,10 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2w | local | done | Share STEP statement scanning and preserve quoted labels in previews. |
 | I2x | local | done | Resolve assigned preview scales. Web offer: lossless versioned BREP persistence for pure bzk. |
 | I2y | local | done | Follow oriented faces for preview edges and inherited colour overrides. |
-| I2z | local | active at 33d46f4 | Resolve deep STEP placement chains and decline cyclic previews. |
-| I2aa | local | active at d1a2cd4 | Place mapped STEP previews using explicit Cartesian operator axes. |
-| I2ab | local | active at 89cd317 | Check nonidentity source frames against actual mapped solids. |
-| I2ac | local | active at a110a26 | Match signed STEP placement defaults on coordinate planes. |
+| I2z | local | done | Resolve deep placement chains and refuse cycles. |
+| I2aa | local | done | Apply rigid Cartesian targets in the preview. |
+| I2ab | local | done | Express assembly targets in the source frame. |
+| I2ac | local | done | Match coordinate plane defaults. Web offer: YZ-only operator semantics. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
