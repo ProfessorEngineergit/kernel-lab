@@ -68,6 +68,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2w | local | done | Share STEP statement scanning and preserve quoted labels in previews. |
 | I2x | local | done | Resolve assigned preview scales. Web offer: lossless versioned BREP persistence for pure bzk. |
 | I2y | local | done | Follow oriented faces for preview edges and inherited colour overrides. |
+| I2z | local | active at 33d46f4 | Resolve deep STEP placement chains and decline cyclic previews. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
