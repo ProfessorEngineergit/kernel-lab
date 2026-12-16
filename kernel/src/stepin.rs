@@ -86,12 +86,32 @@ impl<'a> Imp<'a> {
         }
         self.dir(&v[1])
     }
+    fn radius(&self, v: &Val, apex: bool) -> R<f64> {
+        let raw = Self::num(v)?;
+        let r = raw * self.len;
+        if r.is_finite() && (r > 0. || (apex && raw == 0.)) {
+            Ok(r)
+        } else {
+            Err("STEP: invalid radius".into())
+        }
+    }
+    fn axis_or_z(&self, v: &Val) -> R<P3> {
+        if matches!(v, Val::Null) { Ok([0., 0., 1.]) } else { self.dir(v) }
+    }
     fn ax2(&self, r: &Val) -> R<Ax> {
         let e = self.ent(r)?;
         let a = args(e, "AXIS2_PLACEMENT_3D")?.get(..4).ok_or("STEP: incomplete placement")?;
         let o = self.point(&a[1])?;
-        let z = if matches!(a.get(2), Some(Val::Ref(_))) { self.dir(&a[2])? } else { [0.0, 0.0, 1.0] };
-        let x = if matches!(a.get(3), Some(Val::Ref(_))) { Some(self.dir(&a[3])?) } else { None };
+        let z = self.axis_or_z(&a[2])?;
+        let x = if matches!(a[3], Val::Null) {
+            None
+        } else {
+            let reference = self.dir(&a[3])?;
+            if len(cross(reference, z)) <= 1e-12 {
+                return Err("STEP: parallel placement axes".into());
+            }
+            Some(reference)
+        };
         Ok(Ax::new(o, z, x))
     }
     fn nurbs_curve(&self, e: &Ent) -> R<Curve> {
@@ -162,10 +182,10 @@ impl<'a> Imp<'a> {
                 let d = self.vector_dir(&a[2])?;
                 Curve::Line { p, d }
             }
-            "CIRCLE" => Curve::Circle { ax: self.ax2(&a[1])?, r: Self::num(&a[2])? * self.len },
+            "CIRCLE" => Curve::Circle { ax: self.ax2(&a[1])?, r: self.radius(&a[2], false)? },
             "ELLIPSE" => {
                 let ax = self.ax2(&a[1])?;
-                let (s1, s2) = (Self::num(&a[2])? * self.len, Self::num(&a[3])? * self.len);
+                let (s1, s2) = (self.radius(&a[2], false)?, self.radius(&a[3], false)?);
                 if s1 >= s2 {
                     Curve::Ellipse { ax, a: s1, b: s2 }
                 } else {
@@ -215,19 +235,18 @@ impl<'a> Imp<'a> {
         if a.len() < required {
             return Err(format!("STEP: incomplete {}", e.name()));
         }
-        let l = self.len;
         Ok(match e.name() {
             "PLANE" => Surface::Plane(self.ax2(&a[1])?),
-            "CYLINDRICAL_SURFACE" => Surface::Cyl(self.ax2(&a[1])?, Self::num(&a[2])? * l),
+            "CYLINDRICAL_SURFACE" => Surface::Cyl(self.ax2(&a[1])?, self.radius(&a[2], false)?),
             "CONICAL_SURFACE" => {
                 let ang = Self::num(&a[3])? * self.ang;
                 if !(ang.abs() > 1e-12 && ang.abs() < PI / 2.0) {
                     return Err("STEP: bad cone angle".into());
                 }
-                Surface::Cone(self.ax2(&a[1])?, Self::num(&a[2])? * l, ang)
+                Surface::Cone(self.ax2(&a[1])?, self.radius(&a[2], true)?, ang)
             }
-            "SPHERICAL_SURFACE" => Surface::Sphere(self.ax2(&a[1])?, Self::num(&a[2])? * l),
-            "TOROIDAL_SURFACE" => Surface::Torus(self.ax2(&a[1])?, Self::num(&a[2])? * l, Self::num(&a[3])? * l),
+            "SPHERICAL_SURFACE" => Surface::Sphere(self.ax2(&a[1])?, self.radius(&a[2], false)?),
+            "TOROIDAL_SURFACE" => Surface::Torus(self.ax2(&a[1])?, self.radius(&a[2], false)?, self.radius(&a[3], false)?),
             "SURFACE_OF_LINEAR_EXTRUSION" => {
                 let mut c = self.curve(&a[1])?;
                 // A B-spline base the file marks closed, whose ends meet with one tangent (as bzk
@@ -251,7 +270,7 @@ impl<'a> Imp<'a> {
                 let ax = self.ent(&a[2])?;
                 let aa = args(ax, "AXIS1_PLACEMENT")?.get(..3).ok_or("STEP: incomplete axis")?;
                 let o = self.point(&aa[1])?;
-                let d = if matches!(aa.get(2), Some(Val::Ref(_))) { self.dir(&aa[2])? } else { [0.0, 0.0, 1.0] };
+                let d = self.axis_or_z(&aa[2])?;
                 Surface::Revolution(Box::new(c), o, d)
             }
             _ if e.has("B_SPLINE_SURFACE_WITH_KNOTS") => self.nurbs_surface(e)?,

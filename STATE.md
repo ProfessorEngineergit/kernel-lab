@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1w, I2av, R1x, R1y, E1p, R1z, R1aa, I2aw
+## Local work — R1ab, I2ax, R1ac, R1ad, I2ay, I2az, I2ba, E1q
 
-Mixed unsupported solids now refuse instead of disappearing. Straight segmented sweeps work for one section outline. Next check STEP radii and degenerate reference axes, then spline outline precision. Context-specific colours still require occurrence identities.
+Prioritize all Bezier operations without fallback, then wider FreeCAD functionality. Compare workflow outcomes, reliability and speed independently of API compatibility. Next check imported pockets on transformed parts and edited supports. IGES and mesh packets remain missing. Persistent import reuse needs a versioned shape format.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

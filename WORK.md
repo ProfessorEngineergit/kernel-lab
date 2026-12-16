@@ -100,14 +100,14 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1z | local | done | Validate loft, revolution and wrap frames. |
 | R1aa | local | done | Respect chord and tangent limits on conic outlines within the sampling budget. |
 | I2aw | local | done | Verify restored, selected and reversed STEP outline ranges. |
-| R1ab | local | active at 5da5301 | Validate STEP conic dimensions and explicit placement axes. |
-| I2ax | local | active at 89843ae | Check conic import failures and retained bodies in Bezier. |
-| R1ac | local | active at 00903da | Bound chord error and tangent turn on cubic extrusion outlines. |
-| R1ad | local | active at 0f22394 | Trace trimmed polynomial spline spans and preserve internal knots in STEP display. |
-| I2ay | local | active at d820acb | Compare adaptive STEP outlines and selection counts over development files. |
-| I2az | local | active at 3bfaa79 | Keep STEP preview arcs attached to their vertices. |
-| I2ba | local | active at 7cde70c | Reuse STEP preview traces across representations with separate placements and units. |
-| E1q | local | active at 52b2fde | Rebuild a changed circular pocket on a STEP import through Bezier without fallback. |
+| R1ab | local | done | Reject invalid STEP radii and explicit placement axes. |
+| I2ax | local | done | Check retained STEP bodies after bad imports. |
+| R1ac | local | done | Bound cubic spline chord and tangent error. |
+| R1ad | local | done | Preserve internal knots in polynomial outlines. Web offer: rational and periodic NURBS bounds. |
+| I2ay | local | done | Compare development STEP outlines at two resolutions. |
+| I2az | local | done | Retain exact preview vertices and refuse inconsistent arcs. |
+| I2ba | local | done | Reuse local traces across representations. |
+| E1q | local | done | Check edited pockets on imported blocks and STEP round trips. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

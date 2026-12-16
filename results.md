@@ -2919,3 +2919,31 @@ Twelve scale and deflection combinations preserve restored and reordered
 ranges. CAD checks 2076/2077/2078/2081/2082/2083/2084 passed. WebKit
 STEP import, rotated grounding, circle, arc and ellipse passed in both
 modes. WebKit skipped OPFS. CAD changes local only.
+
+## R1ab, I2ax — STEP placements and radii
+
+Explicit bad axes and invalid scaled radii now refuse. Omitted axes and cone apex remain valid.
+86 Rust tests passed. No outcome changes from 5da5301. Development 1262/301/4,
+holdout 1019/309/13 pass/refuse/wrong. Development STEP bodies 99 identical, 12 refused.
+Local CAD 0acf562f checks eight invalid inputs and recovery. Warm sector median
+0.126 to 0.127 ms vs OCCT WASM 3.326 ms (51 runs).
+
+## R1ac–ad, I2ay–ba — Bezier display and preview
+
+Local CAD fa0d1bc4, 260b7f0c. Cubic sag/turn 0.000731 mm/0.12435 rad
+now within 0.0001 mm/0.02 rad. Default arch 138 to 42 points, 16.29 to
+7.87 µs. Fine arch 138 to 618 points, 10.08 to 29.5 µs. Three bridge tests
+passed. For 99 development imports, 12 refusals, no line count changes.
+Default 116367 to 90672 points, 10.63 to 10.45 ms. Fine 408354 to 413711,
+19.74 to 21.70 ms. CAD 155d659c keeps preview vertices attached.
+88c23fec traces shared rims once. Synthetic 250 arcs, 31 warm medians,
+one representation 0.422 to 0.409 ms, 32 representations 6.589 to 2.003 ms.
+WebKit STEP and ellipse/spline cases passed in both modes. OPFS skipped.
+
+## E1q — STEP pocket edits
+
+Local CAD 32273b31. Nine rebuilds with radius 5/9/5 at depths 7/15/20
+preserve the wall name within each depth and analytical volume through STEP.
+Warm batch median including checks and export/reimport 10.45 ms vs OCCT
+WASM 139.36 ms (nine batches). CAD checks 2085–2089 passed. The adapter
+still lacks importIges, meshPacket and adoptMeshes. splitForMeshing returns null.
