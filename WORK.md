@@ -98,6 +98,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1y | local | active at d9f93bb | Disambiguate shared topology across separate Bezier shapes. |
 | E1p | local | active at 706c929 | Carry a profile along connected collinear sweep segments with extrusion. |
 | R1z | local | active at 1254056 | Check Bezier loft, revolution and wrap profile frames before axis construction. |
+| R1aa | local | active at ddd65bd | Enforce chord and tangent limits on elliptical and circular Bezier outlines. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
