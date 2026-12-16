@@ -2706,3 +2706,16 @@ round bore inside ellipse 0.0099/0.0082/0.636. Analytic volumes and bzk
 299.4690, 92.5310, 87.9646. OCCT WASM differed at 299.2400, 92.7666,
 88.2408. That volume comparison failed. 2011 full checks passed.
 WebKit exposed a separate text failure tracked in E1i.
+
+## E1i — disconnected planar regions
+
+WebKit text "Hi" failed on the third extrusion. The first two parts'
+combined bounds overlapped the third while each individual box was clear.
+Fuse now merges closed straight-sided components with disjoint expanded
+boxes, retaining face ancestry. Curved and touching inputs stay on the
+existing path. Two fusions of the three outlines (31 warm samples after
+four warmups) took 0.051 ms vs 6.645 ms OCCT WASM. Volume 885.293878 in
+both. 65 Rust, 88 focused Bezier and 2011 full checks passed. Four WebKit
+curve scenarios passed in each mode including the original text case.
+Development BREP 99 identical, 12 refused. No status changes vs I2t,
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.

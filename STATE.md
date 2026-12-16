@@ -4,11 +4,11 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1k, R1l
+## Local work — E1i
 
-Complete conics and straight rims checked. Text extrusion in WebKit
-isolated a disjoint fuse failure. E1i now in regression. Web offer:
-exact tests for trimmed arc and spline intersections remain open.
+WebKit text extrusion works with separate planar solids. Next cover
+separated circular extrusions using conservative bounds per solid.
+Web offer: trimmed arcs and spline loop intersections.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

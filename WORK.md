@@ -48,7 +48,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1j | local | done | Stabilize loop orientation and cap measurements for distant sketch origins. |
 | R1k | local | done | Check full ellipses against polygon rims. |
 | R1l | local | done | Bound complete ellipse and circle pairs, including rotated bores. |
-| E1i | local | active at e810acc | Reproduce multi-region text extrusion in WebKit and support separate islands. |
+| E1i | local | done | Fuse separated planar components with overlapping aggregate bounds. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

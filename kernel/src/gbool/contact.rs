@@ -137,3 +137,107 @@ pub(super) fn retry(a: &GBrep, b: &GBrep, ops: &[BoolOp]) -> Option<Vec<BooleanR
     };
     super::boolean_ops(l, r, ops, 1e-3, true, &mut None).ok()
 }
+
+/// Only straight planar solids attain all coordinate extrema at vertices.
+/// Expand each box by topology tolerances so near contact still goes through
+/// the normal section and classification code.
+fn planar_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
+    if g.solids.is_empty()
+        || g.edges
+            .iter()
+            .any(|e| !matches!(e.curve, Some(Curve::Line { .. })))
+    {
+        return None;
+    }
+    let mut boxes = Vec::with_capacity(g.solids.len());
+    let mut seen = vec![false; g.faces.len()];
+    let mut uses = vec![(usize::MAX, 0u8); g.edges.len()];
+    for (part, solid) in g.solids.iter().enumerate() {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for &shell in solid {
+            for &fi in g.shells.get(shell)? {
+                let face = g.faces.get(fi)?;
+                if seen[fi] || !matches!(face.surf, Surface::Plane(_)) || !face.tol.is_finite() {
+                    return None;
+                }
+                seen[fi] = true;
+                if face.wires.is_empty() || face.wires.iter().any(|w| w.len() < 3) {
+                    return None;
+                }
+                for &(ei, forward) in face.wires.iter().flatten() {
+                    let edge = g.edges.get(ei)?;
+                    let (owner, used) = &mut uses[ei];
+                    let direction = if forward != face.rev { 1 } else { 2 };
+                    if (*owner != usize::MAX && *owner != part) || *used & direction != 0 {
+                        return None;
+                    }
+                    *owner = part;
+                    *used |= direction;
+                    for id in [edge.v0, edge.v1] {
+                        let v = g.verts.get(id)?;
+                        if !v.tol.is_finite()
+                            || !edge.tol.is_finite()
+                            || !v.p.iter().all(|x| x.is_finite())
+                        {
+                            return None;
+                        }
+                        let tol = v.tol.max(edge.tol).max(face.tol).max(1e-7);
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(v.p[k] - tol);
+                            hi[k] = hi[k].max(v.p[k] + tol);
+                        }
+                    }
+                }
+            }
+        }
+        if (0..3).any(|k| lo[k] >= hi[k]) {
+            return None;
+        }
+        boxes.push((lo, hi));
+    }
+    (seen.into_iter().all(|v| v) && uses.iter().all(|&(_, mask)| mask == 3)).then_some(boxes)
+}
+
+pub(super) fn separate_fuse(a: &GBrep, b: &GBrep) -> Option<BooleanResult> {
+    let left = planar_boxes(a)?;
+    let right = planar_boxes(b)?;
+    let (small, large) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let tree = crate::bvh::Bvh::new(&small, |_| true);
+    let mut candidates = Vec::new();
+    for (lo, hi) in large {
+        candidates.clear();
+        tree.query(lo, hi, &mut candidates);
+        for &id in &candidates {
+            let (min, max) = small[id as usize];
+            if !(0..3).any(|k| hi[k] < min[k] || max[k] < lo[k]) {
+                return None;
+            }
+        }
+    }
+    let origins = (0..a.faces.len())
+        .map(|i| (0, i))
+        .chain((0..b.faces.len()).map(|i| (1, i)))
+        .collect();
+    Some((crate::gprim::merge(a, b), origins))
+}
+
+#[test]
+fn separate_fuse_requires_clearance_and_closed_planar_components() {
+    use crate::gprim::{box_brep, cylinder_brep};
+    let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let block = |offset| box_brep([offset, 0., 0.], x, y, z, [1.; 3]);
+    let a = block(0.);
+    for offset in [0.5, 1., 1. + 1e-8] {
+        assert!(separate_fuse(&a, &block(offset)).is_none());
+    }
+    let mut open = block(3.);
+    open.faces[0].wires[0].pop();
+    assert!(separate_fuse(&a, &open).is_none());
+    let cylinder = cylinder_brep([4., 0., 0.], z, x, 4., 1.);
+    assert!(separate_fuse(&a, &cylinder).is_none());
+}

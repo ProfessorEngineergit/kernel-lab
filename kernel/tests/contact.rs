@@ -28,3 +28,22 @@ fn tangent() {
         assert!(volume(&g).unwrap() < 1000. + 150. * PI - 1e-5);
     }
 }
+
+#[test]
+fn separate_components_fuse_even_when_their_combined_bounds_overlap() {
+    let block = |o| box_brep(o, [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [2., 3., 5.]);
+    let left = block([0.; 3]);
+    let dot = block([10., 10., 0.]);
+    let stem = block([10., 0., 0.]);
+    let pair = bzk::gprim::merge(&left, &dot);
+    for (a, b) in [(&pair, &stem), (&stem, &pair)] {
+        let (g, origins) = bzk::gbool::boolean_with_origins(a, b, BoolOp::Fuse).unwrap();
+        assert_eq!(g.solids.len(), 3);
+        assert!((volume(&g).unwrap() - 90.).abs() < 1e-8);
+        let expected: Vec<_> = (0..a.faces.len())
+            .map(|i| (0, i))
+            .chain((0..b.faces.len()).map(|i| (1, i)))
+            .collect();
+        assert_eq!(origins, expected);
+    }
+}

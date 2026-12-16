@@ -1510,6 +1510,11 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
 
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
+    if matches!(op, [BoolOp::Fuse]) {
+        if let Some(result) = contact::separate_fuse(a, b) {
+            return Ok(vec![result]);
+        }
+    }
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if std::env::var_os("BZK_NOEXACT").is_none() {
         let t0 = std::time::Instant::now();
