@@ -81,6 +81,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ai | local | active at 2a79778 | Guard STEP outline conic frames and radii. |
 | I2aj | local | active at 0471bec | Keep missing STEP curve references from shifting preview fields. |
 | I2ak | local | active at 121dc7e | Avoid per-face scratch storage in STEP metadata expansion. |
+| I2al | local | active at 42f888d | Resolve STEP part names through linked representations and cycles. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
