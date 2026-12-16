@@ -101,6 +101,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1aa | local | done | Respect chord and tangent limits on conic outlines within the sampling budget. |
 | I2aw | local | done | Verify restored, selected and reversed STEP outline ranges. |
 | R1ab | local | active at 5da5301 | Validate STEP conic dimensions and explicit placement axes. |
+| I2ax | local | active at 89843ae | Check conic import failures and retained bodies in Bezier. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
