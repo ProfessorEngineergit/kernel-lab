@@ -4,12 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — E1j, E1k
+## Local work — E1l
 
-Separated straight, circular and elliptical extrusions can fuse even
-when aggregate bounds overlap. Next include polynomial spline profiles
-using conservative control hulls. Web offer: trimmed curve intersections
-when the component boxes overlap.
+Separated spline extrusions use conservative control hulls. Web offer: trimmed curve intersections when the boxes overlap.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

@@ -51,7 +51,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1i | local | done | Fuse separated planar components with overlapping aggregate bounds. |
 | E1j | local | done | Bound circular extrusion rims by their complete circles. |
 | E1k | local | done | Cover rotated ellipses and ruled sides in disjoint fuses. |
-| E1l | local | active at c0b70ae | Bound positive-weight spline edges for separate extruded regions. |
+| E1l | local | done | Bound positive-weight spline edges for disjoint extrusions. |
 | E1m | local | active at a239d89 | Check thin extruded rims bounded by arcs in the CAD adapter. |
 | E1n | local | active at 656c08e | Check circular bores against complete rims made from multiple arcs. |
 | E1o | local | active at a3edf7a | Validate full elliptical profiles assembled from multiple arcs. |

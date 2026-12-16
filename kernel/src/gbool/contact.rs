@@ -146,17 +146,47 @@ fn conic(edge: &GEdge) -> Option<(Ax, f64, f64)> {
     }
 }
 
+// A spline with positive weights is contained in the convex hull of its
+// Euclidean poles on the knot domain. Do not extrapolate this bound.
+fn include_spline(n: &Nurbs, edge: &GEdge, tol: f64, lo: &mut P3, hi: &mut P3) -> Option<()> {
+    let count = n.pw.len();
+    let degree = n.kn.deg;
+    if degree == 0
+        || degree >= count
+        || degree > 15
+        || n.kn.k.len() != count + degree + 1
+        || !n.kn.k.iter().all(|v| v.is_finite())
+        || n.kn.k.windows(2).any(|p| p[0] > p[1])
+    {
+        return None;
+    }
+    let (a, b) = n.kn.domain();
+    if a >= b || ![edge.t0, edge.t1].iter().all(|t| (a..=b).contains(t)) {
+        return None;
+    }
+    for p in &n.pw {
+        if !p[3].is_finite() || p[3] <= 0. {
+            return None;
+        }
+        for k in 0..3 {
+            let x = p[k] / p[3];
+            if !x.is_finite() {
+                return None;
+            }
+            lo[k] = lo[k].min(x - tol);
+            hi[k] = hi[k].max(x + tol);
+        }
+    }
+    Some(())
+}
+
 /// On planes, cylinders and linear extrusions a coordinate reaches its extrema on a boundary:
 /// it is affine along a ruling, including constant coordinates. Enclose
 /// conic trims by the complete ellipse, never just their seam vertices.
 /// Expand each box by topology tolerances so near contact still goes through
 /// the normal section and classification code.
 fn component_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
-    if g.solids.is_empty()
-        || g.edges
-            .iter()
-            .any(|e| !matches!(e.curve, Some(Curve::Line { .. })) && conic(e).is_none())
-    {
+    if g.solids.is_empty() || g.edges.iter().any(|e| e.curve.is_none()) {
         return None;
     }
     let mut boxes = Vec::with_capacity(g.solids.len());
@@ -180,9 +210,14 @@ fn component_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
                 seen[fi] = true;
                 let short_line_wire = |wire: &Vec<(usize, bool)>| {
                     wire.len() < 3
-                        && !wire
-                            .iter()
-                            .any(|&(ei, _)| g.edges.get(ei).and_then(conic).is_some())
+                        && !wire.iter().any(|&(ei, _)| {
+                            matches!(
+                                g.edges.get(ei).and_then(|e| e.curve.as_ref()),
+                                Some(
+                                    Curve::Circle { .. } | Curve::Ellipse { .. } | Curve::Nurbs(_)
+                                )
+                            )
+                        })
                 };
                 if face.wires.is_empty() || face.wires.iter().any(short_line_wire) {
                     return None;
@@ -196,7 +231,15 @@ fn component_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
                     }
                     *owner = part;
                     *used |= direction;
-                    if let Some((ax, a, b)) = conic(edge) {
+                    if let Some(Curve::Nurbs(n)) = &edge.curve {
+                        include_spline(
+                            n,
+                            edge,
+                            edge.tol.max(face.tol).max(1e-7),
+                            &mut lo,
+                            &mut hi,
+                        )?;
+                    } else if let Some((ax, a, b)) = conic(edge) {
                         if !a.is_finite() || !b.is_finite() || a <= 0. || b <= 0. {
                             return None;
                         }
@@ -299,4 +342,34 @@ fn tilted_ellipse_boxes_cover_extrema_between_seam_vertices() {
     offset[1] = 8.;
     let other = cylinder_brep(offset, [0., 0., 1.], [1., 0., 0.], 4., 3.);
     assert!(separate_fuse(&g, &other).is_none());
+}
+
+#[test]
+fn spline_bounds_use_euclidean_poles_and_reject_extrapolation() {
+    let poles = [[0., 0., 0.], [1., 8., 0.], [2., 8., 0.], [3., 0., 0.]];
+    let mut n = Nurbs::new(3, &poles, Some(&[1., 0.25, 0.5, 1.]), &[0., 1.], &[4, 4]);
+    let mut e = GEdge {
+        curve: None,
+        t0: 0.,
+        t1: 1.,
+        v0: 0,
+        v1: 1,
+        tol: 1e-7,
+        pcs: Vec::new(),
+    };
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    include_spline(&n, &e, 1e-7, &mut lo, &mut hi).unwrap();
+    assert!(hi[1] >= 8.);
+    for i in 0..=100 {
+        let p = n.d1(i as f64 / 100.).0;
+        assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]));
+    }
+    e.t0 = -0.1;
+    assert!(include_spline(&n, &e, 1e-7, &mut lo, &mut hi).is_none());
+    e.t0 = 0.;
+    for w in [0., -1., f64::NAN] {
+        n.pw[1][3] = w;
+        assert!(include_spline(&n, &e, 1e-7, &mut lo, &mut hi).is_none());
+    }
 }

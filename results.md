@@ -2731,3 +2731,12 @@ against 360 points and a near-overlap. CAD daf745eb, 67 Rust tests,
 89 focused, 2012 full checks, four WebKit scenarios per mode passed.
 Development BREP 99 identical, 12 refused. No status changes vs E1i,
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## E1l — separated spline walls
+
+CAD 0dd5dc42. Three tilted cubic arches now fuse into three solids of
+combined volume 90. Previously the first pair failed. Two fusions took
+0.0308 ms vs 5.061 ms OCCT WASM (median of 31 after four warmups).
+68 Rust tests, 90 focused, 2013 full and four WebKit per mode passed.
+Development BREP 99 identical, 12 refused. No status changes vs E1k,
+development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
