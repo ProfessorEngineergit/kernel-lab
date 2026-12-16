@@ -104,6 +104,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2ax | local | active at 89843ae | Check conic import failures and retained bodies in Bezier. |
 | R1ac | local | active at 00903da | Bound chord error and tangent turn on cubic extrusion outlines. |
 | R1ad | local | active at 0f22394 | Trace trimmed polynomial spline spans and preserve internal knots in STEP display. |
+| I2ay | local | active at d820acb | Compare adaptive STEP outlines and selection counts over development files. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
