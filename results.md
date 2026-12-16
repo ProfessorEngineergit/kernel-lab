@@ -2807,3 +2807,10 @@ Median for 5000 labelled parts 8.88 to 9.60 ms. Preview of 100 boxes
 17.99 to 16.98 ms (21 warm runs each). Full checks 2034/2035/2037,
 22 focused checks and STEP import in WebKit in both modes passed.
 The OPFS test is skipped by WebKit.
+
+## I2y — oriented faces
+
+CAD 36dcb139. Six oriented faces previously gave an empty box preview.
+The outline now matches the direct box and both inherited and explicit
+face colours survive. 24 focused and 2039 full checks passed. WebKit
+STEP import passed in both modes. OPFS skipped there.

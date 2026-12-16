@@ -67,7 +67,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2v | local | done | Ignore quoted and commented IDs in STEP names and colours. |
 | I2w | local | done | Share STEP statement scanning and preserve quoted labels in previews. |
 | I2x | local | done | Resolve assigned preview scales. Web offer: lossless versioned BREP persistence for pure bzk. |
-| I2y | local | active at 483ae2e | Resolve oriented STEP face aliases for colour and preview lookups. |
+| I2y | local | done | Follow oriented faces for preview edges and inherited colour overrides. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

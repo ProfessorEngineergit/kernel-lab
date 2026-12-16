@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2v, I2w, I2x
+## Local work — I2y
 
-STEP previews resolve assigned lengths and decline mixed scales. Next resolve oriented face aliases for STEP colour overrides. Persistent bzk OPFS import needs a lossless, versioned codec.
+Bezier previews follow oriented faces. Next check STEP mapped occurrences and transformation chains in the outline. Persistent bzk OPFS import needs a lossless, versioned codec.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
