@@ -58,6 +58,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1m | local | done | Reject collapsed mixed edges and zero-area loops. Web offer: arbitrary trimmed curve intersections. |
 | R1n | local | active at aebfe3b | Check circular bores against mixed arc and line rims. |
 | R1o | local | active at c1e9fad | Extend circular clearance checks to cubic and elliptical segments. |
+| R1p | local | active at 1618fa1 | Check full elliptical openings against trimmed curved walls. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
