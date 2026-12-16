@@ -52,6 +52,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1j | local | done | Bound circular extrusion rims by their complete circles. |
 | E1k | local | done | Cover rotated ellipses and ruled sides in disjoint fuses. |
 | E1l | local | active at c0b70ae | Bound positive-weight spline edges for separate extruded regions. |
+| E1m | local | active at a239d89 | Check thin extruded rims bounded by arcs in the CAD adapter. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
