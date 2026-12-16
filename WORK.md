@@ -64,9 +64,9 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1s | local | done | Check nonadjacent edges in mixed paths. Web offer: adjacent segments crossing away from their shared endpoint. |
 | R1t | local | done | Check STEP conversion dimensions and follow acyclic conversion chains. |
 | I2u | local | done | Verify converted scales and retained geometry after invalid input. |
-| I2v | local | active at 6a64c3c | Keep quoted labels and comments out of STEP metadata references. |
-| I2w | local | active at 69c98f1 | Share STEP statement boundaries with the preview and protect quoted coordinates. |
-| I2x | local | active at e3c0af7 | Resolve STEP preview scales from referenced length units instead of matching labels. |
+| I2v | local | done | Ignore quoted and commented IDs in STEP names and colours. |
+| I2w | local | done | Share STEP statement scanning and preserve quoted labels in previews. |
+| I2x | local | done | Resolve assigned preview scales. Web offer: lossless versioned BREP persistence for pure bzk. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

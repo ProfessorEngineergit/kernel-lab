@@ -2796,3 +2796,14 @@ passed in hybrid only. Pure bzk retains one in-memory shape and writes
 no persistent BREP. Resume with a lossless, versioned kernel codec.
 Development BREP 99 identical, 12 refused. No status changes vs E1l
 development 1262/301/4 and holdout 1019/309/13 passed/refused/wrong.
+
+## I2v–x — STEP labels, comments and preview units
+
+CAD 696e8f25, d1ed3342, b7c72265. Quoted IDs no longer change face
+colours. Labels containing delimiters and comments no longer break
+the cylinder preview. A foot now previews as 304.8 mm instead of 1 mm.
+Mixed scales, cycles and incompatible conversion values skip the preview.
+Median for 5000 labelled parts 8.88 to 9.60 ms. Preview of 100 boxes
+17.99 to 16.98 ms (21 warm runs each). Full checks 2034/2035/2037,
+22 focused checks and STEP import in WebKit in both modes passed.
+The OPFS test is skipped by WebKit.
