@@ -64,6 +64,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1s | local | done | Check nonadjacent edges in mixed paths. Web offer: adjacent segments crossing away from their shared endpoint. |
 | R1t | local | active at 64858d6 | Check STEP conversion dimensions and chained measure records. |
 | I2u | local | active at 74a17cb | Verify converted STEP scales across Bezier byte and string imports. |
+| I2v | local | active at 6a64c3c | Keep quoted labels and comments out of STEP metadata references. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
