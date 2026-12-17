@@ -888,6 +888,55 @@ impl<'a> Imp<'a> {
     }
 
     /// A degenerate edge at the start vertex of `next`, from parameter point p along u by d.
+    /// On a bounded spline surface with a collapsed boundary line (a pole), consecutive uses
+    /// meet at the same point but at different parameters along that line: a degenerate edge
+    /// along the line joins them, as in OCCT's representation. The junction must lie on a
+    /// boundary line of the domain, the whole segment between the two parameter points must map
+    /// to the one point, and the partial along it must vanish.
+    fn fix_spline_poles(&mut self, f: usize, wires: &mut [Vec<(usize, bool)>]) {
+        let surf = self.b.faces[f].surf.clone();
+        let Surface::Nurbs(ns) = &surf else { return };
+        let ((ul, uh), (vl, vh)) = (ns.ku.domain(), ns.kv.domain());
+        for w in wires.iter_mut() {
+            let n = w.len();
+            let se: Vec<(P2, P2)> = w
+                .iter()
+                .map(|&(e, fw)| {
+                    let pc = self.base_pc(e, f).0.clone();
+                    ends(&pc, &self.b.edges[e], fw)
+                })
+                .collect();
+            let mut out = Vec::with_capacity(n + 2);
+            for i in 0..n {
+                let (_, p) = se[(i + n - 1) % n];
+                let (a, _) = se[i];
+                let (du, dv) = (a[0] - p[0], a[1] - p[1]);
+                let (sp, su, sv) = surf.d1(p[0], p[1]);
+                let scale = 1.0 + len(sp);
+                let on = |x: f64, lo: f64, hi: f64| (x - lo).abs() <= 1e-9 * (hi - lo) || (x - hi).abs() <= 1e-9 * (hi - lo);
+                let along_v = du.abs() <= 1e-9 * (uh - ul) && dv.abs() > 1e-9 * (vh - vl) && on(p[0], ul, uh);
+                let along_u = dv.abs() <= 1e-9 * (vh - vl) && du.abs() > 1e-9 * (uh - ul) && on(p[1], vl, vh);
+                let flat = (along_v && dot(sv, sv) <= 1e-12 * dot(su, su)) || (along_u && dot(su, su) <= 1e-12 * dot(sv, sv));
+                let collapsed = flat
+                    && (0..=8).all(|k| {
+                        let t = k as f64 / 8.0;
+                        dist(sp, surf.at(p[0] + t * du, p[1] + t * dv)) <= 1e-9 * scale
+                    });
+                if collapsed {
+                    let (e, fw) = w[i];
+                    let v = if fw { self.b.edges[e].v0 } else { self.b.edges[e].v1 };
+                    let l = (du * du + dv * dv).sqrt();
+                    self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: l, v0: v, v1: v, tol: 1e-7, pcs: Vec::new() });
+                    let de = self.b.edges.len() - 1;
+                    self.pcs.insert((de, f), (PCurve::Line { o: p, d: [du / l, dv / l] }, 0.0));
+                    out.push((de, true));
+                }
+                out.push(w[i]);
+            }
+            *w = out;
+        }
+    }
+
     fn degen(&mut self, f: usize, next: (usize, bool), p: P2, d: f64, out: &mut Vec<(usize, bool)>) {
         if d.abs() < 1e-12 {
             return;
@@ -1425,6 +1474,9 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             }
             if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) {
                 im.fix_singular(fi, &mut wires);
+            }
+            if !periodic && matches!(im.b.faces[fi].surf, Surface::Nurbs(_)) && std::env::var_os("BZK_NO_SPLINE_POLE").is_none() {
+                im.fix_spline_poles(fi, &mut wires);
             }
             if periodic {
                 let wind: Vec<[i64; 2]> = wires.iter().map(|w| im.chain(fi, w).1).collect();

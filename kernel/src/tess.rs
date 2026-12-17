@@ -171,6 +171,64 @@ fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
     }
 }
 
+/// A spline face bounded by a collapsed boundary line (a pole: a degenerate edge along a
+/// boundary of the domain): the parameter free along the line and the number of samples across
+/// it, one per `ang` of turning round the pole (the directions from the pole to points just
+/// inside the line). None when the face has no such line or the switch BZK_NO_POLE_ROWS is set.
+fn pole_rows(b: &GBrep, fi: usize, ang: f64) -> Option<(usize, usize)> {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("BZK_NO_POLE_ROWS").is_some()) {
+        return None;
+    }
+    let f = &b.faces[fi];
+    let Surface::Nurbs(ns) = &f.surf else { return None };
+    let dom = [ns.ku.domain(), ns.kv.domain()];
+    let mut best: Option<(usize, usize)> = None;
+    for &(ei, _) in f.wires.iter().flatten() {
+        let e = &b.edges[ei];
+        if e.curve.is_some() {
+            continue;
+        }
+        let Some((_, PCurve::Line { o, d }, _)) = e.pcs.iter().find(|x| x.0 == fi) else { continue };
+        let free = if d[1].abs() > d[0].abs() { 1 } else { 0 };
+        let fixed = 1 - free;
+        let (lo, hi) = dom[fixed];
+        let span = hi - lo;
+        if !(span > 0.0) {
+            continue;
+        }
+        let x = o[fixed];
+        let h = if (x - hi).abs() < (x - lo).abs() { -1e-3 * span } else { 1e-3 * span };
+        let pole_pt = { let mut q = [0.0; 2]; q[fixed] = x; q[free] = o[free]; f.surf.at(q[0], q[1]) };
+        let mut prev: Option<P3> = None;
+        let mut turn = 0.0;
+        for k in 0..=32 {
+            let t = e.t0 + (e.t1 - e.t0) * k as f64 / 32.0;
+            let mut q = [0.0; 2];
+            q[fixed] = x + h;
+            q[free] = o[free] + d[free] * t;
+            let w = sub(f.surf.at(q[0], q[1]), pole_pt);
+            let lw = dot(w, w).sqrt();
+            if !(lw > 0.0) {
+                continue;
+            }
+            let w = mul(w, 1.0 / lw);
+            if let Some(p) = prev {
+                turn += dot(p, w).clamp(-1.0, 1.0).acos();
+            }
+            prev = Some(w);
+        }
+        let n = ((turn / ang).ceil() as usize).clamp(2, 64);
+        if std::env::var_os("BZK_DEBUG_TESS").is_some() {
+            eprintln!("pole rows: face {fi} edge {ei} free {free} turn {turn} n {n}");
+        }
+        if best.is_none_or(|(_, m)| n > m) {
+            best = Some((free, n));
+        }
+    }
+    best
+}
+
 fn point_in(polys: &[Vec<P2>], p: P2) -> bool {
     let mut inside = false;
     for poly in polys {
@@ -640,6 +698,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         }
     }
     let spots: Vec<Spot> = if labels { SPOTS.with(|c| c.borrow().clone()) } else { Vec::new() };
+    let pole: Vec<Option<(usize, usize)>> = (0..b.faces.len()).map(|fi| pole_rows(b, fi, ang)).collect();
     // Edge samples: parameters and mesh indices.
     let mut es: Vec<(Vec<f64>, Vec<u32>)> = Vec::with_capacity(b.edges.len());
     for (ei, e) in b.edges.iter().enumerate() {
@@ -658,6 +717,12 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 ts
             }
             Some(c) => sample(c, e.t0, e.t1, defl, ang),
+            // A spline surface's collapsed boundary line: samples at the face's grid rows across
+            // it (pole_rows), so the rows fan out to the pole one by one.
+            None if e.pcs.len() == 1 && pole[e.pcs[0].0].is_some() => {
+                let n = pole[e.pcs[0].0].unwrap().1;
+                (0..=n).map(|i| e.t0 + (e.t1 - e.t0) * i as f64 / n as f64).collect()
+            }
             None => {
                 let n = ((e.t1 - e.t0) / ang).ceil().max(1.0) as usize;
                 (0..=n).map(|i| e.t0 + (e.t1 - e.t0) * i as f64 / n as f64).collect()
@@ -954,6 +1019,27 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             }
         }
         let uvpolys: Vec<Vec<P2>> = polys.iter().map(|p| p.iter().map(|x| x.0).collect()).collect();
+        // Next to a pole line: no inner points nearer to the line (in the parameter across it)
+        // than the nearest boundary point off it. Between the line and those boundary points the
+        // face is a wedge round the pole; an inner point there joins the pole on both sides of
+        // a row (the same triangle twice, a fold) whatever the triangulation.
+        let pole_zone: Option<(usize, f64, f64)> = pole[fi].and_then(|(free, _)| {
+            let fixed = 1 - free;
+            let x = f.wires.iter().flatten().find_map(|&(ei, _)| {
+                let e = &b.edges[ei];
+                if e.curve.is_some() {
+                    return None;
+                }
+                match e.pcs.iter().find(|q| q.0 == fi) {
+                    Some((_, PCurve::Line { o, .. }, _)) => Some(o[fixed]),
+                    _ => None,
+                }
+            })?;
+            let span = bb[2 + fixed] - bb[fixed];
+            let dmin = uvpolys.iter().flatten().map(|q| (q[fixed] - x).abs()).filter(|&d| d > 1e-9 * span).fold(f64::INFINITY, f64::min);
+            dmin.is_finite().then_some((fixed, x, dmin))
+        });
+        let in_pole_zone = |uv: P2| pole_zone.is_some_and(|(fixed, x, d)| (uv[fixed] - x).abs() < d);
         let new_point = |m: &mut Mesh, uv: P2| -> u32 {
             m.pos.push(surf.at(uv[0], uv[1]));
             (m.pos.len() - 1) as u32
@@ -985,8 +1071,15 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 du = du.min(cap / su);
                 dv = dv.min(cap / sv);
             }
-            let nu = if du.is_finite() { ((bb[2] - bb[0]) / du).ceil().clamp(1.0, 400.0) as usize } else { 1 };
-            let nv = if dv.is_finite() { ((bb[3] - bb[1]) / dv).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            let mut nu = if du.is_finite() { ((bb[2] - bb[0]) / du).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            let mut nv = if dv.is_finite() { ((bb[3] - bb[1]) / dv).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            // Rows across a pole line at its samples (a multiple of them), so that every row
+            // ends at the pole on its own: one row alone into the line gets the same triangle to
+            // the pole on both of its sides (a fold).
+            if let Some((free, n)) = pole[fi] {
+                let k = if free == 1 { &mut nv } else { &mut nu };
+                *k = (*k).div_ceil(n) * n;
+            }
             if nu > 1 || nv > 1 {
                 let (gu, gv) = ((bb[2] - bb[0]) / nu as f64, (bb[3] - bb[1]) / nv as f64);
                 let us: Vec<f64> = if nu > 1 { (1..nu).map(|i| bb[0] + gu * i as f64).collect() } else { vec![0.5 * (bb[0] + bb[2])] };
@@ -1057,6 +1150,9 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                         }
                         let s = [u * su, sv_];
                         if near.iter().any(|&(a, b)| seg_dist(s, a, b) < keep) {
+                            continue;
+                        }
+                        if in_pole_zone([u, v]) {
                             continue;
                         }
                         grid_pts.push((iu, iv));
@@ -1156,7 +1252,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                             }
                         }
                     }
-                    if dist(s3, c3) > dl {
+                    if dist(s3, c3) > dl && !in_pole_zone(cuv) {
                         if dbg && _round == 0 && adds.len() < 6 {
                             let uvs: Vec<[f64; 2]> = vs.iter().map(|v| [v.position().x / su, v.position().y / sv]).collect();
                             eprintln!("    bad tri {uvs:?} dev {:e}", dist(s3, c3));

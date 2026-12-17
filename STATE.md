@@ -1,8 +1,12 @@
 # State
 
-## Web work — I1a, ready
+## Web work — I1a done (branch claude/busy-johnson-gca21j)
 
-See WORK.md. Start with a focused missing parameter curve case.
+STEP edges ending at a B-spline pole: limit parameters, degenerate pole edges, longer
+fits, pole wedges in the mesher (results.md I1a). Development 1268/292/7, holdout
+1037/291/13 pass/refuse/fail; the three new development failures are reference mesh
+failures shared by both OCCT baselines. Next web item: periodic trims beyond one
+period in 785, 2293, 3475, then the open UV wire in 2326 (PLAN I1).
 
 ## Local work — R1ab, I2ax, R1ac, R1ad, I2ay, I2az, I2ba, E1q
 

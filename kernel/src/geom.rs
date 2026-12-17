@@ -1357,6 +1357,48 @@ fn conic_on_plane(ax: &Ax, ma: f64, mb: f64, a: &Ax) -> Option<PCurve> {
     Some(PCurve::Trig { o: [dot(q, a.x), dot(q, a.y)], d: [0.0, 0.0], x: [dot(xa, a.x), dot(xa, a.y)], y: [dot(yb, a.x), dot(yb, a.y)] })
 }
 
+fn more_rounds_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MORE_ROUNDS").is_none())
+}
+
+fn pole_limit_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_POLE_LIMIT").is_none())
+}
+
+/// The parameters of a curve end lying on a singular point of the surface, as the limit of the
+/// curve's own parameters there: None when the surface is regular at the end. `dt` points from the
+/// end into the curve (its length the curve's parameter span); `near` is a parameter point of the
+/// curve close to the end, a hint for the inversions. Only the free parameter (along the
+/// collapsed line) is replaced; the limit must lie on the same collapsed line, at the end point.
+fn singular_end_limit(c: &Curve, s: &Surface, te: f64, dt: f64, near: P2) -> Option<P2> {
+    let pe = c.at(te);
+    let uve = s.invert(pe, Some(near));
+    let (sp, su, sv) = s.d1(uve[0], uve[1]);
+    let (aa, bb) = (dot(su, su), dot(sv, sv));
+    let free = if bb <= 1e-12 * aa { 1 } else if aa <= 1e-12 * bb { 0 } else { return None };
+    // Two points inside the end, walking in from the neighbour so the inversion follows the curve.
+    let mut h = near;
+    let mut q = [[0.0; 2]; 2];
+    for (k, f) in [1e-3, 1e-4, 1e-5].iter().enumerate() {
+        h = s.invert(c.at(te + f * dt), Some(h));
+        if k >= 1 {
+            q[k - 1] = h;
+        }
+    }
+    // Linear extrapolation in the curve parameter (points at 1e-4 and 1e-5 of the span).
+    let lim = q[1][free] + (q[1][free] - q[0][free]) * (1e-5 / (1e-4 - 1e-5));
+    let mut out = uve;
+    out[free] = lim;
+    // The limit must stay on the collapsed line: the same point in space.
+    let scale = 1.0 + len(sp);
+    if !(dist(s.at(out[0], out[1]), sp) <= 1e-9 * scale) || !lim.is_finite() {
+        return None;
+    }
+    Some(out)
+}
+
 fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<P2>) -> (PCurve, f64) {
     // A first hint from a point just inside, so a singular end point (pole, apex) takes the u of
     // its neighbourhood.
@@ -1379,6 +1421,16 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         ts.push(t);
         uvs.push(uv);
         h = uv;
+    }
+    // At an end on a singular point of the surface (a pole: one partial derivative vanishes) the
+    // parameter along the collapsed line is free, and the inversion picks any value on it. The
+    // curve's own limit is taken instead: extrapolated from two points just inside the end.
+    if pole_limit_on() {
+        for (e, sgn) in [(0usize, 1.0f64), (n0, -1.0)] {
+            if let Some(q) = singular_end_limit(c, s, ts[e], sgn * (t1 - t0), uvs[if e == 0 { 1 } else { n0 - 1 }]) {
+                uvs[e] = q;
+            }
+        }
     }
     // Affine in t? Then the parameter curve is a line, exactly.
     let (a, b) = (uvs[0], uvs[n0]);
@@ -1417,7 +1469,8 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         }
         let (aa, ab, bb) = (dot(su, su), dot(su, sv), dot(sv, sv));
         let det = aa * bb - ab * ab;
-        if det <= 1e-12 * aa * bb || det == 0.0 {
+        // Near a pole one partial vanishes and the Jacobian solve blows up: differences instead.
+        if det <= 1e-12 * aa * bb || det == 0.0 || (pole_limit_on() && aa.min(bb) <= 1e-12 * aa.max(bb)) {
             return None;
         }
         let (ra, rb) = (dot(dc, su), dot(dc, sv));
@@ -1454,9 +1507,15 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     let mut fit: f64 = 0.0;
     // Per piece: checked already (its worst fit error and deviation), or to be checked.
     let mut known: Vec<Option<(f64, f64)>> = vec![None; pts.len() - 1];
+    // Twelve rounds; up to 40 while no more than two pieces still fail (an end where the
+    // parameters change like a square root needs many halvings, each cheap). The last round
+    // checks every sample of every piece.
     const ROUNDS: usize = 12;
-    for round in 0..ROUNDS {
-        let can_recheck = round + 1 < ROUNDS && pts.len() <= 2048;
+    const MORE_ROUNDS: usize = 40;
+    let mut prev_adds = usize::MAX;
+    for round in 0..MORE_ROUNDS {
+        let last = round + 1 >= MORE_ROUNDS || (round + 1 >= ROUNDS && (prev_adds > 2 || !more_rounds_on()));
+        let can_recheck = !last && pts.len() <= 2048;
         fit = 0.0;
         let mut add_at: Vec<usize> = Vec::new();
         dev = 0.0;
@@ -1498,6 +1557,7 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         if add_at.is_empty() || pts.len() > 2048 {
             break;
         }
+        prev_adds = add_at.len();
         for &i in add_at.iter().rev() {
             let (ta, a) = pts[i];
             let (tb, _) = pts[i + 1];
@@ -1517,10 +1577,26 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             }
         }
         pc = build(&pts, &ders);
+        if last {
+            break;
+        }
     }
     // A curve that cannot be followed in parameter space (through a pole, across a seam of a
     // closed non-periodic surface) has no usable parameter curve.
     if fit > 1e-5 {
+        if std::env::var_os("BZK_DEBUG_FIT").is_some() {
+            eprintln!("pcurve fit {fit:e} over {} points, t {t0}..{t1}", pts.len());
+            for i in 0..pts.len() - 1 {
+                let (ta, a) = pts[i];
+                let (tb, b) = pts[i + 1];
+                let t = 0.5 * (ta + tb);
+                let (_, e) = s.fit_at(c.at(t), pc.at(t), tol);
+                if e > tol {
+                    let (_, su, sv) = s.d1(a[0], a[1]);
+                    eprintln!("  bad piece {i} t {ta:.6}..{tb:.6} a {a:?} b {b:?} mid {:?} err {e:e} |su| {:.2e} |sv| {:.2e} da {:?} db {:?}", pc.at(t), len(su), len(sv), ders[i], ders[i + 1]);
+                }
+            }
+        }
         dev = f64::INFINITY;
     }
     (pc, dev)

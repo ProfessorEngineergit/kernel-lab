@@ -2947,3 +2947,36 @@ preserve the wall name within each depth and analytical volume through STEP.
 Warm batch median including checks and export/reimport 10.45 ms vs OCCT
 WASM 139.36 ms (nine batches). CAD checks 2085–2089 passed. The adapter
 still lacks importIges, meshPacket and adoptMeshes. splitForMeshing returns null.
+
+## I1a — STEP edges ending at a spline pole (web, base a89ebe1)
+
+Four development files (307, 1216, 1920, 4286) refused with "an edge has no
+parameter curve" where an edge ends on a collapsed boundary line of a B-spline
+surface. At the pole the parameter along the line is free; the inversion picked
+any value on it (307: v 0.167 instead of 0) and the Hermite fit could not follow.
+Changes, each with a switch: the end takes the curve's own limit, extrapolated
+from points at 1e-4 and 1e-5 of the span and checked to map to the same point
+(BZK_NO_POLE_LIMIT); a degenerate edge joins the two uses meeting at the pole,
+only on a domain boundary whose whole segment collapses (BZK_NO_SPLINE_POLE);
+fits with at most two failing pieces after 12 rounds continue to 40 rounds
+(1216, 4286: square-root approach to a boundary; BZK_NO_MORE_ROUNDS); the mesher
+keeps inner points out of the wedge between a pole line and the nearest boundary
+points off it, and rows across a wide pole match its samples (BZK_NO_POLE_ROWS).
+The 2026-12-10 attempt failed on the display mesh: the pole faces of 307 are
+2.2° wedges, and a grid row ending at the line got the same triangle to the pole
+on both sides.
+
+Development 1262/301/4 to 1268/292/7 pass/refuse/fail, no other status change.
+307 gains import, STEP round trip, display mesh, oblique split, shifted cut and
+12 holes (OCCT native and WASM pass all six). The three new failures are the
+imports of 1216, 1920 and 4286; both OCCT baselines fail the same three with the
+same reasons. occt-wasm meshes OCCT's own import of each with as many bad edges
+at the poles (1920: 12 and 12, 1216: 8 and 7, 4286: 3 and 3; 1920 identical at
+one eighth of the deflection). These are reference mesh failures, not kernel
+defects; they still count as failures. All 352 parameter curves of bzk's 1216
+lie within their edge tolerance (pcdist); 200 of OCCT's do not, up to 1.1 mm,
+which explains the 2.2e-6 volume difference. 4286 keeps the file's 74 faces
+(OCCT 75). Holdout (aggregates) 1019/309/13 to 1037/291/13: 18 refusals now
+pass, no other change. Display mesh timing unchanged on the 95 common cases
+(alternating runs 262-267 vs 264-266 ms total). Test: kernel/tests/spline_pole.rs
+(fails with BZK_NO_POLE_LIMIT). Tool: bench/tools/polewire.

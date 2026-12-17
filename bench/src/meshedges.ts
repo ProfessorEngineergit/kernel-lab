@@ -6,7 +6,7 @@ const k = await OcctKernel.init();
 const shape = k.fromBREP(readFileSync(process.argv[2], 'utf8'));
 const bb = k.getBoundingBox(shape);
 const diag = Math.hypot(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin);
-const defl = Math.max(1e-4, 5e-4 * diag);
+const defl = Math.max(1e-4, 5e-4 * diag) / Number(process.argv[3] ?? 1);
 // Mesh the whole shape once (shared edge discretisation), then read each face's triangles.
 k.tessellate(shape, { linearDeflection: defl, angularDeflection: 0.2 });
 const faces = k.getSubShapes(shape, 'face');
