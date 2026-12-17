@@ -11,7 +11,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1b | local | reference discrepancy | FTC 07 trims and FTC 11 mesh isolated. Both checks still fail. |
 | I2a | local | done | Sparse STEP IDs and name cache verified. |
 | I1a | web | done | Spline pole edges: 307 +6 passes, 1216/1920/4286 import (reference mesh failures as in OCCT). Holdout +18, no new failures. |
-| I1b | web | ready | Unwrap periodic trims beyond one period in abc 785, 2293, 3475. |
+| I1b | web | active (base cbb914d) | Unwrap periodic trims beyond one period in abc 785, 2293, 3475. |
 | E1a | local | done | Circular and convex polygon taper in the local bridge. |
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
 | E1c | local | done | Convex plates with round bores, either direction. |

@@ -2980,3 +2980,18 @@ which explains the 2.2e-6 volume difference. 4286 keeps the file's 74 faces
 pass, no other change. Display mesh timing unchanged on the 95 common cases
 (alternating runs 262-267 vs 264-266 ms total). Test: kernel/tests/spline_pole.rs
 (fails with BZK_NO_POLE_LIMIT). Tool: bench/tools/polewire.
+
+## Two experiments before the role split (not kept, on db4f98b)
+
+Import tolerance gate: refuse a STEP file whose largest vertex tolerance exceeds
+1e-4 of its size. Development: 4058's two wrong results (mesh, STEP) became
+refusals, but its import, boss and pocket passes were lost too (wrong 11 to 9,
+keep -3). Superseded by the shell closure guard on kernel/integration.
+Tangent continuation refusal for fillet and chamfer: OCCT carries a blend along
+edges that continue the picked edge within about 0.1 rad (measured: a turn of
+5.72° propagates, 5.75° does not; blend_fuzz seed 71 case 23 differed by 5.5e-5
+in volume for a 2.9° turn). Refusing every blend with such a neighbour lost 20
+development passes whose references match a single-edge blend, so the rule as
+written is wrong; the condition must follow OCCT's propagation test (tangency of
+the faces along the chain), not the edge directions alone. Patch kept outside
+the repository.
