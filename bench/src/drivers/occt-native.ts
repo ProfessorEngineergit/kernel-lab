@@ -75,10 +75,12 @@ export class OcctNativeDriver implements Driver {
     try {
       const r = spawnSync(this.runner, [...this.prefix, CORPUS, brepPath, meshPath], { input: text, encoding: 'utf8', timeout: opts.timeoutMs ?? 60000 });
       if (r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { status: 'timeout', error: 'timeout' };
-      const line = (r.stdout ?? '').trim().split('\n').pop() ?? '';
+      const lines = (r.stdout ?? '').trim().split('\n');
+      const line = lines.pop() ?? '';
+      const refused = lines.find((l) => l.startsWith('refused '));
       if (r.status !== 0 || !line) return { status: 'crash', error: `exit ${r.status} ${r.signal ?? ''} ${(r.stderr ?? '').slice(0, 200)}` };
       const [kind, ...rest] = line.split(' ');
-      if (kind === 'unsupported') return { status: 'unsupported', error: rest.join(' ') };
+      if (kind === 'unsupported') return { status: 'unsupported', error: rest.join(' '), ...(refused ? { refusedMs: Number(refused.split(' ')[1]) } : {}) };
       if (kind !== 'ok') return { status: 'error', error: rest.join(' ').slice(0, 300) };
       const out: RunOutcome = { status: 'ok', ms: Number(rest[0]), reps: Number(rest[1]), brep: readFileSync(brepPath, 'utf8') };
       if (existsSync(meshPath)) {

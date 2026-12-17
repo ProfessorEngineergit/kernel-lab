@@ -1469,6 +1469,10 @@ fn boolean_scale(a: &GBrep, b: &GBrep) -> f64 {
     bbox(a).max(bbox(b)).max(1e-9)
 }
 
+thread_local! {
+    static LEVEL_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn local_refine() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_SPOTS").is_some())
@@ -1543,6 +1547,12 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     if let Some(r0) = std::env::var("BZK_REL0").ok().and_then(|x| x.parse::<f64>().ok()) {
         rels = vec![r0, r0 / 4.0, r0 / 16.0];
     }
+    if let Some(n) = std::env::var("BZK_LEVELS").ok().and_then(|x| x.parse::<usize>().ok()) {
+        rels.truncate(n.max(1));
+    }
+    if std::env::var_os("BZK_LEVEL_LOG").is_some() {
+        LEVEL_LOG.with(|l| l.set(true));
+    }
     let mut i = 0;
     while i < rels.len() {
         crate::budget::check("boolean")?;
@@ -1572,6 +1582,9 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 // A failure keeps the first error: the levels go on from it as before.
                 r = if r2.is_ok() { r2 } else { Err(e0) };
             }
+        }
+        if LEVEL_LOG.with(|l| l.get()) {
+            eprintln!("level {i} rel {rel}: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
         match r {
             Ok(g) => return Ok(g),

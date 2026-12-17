@@ -3035,10 +3035,19 @@ occt-wasm is 1.06x occt native. Two causes:
   pressure inside fd_read, which starts a garbage collection that segfaults in
   `IterateTurbofanOptimizedFrame` (core dump). It needs a read in TurboFan code and
   memory pressure, so it is intermittent (never under gdb; --liftoff-only and
-  --disable-wasm-trap-handler only moved it). lab-wasm-warm runs a collection before
-  each case outside the timing (node --expose-gc); no crash since. Bezier does not
-  use Node's WASI.
+  --disable-wasm-trap-handler only moved it). A forced collection before each case
+  was not enough (crash after 128 cases). Fix: both WASM drivers wrap the WASI imports
+  in plain JavaScript functions, so optimised wasm no longer reaches them as V8 fast
+  API calls (the crash case 5 of 5 clean with --no-liftoff). Bezier does not use
+  Node's WASI.
 Also: wasm-opt -O3 (binaryen 132) on the module gave no measurable gain (not kept);
 talc as the wasm allocator instead of dlmalloc: 0.963x time (kept, MIT, wasm only);
 kernel/.cargo/config.toml pins simd128 and an 8 MB wasm stack (the default 1 MB has
 no guard page).
+
+Refusal time: bzk-run now prints `refused <ms>` before `unsupported`, recorded as
+refusedMs. Natively the 292 development refusals spend 51 s before giving up (1356
+turned up to 5.2 s, all in the third, finest mesh level). Of the mesh-path passes,
+55 finish at level 1, 15 at level 2, 8 at level 3. A mode that stopped at level 2
+when a fallback kernel exists was built and removed: Bezier is to run bzk without a
+fallback (owner, 2026-12-17), so the standalone kernel is what counts.

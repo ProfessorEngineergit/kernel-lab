@@ -23,6 +23,16 @@ impl<'a> Tok<'a> {
     fn p3(&mut self) -> Result<P3, String> { Ok([self.num()?, self.num()?, self.num()?]) }
 }
 
+thread_local! {
+    static REFUSED_MS: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Notes how long the timed step ran before it failed.
+fn refused_at(t0: Instant, e: Fail) -> Fail {
+    REFUSED_MS.with(|c| c.set(Some(t0.elapsed().as_secs_f64() * 1e3)));
+    e
+}
+
 enum Fail {
     Unsupported(String),
     Error(String),
@@ -1191,12 +1201,12 @@ fn main() {
             if all {
                 shapes.clear();
                 for i in 0..=last {
-                    let s = run_step(steps[i], &shapes)?;
+                    let s = run_step(steps[i], &shapes).map_err(|e| refused_at(t0, e))?;
                     shapes.push(s);
                 }
                 result = Some(output(&shapes[last]).map_err(Fail::Error)?);
             } else {
-                let s = run_step(steps[last], &shapes)?;
+                let s = run_step(steps[last], &shapes).map_err(|e| refused_at(t0, e))?;
                 result = Some(output(&s).map_err(Fail::Error)?);
             }
             let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -1238,7 +1248,14 @@ fn main() {
             }
             println!("ok {ms:.6} {reps}");
         }
-        Err(Fail::Unsupported(m)) => println!("unsupported {m}"),
+        Err(Fail::Unsupported(m)) => {
+            // The time spent on the timed step before giving up, which a caller that falls back
+            // to another kernel pays on top of that kernel's time.
+            if let Some(ms) = REFUSED_MS.with(|c| c.get()) {
+                println!("refused {ms:.6}");
+            }
+            println!("unsupported {m}")
+        }
         Err(Fail::Error(m)) => println!("error {m}"),
     }
 }

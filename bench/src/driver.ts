@@ -16,6 +16,8 @@ export interface RunOutcome {
   /** Median time of the timed step (or of the whole program), milliseconds. */
   ms?: number;
   reps?: number;
+  /** For a refusal: how long the kernel worked on the timed step before refusing (ms). */
+  refusedMs?: number;
   /** The result as OCCT BREP text, so one checker judges every kernel. */
   brep?: string;
   /** For `tessellate`: the kernel's own mesh. */
