@@ -1,0 +1,8 @@
+# WebAssembly builds: SIMD (every engine Bezier targets has it) and an 8 MB stack, as a native
+# main thread has. The default wasm stack is 1 MB with no guard page: deep recursion there
+# overwrites static data instead of trapping.
+[target.wasm32-wasip1]
+rustflags = ["-C", "target-feature=+simd128", "-C", "link-arg=-zstack-size=8388608"]
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128", "-C", "link-arg=-zstack-size=8388608"]

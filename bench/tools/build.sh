@@ -8,6 +8,7 @@
 #   tools/tightvol a.step b.brep ...  (volume, tight integration; used by the checker)
 #   tools/pcdist a.(step|brep)  (per face and edge: distance between 3D curve and parameter curve)
 #   tools/polewire a.brep  (faces with a degenerated edge: per wire, edge orientation, parameter end points and ranges)
+#   tools/wirexing a.brep [n]  (wires BRepCheck rejects: pcurve crossings, vertex gaps, ShapeAnalysis points)
 #   tools/reproj a.step  (OCCT import with out-of-tolerance parameter curves projected again; volume)
 #   tools/fixvol a.step  (OCCT import before and after ShapeFix_Shape and SameParameter: volume, worst pcurve)
 cd "$(dirname "$0")"
@@ -20,3 +21,4 @@ g++ -w -O1 -std=c++17 pcdist.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBa
 g++ -w -O1 -std=c++17 reproj.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o reproj || exit 1
 g++ -w -O1 -std=c++17 fixvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o fixvol || exit 1
 g++ -w -O1 -std=c++17 polewire.cpp -I/usr/include/opencascade $L -o polewire || exit 1
+g++ -w -O1 -std=c++17 wirexing.cpp -I/usr/include/opencascade $L -lTKShHealing -o wirexing || exit 1

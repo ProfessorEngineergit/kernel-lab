@@ -735,6 +735,9 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
                 }
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("edge touch: gmin {:e} ttol {ttol:e} nb {:e} {:e} touch_face {} curve {:?} surf {:?}", g1.abs().min(g2.abs()), gs[i - 1], gs[i + 1], touch_face_on(), std::mem::discriminant(c), std::mem::discriminant(s));
+                }
                 return dbg("an edge touches the other surface");
             }
         }

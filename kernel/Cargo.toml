@@ -8,6 +8,10 @@ i_overlay = "9.2.1"
 spade = "2.15.1"
 robust = "1.2.0"
 
+# WebAssembly only: a faster allocator than the default dlmalloc (MIT).
+[target.'cfg(target_family = "wasm")'.dependencies]
+talc = "5.2.0"
+
 [profile.release]
 opt-level = 3
 lto = true

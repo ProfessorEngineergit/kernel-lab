@@ -69,6 +69,83 @@ impl GBrep {
         for (v, t) in self.verts.iter_mut().zip(vt) {
             v.tol = t;
         }
+        if std::env::var_os("BZK_NO_CORNER_TOL").is_none() {
+            self.cover_corner_crossings();
+        }
+    }
+
+    /// Two edges that meet at a vertex can cross each other in the face's parameter space just
+    /// beside it (an edge end that its vertex covers only within tolerance, at a grazing angle).
+    /// The vertex then covers that crossing too, where it lies within ten times its tolerance
+    /// of the vertex; a crossing farther away is left for the checks to find.
+    fn cover_corner_crossings(&mut self) {
+        const N: usize = 48;
+        let mut grow: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();
+        for (fi, f) in self.faces.iter().enumerate() {
+            for w in &f.wires {
+                let n = w.len();
+                if n < 2 {
+                    continue;
+                }
+                for i in 0..n {
+                    let (ea, fa) = w[i];
+                    let (eb, fb) = w[(i + 1) % n];
+                    let (a, b) = (&self.edges[ea], &self.edges[eb]);
+                    let v = if fa { a.v1 } else { a.v0 };
+                    if v != if fb { b.v0 } else { b.v1 } {
+                        continue;
+                    }
+                    let vp = self.verts[v].p;
+                    let r = 10.0 * self.verts[v].tol;
+                    // The use's parameter curve on this face (the second one for the reversed
+                    // use of a seam).
+                    let pc_of = |e: &GEdge, fwd: bool| -> Option<PCurve> {
+                        let (_, p1, p2) = e.pcs.iter().find(|x| x.0 == fi)?;
+                        Some(if fwd { p1.clone() } else { p2.clone().unwrap_or_else(|| p1.clone()) })
+                    };
+                    let (Some(pa), Some(pb)) = (pc_of(a, fa), pc_of(b, fb)) else { continue };
+                    // Points of the use from the vertex inwards, as far as the ball of radius r
+                    // reaches (parameter window from the speed at the vertex).
+                    let poly = |e: &GEdge, pc: &PCurve, at_end: bool| -> Vec<P2> {
+                        let (te, ti) = if at_end { (e.t1, e.t0) } else { (e.t0, e.t1) };
+                        let span = ti - te;
+                        let dt = 1e-6 * span;
+                        let q0 = pc.at(te);
+                        let q1 = pc.at(te + dt);
+                        let sp = dist(f.surf.at(q0[0], q0[1]), f.surf.at(q1[0], q1[1])) / dt.abs().max(1e-300);
+                        let h = if sp > 0.0 { (2.0 * r / sp).min(0.5 * span.abs()) } else { 0.5 * span.abs() };
+                        let h = h.copysign(span);
+                        (0..=N).map(|k| pc.at(te + h * k as f64 / N as f64)).collect()
+                    };
+                    // a ends at v when used forward; b starts at v when used forward.
+                    let la = poly(a, &pa, fa);
+                    let lb = poly(b, &pb, !fb);
+                    let cross = |p: P2, q: P2, c: P2, d: P2| -> Option<P2> {
+                        let (dx, dy, ex, ey) = (q[0] - p[0], q[1] - p[1], d[0] - c[0], d[1] - c[1]);
+                        let den = dx * ey - dy * ex;
+                        if den == 0.0 {
+                            return None;
+                        }
+                        let t = ((c[0] - p[0]) * ey - (c[1] - p[1]) * ex) / den;
+                        let u = ((c[0] - p[0]) * dy - (c[1] - p[1]) * dx) / den;
+                        (t > 1e-9 && t < 1.0 && u > 1e-9 && u < 1.0).then(|| [p[0] + t * dx, p[1] + t * dy])
+                    };
+                    for j in 0..N {
+                        for k in 0..N {
+                            if let Some(m) = cross(la[j], la[j + 1], lb[k], lb[k + 1]) {
+                                let d = dist(vp, f.surf.at(m[0], m[1]));
+                                if d <= r {
+                                    grow[v] = grow[v].max(1.01 * d);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (v, t) in self.verts.iter_mut().zip(grow) {
+            v.tol = t;
+        }
     }
     /// The B-rep under a rigid motion; parameter curves are unchanged.
     pub fn moved(&self, m: &Motion) -> GBrep {

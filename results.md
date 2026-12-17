@@ -2995,3 +2995,50 @@ development passes whose references match a single-edge blend, so the rule as
 written is wrong; the condition must follow OCCT's propagation test (tangency of
 the faces along the chain), not the edge directions alone. Patch kept outside
 the repository.
+
+## B1w — corner tolerance; WebAssembly measured warm (2026-12-17, web)
+
+Corner crossings: two edges meeting at a vertex can cross in the face's parameters
+just beside it, where an edge end meets its vertex only within tolerance at a
+grazing angle (3047 fuse-turned, exact path with BZK_TIGHT_TOUCH: an ellipse of a
+plane nearly parallel to a cylinder's rulings starts 4.1e-7 from its vertex, the
+input line edge being 4.9e-8 off its cylinder; the pcurve crosses the neighbouring
+line edge 2.4e-7 in u inside the face). BRepCheck reported SelfIntersectingWire
+although the vertex tolerance (4.15e-7) covered the end gap; with 1.5 times that
+tolerance the faces are valid. `GBrep::fix_tolerances` now also grows a vertex to
+cover such a crossing of its two edges' pcurves when it lies within ten times the
+vertex's tolerance (BZK_NO_CORNER_TOL); a crossing farther away is left for the
+checks. Development: 1441 cut-turned FAIL -> pass, no other status change.
+BZK_TIGHT_TOUCH stays off: with it 3047 fuse-turned passes (145 ms, OCCT about
+1.6 s) but 2920 fuse-turned is still invalid (void shells; OCCT fails it too).
+Tool: bench/tools/wirexing (pcurve crossings, vertex gaps and ShapeAnalysis points
+of the wires BRepCheck rejects).
+
+Slow fallbacks examined (not changed): 307 turned (exact path: plane against a
+rational spline; mesh path: a circle passes 3.8e-3 outside a cylinder, closer than
+the mesh, and a spline edge's crossing lies beyond the edge's end); 2862 turned (a
+line 2.5e-3 from a cylinder, inside the 1e4 tau touch band; with the tight band the
+crossings do not pair); 220 and 746 (extrusion and spline pairs, no exact section);
+1441 intersect (an edge ends on the other surface). All are near misses: the
+exact section needs a tolerant treatment of close passes, not more mesh.
+
+WebAssembly measurement. The first full lab-wasm run (cold: a new node process per
+case) gave 5.5x geometric mean over occt-wasm with OCCT for refusals (native: 11.7x
+over occt-native), 10 crashes and bzk-wasm 2.46x slower than bzk native, while
+occt-wasm is 1.06x occt native. Two causes:
+- occt-wasm runs in the bench worker for all cases, so V8's optimised code for it
+  stays warm; lab-wasm compiled and tiered up the module anew for every case.
+  New driver lab-wasm-warm: one module compiled once in the worker, a fresh instance
+  per case, as Bezier keeps the kernel in a long-lived worker. On 73 cases warm
+  bzk-wasm is 1.40x bzk native.
+- The crashes are a Node 22 bug, not bzk: Node's WASI reports external memory
+  pressure inside fd_read, which starts a garbage collection that segfaults in
+  `IterateTurbofanOptimizedFrame` (core dump). It needs a read in TurboFan code and
+  memory pressure, so it is intermittent (never under gdb; --liftoff-only and
+  --disable-wasm-trap-handler only moved it). lab-wasm-warm runs a collection before
+  each case outside the timing (node --expose-gc); no crash since. Bezier does not
+  use Node's WASI.
+Also: wasm-opt -O3 (binaryen 132) on the module gave no measurable gain (not kept);
+talc as the wasm allocator instead of dlmalloc: 0.963x time (kept, MIT, wasm only);
+kernel/.cargo/config.toml pins simd128 and an 8 MB wasm stack (the default 1 MB has
+no guard page).

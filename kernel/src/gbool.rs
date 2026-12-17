@@ -1824,6 +1824,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
                 let w = 2.0 * (t1 - t0).abs();
                 let (elo, ehi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
                 curve_surface_bracket(c, osurf, (tg - w).max(elo), (tg + w).min(ehi), uvg, scale).ok_or_else(|| {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("xconv side {} edge {} curve {:?} t {}..{} tg {} seg {} face {} surf {:?} uvg {:?} p {:?}", sd, e, std::mem::discriminant(c), ed.t0, ed.t1, tg, (t1 - t0).abs(), face, std::mem::discriminant(osurf), uvg, pt.p);
+                    }
                     note_spot(pt.p);
                     "boolean: edge-face crossing does not converge"
                 })?

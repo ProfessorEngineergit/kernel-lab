@@ -15,6 +15,10 @@ export async function makeDriver(name: string): Promise<Driver> {
       const { LabDriver } = await import('./lab.ts');
       return new LabDriver(name === 'lab-wasm' ? 'wasm' : 'native');
     }
+    case 'lab-wasm-warm': {
+      const { LabWasmWarmDriver } = await import('./lab-warm.ts');
+      return new LabWasmWarmDriver();
+    }
     case 'hybrid-native':
     case 'hybrid-wasm': {
       const { HybridDriver } = await import('./hybrid.ts');
