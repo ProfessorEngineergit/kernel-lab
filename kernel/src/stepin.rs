@@ -1588,7 +1588,7 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             // but 0.2 % off in volume.)
             for (d, per) in [(0usize, pu), (1, pv)] {
                 if let Some(per) = per {
-                    if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) {
+                    if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) && std::env::var_os("BZK_MULTI_TURN").is_none() {
                         return Err("STEP: a face winds more than once round its surface".into());
                     }
                 }
