@@ -1255,12 +1255,29 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     read(src, None)
 }
 
-/// Return the MANIFOLD_SOLID_BREP entity number for each output solid.
+/// Return the STEP solid entity number for each output solid.
 /// Repeated occurrences share a source number, in placement order.
 pub fn import_with_sources(src: &[u8]) -> R<(GBrep, Vec<u32>)> {
     let mut ids = Vec::new();
     let g = read(src, Some(&mut ids))?;
     Ok((g, ids))
+}
+
+fn shell_faces(im: &Imp<'_>, shell: &Val, reverse: bool) -> R<Vec<(u32, bool)>> {
+    let sh = im.ent(shell)?;
+    let fl = args(sh, "CLOSED_SHELL")?.get(1).and_then(Val::list)
+        .filter(|v| !v.is_empty()).ok_or("STEP: shell faces")?;
+    let mut faces = Vec::new();
+    for fr in fl {
+        let fe = im.ent(fr)?;
+        if let Some(oa) = fe.part("ORIENTED_FACE") {
+            let orientation = oa.get(3).and_then(Val::flag).ok_or("STEP: face orientation")?;
+            faces.push((oa[2].r().ok_or("STEP: oriented face")?, orientation ^ reverse));
+        } else {
+            faces.push((fr.r().ok_or("STEP: face reference")?, !reverse));
+        }
+    }
+    Ok(faces)
 }
 
 fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
@@ -1270,11 +1287,12 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     let tol = std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7);
     let mut im = Imp::new(&file, 1., 1., tol);
     let mut assembly = false;
+    let mut groups = Vec::new();
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
     for (id, e) in file.numbered() {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
-            "MANIFOLD_SOLID_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
+            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => e.args().get(1).ok_or("STEP: missing shell")?,
             "MAPPED_ITEM" | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                 assembly = true;
                 continue;
@@ -1283,7 +1301,6 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
                 assembly = true;
                 continue;
             }
-            "BREP_WITH_VOIDS" => return Err("STEP: solids with voids unsupported".into()),
             "FACETED_BREP" | "CSG_SOLID" | "EXTRUDED_AREA_SOLID" | "REVOLVED_AREA_SOLID" => {
                 return Err(format!("STEP: solid {} unsupported", e.name()));
             }
@@ -1292,23 +1309,23 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
             }
             _ => continue,
         };
-        let sh = im.ent(shell)?;
-        let fl = args(sh, "CLOSED_SHELL")?.get(1).and_then(Val::list)
-            .filter(|v| !v.is_empty()).ok_or("STEP: shell faces")?;
-        let mut faces = Vec::new();
-        for fr in fl {
-            let fe = im.ent(fr)?;
-            if let Some(oa) = fe.part("ORIENTED_FACE") {
-                let orientation = oa.get(3).and_then(Val::flag).ok_or("STEP: face orientation")?;
-                faces.push((oa[2].r().ok_or("STEP: oriented face")?, orientation));
-            } else {
-                faces.push((fr.r().ok_or("STEP: face reference")?, true));
+        let first = shells_in.len();
+        shells_in.push(shell_faces(&im, shell, false)?);
+        if e.name() == "BREP_WITH_VOIDS" {
+            let holes = e.args().get(2).and_then(Val::list)
+                .filter(|v| !v.is_empty()).ok_or("STEP: missing void shells")?;
+            for hole in holes {
+                let a = args(im.ent(hole)?, "ORIENTED_CLOSED_SHELL")?;
+                if a.get(3).and_then(Val::flag) != Some(false) {
+                    return Err("STEP: void shell must be reversed".into());
+                }
+                shells_in.push(shell_faces(&im, &a[2], true)?);
             }
         }
+        groups.push(first..shells_in.len());
         if let Some(ids) = &mut sources {
             ids.push(id);
         }
-        shells_in.push(faces);
     }
     if shells_in.is_empty() {
         return Err("STEP: no solid".into());
@@ -1318,10 +1335,35 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
         if let Some(ids) = &mut sources {
             ids.clear();
         }
-        return instances::place(&im, &shells_in, sources);
+        return instances::place(&im, &shells_in, &groups, sources);
     }
-    (im.len, im.ang) = contexts.resolve(&file, shells_in.len())?;
-    read_shells(im, &shells_in)
+    (im.len, im.ang) = contexts.resolve(&file, groups.len())?;
+    read_groups(im, &shells_in, &groups)
+}
+
+fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::Range<usize>]) -> R<GBrep> {
+    let mut body = read_shells(im, shells_in)?;
+    if groups.len() != shells_in.len() {
+        // Check the declared hosts independently using the kernel's shell classifier.
+        if body.faces.iter().any(|f| f.wires.is_empty() || f.wires.iter().any(Vec::is_empty)) {
+            return Err("STEP: empty boundary in solid with voids".into());
+        }
+        let expected: Vec<Vec<_>> = groups.iter().cloned().map(Iterator::collect).collect();
+        let shells = std::mem::take(&mut body.shells);
+        let (lo, hi) = crate::gprim::bbox(&body);
+        let diagonal = dist(lo, hi);
+        if !diagonal.is_finite() || diagonal <= 0. {
+            return Err("STEP: invalid void shell extent".into());
+        }
+        crate::gbool::assemble(&mut body, 2e-3 * diagonal)?;
+        for shell in &mut body.shells {
+            shell.sort_unstable();
+        }
+        if body.shells != shells || body.solids != expected {
+            return Err("STEP: inconsistent void shell membership".into());
+        }
+    }
+    Ok(body)
 }
 
 fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {

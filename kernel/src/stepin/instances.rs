@@ -118,6 +118,7 @@ fn cartesian(im: &Imp, parent: &Ent, operator: &Ent) -> R<Ax> {
 pub(super) fn place(
     im: &Imp,
     shells: &[Vec<(u32, bool)>],
+    groups: &[std::ops::Range<usize>],
     mut sources: Option<&mut Vec<u32>>,
 ) -> R<GBrep> {
     let mut parts = FxMap::default();
@@ -133,7 +134,7 @@ pub(super) fn place(
             relations.insert(id, ());
         }
         match e.name() {
-            "MANIFOLD_SOLID_BREP" => {
+            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                 parts.insert(id, parts.len());
             }
             "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
@@ -285,10 +286,9 @@ pub(super) fn place(
             if !prototypes.contains_key(&id) {
                 let (length, angle) = units::representation_units(im.f, child)?;
                 let reader = Imp::new(im.f, length, angle, im.tol);
-                prototypes.insert(
-                    id,
-                    read_shells(reader, std::slice::from_ref(&shells[index]))?,
-                );
+                let part = &shells[groups[index].clone()];
+                let local = 0..part.len();
+                prototypes.insert(id, read_groups(reader, part, std::slice::from_ref(&local))?);
             }
             crate::gprim::append(
                 &mut out,

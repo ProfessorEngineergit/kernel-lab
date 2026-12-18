@@ -2947,3 +2947,31 @@ preserve the wall name within each depth and analytical volume through STEP.
 Warm batch median including checks and export/reimport 10.45 ms vs OCCT
 WASM 139.36 ms (nine batches). CAD checks 2085–2089 passed. The adapter
 still lacks importIges, meshPacket and adoptMeshes. splitForMeshing returns null.
+
+## R1ae, I2bb, E1r — STEP cavities
+
+The exporter referenced only the first shell. A centred cylindrical cavity of
+radius 5 and length 7 in a 40 × 60 × 15 block vanished on reload (36000
+instead of 35450.221286 mm³). Reversed void occurrences now keep their host.
+Two box voids, mixed solids, invalid hosts and mapped copies checked.
+88 Rust tests passed. No outcome changes from a89ebe1. Development
+1262/301/4 and holdout 1019/309/13 pass/refuse/wrong. Development STEP
+99 byte-identical bodies and 12 unchanged refusals. Interrupted run restarted.
+Local CAD f38bc287 checks 18 cuts on transformed supports. Cross-read both
+writers with OCCT WASM. Warm batch medians including edits and round trips
+14.77 vs 274.30 ms over nine batches. Host assignment does not certify
+that malformed shells never intersect.
+
+## E1s, R1af, I2bc–bd — Bezier STEP supports and output
+
+Local CAD 8f2ca66c and cfd70547. Four support heights retain a named pocket.
+Both writers, naming orders and source/ground placements agree on box planes
+and resulting pocket names. Millimetre and centimetre cavities retain colour
+and grouping through cached reads. Product names take priority over body labels.
+CAD 8b9250b9 avoids expanding exported bytes to doubles. One and 64 prisms,
+31 warm medians, 0.131/3.560 to 0.094/2.464 ms vs OCCT WASM 1.850/2.695 ms.
+Unchanged byte hashes. Reimport counts 1/64 and volumes 30/1920 for both.
+Repeated geometry still costs 276486 bytes vs 25140 in OCCT WASM.
+CAD checks 2090/2092/2093/2094 passed after separating numeric display calls
+from file transfers. WebKit STEP import and rotated grounding/export passed
+in both modes. OPFS skipped. CAD stays local.

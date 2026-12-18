@@ -201,7 +201,7 @@ impl<'a> Contexts<'a> {
             .filter_map(Val::r)
             .filter(|&id| {
                 file.get(id)
-                    .is_some_and(|item| item.name() == "MANIFOLD_SOLID_BREP")
+                    .is_some_and(|item| matches!(item.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"))
             })
             .peekable();
         if solids.peek().is_none() {

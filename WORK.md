@@ -108,13 +108,13 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2az | local | done | Retain exact preview vertices and refuse inconsistent arcs. |
 | I2ba | local | done | Reuse local traces across representations. |
 | E1q | local | done | Check edited pockets on imported blocks and STEP round trips. |
-| E1r | local | active at a89ebe1 | Check pocket edits on rotated and mirrored STEP supports with reversed cuts. |
-| R1ae | local | active at c8447d1 | Preserve enclosed cavities on STEP export and read explicit void shells. |
-| I2bb | local | active at b822fce | Validate cavity shell grouping on repeated mapped STEP occurrences. |
-| E1s | local | active at 48f8ca8 | Rebuild face-bound pockets when STEP support height changes. |
-| R1af | local | active at 0f31b8f | Compare saved STEP face references after edits against OCCT WASM. |
-| I2bc | local | active at cca5211 | Check STEP cavity names, colours, unit scaling and retained solids in the adapter. |
-| I2bd | local | active at 6c1f0ea | Transfer STEP exports as bytes instead of expanding to double precision values. |
+| E1r | local | done | Verify transformed STEP pockets, volume and centre. |
+| R1ae | local | done | Preserve explicit STEP voids and check host membership. Web offer: certify intersecting and nested cavity boundaries. |
+| I2bb | local | done | Reuse hollow prototypes for mapped occurrences. |
+| E1s | local | done | Check pockets on resized STEP supports. |
+| R1af | local | done | Compare both naming orders and grounded references against OCCT WASM. |
+| I2bc | local | done | Check retained cavity groups, units and colours. |
+| I2bd | local | done | Copy STEP files directly as bytes. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

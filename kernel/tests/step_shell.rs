@@ -139,3 +139,44 @@ fn nested_offset_surfaces_resolve_or_refuse_cycles() {
     let cycle = nested.replace("#9001,-1.", &format!("{id},-1."));
     assert!(stepin::import(cycle.as_bytes()).is_err());
 }
+
+#[test]
+fn enclosed_voids_remain_in_their_host_on_round_trip() {
+    let cube = |origin, size| {
+        box_brep(origin, [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [size; 3])
+    };
+    let mut body = cube([0.; 3], 10.);
+    for pos in [1., 6.] {
+        let mut inner = cube([pos; 3], 2.);
+        for face in &mut inner.faces {
+            face.rev = !face.rev;
+        }
+        body = bzk::gprim::merge(&body, &inner);
+    }
+    body.solids = vec![vec![0, 1, 2]];
+    let file = stepout::export(&body);
+    let (read, sources) = stepin::import_with_sources(file.as_bytes()).unwrap();
+    assert!((volume(&read).unwrap() - 984.).abs() < 1e-8);
+    assert_eq!(read.solids, body.solids);
+    assert_eq!(sources.len(), 1);
+    assert_eq!(file.matches("=ORIENTED_CLOSED_SHELL(").count(), 2);
+    let start = file.find("=ORIENTED_CLOSED_SHELL(").unwrap();
+    for flag in [".T.", "$", ".U."] {
+        let bad = file[..start].to_owned() + &file[start..].replacen(",.F.);", &format!(",{flag});"), 1);
+        assert!(stepin::import(bad.as_bytes()).is_err());
+    }
+    let outer = file.split_once("=BREP_WITH_VOIDS('',").unwrap().1.split(',').next().unwrap();
+    let empty = replace_record(&file, "BREP_WITH_VOIDS", &format!("'',{outer},()"));
+    assert!(stepin::import(empty.as_bytes()).is_err());
+
+    let separate = cube([20.; 3], 3.);
+    let mut mixed = bzk::gprim::merge(&body, &separate);
+    let (read, ids) = stepin::import_with_sources(stepout::export(&mixed).as_bytes()).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(read.solids, mixed.solids);
+    assert!((volume(&read).unwrap() - 1011.).abs() < 1e-8);
+
+    // Reassign an inner shell to a disconnected solid. It cannot be its cavity.
+    mixed.solids = vec![vec![0, 1], vec![3, 2]];
+    assert!(stepin::import(stepout::export(&mixed).as_bytes()).is_err());
+}

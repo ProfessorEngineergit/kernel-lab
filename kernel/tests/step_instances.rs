@@ -215,6 +215,10 @@ fn mapped() -> String {
         [0., 0., 1.],
         [2., 3., 4.],
     ));
+    map_pair(source)
+}
+
+fn map_pair(source: String) -> String {
     let rep = source
         .lines()
         .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION"))
@@ -475,4 +479,24 @@ fn source_ids_follow_solid_order_and_repeat_for_instances() {
         assert_eq!(sources.len(), g.solids.len());
         assert_eq!(sources, ids);
     }
+}
+
+#[test]
+fn mapped_cavities_are_not_independent_parts() {
+    let cube = |origin, size| {
+        box_brep(origin, [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [size; 3])
+    };
+    let outer = cube([0.; 3], 6.);
+    let mut inner = cube([1.; 3], 2.);
+    for face in &mut inner.faces {
+        face.rev = !face.rev;
+    }
+    let mut part = bzk::gprim::merge(&outer, &inner);
+    part.solids = vec![vec![0, 1]];
+    let src = map_pair(stepout::export(&part));
+    let (body, ids) = stepin::import_with_sources(src.as_bytes()).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(body.solids, vec![vec![0, 1], vec![2, 3]]);
+    assert!((volume(&body).unwrap() - 416.).abs() < 1e-8);
 }

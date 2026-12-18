@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1ab, I2ax, R1ac, R1ad, I2ay, I2az, I2ba, E1q
+## Local work — E1r, R1ae, I2bb, E1s, R1af, I2bc, I2bd
 
-Prioritize all Bezier operations without fallback, then wider FreeCAD functionality. Compare workflow outcomes, reliability and speed independently of API compatibility. Next check imported pockets on transformed parts and edited supports. IGES and mesh packets remain missing. Persistent import reuse needs a versioned shape format.
+Prioritize Bezier workflows without fallback, then wider FreeCAD functionality. Next compare STEP export part names and repeated occurrences. Explicit void shells now survive round trips. Complex faceted solids remain unsupported. IGES, mesh packets and persistent import reuse remain open.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

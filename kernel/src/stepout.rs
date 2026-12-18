@@ -172,16 +172,18 @@ pub fn export(b: &GBrep) -> String {
     let mut solids = Vec::new();
     for so in &b.solids {
         let mut shells = Vec::new();
-        for &si in so {
+        for (index, &si) in so.iter().enumerate() {
             let mut fs = Vec::new();
             for &fi in &b.shells[si] {
                 let f = &b.faces[fi];
+                // STEP stores an outward closed shell, reversed by its void occurrence.
+                let rev = f.rev ^ (index != 0);
                 let surf = w.surface(&f.surf);
                 let mut bounds = Vec::new();
                 for wire in f.wires.iter() {
                     // Loops relative to the face normal.
                     let mut uses: Vec<(usize, bool)> = wire.iter().copied().filter(|u| b.edges[u.0].curve.is_some()).collect();
-                    if f.rev {
+                    if rev {
                         uses.reverse();
                         for u in uses.iter_mut() {
                             u.1 = !u.1;
@@ -194,11 +196,18 @@ pub fn export(b: &GBrep) -> String {
                     let l = w.ent(&format!("EDGE_LOOP('',({}))", W::list(&oes)));
                     bounds.push(w.ent(&format!("FACE_BOUND('',#{l},.T.)")));
                 }
-                fs.push(w.ent(&format!("ADVANCED_FACE('',({}),#{surf},{})", W::list(&bounds), if f.rev { ".F." } else { ".T." })));
+                fs.push(w.ent(&format!("ADVANCED_FACE('',({}),#{surf},{})", W::list(&bounds), if rev { ".F." } else { ".T." })));
             }
             shells.push(w.ent(&format!("CLOSED_SHELL('',({}))", W::list(&fs))));
         }
-        solids.push(w.ent(&format!("MANIFOLD_SOLID_BREP('',#{})", shells[0])));
+        if shells.len() == 1 {
+            solids.push(w.ent(&format!("MANIFOLD_SOLID_BREP('',#{})", shells[0])));
+        } else {
+            let voids: Vec<_> = shells[1..].iter()
+                .map(|si| w.ent(&format!("ORIENTED_CLOSED_SHELL('',*,#{si},.F.)")))
+                .collect();
+            solids.push(w.ent(&format!("BREP_WITH_VOIDS('',#{},({}))", shells[0], W::list(&voids))));
+        }
     }
     let o = w.pt([0.0; 3]);
     let (z, x) = (w.dir([0.0, 0.0, 1.0]), w.dir([1.0, 0.0, 0.0]));
