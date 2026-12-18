@@ -1253,6 +1253,72 @@ pub(crate) fn take_copl() -> Option<Copl> {
     COPL.with(|c| c.borrow_mut().take())
 }
 
+/// Whether a spline surface lies strictly on one side of the plane (po, n) at every point of its
+/// open domain, poles within `tol` of the plane counting as on it. A point's value is a positive
+/// combination of the poles whose basis functions are positive there; those are, per direction,
+/// the indices i with k_i < t < k_{i+p+1}. Every such block over the open spans and the interior
+/// knots must hold a pole strictly off the plane, all off-plane poles on one side.
+fn nurbs_strictly_one_side(ns: &crate::geom::NurbsS, po: P3, n: P3, tol: f64) -> bool {
+    let (nu, nv) = (ns.ku.n(), ns.kv.n());
+    if nu * nv != ns.pw.len() {
+        return false;
+    }
+    let mut side = 0i8;
+    let mut off = vec![false; ns.pw.len()];
+    for (idx, q) in ns.pw.iter().enumerate() {
+        if !(q[3] > 0.0) {
+            return false;
+        }
+        let d = dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n);
+        if d.abs() > tol {
+            let sg = if d > 0.0 { 1 } else { -1 };
+            if side != 0 && side != sg {
+                return false;
+            }
+            side = sg;
+            off[idx] = true;
+        }
+    }
+    if side == 0 {
+        return false;
+    }
+    // Per direction, the sets of positive basis functions over the open domain.
+    let sets = |kn: &crate::geom::Knots| -> Vec<(usize, usize)> {
+        let (p, k, m) = (kn.deg, &kn.k, kn.n());
+        let (lo, hi) = (k[p], k[m]);
+        let mut ts: Vec<f64> = Vec::new();
+        for j in p..m {
+            if k[j + 1] > k[j] {
+                ts.push(0.5 * (k[j] + k[j + 1]));
+                if k[j + 1] < hi {
+                    ts.push(k[j + 1]);
+                }
+            }
+        }
+        let _ = lo;
+        ts.iter()
+            .map(|&t| {
+                let act: Vec<usize> = (0..m).filter(|&i| k[i] < t && k[i + p + 1] > t).collect();
+                (act[0], *act.last().unwrap())
+            })
+            .collect()
+    };
+    let (su, sv) = (sets(&ns.ku), sets(&ns.kv));
+    for &(u0, u1) in &su {
+        for &(v0, v1) in &sv {
+            if !(u0..=u1).any(|i| (v0..=v1).any(|j| off[i * nv + j])) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn ruled_sides_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_RULED_SIDES").is_some())
+}
+
 pub(crate) fn coplanar_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_COPLANAR").is_none())
@@ -1742,9 +1808,22 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         }
         _ => false,
     };
+    // A ruled surface whose rulings are parameter lines (cylinders, cones, extrusions, a spline
+    // of one linear span in one direction): along a ruling the distance to the plane is affine,
+    // and the face meets each ruling in segments that end on its boundary. So the face's
+    // extreme distances are those of its boundary, which the check below samples.
+    let ruled = ruled_sides_on()
+        && match &fc.surf {
+            Surface::Cyl(..) | Surface::Cone(..) | Surface::Extrusion(..) => true,
+            Surface::Nurbs(ns) => (ns.ku.deg == 1 && ns.ku.n() == 2) || (ns.kv.deg == 1 && ns.kv.n() == 2),
+            _ => false,
+        };
+    let blocks = !hull && ruled_sides_on() && matches!(&fc.surf, Surface::Nurbs(ns) if nurbs_strictly_one_side(ns, po, n, ctol0));
     let ok_surf = tangent
         || striped
         || hull
+        || blocks
+        || ruled
         || match &fc.surf {
             Surface::Plane(_) => true,
             Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
@@ -1753,6 +1832,11 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
     if !ok_surf {
         if std::env::var_os("BZK_DEBUG").is_some() {
             eprintln!("contact plane face: {:?}", std::mem::discriminant(&fc.surf));
+            if let Surface::Nurbs(ns) = &fc.surf {
+                let (nu, nv) = (ns.ku.n(), ns.kv.n());
+                let ds: Vec<String> = ns.pw.iter().map(|q| format!("{:.2e}", dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n))).collect();
+                eprintln!("  nurbs deg {} {} poles {nu}x{nv} rational {} dists {:?}", ns.ku.deg, ns.kv.deg, ns.rational, ds);
+            }
             if let Surface::Cyl(a, r) = &fc.surf { eprintln!("  cyl axis.n {:e} dist-r {:e}", dot(a.z, n), dot(sub(a.o, po), n).abs() - r); }
             if let Surface::Torus(a, _, r) = &fc.surf { eprintln!("  torus axis x n {:e} dist-r {:e}", len(cross(a.z, n)), dot(sub(a.o, po), n).abs() - r); }
         }
@@ -1766,9 +1850,12 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         }
         let pl = edge_poly(&g.edges[e], cdefl)?;
         let m = pl.len() - 1;
+        // Clearly off the plane though inside the coarse band: well beyond the edge's own
+        // tolerance (an edge that meets the plane tangentially, the side of a blend into it).
+        let clear = if ruled_sides_on() { (10.0 * tau).max(4.0 * g.edges[e].tol) } else { f64::INFINITY };
         for (i, q) in pl.iter().enumerate() {
             let d = dot(sub(*q, po), n);
-            if d.abs() <= ctol {
+            if d.abs() <= ctol && !(i != 0 && i != m && d.abs() > clear) {
                 // Only an end may lie in the plane.
                 if i != 0 && i != m {
                     return dbg("an edge touches a contact plane");

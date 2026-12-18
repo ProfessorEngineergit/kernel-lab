@@ -3051,3 +3051,15 @@ turned up to 5.2 s, all in the third, finest mesh level). Of the mesh-path passe
 55 finish at level 1, 15 at level 2, 8 at level 3. A mode that stopped at level 2
 when a fallback kernel exists was built and removed: Bezier is to run bzk without a
 fallback (owner, 2026-12-17), so the standalone kernel is what counts.
+
+## Contact planes: ruled faces and spline blends (2026-12-18, web, opt-in BZK_RULED_SIDES)
+
+Boss and pocket cases refused because a face next to the contact plane could not be put on one
+side of it. Now decided exactly for (1) ruled faces whose rulings are parameter lines (cylinders
+and cones at any angle, extrusions, splines of one linear span in a direction): the distance is
+affine along each ruling, so the face's extremes are its boundary's; (2) splines whose every
+active pole block (over open spans and interior knots) holds a pole strictly off the plane, all on
+one side (a blend running tangentially into the plane); (3) edge samples inside the coarse band
+but beyond 4x the edge's tolerance count as off the plane (the blend's side edges). Single cases:
+3904 boss and pocket, 4135 boss and pocket pass (6-16 ms; OCCT 19-26 ms). Not yet regressed on
+the corpus: off by default until it is.

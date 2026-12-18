@@ -2997,8 +2997,31 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                             if let Some(c) = &ed.curve {
                                 let d = (0..=200).map(|k| dist(p, c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 200.0))).fold(f64::INFINITY, f64::min);
                                 if d < 0.05 {
-                                    eprintln!("   wire {wi} edge {} kind {:?} dist {d:e} ends {:?} {:?}", uses[u].e, std::mem::discriminant(c), c.at(ed.t0), c.at(ed.t1));
+                                    let dd = (0..=20000).map(|k| dist(p, c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 20000.0))).fold(f64::INFINITY, f64::min);
+                                    eprintln!("   wire {wi} edge {} kind {:?} dist {d:e} fine {dd:e} ends {:?} {:?}", uses[u].e, std::mem::discriminant(c), c.at(ed.t0), c.at(ed.t1));
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
+                let refs: Vec<&Vec<P2>> = fine.iter().collect();
+                for x in poly_crossings(&refs, false) {
+                    let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
+                    eprintln!("refined crossing at {p:?} uv {x:?}");
+                    for &wi in &grp {
+                        for &u in &wires[wi] {
+                            let du = (0..=2000).map(|k| { let q = use_at(out, &uses[u], plane, k as f64 / 2000.0); ((q[0] - x[0]).powi(2) + (q[1] - x[1]).powi(2)).sqrt() }).fold(f64::INFINITY, f64::min);
+                            if std::env::var_os("BZK_DEBUG_USES").is_some() {
+                                let (a0, a1) = (use_at(out, &uses[u], plane, 0.0), use_at(out, &uses[u], plane, 1.0));
+                                eprintln!("    use {u} edge {} uv {a0:?} -> {a1:?} min uv dist {du:e}", uses[u].e);
+                            }
+                            if du < 1e-2 {
+                                let ed = &out.edges[uses[u].e];
+                                let d3 = ed.curve.as_ref().map(|c| (0..=20000).map(|k| dist(p, c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 20000.0))).fold(f64::INFINITY, f64::min));
+                                eprintln!("    use of edge {} uv dist {du:e} 3d dist {d3:?} curve {:?}", uses[u].e, ed.curve.as_ref().map(std::mem::discriminant));
                             }
                         }
                     }
