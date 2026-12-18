@@ -111,6 +111,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1r | local | active at a89ebe1 | Check pocket edits on rotated and mirrored STEP supports with reversed cuts. |
 | R1ae | local | active at c8447d1 | Preserve enclosed cavities on STEP export and read explicit void shells. |
 | I2bb | local | active at b822fce | Validate cavity shell grouping on repeated mapped STEP occurrences. |
+| E1s | local | active at 48f8ca8 | Rebuild face-bound pockets when STEP support height changes. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
