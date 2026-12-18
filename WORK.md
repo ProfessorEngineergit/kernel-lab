@@ -114,6 +114,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1s | local | active at 48f8ca8 | Rebuild face-bound pockets when STEP support height changes. |
 | R1af | local | active at 0f31b8f | Compare saved STEP face references after edits against OCCT WASM. |
 | I2bc | local | active at cca5211 | Check STEP cavity names, colours, unit scaling and retained solids in the adapter. |
+| I2bd | local | active at 6c1f0ea | Transfer STEP exports as bytes instead of expanding to double precision values. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
