@@ -116,6 +116,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2bc | local | done | Check retained cavity groups, units and colours. |
 | I2bd | local | done | Copy STEP files directly as bytes. |
 | I2be | local | active at dc13dea | Preserve STEP product names and solid colours through file export. |
+| I2bf | local | active at e74a989 | Decode STEP Unicode product labels and escaped reverse solidus sequences. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
