@@ -133,6 +133,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1al | local | done | Find the drawn part for pull previews by its original face names. |
 | R1am | local | done | Map parent edge and face picks to extracted solids for direct edits. |
 | R1an | local | done | Reuse native parent maps across whole-piece selections. |
+| E1w | local | active at f0b8160 | Check merged pulls, open shells and unequal chamfers on STEP stacks. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
