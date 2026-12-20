@@ -2975,3 +2975,16 @@ Repeated geometry still costs 276486 bytes vs 25140 in OCCT WASM.
 CAD checks 2090/2092/2093/2094 passed after separating numeric display calls
 from file transfers. WebKit STEP import and rotated grounding/export passed
 in both modes. OPFS skipped. CAD stays local.
+
+## I2be–bf — Product labels and colours
+
+Local CAD 9d38d461. Two previously anonymous prisms now retain distinct
+Unicode names and RGB overrides in reverse request order. Both readers
+recovered ten faces, names, colours and volume 60 from bzk output.
+Two independent prisms, median of 31 warm writes 0.139 ms vs OCCT WASM
+3.176 ms. The latter file mixed a free product with a transformed child
+and bzk refused it as unplaced. A separate OCCT WASM trial using a translated
+copy produced only one prism on reload, excluded from timing comparisons.
+89 Rust and 2096 CAD tests passed. WebKit STEP import and rotated export
+passed in both modes. All outcomes unchanged from dc13dea. Development
+1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.
