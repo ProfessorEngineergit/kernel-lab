@@ -128,11 +128,11 @@ advances kernel/integration after review. Never force-push or update main or dev
 | B1a0 | local | done | Resolve aligned equal-section blocks with interleaved ends. Web offer: general coincident surface intersections. |
 | E1u | local | done | Keep targeted pockets on joined STEP solids through overlap edits. |
 | B1a1 | local | done | Share block validation for paired booleans and check both split orders. |
-| E1v | local | active at 29143a9 | Check blind pockets after reversing STEP union targets. |
-| R1ak | local | active at a9afd07 | Restore visible face picks after hiding partitioned bodies. |
-| R1al | local | active at 221d096 | Match preview replacements to parent faces in multi-body edits. |
-| R1am | local | active at c5d07ef | Map parent edge and face handles for edits on extracted solids. |
-| R1an | local | active at 0073ef4 | Keep parent picks through a whole-piece reselect and remove duplicate face maps. |
+| E1v | local | done | Check blind pockets on reversed STEP unions at two depths. |
+| R1ak | local | done | Keep visible faces selectable with hidden neighbours. |
+| R1al | local | done | Find the drawn part for pull previews by its original face names. |
+| R1am | local | done | Map parent edge and face picks to extracted solids for direct edits. |
+| R1an | local | done | Reuse native parent maps across whole-piece selections. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

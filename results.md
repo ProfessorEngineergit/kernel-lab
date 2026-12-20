@@ -3023,3 +3023,20 @@ These timings cover these fixtures only. 93 Rust tests, 144 focused CAD tests
 and 2104 CAD checks passed. Four multi-body and two extrusion scenarios passed
 in WebKit per mode. Both regression runs preserved all outcomes vs a7060a0.
 Development 1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.
+
+## E1v, R1ak–an — Editing a part in an assembly
+
+Local CAD 4cc71ea9, 18f5ad44, 4654288f, 94e43897, 561157cc. Four blind
+pockets on reversed STEP unions matched analytic volumes and moments on both
+kernels. Hiding a neighbour previously lost all six visible face names.
+Pulls replaced no drawn faces and edge blends and hole radius previews failed.
+Selections now follow partition ownership, reject picks on the other piece
+and survive repeated whole selections. Hole edits survive reopen and undo.
+147 focused tests, 2111 CAD checks and eight WebKit scenarios per mode passed.
+Only the host and bridge changed. No new standalone kernel regression run.
+
+Median ms in Bezier, bzk / OCCT WASM, 31 runs after six warmups. STEP union
+with blind pocket 0.779 / 18.935. Two-box previews with changing sizes:
+fillet 0.155 / 4.246, chamfer 0.116 / 3.697, pull 0.451 / 3.693.
+First hide in a fresh session 0.284 / 0.507. Repeated hide after undo
+0.224 / 0.121 remains slower. Undo itself excluded from the timing.

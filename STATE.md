@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — R1aj, B1a0, B1a1, E1u
+## Local work — E1v, R1ak, R1al, R1am, R1an
 
-Next check partial-depth pockets and reversed targets on combined STEP solids. Keep the third solid and its faces intact. Conflicting STEP occurrence names still need per-instance identifiers.
+Next check merged face pulls, shell openings and asymmetric chamfers after multi-body STEP import. Profile repeated hide/undo drawing reuse separately from the first hide. Web offer: general coincident surfaces and occurrence-specific STEP labels.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 
