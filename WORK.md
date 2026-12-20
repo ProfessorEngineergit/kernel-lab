@@ -124,6 +124,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1ag | local | active at cc46390 | Preserve imported support faces through selective multi-solid cuts. |
 | R1ah | local | active at 61649ea | Retain void shell boundaries while partitioning solids for local edits. |
 | R1ai | local | active at b2f306b | Keep support references when moving or removing one imported solid. |
+| R1aj | local | active at 1ce2f7c | Resolve tool faces in partitioned remainders for multi-body combine. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
