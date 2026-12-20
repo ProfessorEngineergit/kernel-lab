@@ -130,6 +130,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | B1a1 | local | done | Share block validation for paired booleans and check both split orders. |
 | E1v | local | active at 29143a9 | Check blind pockets after reversing STEP union targets. |
 | R1ak | local | active at a9afd07 | Restore visible face picks after hiding partitioned bodies. |
+| R1al | local | active at 221d096 | Match preview replacements to parent faces in multi-body edits. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
