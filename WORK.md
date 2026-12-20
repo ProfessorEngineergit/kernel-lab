@@ -123,6 +123,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | E1t | local | active at 81ef46c | Check selective through cuts across stacked imported bodies and changed supports. |
 | R1ag | local | active at cc46390 | Preserve imported support faces through selective multi-solid cuts. |
 | R1ah | local | active at 61649ea | Retain void shell boundaries while partitioning solids for local edits. |
+| R1ai | local | active at b2f306b | Keep support references when moving or removing one imported solid. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
