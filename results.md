@@ -3007,3 +3007,19 @@ face disappeared. Partitioning a hollow prism now retains its void on both
 sides of a selection and reloads at volume 26.25. Three move/remove sequences
 keep the surviving support as in OCCT WASM. CAD checks 2100 and 2101 passed.
 WebKit through cuts, removal and move/copy passed in both modes.
+
+## R1aj, B1a0–1, E1u — Overlapping STEP blocks
+
+Local CAD c780c083 and 5d45ea45. Original tool picks previously failed after
+the first partition. Remapping exposed coincident walls that the mesh refused.
+Exact aligned blocks with matching cross sections and interleaved ends now
+support cut, union, intersection and paired splits. Checked cap origins across
+all axes and both directions, retained tools, untouched third bodies, invalid
+self-selection and two edited through pockets. Five stack tests passed on
+both kernels. Warm Bezier rebuild medians in ms (31 runs after six warmups,
+bzk / OCCT WASM) were cut 0.237 / 11.157, union 0.199 / 11.238, intersection
+0.199 / 9.510 and three-body union with targeted pocket 1.026 / 20.783.
+These timings cover these fixtures only. 93 Rust tests, 144 focused CAD tests
+and 2104 CAD checks passed. Four multi-body and two extrusion scenarios passed
+in WebKit per mode. Both regression runs preserved all outcomes vs a7060a0.
+Development 1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.

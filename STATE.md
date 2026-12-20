@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2bg, I2bh, I2bi, E1t, R1ag, R1ah, R1ai
+## Local work — R1aj, B1a0, B1a1, E1u
 
-Next finish R1aj. Original tool handles now resolve in the remainder but coincident box walls hit degenerate mesh contact. Prioritize Bezier workflows without fallback. Conflicting occurrence names still need per-instance identifiers.
+Next check partial-depth pockets and reversed targets on combined STEP solids. Keep the third solid and its faces intact. Conflicting STEP occurrence names still need per-instance identifiers.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

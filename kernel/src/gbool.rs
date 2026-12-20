@@ -8,6 +8,7 @@
 //! new edges. Anything the mesh cannot decide (an exact zero, a coincident face, a Newton step
 //! that does not converge, a result that is not a closed manifold) is reported as unsupported.
 
+mod aligned;
 mod contact;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -1510,6 +1511,9 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
 
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
+    if let Some(results) = aligned::overlap(a, b, op) {
+        return Ok(results);
+    }
     if matches!(op, [BoolOp::Fuse]) {
         if let Some(result) = contact::separate_fuse(a, b) {
             return Ok(vec![result]);
