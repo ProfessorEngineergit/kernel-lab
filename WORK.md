@@ -126,6 +126,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1ai | local | done | Map moved and retained faces back to the original body. |
 | R1aj | local | active at 1ce2f7c | Resolve tool faces in partitioned remainders for multi-body combine. |
 | B1a0 | local | active at a7060a0 | Resolve aligned rectangular solids with coincident side walls and overlapping extents. |
+| E1u | local | active at b256939 | Check targeted pockets after STEP union and a change of overlap. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
