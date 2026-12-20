@@ -128,6 +128,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | B1a0 | local | done | Resolve aligned equal-section blocks with interleaved ends. Web offer: general coincident surface intersections. |
 | E1u | local | done | Keep targeted pockets on joined STEP solids through overlap edits. |
 | B1a1 | local | done | Share block validation for paired booleans and check both split orders. |
+| E1v | local | active at 29143a9 | Check blind pockets after reversing STEP union targets. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.
