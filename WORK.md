@@ -117,13 +117,13 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2bd | local | done | Copy STEP files directly as bytes. |
 | I2be | local | done | Write a product per named solid with optional RGB style. |
 | I2bf | local | done | Decode X2 and X4 label escapes and literal backslashes once. |
-| I2bg | local | active at 7bf586f | Accept explicit standalone STEP products next to transformed assembly roots. |
-| I2bh | local | active at 1c33f82 | Verify mixed STEP roots and restored ownership on a two-product OCCT WASM fixture. |
-| I2bi | local | active at 4986f3c | Recover unambiguous STEP occurrence names for anonymous solid products. |
-| E1t | local | active at 81ef46c | Check selective through cuts across stacked imported bodies and changed supports. |
-| R1ag | local | active at cc46390 | Preserve imported support faces through selective multi-solid cuts. |
-| R1ah | local | active at 61649ea | Retain void shell boundaries while partitioning solids for local edits. |
-| R1ai | local | active at b2f306b | Keep support references when moving or removing one imported solid. |
+| I2bg | local | done | Resolve independent STEP products alongside located parts. |
+| I2bh | local | done | Verify mixed product names, colours, spacing and cached bodies. |
+| I2bi | local | done | Use common occurrence labels for generic SOLID products. |
+| E1t | local | done | Check six targeted through cuts on STEP stacks. |
+| R1ag | local | done | Compose partition, edit and compound face history. |
+| R1ah | local | done | Keep void shell boundaries on both sides of partitions. |
+| R1ai | local | done | Map moved and retained faces back to the original body. |
 | R1aj | local | active at 1ce2f7c | Resolve tool faces in partitioned remainders for multi-body combine. |
 
 Update only your row. Mark active with the base commit before editing.

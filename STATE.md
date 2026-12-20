@@ -4,9 +4,9 @@
 
 See WORK.md. Start with a focused missing parameter curve case.
 
-## Local work — I2be, I2bf
+## Local work — I2bg, I2bh, I2bi, E1t, R1ag, R1ah, R1ai
 
-Prioritize Bezier workflows without fallback, then wider FreeCAD functionality. Next handle STEP with an independent product alongside a transformed assembly. Decline orphaned or ambiguous placements. IGES, mesh packets and persistent reuse remain open.
+Next finish R1aj. Original tool handles now resolve in the remainder but coincident box walls hit degenerate mesh contact. Prioritize Bezier workflows without fallback. Conflicting occurrence names still need per-instance identifiers.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

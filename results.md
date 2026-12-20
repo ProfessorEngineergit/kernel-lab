@@ -2988,3 +2988,22 @@ copy produced only one prism on reload, excluded from timing comparisons.
 89 Rust and 2096 CAD tests passed. WebKit STEP import and rotated export
 passed in both modes. All outcomes unchanged from dc13dea. Development
 1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.
+
+## I2bg–bi — Mixed STEP roots
+
+An independent prism and a translated product from OCCT WASM previously
+refused as unplaced. Both now survive with volume 60 and centroid x=16/3.
+31 warm reads without reuse 0.268 ms vs OCCT WASM 4.277 ms. In-session
+restore 0.0017 ms. Ambiguous assignments and orphan products refuse.
+90 Rust tests passed. No outcome changes vs 7bf586f. Development 1262/301/4,
+holdout 1019/309/13 pass/refuse/wrong. CAD ddbafada, 2098 checks and
+two WebKit STEP scenarios per mode passed. Conflicting labels stay generic.
+
+## E1t, R1ag–ai — Partition history
+
+Local CAD 971bd9a4 and 9253756e. Six through cuts on two stacked imported
+solids now retain both named top planes at two spacings. Previously a target
+face disappeared. Partitioning a hollow prism now retains its void on both
+sides of a selection and reloads at volume 26.25. Three move/remove sequences
+keep the surviving support as in OCCT WASM. CAD checks 2100 and 2101 passed.
+WebKit through cuts, removal and move/copy passed in both modes.

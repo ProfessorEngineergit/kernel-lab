@@ -127,6 +127,7 @@ pub(super) fn place(
     let mut links = Vec::new();
     let mut maps = FxSet::default();
     let mut parents = Vec::new();
+    let mut definitions = Vec::new();
     // Numeric order is the order used to gather shells in the reader.
     for id in im.f.ids() {
         let e = im.f.get(id).unwrap();
@@ -145,6 +146,7 @@ pub(super) fn place(
                 maps.insert(id);
             }
             "SHAPE_REPRESENTATION" => parents.push((id, e)),
+            "SHAPE_DEFINITION_REPRESENTATION" => definitions.push(e.args()),
             _ => {}
         }
     }
@@ -235,11 +237,59 @@ pub(super) fn place(
     if used.len() != maps.len() {
         return Err("STEP: unplaced mapped item".into());
     }
-    let mut roots = children.keys().filter(|id| !placed.contains(*id));
-    let &root = roots.next().ok_or("STEP: missing assembly root")?;
-    if roots.next().is_some() {
-        return Err("STEP: multiple assembly roots".into());
+    let mut roots: Vec<_> = children
+        .keys()
+        .copied()
+        .filter(|id| !placed.contains(id))
+        .collect();
+    if roots.is_empty() {
+        return Err("STEP: missing assembly root".into());
     }
+    // A file can contain independent products alongside an assembly. Follow only
+    // explicit product definitions, never orphaned geometry or usage styles.
+    let mut independent = FxSet::default();
+    let mut ordered = Vec::new();
+    let mut declared = FxSet::default();
+    for definition in definitions {
+        let [shape, rep] = definition else { continue };
+        let Some(id) = rep.r() else { continue };
+        if placed.contains(&id) {
+            continue;
+        }
+        let Some(def) = shape
+            .r()
+            .and_then(|s| im.f.get(s))
+            .and_then(|s| s.part("PRODUCT_DEFINITION_SHAPE"))
+            .and_then(|a| a.get(2))
+            .and_then(Val::r)
+            .and_then(|d| im.f.get(d))
+        else {
+            continue;
+        };
+        if !def.has("PRODUCT_DEFINITION") {
+            continue;
+        }
+        if !children.contains_key(&id) {
+            if !im
+                .f
+                .get(id)
+                .is_some_and(|r| r.name() == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+            {
+                continue;
+            }
+            independent.insert(id);
+        }
+        if declared.insert(id) {
+            ordered.push(id);
+        }
+    }
+    if !independent.is_empty() || roots.len() > 1 {
+        if roots.iter().any(|id| !declared.contains(id)) {
+            return Err("STEP: ambiguous assembly roots".into());
+        }
+        roots = ordered;
+    }
+    let mut free_parts = FxSet::default();
     let mut out = GBrep::default();
     let mut prototypes = FxMap::default();
     let mut expanded = FxSet::default();
@@ -247,7 +297,11 @@ pub(super) fn place(
     let identity = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
     // Track the active path separately from visited definitions. A shared
     // subassembly can appear on many paths but never twice on the same one.
-    let mut stack = vec![(root, identity, 0usize)];
+    let mut stack: Vec<_> = roots
+        .into_iter()
+        .rev()
+        .map(|root| (root, identity, 0usize))
+        .collect();
     while let Some((id, world, next)) = stack.pop() {
         crate::budget::check("STEP assembly")?;
         if let Some(edges) = children.get(&id) {
@@ -272,6 +326,7 @@ pub(super) fn place(
             .ok_or("STEP: missing part items")?;
         let dir = |v| rotate(world, v);
         let pt = |p| add(world.o, dir(p));
+        let free = independent.contains(&id);
         let mut count = 0;
         for item in items {
             let id = item.r().ok_or("STEP: missing part reference")?;
@@ -281,6 +336,12 @@ pub(super) fn place(
                 }
                 return Err("STEP: unsupported assembly item".into());
             };
+            if free_parts.contains(&id) || (free && prototypes.contains_key(&id)) {
+                return Err("STEP: ambiguous standalone solid".into());
+            }
+            if free {
+                free_parts.insert(id);
+            }
             // Build each definition once. Every occurrence has its own topology,
             // including the face indices of its parameter curves.
             if !prototypes.contains_key(&id) {
