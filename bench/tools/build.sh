@@ -11,6 +11,7 @@
 #   tools/wirexing a.brep [n]  (wires BRepCheck rejects: pcurve crossings, vertex gaps, ShapeAnalysis points)
 #   tools/reproj a.step  (OCCT import with out-of-tolerance parameter curves projected again; volume)
 #   tools/fixvol a.step  (OCCT import before and after ShapeFix_Shape and SameParameter: volume, worst pcurve)
+#   tools/voidclass out.brep  (inner shells against the outer one by OCCT's solid classifier)
 cd "$(dirname "$0")"
 L="-lTKBRep -lTKTopAlgo -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKGeomBase -lTKGeomAlgo"
 for t in brepcheck badface shells; do g++ -w -O1 -std=c++17 $t.cpp -I/usr/include/opencascade $L -o $t || exit 1; done
@@ -20,5 +21,6 @@ g++ -w -O1 -std=c++17 tightvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXS
 g++ -w -O1 -std=c++17 pcdist.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o pcdist || exit 1
 g++ -w -O1 -std=c++17 reproj.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o reproj || exit 1
 g++ -w -O1 -std=c++17 fixvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o fixvol || exit 1
+g++ -w -O1 -std=c++17 voidclass.cpp -I/usr/include/opencascade $L -o voidclass || exit 1
 g++ -w -O1 -std=c++17 polewire.cpp -I/usr/include/opencascade $L -o polewire || exit 1
 g++ -w -O1 -std=c++17 wirexing.cpp -I/usr/include/opencascade $L -lTKShHealing -o wirexing || exit 1

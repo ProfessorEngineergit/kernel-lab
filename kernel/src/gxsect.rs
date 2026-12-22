@@ -533,6 +533,11 @@ fn golden_exit() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_GOLDEN_EXIT").is_none())
 }
 
+fn end_dip_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_END_DIP").is_none())
+}
+
 fn fast_roots() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_FAST_ROOTS").is_none())
@@ -686,10 +691,35 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
         }
     }
     // A local minimum of |g| without a sign change: a touch, or two roots between samples.
-    for i in 1..n {
-        if gs[i].abs() <= gs[i - 1].abs() && gs[i].abs() <= gs[i + 1].abs() && (gs[i - 1] < 0.0) == (gs[i] < 0.0) && (gs[i + 1] < 0.0) == (gs[i] < 0.0) {
+    let mut dips: Vec<(usize, usize)> = (1..n)
+        .filter(|&i| gs[i].abs() <= gs[i - 1].abs() && gs[i].abs() <= gs[i + 1].abs() && (gs[i - 1] < 0.0) == (gs[i] < 0.0) && (gs[i + 1] < 0.0) == (gs[i] < 0.0))
+        .map(|i| (i - 1, i + 1))
+        .collect();
+    // The first and last interval, and one next to a sign change, can hold such a minimum while
+    // the samples show none: |g| falls into the interval from its lower end.
+    if end_dip_on() {
+        for i in 0..n {
+            let same = (gs[i] < 0.0) == (gs[i + 1] < 0.0);
+            let w = ts[i + 1] - ts[i];
+            if !same || !(w > 0.0) {
+                continue;
+            }
+            let h = 1e-6 * w;
+            let falls = if gs[i].abs() <= gs[i + 1].abs() {
+                (i == 0 || (gs[i - 1] < 0.0) != (gs[i] < 0.0)) && g(ts[i] + h).abs() < gs[i].abs()
+            } else {
+                (i + 1 == n || (gs[i + 2] < 0.0) != (gs[i + 1] < 0.0)) && g(ts[i + 1] - h).abs() < gs[i + 1].abs()
+            };
+            if falls {
+                dips.push((i, i + 1));
+            }
+        }
+    }
+    for (i0, i1) in dips {
+        {
+            let i = i0;
             // Golden-section search for the smallest |g| between the neighbours.
-            let (mut a, mut b) = (ts[i - 1], ts[i + 1]);
+            let (mut a, mut b) = (ts[i0], ts[i1]);
             let r = 0.5 * (5f64.sqrt() - 1.0);
             let mut c1 = b - r * (b - a);
             let mut c2 = a + r * (b - a);
@@ -734,21 +764,21 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                 }
             }
             if let Some((m, gm)) = split {
-                roots.push(bisect(ts[i - 1], m, gs[i - 1], gm));
-                roots.push(bisect(m, ts[i + 1], gm, gs[i + 1]));
+                roots.push(bisect(ts[i0], m, gs[i0], gm));
+                roots.push(bisect(m, ts[i1], gm, gs[i1]));
                 continue;
             }
             if g1.abs().min(g2.abs()) < ttol {
                 // Left to the caller, which knows the face: a touch outside it is no contact.
                 // Only an isolated touch (the edge clear of the surface at the neighbouring
                 // samples); an edge along the surface is refused here.
-                if touch_face_on() && gs[i - 1].abs() > ttol && gs[i + 1].abs() > ttol {
+                if touch_face_on() && gs[i0].abs() > ttol && gs[i1].abs() > ttol {
                     let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
                 }
                 if std::env::var_os("BZK_DEBUG").is_some() {
-                    eprintln!("edge touch: gmin {:e} ttol {ttol:e} nb {:e} {:e} touch_face {} curve {:?} surf {:?}", g1.abs().min(g2.abs()), gs[i - 1], gs[i + 1], touch_face_on(), std::mem::discriminant(c), std::mem::discriminant(s));
+                    eprintln!("edge touch: gmin {:e} ttol {ttol:e} nb {:e} {:e} touch_face {} curve {:?} surf {:?}", g1.abs().min(g2.abs()), gs[i0], gs[i1], touch_face_on(), std::mem::discriminant(c), std::mem::discriminant(s));
                 }
                 return dbg("an edge touches the other surface");
             }
@@ -3031,7 +3061,8 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     if dist(at(se)?.0, evs[k].p) < 1e-4 * scale {
                         continue;
                     }
-                    if inside_both(at(sm)?.0).or_else(|| dbg("a branch end near a face boundary"))? {
+                    let (ta, tb) = if se < sm { (se, 2.0 * sm - se) } else { (2.0 * sm - se, se) };
+                    if piece_in(&|t| at(t).map(|x| x.0), ta, tb).or_else(|| dbg("a branch end near a face boundary"))? {
                         if std::env::var_os("BZK_DEBUG").is_some() {
                             eprintln!("open end: pair {fa}/{fb} {sa:?} {sb:?} end {:?} first crossing {:?} span {span}", at(se)?.0, evs[k].p);
                         }
