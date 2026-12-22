@@ -38,6 +38,62 @@ pub(crate) fn polys_cross(polys: &[&Vec<P2>]) -> bool {
     !poly_crossings(polys, true).is_empty()
 }
 
+/// Whether two sides of the wires' polygons (n points per curve) that show no crossing come so
+/// near each other that the curves between the points may cross: nearer than the points' second
+/// differences, eight times what a smooth curve strays from its chord.
+fn may_cross_between(polys: &[&Vec<P2>], n: usize) -> bool {
+    // Segment, stray, polygon, index.
+    let mut segs: Vec<(P2, P2, f64, usize, usize)> = Vec::new();
+    for (w, p) in polys.iter().enumerate() {
+        let m = p.len();
+        let second = |i: usize| -> f64 {
+            // About point i of its curve (the last point of a curve is the next one's first).
+            let (a, b, c) = (p[i - 1], p[i], p[(i + 1) % m]);
+            (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
+        };
+        for k in 0..m {
+            let (u, j) = (k / n, k % n);
+            let l = second(u * n + j.clamp(1, n - 1));
+            let r = second(u * n + (j + 1).clamp(1, n - 1));
+            segs.push((p[k], p[(k + 1) % m], l.max(r), w, k));
+        }
+    }
+    let lox = |s: &(P2, P2, f64, usize, usize)| s.0[0].min(s.1[0]) - s.2;
+    let hix = |s: &(P2, P2, f64, usize, usize)| s.0[0].max(s.1[0]) + s.2;
+    segs.sort_by(|a, b| lox(a).total_cmp(&lox(b)));
+    let to_seg = |a: P2, b: P2, q: P2| -> f64 {
+        let (d, e) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
+        let dd = d[0] * d[0] + d[1] * d[1];
+        let t = if dd > 0.0 { ((d[0] * e[0] + d[1] * e[1]) / dd).clamp(0.0, 1.0) } else { 0.0 };
+        (e[0] - d[0] * t).hypot(e[1] - d[1] * t)
+    };
+    let mut active: Vec<usize> = Vec::new();
+    for i in 0..segs.len() {
+        let s = segs[i];
+        let x = lox(&s);
+        active.retain(|&j| hix(&segs[j]) >= x);
+        for &j in &active {
+            let t = segs[j];
+            let stray = s.2 + t.2;
+            let m = polys[s.3].len();
+            // Not two pieces of one curve, nor neighbours.
+            if s.3 == t.3 && (s.4 / n == t.4 / n || (s.4 + 1) % m == t.4 || (t.4 + 1) % m == s.4) {
+                continue;
+            }
+            if s.0[1].min(s.1[1]) - stray > t.0[1].max(t.1[1]) || t.0[1].min(t.1[1]) - stray > s.0[1].max(s.1[1]) {
+                continue;
+            }
+            // Next to a shared corner they are near each other anyway.
+            let d = to_seg(s.0, s.1, t.0).min(to_seg(s.0, s.1, t.1)).min(to_seg(t.0, t.1, s.0)).min(to_seg(t.0, t.1, s.1));
+            if d < stray {
+                return true;
+            }
+        }
+        active.push(i);
+    }
+    false
+}
+
 /// Where wires (lists of curves, each over [0, 1]) cross themselves or each other: their
 /// polygons, refined only at the segments that cross until no crossing is left (it was the
 /// chords') or one stays on segments of 1e-9 of the wires' extent.
@@ -3052,7 +3108,7 @@ fn unlooped(out: &GBrep, u: &Use, surf: &Surface) -> R<Option<(PCurve, f64)>> {
     if crate::budget::debug_on() {
         eprintln!("edge {} (tol {:.1e}): loops cut out, off by {off:.1e}", u.e, e.tol);
     }
-    if off > 20.0 * e.tol {
+    if off > 8.0 * e.tol {
         return Err("boolean: an imprecise edge loops on its face".into());
     }
     Ok(Some((pc, 1.5 * off)))
@@ -3254,6 +3310,10 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 if !u.fw && u.pc2.is_some() { u.pc2 = Some(pc) } else { u.pc = pc }
                 let e = &mut out.edges[u.e];
                 e.tol = e.tol.max(tol);
+                let (v0, v1, tol) = (e.v0, e.v1, e.tol);
+                for v in [v0, v1] {
+                    out.verts[v].tol = out.verts[v].tol.max(tol);
+                }
             }
         }
     }
@@ -3339,7 +3399,9 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         let polys: Vec<&Vec<P2>> = grp.iter().map(|&wi| &info[wi].1).collect();
         // A coarse polygon's chords can cut across a hole near a strongly curved edge: a crossing
         // counts only if 256 samples per edge use still show it.
-        let crosses = polys_cross(&polys) && {
+        let sampled = grp.iter().all(|&wi| info[wi].1.len() == 16 * wires[wi].len());
+        let near = || sampled && !crate::budget::env_on!("BZK_NO_STRAY_CHECK") && may_cross_between(&polys, 16);
+        let crosses = (polys_cross(&polys) || near()) && {
             if refine_cross_on() {
                 let ws: Vec<&Vec<usize>> = grp.iter().map(|&wi| &wires[wi]).collect();
                 refined_crossing(&ws, |u, x| use_at(out, &uses[u], plane, x)).is_some()

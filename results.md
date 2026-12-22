@@ -4212,4 +4212,17 @@ times the old one, else refused): both valid. Off: BZK_NO_LOOP_CHECK.
   constant factor away from the surface; along a domain bound it could jump between two points until it gave up after 40
   steps (one search in seven in dev2 130). A rank one secant update supplies the missing term: 2710 intersect 750,000 to
   344,000 steps, 1042 cut-12 a further 82 to 45 ms, 2710 cut-shifted 107 to 86. Off: BZK_NO_FOOT_SECANT.
-- Halving steps that lead away from the point as well: fewer steps, no time saved, results move by 1e-11. Not kept.
+- Steps that lead farther from the point are halved. No gain on most models, but near the axis of a thread the search jumped
+  from turn to turn: abc 2293 cut-12 from 2.3 million steps to 77,000, 657 to 142 ms.
+- 2293 cut-12 then came back invalid from the coarser mesh: a section curve strays over the cylinder's seam between two of
+  the 16 samples per edge our own boundary check takes. The check now looks closer wherever two sides come nearer than
+  the curves may stray from their chords. Off: BZK_NO_STRAY_CHECK.
+- dev2 2834 fuse now solves and counts as wrong: fuse + common = 2 V holds to 2.8e-6 for ours, not for the reference.
+
+### Contact planes: edges far from the contact, and notches (2026-12-22, web)
+
+abc 3047 and dev2 3052 cut-shifted fall back to the mesh (1.3 s and 0.33 s, OCCT 0.17 and 0.3): a flat face stands across the
+contact plane and has edges in it. Two parts are settled exactly now: where those edges are far from the other solid's
+contact face the pair is an ordinary one, and where the planes' common line lies in the flat face only at such edges
+there is no curve. Open: beside its notch the face really is cut by the contact face, a curve that starts at a vertex
+in the middle of that face; the section has no event for this yet. Off: BZK_NO_FAR_EDGES.

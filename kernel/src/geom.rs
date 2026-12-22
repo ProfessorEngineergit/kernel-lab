@@ -1113,6 +1113,10 @@ impl Surface {
         let mut before: Option<(P2, P2, f64)> = None;
         // The same along a bound of the domain: direction, bound, parameter, gradient.
         let mut on_bound: Option<(usize, f64, f64, f64)> = None;
+        // A step that led farther from p is halved (at most three times in a row): without it the
+        // search jumps about on a thread whose axis p is near, turns away each time.
+        let mut from: Option<(P2, f64)> = None;
+        let mut halved = 0;
         for _it in 0..40 {
             if count_on() {
                 ITERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1122,6 +1126,15 @@ impl Surface {
                 first = Some(s);
             }
             let r = sub(p, s);
+            if let Some((uv0, d0)) = from.filter(|_| quick) {
+                if halved < 3 && len(r) > d0 * (1.0 + 1e-6) + 1e-9 {
+                    halved += 1;
+                    uv = [0.5 * (uv[0] + uv0[0]), 0.5 * (uv[1] + uv0[1])];
+                    continue;
+                }
+            }
+            halved = 0;
+            from = Some((uv, len(r)));
             let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
             let (ra, rb) = (dot(r, a), dot(r, b));
             let det = aa * bb - ab * ab;

@@ -2124,6 +2124,101 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
     r
 }
 
+/// Whether the plane face f of solid o meets contact plane k, within the box, only along its own
+/// edges in that plane. The two planes share one line: every stretch of it in the box, between
+/// the crossings of f's boundary, is one of those edges or lies outside f. false: not so, or not
+/// certain.
+fn flat_meets_only_by_edges(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, bx: &(P3, P3), dm: &FDom, tau: f64, cdefl: f64, scale: f64) -> bool {
+    let Surface::Plane(ax) = &g.faces[f].surf else { return false };
+    let (po, n) = cp.planes[k];
+    let dir = cross(ax.z, n);
+    // sin of the angle; the line's nearest point to the face's frame origin.
+    let sn = len(dir);
+    if sn < 1e-3 {
+        return false;
+    }
+    let dir = mul(dir, 1.0 / sn);
+    let to = cross(dir, ax.z);
+    let c = mul(add(bx.0, bx.1), 0.5);
+    let c = sub(c, mul(ax.z, dot(sub(c, ax.o), ax.z)));
+    let q = add(c, mul(to, dot(sub(po, c), n) / dot(to, n)));
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for d in 0..3 {
+        if dir[d].abs() < 1e-12 {
+            if q[d] < bx.0[d] || q[d] > bx.1[d] {
+                return true;
+            }
+            continue;
+        }
+        let (x, y) = ((bx.0[d] - q[d]) / dir[d], (bx.1[d] - q[d]) / dir[d]);
+        t0 = t0.max(x.min(y));
+        t1 = t1.min(x.max(y));
+    }
+    if !(t1 > t0) {
+        return true;
+    }
+    let ctol = 1e3 * tau;
+    let mut cuts = vec![t0, t1];
+    let mut own: Vec<(f64, f64)> = Vec::new();
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let Some(pl) = edge_poly(&g.edges[e], cdefl) else { return false };
+        let at = |p: P3| dot(sub(p, q), dir);
+        if cp.edge_pl[o][e].contains(&k) || cp.beside[o].contains(&(e, k)) {
+            let (x, y) = (at(pl[0]), at(pl[pl.len() - 1]));
+            own.push((x.min(y), x.max(y)));
+            cuts.extend([x, y]);
+            continue;
+        }
+        let line = matches!(g.edges[e].curve, Some(Curve::Line { .. }));
+        let off = |p: P3| dot(sub(p, po), n);
+        let last = pl.len() - 2;
+        // Between its samples a smooth edge strays from the chord by an eighth of the second
+        // difference: twice that.
+        let stray = if line { 0.0 } else { 0.25 * pl.windows(3).map(|w| (off(w[0]) - 2.0 * off(w[1]) + off(w[2])).abs()).fold(0.0, f64::max) };
+        for (i, w) in pl.windows(2).enumerate() {
+            let (x, y) = (off(w[0]), off(w[1]));
+            let (a, b) = (at(w[0]), at(w[1]));
+            if a.max(b) < t0 - 2.0 * cdefl || a.min(b) > t1 + 2.0 * cdefl {
+                continue;
+            }
+            if x * y < 0.0 && x.abs().min(y.abs()) > ctol {
+                cuts.push(a + (b - a) * x / (x - y));
+                continue;
+            }
+            // An end of the edge in the plane, the edge leaving it.
+            if (i == 0 && x.abs() <= ctol && y.abs() > 10.0 * ctol) || (i == last && y.abs() <= ctol && x.abs() > 10.0 * ctol) {
+                cuts.push(if x.abs() <= ctol { a } else { b });
+                continue;
+            }
+            if x.abs().min(y.abs()) <= ctol.max(stray) {
+                if crate::budget::debug_on() {
+                    eprintln!("flat face {f} of solid {o}: edge {e} near plane {k}, {x:e} {y:e}");
+                }
+                return false;
+            }
+        }
+    }
+    cuts.sort_by(|a, b| a.total_cmp(b));
+    cuts.windows(2).all(|w| {
+        let (x, y) = (w[0].max(t0), w[1].min(t1));
+        let m = 0.5 * (x + y);
+        if y - x <= 1e4 * tau || own.iter().any(|r| r.0 < m && m < r.1) {
+            return true;
+        }
+        let p = add(q, mul(dir, m));
+        let c = dm.classify(&g.faces[f].surf, p, 1e-5 * scale).or_else(|| dm.classify_tight(&g.faces[f].surf, p, scale)).map(|r| r.0);
+        if c != Some(false) && crate::budget::debug_on() {
+            eprintln!("flat face {f} of solid {o} meets plane {k} off its edges: {x} to {y} of {t0}..{t1}, at {p:?} {c:?}; own {own:?} cuts {cuts:?}");
+        }
+        c == Some(false)
+    })
+}
+
+fn far_edges_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FAR_EDGES").is_none())
+}
+
 fn near_sides_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_NEAR_SIDES").is_none())
@@ -2418,9 +2513,32 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 if let Some(k) = k {
                     // The other solid's contact face, with room to spare.
                     let bx = &boxes[1 - o][f];
-                    let w = cdefl + 1e-3 * scale + 0.05 * dist(bx.0, bx.1);
+                    let w = cdefl + 1e-3 * scale;
+                    let close = (sub(bx.0, [w; 3]), add(bx.1, [w; 3]));
+                    let w = w + 0.05 * dist(bx.0, bx.1);
                     let bx = (sub(bx.0, [w; 3]), add(bx.1, [w; 3]));
-                    if copl_one_sided(cp, solids[o], o, g, k, tau, cdefl, Some(bx))? {
+                    let sided = copl_one_sided(cp, solids[o], o, g, k, tau, cdefl, Some(bx));
+                    // It crosses the plane, or cannot be told: a face like any other where all its
+                    // edges in the plane, and those that end on one, are far from the contact face.
+                    if sided.is_none() && far_edges_on() && {
+                        let gs = solids[o];
+                        let es: Vec<usize> = gs.faces[g].wires.iter().flatten().map(|x| x.0).collect();
+                        let inpl: Vec<usize> = es.iter().copied().filter(|&e| cp.edge_pl[o][e].contains(&k) || cp.beside[o].contains(&(e, k))).collect();
+                        let ends: Vec<usize> = inpl.iter().flat_map(|&e| [gs.edges[e].v0, gs.edges[e].v1]).collect();
+                        es.iter().filter(|&&e| inpl.contains(&e) || ends.contains(&gs.edges[e].v0) || ends.contains(&gs.edges[e].v1)).all(|&e| edge_box(&gs.edges[e]).is_some_and(|b| !boxes_meet(&b, &close)))
+                    } {
+                        continue;
+                    }
+                    let sided = sided.or_else(|| {
+                        if !far_edges_on() || !matches!(solids[o].faces[g].surf, Surface::Plane(_)) {
+                            return None;
+                        }
+                        if doms[o][g].is_none() {
+                            doms[o][g] = Some(face_dom(solids[o], g, cdefl, Some(ddefl))?);
+                        }
+                        flat_meets_only_by_edges(cp, solids[o], o, g, k, &close, doms[o][g].as_ref().unwrap(), tau, cdefl, scale).then_some(true)
+                    });
+                    if sided? {
                         skip = true;
                     }
                 }
