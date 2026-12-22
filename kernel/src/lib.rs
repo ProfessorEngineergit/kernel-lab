@@ -16,6 +16,7 @@ mod grim;
 pub mod gshell;
 mod gseam;
 pub mod gsplit;
+mod gsplit_zero;
 pub mod gxsect;
 pub mod gbrep;
 pub mod gcheck;
