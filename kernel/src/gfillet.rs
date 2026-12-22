@@ -91,6 +91,28 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     }
     let scale = dist(lo, hi).max(1e-9);
     let tol = (1e-9 * scale).max(1e-7);
+    // Single edges with three edges at each end, corners and mitres are built directly; runs of
+    // edges and other ends by the walk (gfillet_chain.rs).
+    if chain_first() {
+        return crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol);
+    }
+    match direct(g, edges, size, fillet, scale, tol) {
+        Err(e) if chain_on() => crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol).map_err(|c| if std::env::var_os("BZK_DEBUG_BLEND").is_some() { format!("{c} ({e})") } else { c }),
+        r => r,
+    }
+}
+
+fn chain_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_CHAIN").is_none())
+}
+
+fn chain_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_BLEND_CHAIN").is_some())
+}
+
+fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: f64) -> R<GBrep> {
     let mut blends: Vec<Blend> = Vec::new();
     let mut used_verts: Vec<usize> = Vec::new();
     for &e in edges {
@@ -537,7 +559,15 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
                         _ => (add(en.q[0], mul(sub(en.q[1], en.q[0]), l)), b.dir),
                     }
                 };
-                let xe = cut_on(&surf, &ruling, gsurf, en.q[0], en.q[1], h0, scale)?;
+                let pt = |l: f64, w: f64| {
+                    let (b, d) = ruling(l);
+                    add(b, mul(d, w))
+                };
+                let at = |l: f64, q: P3| {
+                    let (b, d) = ruling(l);
+                    dot(sub(q, b), d)
+                };
+                let xe = cut_on(&surf, &pt, (at(0.0, en.q[0]), at(1.0, en.q[1])), gsurf, en.q[0], en.q[1], h0, scale)?;
                 let n = 32;
                 for j in 1..n {
                     cut_pts.push(xe.curve.at(xe.t1 * j as f64 / n as f64));
@@ -813,14 +843,19 @@ fn side_piece(g: &GBrep, (a, s): (usize, f64), v: usize) -> Vec<P3> {
 /// surface (a 1D solve each), joined by cubic Hermite pieces with exact tangents, halved until
 /// the 3D curve and both parameter curves stay within the fit tolerance. h0: q0's parameters
 /// on the end surface.
-fn cut_on(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
-    match cut_fast(blend, ruling, gs, q0, q1, h0, scale) {
+///
+/// The rulings are given as pt(l, w): the point at length w along ruling l; (w0, w1) are the lengths
+/// of q0 and q1.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cut_on(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, w01: (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+    match cut_fast(blend, pt, w01, gs, q0, q1, h0, scale) {
         Ok(x) => Ok(x),
-        Err(_) => cut_general(blend, ruling, gs, q0, q1, h0, scale),
+        Err(_) => cut_general(blend, pt, w01, gs, q0, q1, h0, scale),
     }
 }
 
-fn cut_fast(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+#[allow(clippy::too_many_arguments)]
+fn cut_fast(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
     use crate::gbool::{duv, hermite2, hermite3};
     struct Smp {
         l: f64,
@@ -832,12 +867,8 @@ fn cut_fast(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0:
     }
     let tol = 1e-7_f64.max(1e-10 * scale);
     let h = 1e-7 * scale.max(1e-3);
-    let (b0, d0) = ruling(0.0);
-    let (b1, d1) = ruling(1.0);
-    let (w0, w1) = (dot(sub(q0, b0), d0), dot(sub(q1, b1), d1));
     let solve = |l: f64, guess: f64| -> Option<(P3, f64)> {
-        let (b, d) = ruling(l);
-        let f = |x: f64| crate::gxsect::implicit(gs, add(b, mul(d, x))).unwrap_or(f64::NAN);
+        let f = |x: f64| crate::gxsect::implicit(gs, pt(l, x)).unwrap_or(f64::NAN);
         let mut x = guess;
         for _ in 0..50 {
             let fx = f(x);
@@ -845,7 +876,7 @@ fn cut_fast(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0:
                 return None;
             }
             if fx.abs() < 1e-13 * scale.max(1.0) {
-                return if (x - guess).abs() < 0.5 * scale { Some((add(b, mul(d, x)), x)) } else { None };
+                return if (x - guess).abs() < 0.5 * scale { Some((pt(l, x), x)) } else { None };
             }
             let df = (f(x + h) - f(x - h)) / (2.0 * h);
             if !(df.abs() > 1e-3) {
@@ -948,20 +979,17 @@ fn cut_fast(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0:
 
 /// The same curve through the general intersection fit (surface-surface projections), for
 /// ends where the blend nearly touches the end face.
-fn cut_general(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+#[allow(clippy::too_many_arguments)]
+fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
     use crate::gbool::XS;
     let n = 16;
-    let (b0, d0) = ruling(0.0);
-    let (b1, d1) = ruling(1.0);
-    let (w0, w1) = (dot(sub(q0, b0), d0), dot(sub(q1, b1), d1));
     let h = 1e-7 * scale.max(1e-3);
     let mut pts: Vec<P3> = vec![q0];
     let mut w = w0;
     for k in 1..n {
         let l = k as f64 / n as f64;
-        let (b, d) = ruling(l);
         let mut x = if k == 1 { w0 + (w1 - w0) * l } else { w + (w1 - w0) / n as f64 };
-        let f = |x: f64| crate::gxsect::implicit(gs, add(b, mul(d, x))).unwrap_or(f64::NAN);
+        let f = |x: f64| crate::gxsect::implicit(gs, pt(l, x)).unwrap_or(f64::NAN);
         let mut ok = false;
         for _ in 0..50 {
             let fx = f(x);
@@ -982,7 +1010,7 @@ fn cut_general(blend: &Surface, ruling: &dyn Fn(f64) -> (P3, P3), gs: &Surface, 
             return Err("blend: the blend surface does not cross the end face cleanly".into());
         }
         w = x;
-        pts.push(add(b, mul(d, x)));
+        pts.push(pt(l, x));
     }
     pts.push(q1);
     let mut xs: Vec<XS> = Vec::new();
@@ -1056,7 +1084,7 @@ pub(crate) fn cyl_plane(ax: &Ax, r: f64, gax: &Ax, p0: P3, p1: P3) -> R<Curve> {
 /// The removed parts of faces must hold no other edge of the face and must not overlap. A part
 /// is given by points around its boundary; curved faces are compared in their parameters,
 /// scaled to lengths at the part's first point.
-fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)], tol: f64) -> R<()> {
+pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)], tol: f64) -> R<()> {
     let margin = 10.0 * tol;
     // The face's 2D map near a point.
     let map = |f: usize, at: P3| -> Box<dyn Fn(P3) -> P2 + '_> {

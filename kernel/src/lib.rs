@@ -12,6 +12,7 @@ pub mod gfamily;
 pub mod gmass;
 pub mod gfree;
 pub mod gfillet;
+mod gfillet_chain;
 mod grim;
 pub mod gshell;
 mod gseam;
