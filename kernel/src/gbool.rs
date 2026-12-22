@@ -1149,6 +1149,45 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             }
         }
     }
+    // How far each end lies off the exact curve (it is an edge's end, off by that edge's
+    // tolerance): the end pieces cannot come closer than that, however short they are made.
+    let end_off = |x: &XS| -> f64 {
+        if !end_off_on() || !EXACT_MODE.with(|m| m.get()) {
+            return 0.0;
+        }
+        let d = surf_surf(fa, fb, x.ua, x.ub, x.p, x.d, scale).map_or(0.0, |r| dist(r.2, x.p));
+        if d <= 1e-6 * scale { d } else { 0.0 }
+    };
+    let (off0, off1) = (end_off(&xs[0]), end_off(&xs[xs.len() - 1]));
+    // An end on an edge that runs a little beyond the natural border of its own spline surface
+    // (a file's edge off its face): the exact curve goes on past that border. There the
+    // parameter curve stays on the border, off by no more than the end itself.
+    let border = |f: &Surface, uv: P2| -> P2 {
+        let d = f.domain();
+        [uv[0].clamp(d.0[0], d.0[1]), uv[1].clamp(d.1[0], d.1[1])]
+    };
+    let lim = |f: &Surface, of: &dyn Fn(&XS) -> P2| -> f64 {
+        if !end_off_on() || !EXACT_MODE.with(|m| m.get()) || !matches!(f, Surface::Nurbs(_)) {
+            return 0.0;
+        }
+        [&xs[0], &xs[xs.len() - 1]].iter().map(|x| dist({ let q = of(x); f.at(q[0], q[1]) }, x.p)).filter(|&d| d > tol && d <= 2e-5 * scale).fold(0.0, f64::max)
+    };
+    let (la, lb) = (1.5 * lim(fa, &|x| x.ua), 1.5 * lim(fb, &|x| x.ub));
+    let outside = |f: &Surface, uv: P2| border(f, uv) != uv;
+    let on_border = |f: &Surface, uv: P2| {
+        let d = f.domain();
+        uv[0] <= d.0[0] || uv[0] >= d.0[1] || uv[1] <= d.1[0] || uv[1] >= d.1[1]
+    };
+    if la > 0.0 || lb > 0.0 {
+        for x in xs.iter_mut() {
+            if la > 0.0 {
+                x.ua = border(fa, x.ua);
+            }
+            if lb > 0.0 {
+                x.ub = border(fb, x.ub);
+            }
+        }
+    }
     let mut refit = vec![false; xs.len()];
     for _round in 0..16 {
         crate::budget::check("boolean")?;
@@ -1178,11 +1217,29 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
                 }
                 return Err("boolean: intersection curve lost between samples".into());
             };
-            let err = dist(g, p).max(dist(fa.at(ga[0], ga[1]), p)).max(dist(fb.at(gb[0], gb[1]), p));
+            // Within `la`/`lb` where the piece runs along the border (above).
+            let (mut ea, mut eb) = (dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p));
+            let (mut ua, mut ub) = (ua, ub);
+            if la > 0.0 && ea <= la && (outside(fa, ua) || on_border(fa, a.ua) || on_border(fa, b.ua)) {
+                ea = 0.0;
+                ua = border(fa, ua);
+            }
+            if lb > 0.0 && eb <= lb && (outside(fb, ub) || on_border(fb, a.ub) || on_border(fb, b.ub)) {
+                eb = 0.0;
+                ub = border(fb, ub);
+            }
+            let err = dist(g, p).max(ea).max(eb);
             if std::env::var_os("BZK_EDGESTAT2").is_some() && _round < 3 && i % 50 == 0 {
                 eprintln!("  round {_round} piece {i}/{} h {h:.3e} err3d {:.2e} erra {:.2e} errb {:.2e} angle {:.2e}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), len(cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])))));
             }
-            if err > tol {
+            let mut ptol = tol;
+            if i == 0 {
+                ptol = ptol.max(2.0 * off0);
+            }
+            if i + 2 == xs.len() {
+                ptol = ptol.max(2.0 * off1);
+            }
+            if err > ptol {
                 if h < 1e-7 * scale.max(1.0) && !refit[i] && std::env::var_os("BZK_NOREFIT").is_none() {
                     // Near-tangent surfaces make the normals' cross product a poor tangent at
                     // a sample: take the tangents of this piece's ends from neighbouring samples
@@ -1206,9 +1263,9 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
                 }
                 if h < 1e-7 * scale.max(1.0) {
                     if std::env::var_os("BZK_DEBUG").is_some() {
-                        eprintln!("no convergence at piece {i} of {}: h {h:e} err {err:e} (3d {:e} a {:e} b {:e}) ua {:?}->{:?} ub {:?}->{:?} surfs {:?} {:?}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), xs[i].ua, xs[i + 1].ua, xs[i].ub, xs[i + 1].ub, std::mem::discriminant(fa), std::mem::discriminant(fb));
-                        for (k, x) in xs.iter().enumerate().skip(i.saturating_sub(3)).take(8) {
-                            eprintln!("  {k} p {:?} d {:?}", x.p, x.d);
+                        eprintln!("no convergence (ends off {off0:e} {off1:e}, tol {tol:e}) at piece {i} of {}: h {h:e} err {err:e} (3d {:e} a {:e} b {:e}) ua {:?}->{:?} ub {:?}->{:?} surfs {:?} {:?}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), xs[i].ua, xs[i + 1].ua, xs[i].ub, xs[i + 1].ub, std::mem::discriminant(fa), std::mem::discriminant(fb));
+                        for (k, x) in xs.iter().enumerate().skip(i.saturating_sub(12)).take(16) {
+                            eprintln!("  {k} p {:?} d {:?} ua {:?} ub {:?} da {:?} db {:?} off {:e}", x.p, x.d, x.ua, x.ub, duv(fa, x.ua, x.d), duv(fb, x.ub, x.d), dist(fb.at(x.ub[0], x.ub[1]), x.p));
                         }
                     }
                     return Err("boolean: intersection curve does not converge (tangent surfaces?)".into());
@@ -3316,6 +3373,11 @@ fn shell_part(out: &GBrep, c: usize) -> GBrep {
 fn tol_corner_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_TOL_CORNER").is_none())
+}
+
+fn end_off_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_END_OFF").is_none())
 }
 
 fn free_early() -> bool {
