@@ -9,7 +9,7 @@ use crate::geom::*;
 use crate::gshell::sdist;
 use crate::gshell_free::free;
 
-type Bx = [P3; 2];
+pub(crate) type Bx = [P3; 2];
 
 fn grow(b: &mut Bx, p: P3) {
     for k in 0..3 {
@@ -19,25 +19,25 @@ fn grow(b: &mut Bx, p: P3) {
 }
 
 /// Whether the gap between two boxes (or a box and a point) reaches d along some axis.
-fn apart(a: &Bx, b: &Bx, d: f64) -> bool {
+pub(crate) fn apart(a: &Bx, b: &Bx, d: f64) -> bool {
     (0..3).any(|k| a[0][k] - b[1][k] >= d || b[0][k] - a[1][k] >= d)
 }
 
 /// A face with its parameter polygons, boxes of it and of each of its edges, and (made when first
 /// asked for) points inside it.
-struct Side<'a> {
-    id: usize,
+pub(crate) struct Side<'a> {
+    pub id: usize,
     f: &'a GFace,
     polys: Vec<Poly<'a>>,
     inner: std::cell::OnceCell<Vec<P3>>,
     /// Points all over a free-form face, and how far from the nearest of them it goes.
     net: std::cell::OnceCell<(Vec<(P2, P3)>, f64)>,
-    bx: Bx,
+    pub bx: Bx,
     ebx: Vec<Bx>,
 }
 
 /// Points along an edge and their box.
-struct Rail {
+pub(crate) struct Rail {
     pts: Vec<P3>,
     bx: Bx,
 }
@@ -50,7 +50,7 @@ fn cross2(a: P2, b: P2) -> f64 {
 
 /// A parameter polygon of a wire with its chords that stand for arcs: start, chord and second
 /// difference there, and one over their determinant.
-struct Poly<'a> {
+pub(crate) struct Poly<'a> {
     pts: &'a [P2],
     lo: P2,
     hi: P2,
@@ -171,7 +171,7 @@ fn holds(g: &GBrep, f: &GFace, polys: &[Poly], uper: Option<f64>, vper: Option<f
 }
 
 /// Distance from q to an edge and the parameter there.
-fn nearest(ed: &GEdge, c: &Curve, q: P3) -> (f64, f64) {
+pub(crate) fn nearest(ed: &GEdge, c: &Curve, q: P3) -> (f64, f64) {
     let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
     // On a line or circle the foot or an end is nearest; elsewhere samples find the branch.
     let n = if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) { 1 } else { 16 };
@@ -198,7 +198,7 @@ fn widen(b: &mut Bx, m: f64) {
 const EMPTY: Bx = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
 
 /// The edges of all faces but `skip`, each once.
-fn rails(g: &GBrep, skip: &[usize]) -> Vec<Option<Rail>> {
+pub(crate) fn rails(g: &GBrep, skip: &[usize]) -> Vec<Option<Rail>> {
     let mut out: Vec<Option<Rail>> = g.edges.iter().map(|_| None).collect();
     for (_, f) in g.faces.iter().enumerate().filter(|(fi, _)| !skip.contains(fi)) {
         for &(e, _) in f.wires.iter().flatten() {
@@ -219,7 +219,7 @@ fn rails(g: &GBrep, skip: &[usize]) -> Vec<Option<Rail>> {
     out
 }
 
-fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], skip: &[usize], dev: f64) -> Vec<Side<'a>> {
+pub(crate) fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], skip: &[usize], dev: f64) -> Vec<Side<'a>> {
     let mut out = Vec::new();
     for (fi, f) in g.faces.iter().enumerate() {
         if skip.contains(&fi) {
@@ -257,6 +257,11 @@ fn extent(polys: &[Vec<P2>]) -> (P2, P2) {
         }
     }
     (lo, hi)
+}
+
+/// Whether the surface point at uv lies in the face.
+pub(crate) fn has(g: &GBrep, s: &Side, uv: P2) -> bool {
+    holds(g, s.f, &s.polys, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
 }
 
 /// Points of the face on a grid of its parameters.
@@ -354,11 +359,11 @@ pub(crate) struct Meet<'a> {
 }
 
 /// Whether the inner side ig keeps the distance t from the outer one g; the faces `open` (and
-/// their images, of the same numbers) take no part. `margin` is what the models' own tolerances
+/// their images, of the same numbers) take no part, nor do the inner side's faces before `from`. `margin` is what the models' own tolerances
 /// allow; `dev` is how far the polygons' chords stray from their edges.
-pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], t: f64, margin: f64, dev: f64, meet: &Meet) -> bool {
+pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], from: usize, t: f64, margin: f64, dev: f64, meet: &Meet) -> bool {
     let d = t - margin;
-    let inner: Vec<usize> = open.iter().copied().chain(meet.faces.clone()).collect();
+    let inner: Vec<usize> = open.iter().copied().chain(0..from).chain(meet.faces.clone()).collect();
     let (ra, rb) = (rails(g, open), rails(ig, &inner));
     let (a, b) = (sides(g, gp, &ra, open, dev), sides(ig, ip, &rb, &inner, dev));
     let one_way = |ga: &GBrep, a: &[Side], gb: &GBrep, b: &[Side], rb: &[Option<Rail>]| -> bool {

@@ -59,6 +59,9 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 let (Some(a), Some(b)) = (ends[k], ends[(k + 1) % w.len()]) else { continue };
                 let most = |i: usize| per[i].map(|t| 0.5 * t).or((spline && new).then(|| 1e-3 * ([du, dv][i][1] - [du, dv][i][0])));
                 if (0..2).any(|i| most(i).is_some_and(|t| (a[1][i] - b[0][i]).abs() > t)) {
+                    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                        eprintln!("open in f{fi} {:?}: {:?}", f.surf, w.iter().zip(&ends).collect::<Vec<_>>());
+                    }
                     return Err("shell: a wire of the result is open in its face".into());
                 }
             }
@@ -143,6 +146,9 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
     // The volume in closed form, where every face has one.
     if let Some(v) = crate::gmass::volume(out) {
         if !(v > 0.0) || crate::gmass::volume(g).is_some_and(|w| !(v < w * (1.0 + 1e-9))) {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("volume {v} of {:?}", crate::gmass::volume(g));
+            }
             return Err("shell: the volume of the result is out of range".into());
         }
     }
