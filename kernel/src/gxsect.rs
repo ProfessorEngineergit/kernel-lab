@@ -54,7 +54,7 @@ pub(crate) fn refused_at_edge() -> bool {
 pub(crate) fn dbg<T>(why: &str) -> Option<T> {
     let at_edge = ["an edge touches the other surface", "an edge ends on the other surface", "an edge lies on the other surface", "an edge crosses near the boundary of a face", "two crossings at one point"];
     AT_EDGE.with(|x| x.set(at_edge.contains(&why)));
-    if std::env::var_os("BZK_DEBUG").is_some() {
+    if crate::budget::debug_on() {
         eprintln!("exact section: {why}");
     }
     None
@@ -674,7 +674,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
     // vertices, not by a fixed fraction of the size.
     let eband = etol.map(|x| if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(x) } else { 1e3 * tau });
     if gs[0].abs() < eband[0] || gs[n].abs() < eband[1] {
-        if std::env::var_os("BZK_DEBUG").is_some() {
+        if crate::budget::debug_on() {
             eprintln!("edge end on surface: g {:e} {:e} tau {tau:e} curve {:?} surf {:?}", gs[0], gs[n], c, s);
         }
         return dbg("an edge ends on the other surface");
@@ -821,7 +821,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
                 }
-                if std::env::var_os("BZK_DEBUG").is_some() {
+                if crate::budget::debug_on() {
                     eprintln!("edge touch: gmin {:e} ttol {ttol:e} nb {:e} {:e} touch_face {} curve {:?} surf {:?}", g1.abs().min(g2.abs()), gs[i0], gs[i1], touch_face_on(), std::mem::discriminant(c), std::mem::discriminant(s));
                 }
                 return dbg("an edge touches the other surface");
@@ -844,7 +844,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
             // Off the surface even from a fresh (grid) projection: the sign changed where the
             // foot point jumps (the edge passes a centre of curvature or beside the domain's
             // edge), not on the surface.
-            if std::env::var_os("BZK_DEBUG").is_some() {
+            if crate::budget::debug_on() {
                 eprintln!("param root off (dropped): t {t} p {p:?} uv {uv:?} d {d:e}");
             }
         }
@@ -856,7 +856,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
         let slope = (g(t + h) - g(t - h)) / (2.0 * h);
         let speed = len(c.d1(t).1);
         if slope.abs() < 1e-4 * speed {
-            if std::env::var_os("BZK_DEBUG").is_some() {
+            if crate::budget::debug_on() {
                 eprintln!("grazing root: t {t} p {:?} g {:e} g+-h {:e} {:e} (h {h:e}) roots {roots:?} pdist {:?}", c.at(t), g(t), g(t - h), g(t + h), if param { Some(pdist(c.at(t), None)) } else { None });
             }
             return dbg("an edge crosses the other surface at a grazing angle");
@@ -2232,7 +2232,7 @@ fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cd
             _ => false,
         };
     if !ok_surf {
-        if std::env::var_os("BZK_DEBUG").is_some() {
+        if crate::budget::debug_on() {
             eprintln!("contact plane face: {:?} solid {o} face {f} near {near:?} plane {po:?} {n:?}", std::mem::discriminant(&fc.surf));
             for &(e, _) in fc.wires.iter().flatten() {
                 if let Some(pl) = edge_poly(&g.edges[e], cdefl) {
@@ -2306,7 +2306,7 @@ fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cd
             if d.abs() <= ctol && !(i != 0 && i != m && (d.abs() > clear || i <= from0 || m - i <= from1)) {
                 // Only an end may lie in the plane.
                 if i != 0 && i != m {
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         let ds: Vec<String> = [0, 1, m / 4, m / 2, m - 1, m].iter().map(|&j| format!("{:.2e}", dot(sub(pl[j], po), n))).collect();
                         let _ = q;
                         eprintln!("edge {e} of face {f} at contact plane: sample {i}/{m} d {d:.2e} clear {clear:.1e} ctol {ctol:.1e} etol {:.1e} ds {ds:?} {:?} face {:?}", g.edges[e].tol, g.edges[e].curve.as_ref().map(std::mem::discriminant), std::mem::discriminant(&fc.surf));
@@ -2319,7 +2319,7 @@ fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cd
         }
     }
     if pos && neg {
-        if std::env::var_os("BZK_DEBUG").is_some() {
+        if crate::budget::debug_on() {
             eprintln!("face {f} of solid {o} crosses contact plane {k} ({po:?} {n:?}): {:?}", fc.surf);
         }
         return dbg("a face crosses a contact plane along its edge");
@@ -2378,7 +2378,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         }
         return dbg("no faces meet");
     }
-    if std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+    if crate::budget::debug_pair() {
         // Vertices and whole edges on surfaces of the other solid.
         eprintln!("scale {scale:e} tau {tau:e}");
         for s in 0..2 {
@@ -2472,7 +2472,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         // Two parametric surfaces: by enclosure and tracing.
         let free2 = na && nb && free_ok;
         if (na || nb) && !free && !free2 {
-            if std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+            if crate::budget::debug_pair() {
                 let k = |s: &Surface| match s { Surface::Plane(_) => "plane", Surface::Cyl(..) => "cyl", Surface::Cone(..) => "cone", Surface::Sphere(..) => "sphere", Surface::Torus(..) => "torus", Surface::Nurbs(n) => if n.rational { "rnurbs" } else { "nurbs" }, Surface::Extrusion(..) => "extr", Surface::Revolution(..) => "rev" };
                 eprintln!("pair refused: {} {} (not analytic)", k(sa), k(sb));
             }
@@ -2504,7 +2504,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     let band = 4.0 * cdefl + margin;
                     let miss = |dm: &FDom| dm.pts.iter().all(|w| w.windows(2).all(|x| seg_line_dist(x[0], x[1], lp, ax.z) > band));
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         let md = |dm: &FDom| dm.pts.iter().flat_map(|w| w.windows(2).map(|x| seg_line_dist(x[0], x[1], lp, ax.z))).fold(f64::INFINITY, f64::min);
                         eprintln!("tangent pair {fa}/{fb}: line {lp:?} dir {:?}, boundary to line a {:e} b {:e}, band {band:e}", ax.z, md(doms[0][fa].as_ref().unwrap()), md(doms[1][fb].as_ref().unwrap()));
                     }
@@ -2529,7 +2529,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             (lo, hi)
                         };
                         let (a, b) = (span(doms[0][fa].as_ref().unwrap()), span(doms[1][fb].as_ref().unwrap()));
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("tangent spans {a:?} {b:?}");
                         }
                         if a.1 < b.0 || b.1 < a.0 {
@@ -2544,7 +2544,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         let fband = 4.0 * fdefl + margin;
                         let fmiss = |s: usize, f: usize| -> Option<bool> {
                             let dm = face_dom(solids[s], f, fdefl, Some(fdefl))?;
-                            if std::env::var_os("BZK_DEBUG").is_some() {
+                            if crate::budget::debug_on() {
                                 let md = dm.pts.iter().flat_map(|w| w.windows(2).map(|x| seg_line_dist(x[0], x[1], lp, ax.z))).fold(f64::INFINITY, f64::min);
                                 eprintln!("tangent fine: side {s} face {f} boundary to line {md:e} band {fband:e}");
                             }
@@ -2612,7 +2612,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         })
                     };
                     if on_line(solids[0], fa) || on_line(solids[1], fb) {
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("tangent along an edge: pair {fa}/{fb}");
                         }
                         continue;
@@ -2674,14 +2674,14 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         })
                     };
                     if out || inside_both || (rho > 0.0 && (on_ring(solids[0], fa) || on_ring(solids[1], fb))) {
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("round touch: pair {fa}/{fb} clear {out} inside both {inside_both}");
                         }
                         continue;
                     }
                 }
                 if why.starts_with("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") {
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         eprintln!("refused pair {fa}/{fb}: {why}");
                     }
                     return dbg(why);
@@ -2741,7 +2741,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }),
                         None => ruled_ssi(rs, os, bx, tau, scale),
                     };
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         eprintln!("ruled pair {fa}/{fb}: cb {cb:?} bx {bx:?} rmin {rmin}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| x.1), c.pts.last().map(|x| x.1))).collect::<Vec<_>>()));
                     }
                     if let Some(mut cs) = rr {
@@ -2766,7 +2766,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     let (Some(ca), Some(cb)) = (&covers[&(0, fa)], &covers[&(1, fb)]) else { return dbg("no parameter box for an enclosed pair") };
                     let cs = crate::gfree::free_ssi(sa, sb, ca, cb, first, tau, scale)?;
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         eprintln!("enclosed pair {fa}/{fb}: ba {:?} bb {:?}: {:?}", ca.b, cb.b, cs.iter().map(|c| (c.closed, c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>());
                     }
                     Some(cs)
@@ -2802,7 +2802,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         } else {
                             crate::gfamily::torus_ssi(ts, os, [ub[0], vb[0], ub[1], vb[1]], tau, scale)
                         };
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("torus pair {fa}/{fb}: cb {cb:?} other {os:?}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>()));
                         }
                         if let Some(mut cs) = rr {
@@ -2817,7 +2817,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                 }
-                if ruled_cs.is_none() && std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+                if ruled_cs.is_none() && crate::budget::debug_pair() {
                     let k = |s: &Surface| match s { Surface::Plane(_) => "plane", Surface::Cyl(..) => "cyl", Surface::Cone(..) => "cone", Surface::Sphere(..) => "sphere", Surface::Torus(..) => "torus", Surface::Nurbs(_) => "nurbs", Surface::Extrusion(..) => "extr", Surface::Revolution(..) => "rev" };
                     eprintln!("pair refused: {} {} ({why}) ruled_tried {}", k(sa), k(sb), swap.is_some());
                 }
@@ -2854,7 +2854,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         let cb = pbox(&dm.polys);
 
                         let Some((_, lo)) = speed_bounds(ps, cb) else {
-                            if std::env::var_os("BZK_DEBUG").is_some() {
+                            if crate::budget::debug_on() {
                                 eprintln!("no speed bounds for {ps:?} over {cb:?}");
                             }
                             return dbg(why);
@@ -2899,7 +2899,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         // A parametric face all of whose covering balls lie clear on one side
                         // of the analytic surface (a distance) does not meet it.
                         let mut cs = contour_ssi(ps, os, bx, full[0], full[1], plen, tau, scale).or_else(|| dbg(why))?;
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("contour pair {fa}/{fb} on {}: {ps:?} vs {os:?} cb {cb:?} bx {bx:?} full {full:?}: {:?}", if pick_b { "b" } else { "a" }, cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| if pick_b { x.2 } else { x.1 }), c.pts.last().map(|x| if pick_b { x.2 } else { x.1 }))).collect::<Vec<_>>());
                         }
                         if pick_b {
@@ -2998,7 +2998,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             if same_side_on() && (lo > 10.0 * tau || hi < -10.0 * tau) { 0.0 } else { vtol }
                         });
                         let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull, vtol) else {
-                            if std::env::var_os("BZK_DEBUG").is_some() {
+                            if crate::budget::debug_on() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
                             }
                             return None;
@@ -3036,7 +3036,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             }
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             let cls = dm.classify(osurf, p, margin).or_else(|| dm.classify_tight(osurf, p, scale));
-                            if std::env::var_os("BZK_DEBUG").is_some() {
+                            if crate::budget::debug_on() {
                                 eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl, None)).collect::<Vec<_>>()), osurf, c);
                             }
                             if cls.map(|r| r.0) != Some(false) {
@@ -3156,7 +3156,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 };
                 if let (Some(ga), Some(gb)) = (gr(sa), gr(sb)) {
                     let sn = len(cross(ga, gb)) / (len(ga) * len(gb)).max(1e-300);
-                    if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("off angle: sin {sn:e} scale {scale:e} p off sa {:?} sb {:?}", implicit(sa, p), implicit(sb, p)); }
+                    if crate::budget::debug_on() { eprintln!("off angle: sin {sn:e} scale {scale:e} p off sa {:?} sb {:?}", implicit(sa, p), implicit(sb, p)); }
                     if sn.is_finite() && sn > 0.0 {
                         lim = lim.max((4.0 * etol / sn.max(0.05)).min(1e-3 * scale));
                     }
@@ -3166,7 +3166,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 eprintln!("accepted off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {}", p, evs[k].side, evs[k].edge);
             }
             if d > lim {
-                if std::env::var_os("BZK_DEBUG").is_some() { eprintln!("off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {} sa {:?} sb {:?} branches {:?}", p, evs[k].side, evs[k].edge, sa, sb, general.iter().map(|c| (c.closed, c.pts.first().map(|x| x.0), c.pts.last().map(|x| x.0), c.pts.len())).collect::<Vec<_>>()); }
+                if crate::budget::debug_on() { eprintln!("off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {} sa {:?} sb {:?} branches {:?}", p, evs[k].side, evs[k].edge, sa, sb, general.iter().map(|c| (c.closed, c.pts.first().map(|x| x.0), c.pts.last().map(|x| x.0), c.pts.len())).collect::<Vec<_>>()); }
                 return dbg("a crossing off the intersection curves");
             }
             if ci < nc && d > 1e4 * tau && second < 4.0 * d {
@@ -3230,7 +3230,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                 }
             }
-            if res.is_none() && std::env::var_os("BZK_DEBUG").is_some() {
+            if res.is_none() && crate::budget::debug_on() {
                 let p = f(0.5 * (t0 + t1))?;
                 eprintln!("piece undecided: faces {fa}/{fb} t {t0}..{t1} mid {p:?} ends {:?} {:?} cls {:?} {:?} margin {margin:e}", f(t0), f(t1), da.classify(sa, p, margin).map(|r| r.0), db.classify(sb, p, margin).map(|r| r.0));
             }
@@ -3255,7 +3255,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let span = if c.closed { m as f64 } else { (m - 1) as f64 };
             for w in list.windows(2) {
                 if (w[1].0 - w[0].0).abs() < 1e-9 {
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         let (x, y) = (&evs[w[0].1], &evs[w[1].1]);
                         eprintln!("two at one: pair {fa}/{fb} t {} {}: side {} edge {} p {:?} / side {} edge {} p {:?}", w[0].0, w[1].0, x.side, x.edge, x.p, y.side, y.edge, y.p);
                     }
@@ -3394,7 +3394,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     let (ta, tb) = if se < sm { (se, 2.0 * sm - se) } else { (2.0 * sm - se, se) };
                     if piece_in(&|t| at(t).map(|x| x.0), ta, tb).or_else(|| dbg("a branch end near a face boundary"))? {
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             let q = at(se)?.0;
                             for (s, f) in [(0usize, fa), (1, fb)] {
                                 for &(e, _) in solids[s].faces[f].wires.iter().flatten() {
@@ -3425,7 +3425,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
             if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
-                if std::env::var_os("BZK_DEBUG").is_some() {
+                if crate::budget::debug_on() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
                     if std::env::var_os("BZK_DEBUG_POLY").is_some() {
                         eprintln!("poly b: {:?}", db.polys);
@@ -3511,7 +3511,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             None => return dbg("a crossing of section curves near a face boundary"),
                             Some(true) => {}
                         }
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("free crossing: pair {fa}/{fb} curves {i} {j} at {p:?} t {t1} {t2}");
                         }
                         let uv = sb.invert(p, None);
@@ -3541,7 +3541,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     (w[1].0 - w[0].0).abs() < 1e4 * tau
                 };
                 if near {
-                    if std::env::var_os("BZK_DEBUG").is_some() {
+                    if crate::budget::debug_on() {
                         let (x, y) = (&evs[w[0].1], &evs[w[1].1]);
                         eprintln!("two at one (curve): pair {fa}/{fb} {c:?} t {} {}: side {} edge {} p {:?} / side {} edge {} p {:?}", w[0].0, w[1].0, x.side, x.edge, x.p, y.side, y.edge, y.p);
                     }
@@ -3553,7 +3553,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             if n == 0 {
                 if closed {
                     let ins = inside_both(c.at(0.0)).or_else(|| {
-                        if std::env::var_os("BZK_DEBUG").is_some() {
+                        if crate::budget::debug_on() {
                             eprintln!("pair {fa} {fb} closed curve {c:?}: a {:?} b {:?}", da.classify(sa, c.at(0.0), margin), db.classify(sb, c.at(0.0), margin));
                         }
                         dbg("a closed curve near a face boundary")
@@ -3634,7 +3634,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 }
             }
             if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
-                if std::env::var_os("BZK_DEBUG").is_some() {
+                if crate::budget::debug_on() {
                     eprintln!("pair {fa} {fb} ({:?} / {:?}) curve {c:?}", std::mem::discriminant(sa), std::mem::discriminant(sb));
                     for (i, &(t, k)) in list.iter().enumerate() {
                         let e = &evs[k];
@@ -4172,7 +4172,7 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
 }
 
 fn note(why: &str, retry: bool) -> bool {
-    if std::env::var_os("BZK_DEBUG").is_some() {
+    if crate::budget::debug_on() {
         eprintln!("contour note: {why}");
     }
     retry
@@ -4297,7 +4297,7 @@ fn contour_refine(pa: &Surface, ob: &Surface, cs: Vec<Comp>, uper: bool, vper: b
             }
             k *= 2.0;
             if (t0 * k).abs() > 0.5 * wl {
-                if std::env::var_os("BZK_DEBUG").is_some() {
+                if crate::budget::debug_on() {
                     eprintln!("unbracketed: qa {qa:?} qb {qb:?} f0 {f0:e} grad {gu:e} {gv:e}");
                 }
                 return dbg("a contour midpoint not bracketed");
@@ -4754,6 +4754,61 @@ fn join_comps(mut cs: Vec<Comp>, eps: f64) -> Vec<Comp> {
     out
 }
 
+fn clear_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_RULED_CLEAR").is_none())
+}
+
+/// Whether a(u) w^2 + b(u) w + c(u) stays clear of zero over the ranges of u and w, for
+/// trigonometric polynomials of degree 2: the exact range over w at the middle of a piece of u, less
+/// what the coefficients change over the piece (first derivative there, second bounded throughout);
+/// pieces are halved. false: a zero, or not settled.
+fn ruled_clear(k: &[[f64; 5]; 3], u: (f64, f64), w: (f64, f64)) -> bool {
+    let (wm, h) = (0.5 * (w.0 + w.1), 0.5 * (w.1 - w.0));
+    if !(wm.is_finite() && h.is_finite()) {
+        return false;
+    }
+    // About the middle of the range of w.
+    let q: [[f64; 5]; 3] = [k[0], std::array::from_fn(|j| 2.0 * k[0][j] * wm + k[1][j]), std::array::from_fn(|j| (k[0][j] * wm + k[1][j]) * wm + k[2][j])];
+    let pw = [h * h, h, 1.0];
+    let second: f64 = q.iter().zip(pw).map(|(q, p)| (q[1].hypot(q[2]) + 4.0 * q[3].hypot(q[4])) * p).sum();
+    let size: f64 = q.iter().zip(pw).map(|(q, p)| q.iter().map(|x| x.abs()).sum::<f64>() * p).sum();
+    let n0 = ((u.1 - u.0) / (TAU / 12.0)).ceil().max(1.0) as usize;
+    let mut left = 96usize;
+    let mut stack: Vec<(f64, f64)> = (0..n0).map(|i| (u.0 + (u.1 - u.0) * i as f64 / n0 as f64, u.0 + (u.1 - u.0) * (i + 1) as f64 / n0 as f64)).collect();
+    while let Some((s, e)) = stack.pop() {
+        if left == 0 {
+            return false;
+        }
+        left -= 1;
+        let (m, r) = (0.5 * (s + e), 0.5 * (e - s));
+        let (sn, cs) = m.sin_cos();
+        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+        let f = |q: &[f64; 5]| q[0] + q[1] * cs + q[2] * sn + q[3] * c2 + q[4] * s2;
+        let d = |q: &[f64; 5]| (q[2] * cs - q[1] * sn + 2.0 * (q[4] * c2 - q[3] * s2)).abs();
+        let (a, b, c) = (f(&q[0]), f(&q[1]), f(&q[2]));
+        let slack = r * (d(&q[0]) * pw[0] + d(&q[1]) * pw[1] + d(&q[2])) + 0.5 * r * r * second + 1e-6 * size;
+        // Range over [-h, h]: the ends and the vertex.
+        let (y0, y1) = ((a * h - b) * h + c, (a * h + b) * h + c);
+        let (mut lo, mut hi) = (y0.min(y1), y0.max(y1));
+        if a != 0.0 && (0.5 * b / a).abs() < h {
+            let v = c - 0.25 * b * b / a;
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        if lo > slack || hi < -slack {
+            continue;
+        }
+        // A zero at the middle already.
+        if lo <= 0.0 && hi >= 0.0 {
+            return false;
+        }
+        stack.push((s, m));
+        stack.push((m, e));
+    }
+    true
+}
+
 /// The section of ruled ra with quadric rb over bx; with `urange` = Some((u0, u1)), only over that
 /// range of u, whose ends are rulings parallel to an asymptote of rb (not refused there).
 fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f64)>, tau: f64, scale: f64) -> Option<Vec<Comp>> {
@@ -4831,6 +4886,9 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         let (sn, cs) = u.sin_cos();
         roots_sc(sn, cs)
     };
+    if urange.is_none() && clear_on() && ruled_clear(&fourier, (u0, u1), (w0, w1)) {
+        return Some(Vec::new());
+    }
     // The quadratic's leading coefficient must keep its sign (else a root passes infinity).
     let n = 512;
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();
@@ -4940,7 +4998,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 if touch_far() && a != 0.0 && wt.is_finite() && (wt < w0 - m || wt > w1 + m) {
                     continue;
                 }
-                if std::env::var_os("BZK_DEBUG").is_some() {
+                if crate::budget::debug_on() {
                     let (a, b, _) = coef(xm);
                     eprintln!("ruling touch: u {xm} disc {dm:e} (scale {dscale:e}) w {} box w {w0}..{w1} u {u0}..{u1}", -b / (2.0 * a));
                 }
@@ -4988,7 +5046,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     } else if full && ivs.len() == 1 && ivs[0].0 == u0 && ivs[0].1 == u1 {
         wrap_all = true;
     }
-    if std::env::var_os("BZK_DEBUG_RULED").is_some() {
+    if crate::budget::debug_ruled() {
         eprintln!("ruled ivs: u {u0}..{u1} full {full} w {w0}..{w1} linear {linear}: {ivs:?} wrap_all {wrap_all}");
     }
     // Samples at most 1 % of the size apart, and a quarter of the smaller radius where a
@@ -5288,7 +5346,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                     }
                 }
             }
-            if std::env::var_os("BZK_DEBUG").is_some() && (implicit(rb, x.0)?.abs() > 1e4 * tau || implicit(ra, x.0)?.abs() > 1e4 * tau) {
+            if crate::budget::debug_on() && (implicit(rb, x.0)?.abs() > 1e4 * tau || implicit(ra, x.0)?.abs() > 1e4 * tau) {
                 eprintln!("ruling sample off: rb {:e} ra {:e} tau {tau:e} uw {:?}", implicit(rb, x.0)?, implicit(ra, x.0)?, x.1);
             }
             if implicit(rb, x.0)?.abs() > 1e4 * tau || implicit(ra, x.0)?.abs() > 1e4 * tau {

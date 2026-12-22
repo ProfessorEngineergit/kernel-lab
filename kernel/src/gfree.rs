@@ -180,6 +180,8 @@ struct Patch {
     /// Extents along the two parameters, a normal and two edge directions.
     ext: [f64; 2],
     axes: [P3; 3],
+    /// Its two halves, once asked for: many partners split the same piece.
+    kids: std::cell::OnceCell<Option<[std::rc::Rc<Patch>; 2]>>,
 }
 
 /// Bezier poles over [a, b] (within one span) of the spline curve with the poles f(0..n).
@@ -294,7 +296,7 @@ impl Patch {
         let (du, dv) = (add(sub(c10, c00), sub(c11, c01)), add(sub(c01, c00), sub(c11, c10)));
         let n = un(cross(du, dv));
         let axes = [n, un(cross(n, du)), un(cross(n, dv))];
-        Patch { b, pw, deg, pts, e, lo, hi, ext, axes }
+        Patch { b, pw, deg, pts, e, lo, hi, ext, axes, kids: Default::default() }
     }
 
     fn of_poles(b: [f64; 4], pw: Vec<[f64; 4]>, deg: (usize, usize)) -> Option<Patch> {
@@ -381,6 +383,11 @@ impl Patch {
 
     fn size(&self) -> f64 {
         self.ext[0].max(self.ext[1]) + 2.0 * self.e
+    }
+
+    /// The halves, made once.
+    fn kids(&self, s: &Surface) -> Option<&[std::rc::Rc<Patch>; 2]> {
+        self.kids.get_or_init(|| self.halves(s).map(|h| h.map(std::rc::Rc::new))).as_ref()
     }
 
     /// Two halves across the longer direction.
@@ -503,7 +510,7 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
     let hmax = 1e-2 * scale;
     let leaf = 1e-2 * scale;
     let tol = 1e-9 * scale;
-    let dbgv = std::env::var_os("BZK_DEBUG").is_some();
+    let dbgv = crate::budget::debug_on();
     let mut stack: Vec<(std::rc::Rc<Patch>, std::rc::Rc<Patch>)> = Vec::new();
     for x in pa {
         for y in pb {
@@ -581,15 +588,15 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
             }
         }
         if rx >= ry {
-            for k in x.halves(sa)? {
+            for k in x.kids(sa)? {
                 if !k.apart(&y, tol) {
-                    stack.push((std::rc::Rc::new(k), y.clone()));
+                    stack.push((k.clone(), y.clone()));
                 }
             }
         } else {
-            for k in y.halves(sb)? {
+            for k in y.kids(sb)? {
                 if !k.apart(&x, tol) {
-                    stack.push((x.clone(), std::rc::Rc::new(k)));
+                    stack.push((x.clone(), k.clone()));
                 }
             }
         }
@@ -735,7 +742,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
             branches_clear(&comps, scale)?;
             return Some(comps);
         }
-        if std::env::var_os("BZK_DEBUG").is_some() {
+        if crate::budget::debug_on() {
             eprintln!("no pieces for a freeform pair: {ba:?} {bb:?}");
         }
         if first || (elementary(sa) && elementary(sb)) {
@@ -751,7 +758,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
     while let Some((x, y)) = stack.pop() {
         work += 1;
         if work > 50_000 || leaves.len() > 10_000 {
-            if std::env::var_os("BZK_DEBUG").is_some() {
+            if crate::budget::debug_on() {
                 let k = |s: &Surface| match s { Surface::Nurbs(n) => format!("nurbs {}x{} deg {}x{} rat {}", n.ku.n(), n.kv.n(), n.ku.deg, n.kv.deg, n.rational), Surface::Extrusion(c, d) => format!("extr {:?} dir {d:?}", std::mem::discriminant(&**c)), Surface::Revolution(..) => "rev".into(), _ => "analytic".into() };
                 let mut near = 0.0f64;
                 for (x, y) in leaves.iter().take(2000) {
@@ -830,7 +837,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
         }
     }
     branches_clear(&comps, scale)?;
-    if std::env::var_os("BZK_DEBUG").is_some() {
+    if crate::budget::debug_on() {
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }
     Some(comps)

@@ -46,3 +46,14 @@ pub fn check(what: &str) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+
+macro_rules! switch {
+    ($($f:ident $n:literal),*) => {$(
+        /// Debug switch, read once: the environment is searched linearly.
+        pub(crate) fn $f() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var_os($n).is_some())
+        }
+    )*};
+}
+switch!(debug_on "BZK_DEBUG", debug_ruled "BZK_DEBUG_RULED", debug_pair "BZK_DEBUG_PAIR", debug2_on "BZK_DEBUG2");
