@@ -453,6 +453,73 @@ fn split_poly(a: &Solid, o: P3, n: P3) -> Result<Solid, Fail> {
 }
 
 fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
+    let r = known_step(line, shapes);
+    match (line.split_whitespace().next(), &r) {
+        // What the prisms and solids of revolution above do not cover: general solids.
+        (Some("extrude" | "revolve" | "loft" | "sweep"), Err(Fail::Unsupported(_))) if std::env::var_os("BZK_NO_CREATE").is_none() => create(line),
+        _ => r,
+    }
+}
+
+/// A profile with every kind of segment.
+fn profile_any(t: &mut Tok) -> Result<bzk::gcreate::Profile, Fail> {
+    use bzk::gcreate::Seg2;
+    if t.word()? != "P" {
+        return Err(Fail::Error("profile".into()));
+    }
+    let (o, n, x) = (t.p3()?, t.p3()?, t.p3()?);
+    let mut loops = Vec::new();
+    for _ in 0..t.int()? {
+        let mut l = Vec::new();
+        for _ in 0..t.int()? {
+            let k = t.word()?;
+            let mut p2 = || -> Result<[f64; 2], String> { Ok([t.num()?, t.num()?]) };
+            l.push(match k {
+                "l" => Seg2::Line { a: p2()?, b: p2()? },
+                "a" => Seg2::Arc { a: p2()?, m: p2()?, b: p2()? },
+                "c" => Seg2::Circle { c: p2()?, r: t.num()? },
+                "s" => { let n = t.int()?; Seg2::Spline { poles: (0..n).map(|_| Ok([t.num()?, t.num()?])).collect::<Result<_, String>>()? } }
+                "e" => {
+                    let (c, major) = (p2()?, p2()?);
+                    let (minor, from, sweep) = (t.num()?, t.num()?, t.num()?);
+                    Seg2::Ellipse { c, major, minor, arc: if t.int()? == 1 { None } else { Some((from, sweep)) } }
+                }
+                k => return Err(Fail::Unsupported(format!("segment {k}"))),
+            });
+        }
+        loops.push(l);
+    }
+    Ok(bzk::gcreate::Profile { o, n, x, loops })
+}
+
+/// General solids from sketches (gcreate).
+fn create(line: &str) -> Result<Shape, Fail> {
+    let mut t = Tok { it: line.split_whitespace() };
+    let r = match t.word()? {
+        "extrude" => {
+            let p = profile_any(&mut t)?;
+            let (d, taper) = (t.num()?, t.num()?);
+            if taper == 0.0 { bzk::gcreate::extrude(&p, d) } else { bzk::gcreate::taper(&p, d, taper.to_radians()) }
+        }
+        "revolve" => {
+            let p = profile_any(&mut t)?;
+            bzk::gcreate::revolve(&p, t.p3()?, t.p3()?, t.num()?, t.num()?)
+        }
+        "loft" => {
+            let ruled = t.int()? == 1;
+            let ps = (0..t.int()?).map(|_| profile_any(&mut t)).collect::<Result<Vec<_>, _>>()?;
+            bzk::gcreate::loft(&ps, ruled)
+        }
+        _ => {
+            let (p, path) = (profile_any(&mut t)?, profile_any(&mut t)?);
+            bzk::gcreate::sweep(&p, &path)
+        }
+    };
+    r.map(Shape::G).map_err(Fail::Unsupported)
+}
+
+/// The steps over prisms, solids of revolution, planar solids and general B-reps.
+fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let mut t = Tok { it: line.split_whitespace() };
     let op = t.word()?;
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };

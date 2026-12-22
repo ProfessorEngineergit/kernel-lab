@@ -31,6 +31,7 @@ pub mod gxsect;
 pub mod gbrep;
 pub mod gcanon;
 pub mod gcheck;
+pub mod gcreate;
 pub mod gplane;
 pub mod gprim;
 pub mod geom;
