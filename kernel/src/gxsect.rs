@@ -541,7 +541,12 @@ fn end_factor() -> f64 {
 }
 
 /// Per vertex, the largest distance between the ends of two edges meeting there.
-fn end_spread(g: &GBrep) -> Vec<f64> {
+fn end_spread(at: &[Vec<P3>]) -> Vec<f64> {
+    at.iter().map(|ps| ps.iter().enumerate().flat_map(|(i, p)| ps[..i].iter().map(move |q| dist(*p, *q))).fold(0.0, f64::max)).collect()
+}
+
+/// Where the edges at each vertex end, on their curves.
+fn edge_ends(g: &GBrep) -> Vec<Vec<P3>> {
     let mut at: Vec<Vec<P3>> = vec![Vec::new(); g.verts.len()];
     for e in &g.edges {
         if let Some(c) = &e.curve {
@@ -549,7 +554,22 @@ fn end_spread(g: &GBrep) -> Vec<f64> {
             at[e.v1].push(c.at(e.t1));
         }
     }
-    at.iter().map(|ps| ps.iter().enumerate().flat_map(|(i, p)| ps[..i].iter().map(move |q| dist(*p, *q))).fold(0.0, f64::max)).collect()
+    at
+}
+
+fn tip_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TIP").is_none())
+}
+
+fn sheet_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SHEET").is_none())
+}
+
+fn same_side_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SAME_SIDE").is_none())
 }
 
 fn end_dip_on() -> bool {
@@ -562,7 +582,7 @@ fn fast_roots() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_FAST_ROOTS").is_none())
 }
 
-fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>, etol: f64) -> Option<Vec<f64>> {
+fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>, etol: [f64; 2]) -> Option<Vec<f64>> {
     ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TOUCH_T.with(|x| x.borrow_mut().clear());
     // A parametric surface has no implicit function: the signed distance to its foot point
@@ -647,8 +667,8 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
     // An end this close to the surface cannot be put on one side. Exact values (an analytic
     // edge against an implicit surface): the band is set by the tolerances of the edge and its
     // vertices, not by a fixed fraction of the size.
-    let eband = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(etol) } else { 1e3 * tau };
-    if gs[0].abs() < eband || gs[n].abs() < eband {
+    let eband = etol.map(|x| if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(x) } else { 1e3 * tau });
+    if gs[0].abs() < eband[0] || gs[n].abs() < eband[1] {
         if std::env::var_os("BZK_DEBUG").is_some() {
             eprintln!("edge end on surface: g {:e} {:e} tau {tau:e} curve {:?} surf {:?}", gs[0], gs[n], c, s);
         }
@@ -2194,7 +2214,8 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let ddefl = 1e-6 * scale;
     let cdefl = 2e-4 * scale;
     let solids = [a, b];
-    let spread = [end_spread(a), end_spread(b)];
+    let ends = [edge_ends(a), edge_ends(b)];
+    let spread = [end_spread(&ends[0]), end_spread(&ends[1])];
     if std::env::var_os("BZK_CENSUS").is_some() {
         census(a, b, tau);
     }
@@ -2819,6 +2840,17 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         let vtol = ed.tol.max(g.verts[ed.v0].tol).max(g.verts[ed.v1].tol);
                         let sp = &spread[s as usize];
                         let vtol = if end_factor() == 0.0 { vtol.max(1.01 * sp[ed.v0].max(sp[ed.v1])) } else { end_factor() * vtol };
+                        // Where all of them end on one side of the surface, that is the vertex's side,
+                        // however near it is.
+                        let vtol = [ed.v0, ed.v1].map(|v| {
+                            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                            for q in &ends[s as usize][v] {
+                                let d = implicit(osurf, *q).unwrap_or(0.0);
+                                lo = lo.min(d);
+                                hi = hi.max(d);
+                            }
+                            if same_side_on() && (lo > 10.0 * tau || hi < -10.0 * tau) { 0.0 } else { vtol }
+                        });
                         let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull, vtol) else {
                             if std::env::var_os("BZK_DEBUG").is_some() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
@@ -4756,7 +4788,20 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         // A sample: (u, w) and its point.
         let at = |u: f64| -> Option<((f64, f64), P3)> {
             let (sn, cs) = u.sin_cos();
-            let (lo, hi) = roots_sc(sn, cs)?;
+            let (lo, hi) = match roots_sc(sn, cs) {
+                Some(x) => x,
+                // The turn at an end of the range, its discriminant below zero by rounding: the
+                // double root. Without it the branch would end a step short of its tip.
+                None if tip_on() && !linear && (u == s || u == e) => {
+                    let (a, b, _) = coef_sc(sn, cs);
+                    let w = -b / (2.0 * a);
+                    if !w.is_finite() {
+                        return None;
+                    }
+                    (w, w)
+                }
+                None => return None,
+            };
             let w = if upper { hi } else { lo };
             let (p, d) = ruling_sc(ra, sn, cs).unwrap();
             Some(((u, w), add(p, mul(d, w))))
@@ -4892,13 +4937,21 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
             }
         }
         // Where the branch leaves: bisection between a sample inside and one outside, each
-        // step back on the branch (the root at that u nearest the interpolated w).
+        // step back on the branch: the lower or the upper root, whichever both samples are (at a
+        // turn they are both); near a turn, where w runs steeply, the root nearest the
+        // interpolated w can be the other one.
         let exit = |a: (f64, f64), b: (f64, f64)| -> Option<(f64, f64)> {
             let (mut x0, mut x1) = (a, b);
+            let off = |x: (f64, f64)| roots(x.0).map(|(lo, hi)| ((lo - x.1).abs(), (hi - x.1).abs()));
+            let upper = match (off(a), off(b)) {
+                (Some(p), Some(q)) if sheet_on() => Some(p.1 + q.1 < p.0 + q.0),
+                _ => None,
+            };
             for _ in 0..60 {
                 let m = (0.5 * (x0.0 + x1.0), 0.5 * (x0.1 + x1.1));
                 let (lo, hi) = roots(m.0)?;
-                let m = (m.0, if (lo - m.1).abs() <= (hi - m.1).abs() { lo } else { hi });
+                let up = upper.unwrap_or((lo - m.1).abs() > (hi - m.1).abs());
+                let m = (m.0, if up { hi } else { lo });
                 if ok(&m) { x0 = m } else { x1 = m }
             }
             Some(x0)
