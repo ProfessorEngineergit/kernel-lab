@@ -10,6 +10,8 @@ mod rim;
 mod spline;
 mod units;
 mod closed;
+mod extend;
+mod heal;
 mod turns;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -33,6 +35,8 @@ struct Imp<'a> {
     vuv: FxMap<(usize, usize), P2>,
     /// Largest distance allowed between an edge and its parameter curve.
     tol: f64,
+    /// Edges were recomputed from the faces.
+    healed: bool,
 }
 
 fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
@@ -42,7 +46,7 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 impl<'a> Imp<'a> {
     fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
         Self {
-            f, len, ang, tol, b: GBrep::default(),
+            f, len, ang, tol, healed: false, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
             pcs: FxMap::default(), vuv: FxMap::default(),
         }
@@ -646,10 +650,13 @@ impl<'a> Imp<'a> {
             let s = &self.b.faces[f].surf;
             let hint = self.vuv.get(&(f, ed.v0)).copied();
             let tq = std::time::Instant::now();
-            let r = match &ed.curve {
+            let mut r = match &ed.curve {
                 Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
+            if let (true, true, Some(c)) = (self.healed, r.1.is_finite(), &ed.curve) {
+                r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
+            }
             let us = tq.elapsed().as_secs_f64() * 1e6;
             if !r.1.is_finite() && std::env::var_os("BZK_DEBUG_PC").is_some() {
                 if let Some(c) = &ed.curve {
@@ -1450,7 +1457,17 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
     Ok(body)
 }
 
-fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
+/// The solids as the file has them; where that cannot be read, with its poor edges recomputed.
+fn read_shells(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
+    let again = Imp::new(im.f, im.len, im.ang, im.tol);
+    let first = read_shells_once(im, shells_in, false);
+    match first {
+        Err(e) if heal::on() => read_shells_once(again, shells_in, true).map_err(|_| e),
+        r => r,
+    }
+}
+
+fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool) -> R<GBrep> {
     let file = im.f;
     let mut all_faces: Vec<(usize, Vec<usize>)> = Vec::new();
     for sh in shells_in {
@@ -1497,6 +1514,9 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             return Ok(full);
         }
         closed::check_seam_ends(&im.b)?;
+    }
+    if heal {
+        im.heal()?;
     }
     // Edges through a pole or apex are split there: a parameter curve cannot cross it.
     for fi in 0..im.b.faces.len() {
