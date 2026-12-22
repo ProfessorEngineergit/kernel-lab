@@ -267,7 +267,7 @@ fn pole_rows(b: &GBrep, fi: usize, ang: f64) -> Option<(usize, usize)> {
             prev = Some(w);
         }
         let n = ((turn / ang).ceil() as usize).clamp(2, 64);
-        if std::env::var_os("BZK_DEBUG_TESS").is_some() {
+        if crate::budget::env_on!("BZK_DEBUG_TESS") {
             eprintln!("pole rows: face {fi} edge {ei} free {free} turn {turn} n {n}");
         }
         if best.is_none_or(|(_, m)| n > m) {
@@ -478,7 +478,7 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Opt
                     mult[ei] *= 4;
                 }
                 tries += 1;
-                if std::env::var_os("BZK_DEBUG_TESS").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_TESS") {
                     eprintln!("tess retry {tries}: {e} (face {})", bad.unwrap());
                 }
             }
@@ -874,7 +874,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             }
         }
     }
-    let dbg = std::env::var_os("BZK_DEBUG_TESS").is_some();
+    let dbg = crate::budget::env_on!("BZK_DEBUG_TESS");
     for (fi, f) in b.faces.iter().enumerate() {
         crate::budget::check("tessellate")?;
         let t_face = std::time::Instant::now();

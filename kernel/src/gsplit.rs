@@ -405,7 +405,7 @@ fn touches(t: f64, range: (f64, f64)) -> bool {
 fn ball_touch(g: &GBrep, fi: usize, pl: &Pl, tau: f64, vr: (f64, f64)) -> Option<i8> {
     let f = &g.faces[fi];
     let Surface::Sphere(ax, r) = &f.surf else { return None };
-    if std::env::var_os("BZK_NO_BALL_TOUCH").is_some() {
+    if crate::budget::env_on!("BZK_NO_BALL_TOUCH") {
         return None;
     }
     let (a, h0) = (dot(ax.z, pl.n), pl.h(ax.o));
@@ -435,7 +435,7 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
     // A line can lie just outside the boundary's range (a crossing at its very end, an edge or a
     // seam along the plane within the tolerance); one that no boundary crossing uses does nothing.
     let eps = 1e-9 + 1e-2 * (ur.1 - ur.0).min(vr.1 - vr.0).clamp(0.0, 1.0);
-    let eps = if std::env::var_os("BZK_NO_LINE_EPS").is_some() { 1e-9 } else { eps };
+    let eps = if crate::budget::env_on!("BZK_NO_LINE_EPS") { 1e-9 } else { eps };
     let ulines = |cs: Vec<(f64, f64)>| -> Zero {
         // (u, dh/du sign)
         let mut v = Vec::new();
@@ -596,7 +596,7 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
 /// values (c[i][j+1] - c[i][j]) / (knot span) (positive factors dropped): one strict sign
 /// there makes h strictly monotone in v, so its zero set is a single graph v = f(u).
 fn nurbs_zero(ns: &NurbsS, pl: &Pl, tau: f64) -> Result<Graph, Zero> {
-    if std::env::var_os("BZK_NO_NURBS_SPLIT").is_some() {
+    if crate::budget::env_on!("BZK_NO_NURBS_SPLIT") {
         return Err(Zero::General);
     }
     let nv = ns.kv.n();
@@ -644,7 +644,7 @@ fn nurbs_zero(ns: &NurbsS, pl: &Pl, tau: f64) -> Result<Graph, Zero> {
             }
             let d = (c[i * nv + j + 1] - c[i * nv + j]) / span;
             if d.abs() <= 1e-9 * cmax || (sg != 0.0 && d.signum() != sg) {
-                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                     // Also whether u would do.
                     let pu = ns.ku.deg;
                     let mut su = 0.0;
@@ -1004,7 +1004,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
     let _budget = crate::budget::guard();
     let first = split_at(g, o, n, 1.0, false);
     match &first {
-        Err(_) if std::env::var_os("BZK_NO_SPLIT_TOL").is_none() => {}
+        Err(_) if !crate::budget::env_on!("BZK_NO_SPLIT_TOL") => {}
         _ => return first,
     }
     // Traced: graphs (a cone's run to infinity, a cylinder's) as certified chains too.
@@ -1013,7 +1013,7 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
         match split_at(g, o, n, k, traced) {
             Ok(r) => return Ok(r),
             Err(e) => {
-                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                     eprintln!("gsplit at {k} traced {traced}: {e}");
                 }
             }
@@ -1154,7 +1154,7 @@ impl FaceDom {
                 continue;
             }
             if r.is_some_and(|x| x != inside) {
-                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                     let q = c.1.at(&c.0, s0 + (s1 - s0) * (k as f64 + 0.5) / 13.0);
                     eprintln!("line {s0} .. {s1} of {} closed {}: at {q:?} inside {inside}, {d:e} from the boundary (margin {:e}, over {:?} {:?})", c.1.len(), c.1.closed, self.margin, self.lo, self.hi);
                 }
@@ -1282,7 +1282,7 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
                     }
                     let e = &events[spot_events[k]];
                     if into.len() != (e.a != e.b) as usize {
-                        if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                        if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                             eprintln!("tangency at {:?} (reach {:?}), sides {} {}, branches in {into:?}", sp.q, sp.reach, e.a, e.b);
                             for c in &cs {
                                 eprintln!("  chain {:?} -> {:?} length {} closed {} spots {:?}", c.at(&field, 0.0), c.at(&field, c.len()), c.len(), c.closed, c.spots);
@@ -1600,7 +1600,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                 _ => 0,
             };
             zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], side, &mut found).inspect_err(|e| {
-                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                     eprintln!("face {fi} (boundary signs {:?}): {e}", all.iter().map(|it| it.sign).collect::<Vec<_>>());
                 }
             })?;
@@ -1805,7 +1805,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                     let runs = |s0: f64, s1: f64, want: bool| -> R<()> {
                         if let Some(dom) = &dom {
                             if s1 > s0 && !dom.moved && dom.line_inside(l, s0, s1, false)?.is_some_and(|x| x != want) {
-                                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                                     eprintln!("face {fi} rev {} wires {}: line {li} over {s0} .. {s1} is not inside {want}; events {evs:?}", f.rev, wires.len());
                                     for e in &events {
                                         eprintln!("  event {} {} v {} {} uv {:?} {:?}", e.a, e.b, e.va, e.vb, e.uva, e.uvb);
@@ -1827,7 +1827,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                         if e.a != e.b {
                             let after = after_at(shi, e)?;
                             if inside == after {
-                                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                                if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                                     eprintln!("face {fi} {:?}: events along line o {:?} d {:?} p {:?}:", std::mem::discriminant(&f.surf), l.o, l.d, l.p);
                                     for e in &events {
                                         let off = l.offset(e.uva);
@@ -1903,7 +1903,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                     }
                 }
                 if events.iter().zip(&used).any(|(e, u)| !u && e.a != e.b) {
-                    if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                         eprintln!("face {fi} {:?} rev {} ur {ur:?} vr {vr:?} tau {tau:e}", f.surf, f.rev);
                         for l in &lines { eprintln!("  line o {:?} d {:?} p {:?}", l.o, l.d, l.p); }
                         for (e, u) in events.iter().zip(&used) {

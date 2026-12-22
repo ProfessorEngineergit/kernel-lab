@@ -530,7 +530,7 @@ impl NurbsS {
         let vc = dv <= tol && span([0.5 * (u0 + u1), v0], [0.5 * (u0 + u1), 0.5 * (v0 + v1)]) > 10.0 * tol;
         s.uclosed = uc;
         s.vclosed = vc;
-        if std::env::var_os("BZK_PATCHCHECK").is_some() {
+        if crate::budget::env_on!("BZK_PATCHCHECK") {
             let (mut ep, mut ed, mut sc) = (0.0f64, 0.0f64, 0.0f64);
             for i in 0..=40 {
                 for j in 0..=40 {
@@ -1156,7 +1156,7 @@ impl Surface {
             // Converged when the step taken moves the surface point by less than 1e-11 (mm).
             let (x, y) = (uv[0] - old[0], uv[1] - old[1]);
             let step3 = len(add(mul(a, x), mul(b, y)));
-            if _it >= 37 && std::env::var_os("BZK_DBGINV").is_some() {
+            if _it >= 37 && crate::budget::env_on!("BZK_DBGINV") {
                 eprintln!("inv it {} uv {:?} step {:?} step3 {:e} r {:e} dom {:?} {:?}", _it, uv, [x, y], step3, len(r), du, dv);
             }
             if step3 < 1e-11 || x.abs() + y.abs() < 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
@@ -1614,7 +1614,7 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     // A curve that cannot be followed in parameter space (through a pole, across a seam of a
     // closed non-periodic surface) has no usable parameter curve.
     if fit > 1e-5 {
-        if std::env::var_os("BZK_DEBUG_FIT").is_some() {
+        if crate::budget::env_on!("BZK_DEBUG_FIT") {
             eprintln!("pcurve fit {fit:e} over {} points, t {t0}..{t1}", pts.len());
             for i in 0..pts.len() - 1 {
                 let (ta, a) = pts[i];

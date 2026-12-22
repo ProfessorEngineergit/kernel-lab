@@ -567,7 +567,7 @@ impl Field {
                     touch = small || (at_face == Place::Inside && !part && !by_spot);
                 }
                 if touch || depth > 60 || n > MAX_CELLS {
-                    if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                         eprintln!("zero set: cell {b:?} depth {depth} count {n} h {h:?} hu {hu:?} hv {hv:?} box {:?} tau {:e}", self.bx, self.tau);
                     }
                     return Err("split: the plane touches a freeform face".into());
@@ -705,7 +705,7 @@ impl Field {
                 match gap(e) {
                     Some(k) => spot[e.seg][e.k] = k,
                     None => {
-                        if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                        if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
                             eprintln!("zero set: lone end at {} on axis {} line {}; ends there {:?}", e.pos, e.axis, e.line, ends[i..j].iter().map(|x| (x.pos, x.above)).collect::<Vec<_>>());
                         }
                         return Err("split: pieces of an intersection curve do not join".into());

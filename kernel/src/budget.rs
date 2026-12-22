@@ -56,4 +56,13 @@ macro_rules! switch {
         }
     )*};
 }
+/// Whether an environment switch is set, read once per place: the environment is searched linearly.
+macro_rules! env_on {
+    ($n:literal) => {{
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os($n).is_some())
+    }};
+}
+pub(crate) use env_on;
+
 switch!(debug_on "BZK_DEBUG", debug_ruled "BZK_DEBUG_RULED", debug_pair "BZK_DEBUG_PAIR", debug2_on "BZK_DEBUG2");

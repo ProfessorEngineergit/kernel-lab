@@ -137,7 +137,7 @@ impl GBrep {
         for (v, t) in self.verts.iter_mut().zip(vt) {
             v.tol = t;
         }
-        if std::env::var_os("BZK_NO_CORNER_TOL").is_none() {
+        if !crate::budget::env_on!("BZK_NO_CORNER_TOL") {
             self.cover_corner_crossings();
         }
     }
@@ -148,6 +148,7 @@ impl GBrep {
     /// of the vertex; a crossing farther away is left for the checks to find.
     fn cover_corner_crossings(&mut self) {
         const N: usize = 48;
+        const B: usize = 6;
         let mut grow: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();
         for (fi, f) in self.faces.iter().enumerate() {
             for w in &f.wires {
@@ -198,12 +199,24 @@ impl GBrep {
                         let u = ((c[0] - p[0]) * dy - (c[1] - p[1]) * dx) / den;
                         (t > 1e-9 && t < 1.0 && u > 1e-9 && u < 1.0).then(|| [p[0] + t * dx, p[1] + t * dy])
                     };
-                    for j in 0..N {
-                        for k in 0..N {
-                            if let Some(m) = cross(la[j], la[j + 1], lb[k], lb[k + 1]) {
-                                let d = dist(vp, f.surf.at(m[0], m[1]));
-                                if d <= r {
-                                    grow[v] = grow[v].max(1.01 * d);
+                    // Runs of B segments with their boxes: only runs whose boxes meet can cross.
+                    let runs = |l: &[P2]| -> [[f64; 4]; N / B] {
+                        std::array::from_fn(|r| l[r * B..=(r + 1) * B].iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]))
+                    };
+                    let (ra, rb) = (runs(&la), runs(&lb));
+                    for (x, ba) in ra.iter().enumerate() {
+                        for (y, bb) in rb.iter().enumerate() {
+                            if ba[0] > bb[2] || bb[0] > ba[2] || ba[1] > bb[3] || bb[1] > ba[3] {
+                                continue;
+                            }
+                            for j in x * B..(x + 1) * B {
+                                for k in y * B..(y + 1) * B {
+                                    if let Some(m) = cross(la[j], la[j + 1], lb[k], lb[k + 1]) {
+                                        let d = dist(vp, f.surf.at(m[0], m[1]));
+                                        if d <= r {
+                                            grow[v] = grow[v].max(1.01 * d);
+                                        }
+                                    }
                                 }
                             }
                         }

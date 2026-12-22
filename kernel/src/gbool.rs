@@ -755,7 +755,7 @@ pub(crate) fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P
             [dot(au, n), dot(av, n), 0.0, 0.0],
         ];
         let x = solve4(m, [r[0], r[1], r[2], -dot(sub(pa, g), n)]);
-        if std::env::var_os("BZK_DEBUG_SS").is_some() {
+        if crate::budget::env_on!("BZK_DEBUG_SS") {
             eprintln!("ss it {it}: r {:e} plane {:e} x {x:?} ua {ua:?} ub {ub:?}", len(r), dot(sub(pa, g), n));
         }
         let x = x?;
@@ -1117,7 +1117,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     // Dense samples (over 64: the exact section samples at its own step) are thinned first: a sample is
     // dropped where the cubic Hermite piece between the kept neighbours passes it within half
     // the fit tolerance. The refinement below still checks every piece against the surfaces.
-    if xs.len() > 64 && std::env::var_os("BZK_NOTHIN").is_none() {
+    if xs.len() > 64 && !crate::budget::env_on!("BZK_NOTHIN") {
         let mut cum = vec![0.0];
         for w in xs.windows(2) {
             cum.push(cum.last().unwrap() + dist(w[0].p, w[1].p));
@@ -1155,7 +1155,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             xs = keep.iter().map(|&k| xs[k]).collect();
         }
     }
-    if std::env::var_os("BZK_NOPOLISH").is_none() {
+    if !crate::budget::env_on!("BZK_NOPOLISH") {
         let n = xs.len();
         for k in 1..n.saturating_sub(1) {
             let x = xs[k];
@@ -1223,7 +1223,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             // would cut along it instead: the mean tangent then.
             let tm = add(a.d, b.d);
             if mid_tangent_on() && EXACT_MODE.with(|m| m.get()) && (i == 0 || i + 2 == xs.len()) && len(tm) > 1e-9 && dot(dir, unit(tm)) < 0.9 {
-                if std::env::var_os("BZK_DEBUG_MT").is_some() {
+                if crate::budget::env_on!("BZK_DEBUG_MT") {
                     eprintln!("mid tangent: h {h:e} scale {scale:e} tol {tol:e} dot {:.3} ad.bd {:.3}", dot(dir, unit(tm)), dot(a.d, b.d));
                 }
                 dir = unit(tm);
@@ -1246,7 +1246,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
                 ub = border(fb, ub);
             }
             let err = dist(g, p).max(ea).max(eb);
-            if std::env::var_os("BZK_EDGESTAT2").is_some() && _round < 3 && i % 50 == 0 {
+            if crate::budget::env_on!("BZK_EDGESTAT2") && _round < 3 && i % 50 == 0 {
                 eprintln!("  round {_round} piece {i}/{} h {h:.3e} err3d {:.2e} erra {:.2e} errb {:.2e} angle {:.2e}", xs.len(), dist(g, p), dist(fa.at(ga[0], ga[1]), p), dist(fb.at(gb[0], gb[1]), p), len(cross(unit(fa.normal(ua[0], ua[1])), unit(fb.normal(ub[0], ub[1])))));
             }
             let mut ptol = tol;
@@ -1257,7 +1257,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
                 ptol = ptol.max(2.0 * off1);
             }
             if err > ptol {
-                if h < 1e-7 * scale.max(1.0) && !refit[i] && std::env::var_os("BZK_NOREFIT").is_none() {
+                if h < 1e-7 * scale.max(1.0) && !refit[i] && !crate::budget::env_on!("BZK_NOREFIT") {
                     // Near-tangent surfaces make the normals' cross product a poor tangent at
                     // a sample: take the tangents of this piece's ends from neighbouring samples
                     // (once), then keep refining.
@@ -1303,7 +1303,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     }
     let ts = params(&xs);
     let n = xs.len() - 1;
-    if std::env::var_os("BZK_EDGESTAT").is_some() {
+    if crate::budget::env_on!("BZK_EDGESTAT") {
         eprintln!("build_edge: {n_in} samples in, {n} pieces, length {:.4}, surfaces {:?} / {:?}", ts[n], std::mem::discriminant(fa), std::mem::discriminant(fb));
     }
     // Bezier poles of the pieces, then the C1 B-spline with double interior knots.
@@ -1334,7 +1334,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             dev = dev.max(dist(c, fa.at(qa[0], qa[1]))).max(dist(c, fb.at(qb[0], qb[1])));
         }
     }
-    if std::env::var_os("BZK_EDGESTAT").is_some() && dev > 1e-6 {
+    if crate::budget::env_on!("BZK_EDGESTAT") && dev > 1e-6 {
         eprintln!("build_edge dev {dev:e}: {n_in} samples in, {n} pieces, surfaces {:?} / {:?}", std::mem::discriminant(fa), std::mem::discriminant(fb));
     }
     let mut bp: Vec<P3> = vec![p3[0]];
@@ -1690,18 +1690,25 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     boolean_attempts(a, b, op, jitter, coarse_volume, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op, coarse_volume).ok_or(e) })
 }
 
+/// The freeform section before the first mesh level, which fails more often where freeform faces
+/// meet and costs as much (BZK_NO_FREE_FIRST: after it).
+fn free_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FREE_FIRST").is_none())
+}
+
 /// The exact section once more with freeform faces traced by contours and enclosure: slower than
 /// the coarsest mesh, but it resolves what a mesh cannot, and faster than the finer ones.
 fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp], coarse_volume: &mut Option<f64>) -> Option<Vec<BooleanResult>> {
     let free = |g: &GBrep| g.faces.iter().any(|f| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)));
-    if std::env::var_os("BZK_NO_FREE_LAST").is_some() || std::env::var_os("BZK_NOEXACT").is_some() || !(free(a) || free(b)) {
+    if crate::budget::env_on!("BZK_NO_FREE_LAST") || crate::budget::env_on!("BZK_NOEXACT") || !(free(a) || free(b)) {
         return None;
     }
     let t0 = std::time::Instant::now();
     let old = EXACT_MODE.with(|m| m.replace(true));
     let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true, coarse_volume));
     EXACT_MODE.with(|m| m.set(old));
-    if crate::budget::debug_on() || std::env::var_os("BZK_TIME").is_some() {
+    if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
         eprintln!("boolean exact with freeform faces: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
     }
     r.ok()
@@ -1718,13 +1725,13 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
         }
     }
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
-    if std::env::var_os("BZK_NOEXACT").is_none() {
+    if !crate::budget::env_on!("BZK_NOEXACT") {
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
         let r = boolean_ops(a, b, op, 1e-3, true, coarse_volume)
             .or_else(|e| contact::retry(a, b, op).ok_or(e))
             .or_else(|e| {
-                if !crate::gxsect::refused_at_edge() || std::env::var_os("BZK_NO_RESEAM").is_some() {
+                if !crate::gxsect::refused_at_edge() || crate::budget::env_on!("BZK_NO_RESEAM") {
                     return Err(e);
                 }
                 // Again with the seams of round parts elsewhere.
@@ -1735,7 +1742,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true, coarse_volume).map_err(|_| e)
             });
         EXACT_MODE.with(|m| m.set(false));
-        if std::env::var_os("BZK_TIME").is_some() {
+        if crate::budget::env_on!("BZK_TIME") {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
         match r {
@@ -1744,10 +1751,16 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 if crate::budget::debug_on() {
                     eprintln!("boolean exact: {e}");
                 }
-                if std::env::var_os("BZK_EXACT_ONLY").is_some() {
+                if crate::budget::env_on!("BZK_EXACT_ONLY") {
                     return Err(e);
                 }
             }
+        }
+    }
+    if !*freeform_tried && free_first() {
+        *freeform_tried = true;
+        if let Some(r) = freeform_attempt(a, b, op, coarse_volume) {
+            return Ok(r);
         }
     }
     let mut last = String::new();
@@ -1759,7 +1772,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     if let Some(n) = std::env::var("BZK_LEVELS").ok().and_then(|x| x.parse::<usize>().ok()) {
         rels.truncate(n.max(1));
     }
-    if std::env::var_os("BZK_LEVEL_LOG").is_some() {
+    if crate::budget::env_on!("BZK_LEVEL_LOG") {
         LEVEL_LOG.with(|l| l.set(true));
     }
     let mut i = 0;
@@ -1776,7 +1789,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
         let t0 = std::time::Instant::now();
         SPOT.with(|c| c.set(None));
         let mut r = boolean_ops(a, b, op, rel, false, coarse_volume);
-        if std::env::var_os("BZK_TIME").is_some() {
+        if crate::budget::env_on!("BZK_TIME") {
             match &r { Ok(_) => eprintln!("bool rel {rel}: done in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel}: failed in {:.2} ms: {e}", t0.elapsed().as_secs_f64() * 1e3) }
         }
         // A failure for want of resolution at one place: the same level again with the meshes
@@ -1791,7 +1804,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 let spots = [crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 }];
                 let t1 = std::time::Instant::now();
                 let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false, coarse_volume));
-                if std::env::var_os("BZK_TIME").is_some() {
+                if crate::budget::env_on!("BZK_TIME") {
                     match &r2 { Ok(_) => eprintln!("bool rel {rel} with a spot: done in {:.2} ms", t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with a spot: failed in {:.2} ms: {e}", t1.elapsed().as_secs_f64() * 1e3) }
                 }
                 // A failure keeps the first error: the levels go on from it as before.
@@ -1876,7 +1889,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
         }
         Some(v)
     };
-    let tm = std::env::var_os("BZK_TIME").is_some();
+    let tm = crate::budget::env_on!("BZK_TIME");
     let t0 = std::time::Instant::now();
     let lap = |what: &str| if tm { eprintln!("bool rel {rel}: {what} at {:.2} ms", t0.elapsed().as_secs_f64() * 1e3) };
     // Result under construction.
@@ -2076,7 +2089,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
         }
         // The meshes lie within their deflection of the surfaces: a crossing several deflections
         // from the meshes' says the meshes do not show the geometry there.
-        if std::env::var_os("BZK_DEBUG_EVFAR").is_some() {
+        if crate::budget::env_on!("BZK_DEBUG_EVFAR") {
             eprintln!("evfar {:.3}", dist(pt.p, p) / defl);
         }
         if ev_far_on() && dist(pt.p, p) > 2.0 * defl {
@@ -2158,7 +2171,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
             // Near tangency (the surfaces' normals within ~9 degrees) the mesh cannot say where
             // the curve runs: refused.
             let sn_min = if branch_low_on() { 0.03 } else { 0.15 };
-            if end.is_none() || sn < sn_min || std::env::var_os("BZK_NOBRANCH2").is_some() {
+            if end.is_none() || sn < sn_min || crate::budget::env_on!("BZK_NOBRANCH2") {
                 note_spot(start.p);
                 return Err("boolean: an intersection starts at a branch point".into());
             }
@@ -2199,7 +2212,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
             }
             fits.pop().unwrap()
         };
-        if std::env::var_os("BZK_DEBUG3").is_some() {
+        if crate::budget::env_on!("BZK_DEBUG3") {
             eprintln!("run faces {} {} closed {}: {} mesh points, {} traced", r.fa, r.fb, r.closed, m, ys.len());
         }
         doms[0].entry(r.fa).or_insert_with(|| domain(a, r.fa, defl));
@@ -2862,7 +2875,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
         }
     }
     if cusp_check() {
-        let all = std::env::var_os("BZK_CUSP_ALL").is_some();
+        let all = crate::budget::env_on!("BZK_CUSP_ALL");
         let is_new: Vec<bool> = (0..out.edges.len()).map(|e| all || eorig.get(e).map_or(false, |x| x.0 == 9)).collect();
         cusps(&out, &is_new)?;
     }
@@ -3298,7 +3311,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                     for &wi in &grp {
                         for &u in &wires[wi] {
                             let du = (0..=2000).map(|k| { let q = use_at(out, &uses[u], plane, k as f64 / 2000.0); ((q[0] - x[0]).powi(2) + (q[1] - x[1]).powi(2)).sqrt() }).fold(f64::INFINITY, f64::min);
-                            if std::env::var_os("BZK_DEBUG_USES").is_some() {
+                            if crate::budget::env_on!("BZK_DEBUG_USES") {
                                 let (a0, a1) = (use_at(out, &uses[u], plane, 0.0), use_at(out, &uses[u], plane, 1.0));
                                 eprintln!("    use {u} edge {} uv {a0:?} -> {a1:?} min uv dist {du:e}", uses[u].e);
                             }
@@ -3781,7 +3794,7 @@ pub(crate) fn crossing_wire(out: &GBrep) -> Option<usize> {
                 }
                 let Some(x) = confirm((a.4, a.5, a.6), (b.4, b.5, b.6), 5, &proper) else { continue };
                 if at_vertex(x, a.2, b.2) {
-                    if std::env::var_os("BZK_DEBUG_WIRE").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_WIRE") {
                         let p = f.surf.at(x[0], x[1]);
                         let d: Vec<(f64, f64)> = [ue[a.2], ue[b.2]].iter().flat_map(|&e| {
                             let ed = &out.edges[e];
@@ -3792,7 +3805,7 @@ pub(crate) fn crossing_wire(out: &GBrep) -> Option<usize> {
                     continue;
                 }
                 {
-                    if std::env::var_os("BZK_DEBUG_WIRE").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_WIRE") {
                         eprintln!("crossing face {fi} {:?} uses {} {} (of {}) segs {} {} of {} {}: a {:?} {:?} b {:?} {:?}", std::mem::discriminant(&f.surf), a.2, b.2, uid, a.3, b.3, nseg[a.2], nseg[b.2], a.0, a.1, b.0, b.1);
                     }
                     return Some(fi);
@@ -3928,7 +3941,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 if !(na.iter().chain(nb.iter()).all(|x| x.is_finite())) {
                     continue;
                 }
-                if std::env::var_os("BZK_DEBUG_FOLD").is_some() && dot(na, nb) < 0.0 {
+                if crate::budget::env_on!("BZK_DEBUG_FOLD") && dot(na, nb) < 0.0 {
                     eprintln!("fold? edge {e} dot {:.9} at {p:?}", dot(na, nb));
                 }
                 if dot(na, nb) < -1.0 + 1e-6 {
@@ -4210,7 +4223,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 }
             }
             if !ok || !(sum > 1e-6 * abs || (void_sign_on() && sum < -1e-6 * abs)) {
-                if std::env::var_os("BZK_TIME").is_some() {
+                if crate::budget::env_on!("BZK_TIME") {
                     eprintln!("exact signs: shell {c} of {ns}: {} sum {sum:e} abs {abs:e}", if ok { "unclear or negative" } else { "a face not analytic" });
                 }
                 vs.clear();
@@ -4298,7 +4311,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 tessellate_labeled(&sub_b, d, 0.5, f64::INFINITY, None)
             };
             let Ok(m) = mm else { break };
-            if std::env::var_os("BZK_TIME").is_some() {
+            if crate::budget::env_on!("BZK_TIME") {
                 eprintln!("shell signs at {d:e}: {} shells {} faces {} triangles {:.2} ms", left.len(), sub_b.faces.len(), m.idx.len() / 3, tq.elapsed().as_secs_f64() * 1e3);
             }
             let mut v = vec![0.0; ns];
@@ -4338,7 +4351,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     } else {
         None
     };
-    if std::env::var_os("BZK_TIME").is_some() {
+    if crate::budget::env_on!("BZK_TIME") {
         eprintln!("assemble: {ns} shells, early sign {}", early.is_some());
     }
     let coarse = early.or_else(|| shell_vols(4.0 * defl).ok().filter(|(v, a, _)| (0..ns).all(|c| v[c] > 6.0 * a[c] * defl)));

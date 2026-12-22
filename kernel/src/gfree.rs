@@ -500,6 +500,162 @@ impl FaceCover {
     }
 }
 
+/// Bound q < 1 with |I - J| <= q (row sums) for every matrix whose rows are derivatives of
+/// (s, t) -> Y (F1, F2) somewhere in the piece, where F1 and F2 are the surface's coordinates across
+/// the line (p, d) along e1 and e2 and s, t run over 0..1 on the piece: the line then meets the
+/// piece at most once. None: no such bound here.
+fn once_across(s: &Surface, x: &Patch, p: P3, e1: P3, e2: P3) -> Option<()> {
+    let inverse = |a: P2, b: P2| -> Option<[P2; 2]> {
+        // Columns a (d/ds) and b (d/dt).
+        let det = a[0] * b[1] - a[1] * b[0];
+        let size = (a[0].hypot(a[1])) * (b[0].hypot(b[1]));
+        (det.abs() > 1e-9 * size && size > 0.0).then(|| [[b[1] / det, -b[0] / det], [-a[1] / det, a[0] / det]])
+    };
+    let ap = |y: &[P2; 2], v: P2| -> P2 { [y[0][0] * v[0] + y[0][1] * v[1], y[1][0] * v[0] + y[1][1] * v[1]] };
+    let clear = |h: [f64; 4]| (h[0] + h[1] < 0.999 && h[2] + h[3] < 0.999).then_some(());
+    if x.pw.is_empty() {
+        let h = second_bounds(s, x.b)?;
+        let (du, dv) = (x.b[2] - x.b[0], x.b[3] - x.b[1]);
+        let m = x.mid();
+        let (_, su, sv) = s.d1(m[0], m[1]);
+        let (a, b) = ([dot(su, e1) * du, dot(su, e2) * du], [dot(sv, e1) * dv, dot(sv, e2) * dv]);
+        let y = inverse(a, b)?;
+        let (ma, mb) = (du * 0.5 * (h[0] * du + h[1] * dv), dv * 0.5 * (h[1] * du + h[2] * dv));
+        let (r0, r1) = (y[0][0].hypot(y[0][1]), y[1][0].hypot(y[1][1]));
+        return clear([r0 * ma, r0 * mb, r1 * ma, r1 * mb]);
+    }
+    // The homogeneous form w (S - p) has the same zeros across the line and is a polynomial: its
+    // derivatives lie in the hulls of the differences of its coefficients.
+    let (nu, nv) = (x.deg.0 + 1, x.deg.1 + 1);
+    let g: Vec<P2> = x.pw.iter().map(|h| { let q = [h[0] - h[3] * p[0], h[1] - h[3] * p[1], h[2] - h[3] * p[2]]; [dot(q, e1), dot(q, e2)] }).collect();
+    let (ds, dt) = (x.deg.0 as f64, x.deg.1 as f64);
+    let da: Vec<P2> = (0..(nu - 1) * nv).map(|i| [ds * (g[i + nv][0] - g[i][0]), ds * (g[i + nv][1] - g[i][1])]).collect();
+    let db: Vec<P2> = (0..nu * nv).filter(|i| i % nv + 1 < nv).map(|i| [dt * (g[i + 1][0] - g[i][0]), dt * (g[i + 1][1] - g[i][1])]).collect();
+    let mean = |v: &[P2]| { let n = v.len() as f64; v.iter().fold([0.0; 2], |m, q| [m[0] + q[0] / n, m[1] + q[1] / n]) };
+    let y = inverse(mean(&da), mean(&db))?;
+    let mut h = [0.0f64; 4];
+    for v in &da {
+        let q = ap(&y, *v);
+        h[0] = h[0].max((q[0] - 1.0).abs());
+        h[2] = h[2].max(q[1].abs());
+    }
+    for v in &db {
+        let q = ap(&y, *v);
+        h[1] = h[1].max(q[0].abs());
+        h[3] = h[3].max((q[1] - 1.0).abs());
+    }
+    clear(h)
+}
+
+/// Where the line p + t d (d of length 1), t0 <= t <= t1, meets the covered part of the surface:
+/// all points, by enclosure. Pieces the line surely misses are dropped, others are split until the
+/// line meets them at most once; there Newton finds the point. None: a touch, or a place too small
+/// to settle.
+pub(crate) fn line_hits(s: &Surface, cover: &FaceCover, p: P3, d: P3, t0: f64, t1: f64, scale: f64) -> Option<Vec<(f64, P2)>> {
+    let tol = 1e-9 * scale;
+    let last = 1e-7 * scale;
+    let mut stack: Vec<std::rc::Rc<Patch>> = Vec::new();
+    let away = |x: &Patch| -> bool {
+        // Against the line's box first.
+        let (mut a, mut b) = (t0 - tol, t1 + tol);
+        for k in 0..3 {
+            if d[k].abs() < 1e-12 {
+                if p[k] < x.lo[k] - tol || p[k] > x.hi[k] + tol {
+                    return true;
+                }
+                continue;
+            }
+            let (u, v) = ((x.lo[k] - tol - p[k]) / d[k], (x.hi[k] + tol - p[k]) / d[k]);
+            a = a.max(u.min(v));
+            b = b.min(u.max(v));
+        }
+        if a > b {
+            return true;
+        }
+        // Then across it, in and out of the plane through the piece's normal.
+        let c = cross(d, x.axes[0]);
+        let c = if len(c) > 1e-6 { unit(c) } else { unit(cross(d, if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] })) };
+        [c, cross(d, c)].iter().any(|&e| {
+            let (lo, hi) = x.pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| {
+                let v = dot(sub(*q, p), e);
+                (m.0.min(v), m.1.max(v))
+            });
+            lo > x.e + tol || hi < -x.e - tol
+        })
+    };
+    for x in cover.pieces.as_ref()? {
+        if !away(x) {
+            stack.push(x.clone());
+        }
+    }
+    let mut out: Vec<(f64, P2)> = Vec::new();
+    let mut work = 0usize;
+    while let Some(x) = stack.pop() {
+        work += 1;
+        if work > 4000 {
+            return None;
+        }
+        let n = x.axes[0];
+        let e1 = cross(d, if dot(n, d).abs() < 0.9 && len(n) > 0.5 { n } else if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+        let e1 = unit(e1);
+        let e2 = cross(d, e1);
+        if once_across(s, &x, p, e1, e2).is_some() {
+            let mut q = x.mid();
+            let (wu, wv) = (x.b[2] - x.b[0], x.b[3] - x.b[1]);
+            let mut found = false;
+            for _ in 0..30 {
+                let (r, su, sv) = s.d1(q[0], q[1]);
+                let r = sub(r, p);
+                let f = [dot(r, e1), dot(r, e2)];
+                let (a, b) = ([dot(su, e1), dot(su, e2)], [dot(sv, e1), dot(sv, e2)]);
+                let det = a[0] * b[1] - a[1] * b[0];
+                if !(det.abs() > 0.0) {
+                    break;
+                }
+                let h = [(b[1] * f[0] - b[0] * f[1]) / det, (a[0] * f[1] - a[1] * f[0]) / det];
+                q = [q[0] - h[0], q[1] - h[1]];
+                if f[0].hypot(f[1]) <= 1e-3 * tol && (h[0] / wu).abs().max((h[1] / wv).abs()) < 1e-6 {
+                    found = true;
+                    break;
+                }
+                // Outside by more than the piece: not this piece's root.
+                if q[0] < x.b[0] - wu || q[0] > x.b[2] + wu || q[1] < x.b[1] - wv || q[1] > x.b[3] + wv {
+                    break;
+                }
+            }
+            if found {
+                let pad = 1e-6;
+                if q[0] >= x.b[0] - pad * wu && q[0] <= x.b[2] + pad * wu && q[1] >= x.b[1] - pad * wv && q[1] <= x.b[3] + pad * wv {
+                    let t = dot(sub(s.at(q[0], q[1]), p), d);
+                    if t >= t0 && t <= t1 {
+                        out.push((t, q));
+                    }
+                    continue;
+                }
+            }
+        }
+        if x.size() <= last {
+            return None;
+        }
+        for k in x.kids(s)? {
+            if !away(k) {
+                stack.push(k.clone());
+            }
+        }
+    }
+    // One point found from two pieces that share it; two points this close are a touch.
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut v: Vec<(f64, P2)> = Vec::new();
+    for x in out {
+        match v.last() {
+            Some(y) if x.0 - y.0 <= 10.0 * tol => {}
+            Some(y) if x.0 - y.0 <= 1e-6 * scale => return None,
+            _ => v.push(x),
+        }
+    }
+    Some(v)
+}
+
 /// `free_ssi` with the tighter pieces: every pair of small pieces ends apart, in a point the two
 /// surfaces share, or next to a curve traced from such a point; one that ends in none of these
 /// refuses. None: refused; Some(None): a surface without such pieces.
@@ -841,4 +997,82 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }
     Some(comps)
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use crate::geom::{Ax, Knots, NurbsS};
+
+    fn rnd(x: &mut u64) -> f64 {
+        *x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (*x >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0
+    }
+
+    /// Roots of f over 0..len by dense samples; None where one is too close to a double root.
+    fn count(f: impl Fn(f64) -> f64, len: f64) -> Option<usize> {
+        let n = 40_000;
+        let v: Vec<f64> = (0..=n).map(|i| f(len * i as f64 / n as f64)).collect();
+        for i in 1..n {
+            if v[i].abs() < 1e-4 && v[i].abs() <= v[i - 1].abs() && v[i].abs() <= v[i + 1].abs() && v[i - 1].signum() == v[i + 1].signum() {
+                return None;
+            }
+        }
+        Some((0..n).filter(|&i| (v[i] < 0.0) != (v[i + 1] < 0.0)).count())
+    }
+
+    /// Lines through a torus: all of up to four crossings.
+    #[test]
+    fn lines_through_a_torus() {
+        let s = Surface::Torus(Ax { o: [0.0; 3], z: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }, 3.0, 1.0);
+        let t = std::f64::consts::TAU;
+        let c = FaceCover::new(&s, [0.0, 0.0, t, t], [0.0, 0.0, t, t]);
+        let mut x = 7u64;
+        let mut seen = [0usize; 5];
+        for _ in 0..400 {
+            let p = [-6.0, 4.0 * rnd(&mut x), 1.5 * rnd(&mut x)];
+            let d = unit(sub([6.0, 4.0 * rnd(&mut x), 1.5 * rnd(&mut x)], p));
+            let g = |t: f64| { let q = add(p, mul(d, t)); ((q[0].hypot(q[1]) - 3.0).hypot(q[2])) - 1.0 };
+            let Some(n) = count(g, 14.0) else { continue };
+            if let Some(h) = line_hits(&s, &c, p, d, 0.0, 14.0, 8.0) {
+                assert_eq!(h.len(), n, "{p:?} {d:?} {h:?}");
+                assert!(h.iter().all(|x| g(x.0).abs() < 1e-8));
+                seen[n] += 1;
+            }
+        }
+        assert!(seen[0] > 20 && seen[2] > 50 && seen[4] > 50, "{seen:?}");
+    }
+
+    /// Flat lines through a wavy spline graph, which crosses them many times.
+    #[test]
+    fn lines_through_a_wavy_spline() {
+        // z as a cubic spline over a 9 x 9 net, x and y linear in the parameters (Greville points).
+        let kn: Vec<f64> = [0.0; 4].into_iter().chain((1..6).map(|i| i as f64)).chain([6.0; 4]).collect();
+        let gr: Vec<f64> = (0..9).map(|i| (kn[i + 1] + kn[i + 2] + kn[i + 3]) / 3.0).collect();
+        let mut x = 3u64;
+        let mut pw = Vec::new();
+        for i in 0..9 {
+            for j in 0..9 {
+                let w = 1.0;
+                pw.push([gr[i] * w, gr[j] * w, 0.6 * rnd(&mut x) * w, w]);
+            }
+        }
+        let k = Knots { deg: 3, k: kn };
+        let s = Surface::Nurbs(Box::new(NurbsS::new(k.clone(), k, pw, false, 1e-9)));
+        let c = FaceCover::new(&s, [0.0, 0.0, 6.0, 6.0], [0.0, 0.0, 6.0, 6.0]);
+        let mut seen = [0usize; 12];
+        for _ in 0..400 {
+            let p = [0.01, 3.0 + 2.9 * rnd(&mut x), 0.4 * rnd(&mut x)];
+            let q = [5.99, 3.0 + 2.9 * rnd(&mut x), 0.4 * rnd(&mut x)];
+            let (l, d) = (dist(p, q), unit(sub(q, p)));
+            let g = |t: f64| { let r = add(p, mul(d, t)); s.at(r[0], r[1])[2] - r[2] };
+            let Some(n) = count(g, l) else { continue };
+            if let Some(h) = line_hits(&s, &c, p, d, 0.0, l, 6.0) {
+                assert_eq!(h.len(), n, "{p:?} {d:?} {h:?}");
+                assert!(h.iter().all(|x| g(x.0).abs() < 1e-8));
+                seen[n] += 1;
+            }
+        }
+        assert!(seen.iter().sum::<usize>() > 300 && seen[3..].iter().sum::<usize>() > 100, "{seen:?}");
+    }
 }

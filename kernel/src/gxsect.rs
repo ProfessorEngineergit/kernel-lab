@@ -500,7 +500,7 @@ fn edge_tight_on() -> bool {
 
 /// Faces whose stretches of a tangent ruling are apart do not touch (BZK_NO_TANGENT_SPAN).
 fn tangent_span_on() -> bool {
-    std::env::var_os("BZK_NO_TANGENT_SPAN").is_none()
+    !crate::budget::env_on!("BZK_NO_TANGENT_SPAN")
 }
 
 fn tangent_edge_on() -> bool {
@@ -2345,7 +2345,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let solids = [a, b];
     let ends = [edge_ends(a), edge_ends(b)];
     let spread = [end_spread(&ends[0]), end_spread(&ends[1])];
-    if std::env::var_os("BZK_CENSUS").is_some() {
+    if crate::budget::env_on!("BZK_CENSUS") {
         census(a, b, tau);
     }
     // Every face, unless only the faces that can meet the other solid need be analytic.
@@ -2373,7 +2373,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     if pairs.is_empty() {
         // No two faces' boxes meet: the boundaries are apart (the boolean then settles
         // containment by point tests).
-        if std::env::var_os("BZK_NO_APART").is_none() {
+        if !crate::budget::env_on!("BZK_NO_APART") {
             return Some((Vec::new(), Vec::new()));
         }
         return dbg("no faces meet");
@@ -2467,7 +2467,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
         let (na, nb) = (implicit(sa, [0.0; 3]).is_none(), implicit(sb, [0.0; 3]).is_none());
         // One parametric surface against an analytic one: by contours on the parametric one.
         // With faces in contact the mesh path cannot take over: there the contour code runs too.
-        let free_ok = freeform_on() || (copl.is_some() && !std::env::var_os("BZK_NO_COPL_FREE").is_some());
+        let free_ok = freeform_on() || (copl.is_some() && !crate::budget::env_on!("BZK_NO_COPL_FREE"));
         let free = na != nb && free_ok;
         // Two parametric surfaces: by enclosure and tracing.
         let free2 = na && nb && free_ok;
@@ -3163,7 +3163,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                 }
             }
-            if std::env::var_os("BZK_DEBUG_OFF").is_some() && d > 1e4 * tau {
+            if crate::budget::env_on!("BZK_DEBUG_OFF") && d > 1e4 * tau {
                 eprintln!("accepted off: d {d:.3e} etol {etol:.1e} lim {lim:.1e} curve {ci}/{nc} p {:?} side {} edge {}", p, evs[k].side, evs[k].edge);
             }
             if d > lim {
@@ -3428,7 +3428,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
                 if crate::budget::debug_on() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
-                    if std::env::var_os("BZK_DEBUG_POLY").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_POLY") {
                         eprintln!("poly b: {:?}", db.polys);
                     }
                     for (nm, dm) in [("a", da), ("b", db)] {
@@ -3646,10 +3646,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             }
         }
     }
-    if std::env::var_os("BZK_TIME").is_some() {
+    if crate::budget::env_on!("BZK_TIME") {
         eprintln!("section: {} pairs, {} edge root searches, {} events, {} arcs", pairs.len(), ROOTS.load(std::sync::atomic::Ordering::Relaxed), evs.len(), arcs.len());
     }
-    if std::env::var_os("BZK_DEBUG_X").is_some() {
+    if crate::budget::env_on!("BZK_DEBUG_X") {
         for (i, x) in arcs.iter().enumerate() {
             let (sa, sb) = (&a.faces[x.fa].surf, &b.faces[x.fb].surf);
             let mut m = (0.0f64, 0.0f64);
@@ -4336,7 +4336,7 @@ fn contour_refine(pa: &Surface, ob: &Surface, cs: Vec<Comp>, uper: bool, vper: b
                     let p = pa.at(q[0], q[1]);
                     // The new point lies between its neighbours (not on another branch).
                     if dist(p, a.0) > chord || dist(p, b.0) > chord {
-                        if std::env::var_os("BZK_DEBUG_CELL").is_some() {
+                        if crate::budget::env_on!("BZK_DEBUG_CELL") {
                             eprintln!("off arc: a {:?} {:?} b {:?} {:?} new {p:?} {q:?} chord {chord:e} da {:e} db {:e} depth {d}", a.0, a.1, b.0, b.1, dist(p, a.0), dist(p, b.0));
                         }
                         return dbg("a contour sample off its arc");
@@ -4482,7 +4482,7 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
                 let d = x[0] * y[0] + x[1] * y[1];
                 let n = (x[0].hypot(x[1])) * (y[0].hypot(y[1]));
                 if !(d > 0.5 * n) {
-                    if std::env::var_os("BZK_DEBUG_CELL").is_some() {
+                    if crate::budget::env_on!("BZK_DEBUG_CELL") {
                         eprintln!("turn cell u {u0}..{u1} v {v0}..{v1} h {h:e} f {c:?} grads {gl:?} at {:?}", pa.at(u0, v0));
                     }
                     return Err(note("the intersection turns within a contour cell", true));
@@ -5501,6 +5501,11 @@ fn ray_box(g: &GBrep, f: usize) -> (P3, P3) {
     (lo, hi)
 }
 
+fn line_hits_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_LINE_HITS").is_none())
+}
+
 /// Point-in-solid by ray parity against the exact faces of a solid of planes, cylinders, cones
 /// and spheres: along a ray each surface's quadric is a quadratic, and every hit is classified
 /// against its face's boundary. A ray that passes near a face boundary, touches a surface or
@@ -5509,6 +5514,8 @@ pub(crate) struct RayClass<'a> {
     g: &'a GBrep,
     doms: Vec<std::cell::OnceCell<Option<FDom<'a>>>>,
     boxes: Vec<(P3, P3)>,
+    /// The faces' surfaces in enclosing pieces.
+    covers: Vec<std::cell::OnceCell<Option<crate::gfree::FaceCover>>>,
     mesh: std::cell::OnceCell<Option<crate::tess::Mesh>>,
     scale: f64,
 }
@@ -5521,7 +5528,7 @@ impl<'a> RayClass<'a> {
                 return None;
             }
         }
-        Some(RayClass { g, doms: (0..g.faces.len()).map(|_| std::cell::OnceCell::new()).collect(), boxes: (0..g.faces.len()).map(|f| ray_box(g, f)).collect(), mesh: std::cell::OnceCell::new(), scale })
+        Some(RayClass { g, doms: (0..g.faces.len()).map(|_| std::cell::OnceCell::new()).collect(), boxes: (0..g.faces.len()).map(|f| ray_box(g, f)).collect(), covers: (0..g.faces.len()).map(|_| Default::default()).collect(), mesh: std::cell::OnceCell::new(), scale })
     }
 
     /// Whether p lies inside the solid: by rays, else against a mesh of the solid.
@@ -5592,6 +5599,9 @@ impl<'a> RayClass<'a> {
                     }
                 }
             }
+            if crate::budget::debug_on() {
+                eprintln!("outward: face {f} of {}, seen {seen:?}", self.g.faces.len());
+            }
             if seen.len() == 2 {
                 return if seen[0] == seen[1] { Some(seen[0]) } else { None };
             }
@@ -5639,6 +5649,20 @@ impl<'a> RayClass<'a> {
                     }
                     let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
                     let Some(dom) = dom.as_ref() else { continue 'dir };
+                    if line_hits_on() {
+                        // Every crossing, by enclosure: samples along the ray can step over two.
+                        let cv = self.covers[f].get_or_init(|| uv_box(s, dom, 8e-4 * self.scale, self.scale).map(|(bx, tx)| crate::gfree::FaceCover::new(s, bx, tx)));
+                        let Some(hits) = cv.as_ref().and_then(|cv| crate::gfree::line_hits(s, cv, p, d, t0, t1, self.scale)) else { continue 'dir };
+                        for (t, _) in hits {
+                            match dom.classify(s, add(p, mul(d, t)), margin) {
+                                Some((false, _)) => {}
+                                Some((true, _)) if t > 1e-6 * self.scale => count += 1,
+                                Some((true, _)) => return None, // on the surface
+                                None => continue 'dir,
+                            }
+                        }
+                        continue;
+                    }
                     let line = Curve::Line { p, d };
                     let Some(roots) = edge_roots(&line, t0, t1, s, tau, None, [0.0; 2]) else { continue 'dir };
                     for t in roots.into_iter().chain(TOUCH_T.with(|x| x.borrow().clone()).into_iter().map(|t| -t)) {
