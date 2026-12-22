@@ -273,6 +273,125 @@ pub fn volume(g: &GBrep) -> Option<f64> {
     Some(s / 3.0)
 }
 
+/// The volume to a few parts in a thousand, freeform faces included: the divergence integral about
+/// the origin o, on each face by Green's theorem over its trims, with the inner integral by
+/// quadrature. None where the terms cancel too far for that accuracy.
+pub(crate) fn volume_estimate(g: &GBrep, o: P3) -> Option<f64> {
+    let (mut sum, mut abs) = (0.0, 0.0);
+    for fi in 0..g.faces.len() {
+        let t = rough_term(g, fi, o)?;
+        sum += t;
+        abs += t.abs();
+    }
+    let v = sum.abs() / 3.0;
+    (v.is_finite() && v > 0.03 * abs / 3.0).then_some(v)
+}
+
+fn rough_term(g: &GBrep, fi: usize, o: P3) -> Option<f64> {
+    let f = &g.faces[fi];
+    let s = &f.surf;
+    let flux = |u: f64, v: f64| {
+        let (p, su, sv) = s.d1(u, v);
+        dot(sub(p, o), cross(su, sv))
+    };
+    if let Surface::Plane(ax) = s {
+        // The distance of o times the area.
+        let h = dot(sub(ax.o, o), ax.z);
+        let mut a = 0.0;
+        for &(e, fw) in f.wires.iter().flatten() {
+            let ed = &g.edges[e];
+            let c = ed.curve.as_ref()?;
+            let (knots, step) = match c {
+                Curve::Line { .. } => (Vec::new(), f64::INFINITY),
+                Curve::Circle { .. } | Curve::Ellipse { .. } => (Vec::new(), PI / 4.0),
+                Curve::Nurbs(n) => (n.kn.distinct().0, f64::INFINITY),
+            };
+            let x = integrate4(&pieces(ed.t0.min(ed.t1), ed.t0.max(ed.t1), &knots, step), &|t: f64| {
+                let (p, d) = c.d1(t);
+                dot(sub(p, ax.o), ax.x) * dot(d, ax.y)
+            });
+            a += if fw { x } else { -x };
+        }
+        return Some(if f.rev { -a * h } else { a * h });
+    }
+    // The trims' box, and the knots of the surface in it.
+    let uses: Vec<(&PCurve, f64, f64, bool)> = f
+        .wires
+        .iter()
+        .flatten()
+        .map(|&(e, fw)| {
+            let ed = &g.edges[e];
+            let x = ed.pcs.iter().find(|x| x.0 == fi)?;
+            Some((if fw { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) }, ed.t0.min(ed.t1), ed.t0.max(ed.t1), fw))
+        })
+        .collect::<Option<_>>()?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (pc, a, b, _) in &uses {
+        for i in 0..=8 {
+            let q = pc.at(a + (b - a) * i as f64 / 8.0);
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+    }
+    // Pieces of one parameter's range, short enough for four points each.
+    let cut = |k: usize| -> Vec<f64> {
+        let spline = |kn: &crate::geom::Knots| pieces(lo[k], hi[k], &kn.distinct().0, f64::INFINITY);
+        let turn = || pieces(lo[k], hi[k], &[], PI / 4.0);
+        let of = |c: &Curve| match c {
+            Curve::Line { .. } => vec![lo[k], hi[k]],
+            Curve::Circle { .. } | Curve::Ellipse { .. } => turn(),
+            Curve::Nurbs(n) => spline(&n.kn),
+        };
+        match (s, k) {
+            (Surface::Nurbs(n), 0) => spline(&n.ku),
+            (Surface::Nurbs(n), _) => spline(&n.kv),
+            (Surface::Extrusion(c, _), 0) => of(c),
+            (Surface::Revolution(c, ..), 1) => of(c),
+            (Surface::Extrusion(..) | Surface::Cyl(..) | Surface::Cone(..), 1) => vec![lo[k], hi[k]],
+            _ => turn(),
+        }
+    };
+    if !(hi[0] > lo[0] && hi[1] > lo[1]) {
+        return Some(0.0);
+    }
+    let cuts = [cut(0), cut(1)];
+    // Inner integral along the parameter with fewer pieces.
+    let k = if cuts[0].len() <= cuts[1].len() { 0 } else { 1 };
+    let inner = |q: P2| -> f64 {
+        let c = &cuts[k];
+        let mut ts: Vec<f64> = c.iter().copied().filter(|&x| x < q[k]).collect();
+        if ts.is_empty() {
+            ts.push(lo[k]);
+        }
+        ts.push(q[k]);
+        integrate4(&ts, &|x| if k == 0 { flux(x, q[1]) } else { flux(q[0], x) })
+    };
+    let mut sum = 0.0;
+    for &(pc, a, b, fw) in &uses {
+        // Along the inner direction the trim contributes nothing.
+        if let PCurve::Line { d, .. } = pc {
+            if d[1 - k] == 0.0 {
+                continue;
+            }
+        }
+        let (qa, qb) = (pc.at(a), pc.at(b));
+        let along = cuts[1 - k].iter().filter(|&&x| (x > qa[1 - k]) != (x > qb[1 - k])).count() + 1;
+        let knots: &[f64] = if let PCurve::Spline { knots, .. } = pc { knots } else { &[] };
+        let step = match pc {
+            PCurve::Trig { .. } => (PI / 4.0).min((b - a) / along as f64),
+            PCurve::Line { .. } => (b - a) / along as f64,
+            // Fitted pieces are as many as the curve needs.
+            PCurve::Spline { .. } => f64::INFINITY,
+        };
+        let x = integrate4(&pieces(a, b, knots, step), &|t| inner(pc.at(t)) * pc_d(pc, t)[1 - k]);
+        sum += if fw { x } else { -x };
+    }
+    let sum = if k == 0 { sum } else { -sum };
+    Some(if f.rev { -sum } else { sum })
+}
+
 /// Volume and the absolute value of every face term (a scale for how exact the sum can be).
 pub fn volume_with_scale(g: &GBrep) -> Option<(f64, f64)> {
     let (mut s, mut a) = (0.0, 0.0);

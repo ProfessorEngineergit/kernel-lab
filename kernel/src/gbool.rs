@@ -1650,7 +1650,7 @@ fn local_refine() -> bool {
 pub type BooleanResult = (GBrep, Vec<(usize, usize)>);
 
 pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult> {
-    boolean_with_ops(a, b, &[op], false, &mut None).map(|mut v| v.remove(0))
+    boolean_with_ops(a, b, &[op], false).map(|mut v| v.remove(0))
 }
 
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
@@ -1661,17 +1661,16 @@ pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 /// shares no sample positions with the first (for tools that are all meshed at that resolution,
 /// such as many cylinders cut at once; a coarse planar tool keeps its mesh and gains nothing).
 pub fn boolean_with(a: &GBrep, b: &GBrep, op: BoolOp, jitter: bool) -> R<GBrep> {
-    boolean_with_ops(a, b, &[op], jitter, &mut None).map(|mut v| v.remove(0).0)
+    boolean_with_ops(a, b, &[op], jitter).map(|mut v| v.remove(0).0)
 }
 
 /// Two booleans of the same pair (the two halves of a split, say) from one section.
 pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)> {
-    let mut coarse_volume = None;
-    let mut v = boolean_with_ops(a, b, &ops, false, &mut coarse_volume)?;
+    let mut v = boolean_with_ops(a, b, &ops, false)?;
     let y = v.pop().unwrap();
     let x = v.pop().unwrap();
     if matches!(ops, [BoolOp::Common, BoolOp::Cut] | [BoolOp::Cut, BoolOp::Common]) {
-        crate::gcheck::check_partition(a, [&x.0, &y.0], coarse_volume)?;
+        crate::gcheck::check_partition(a, [&x.0, &y.0])?;
     } else {
         for part in [&x.0, &y.0] {
             crate::gcheck::check_closure(part, crate::gcheck::Closure::Split)?;
@@ -1680,14 +1679,14 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     Ok((x.0, y.0))
 }
 
-fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
+fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<BooleanResult>> {
     // A coordinate that is no number compares as far from everything.
     if [a, b].iter().any(|g| g.verts.iter().any(|v| !v.p.iter().all(|x| x.is_finite()))) {
         return Err("boolean: a vertex without finite coordinates".into());
     }
     let _budget = crate::budget::guard();
     let mut tried = false;
-    boolean_attempts(a, b, op, jitter, coarse_volume, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op, coarse_volume).ok_or(e) })
+    boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) })
 }
 
 /// The freeform section before the first mesh level, which fails more often where freeform faces
@@ -1699,14 +1698,14 @@ fn free_first() -> bool {
 
 /// The exact section once more with freeform faces traced by contours and enclosure: slower than
 /// the coarsest mesh, but it resolves what a mesh cannot, and faster than the finer ones.
-fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp], coarse_volume: &mut Option<f64>) -> Option<Vec<BooleanResult>> {
+fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> Option<Vec<BooleanResult>> {
     let free = |g: &GBrep| g.faces.iter().any(|f| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)));
     if crate::budget::env_on!("BZK_NO_FREE_LAST") || crate::budget::env_on!("BZK_NOEXACT") || !(free(a) || free(b)) {
         return None;
     }
     let t0 = std::time::Instant::now();
     let old = EXACT_MODE.with(|m| m.replace(true));
-    let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true, coarse_volume));
+    let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true));
     EXACT_MODE.with(|m| m.set(old));
     if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
         eprintln!("boolean exact with freeform faces: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
@@ -1714,7 +1713,7 @@ fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp], coarse_volume: &mut Opt
     r.ok()
 }
 
-fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>, freeform_tried: &mut bool) -> R<Vec<BooleanResult>> {
+fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_tried: &mut bool) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     if let Some(results) = aligned::overlap(a, b, op) {
         return Ok(results);
@@ -1728,7 +1727,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     if !crate::budget::env_on!("BZK_NOEXACT") {
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
-        let r = boolean_ops(a, b, op, 1e-3, true, coarse_volume)
+        let r = boolean_ops(a, b, op, 1e-3, true)
             .or_else(|e| contact::retry(a, b, op).ok_or(e))
             .or_else(|e| {
                 if !crate::gxsect::refused_at_edge() || crate::budget::env_on!("BZK_NO_RESEAM") {
@@ -1739,7 +1738,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 if ta.is_none() && tb.is_none() {
                     return Err(e);
                 }
-                boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true, coarse_volume).map_err(|_| e)
+                boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true).map_err(|_| e)
             });
         EXACT_MODE.with(|m| m.set(false));
         if crate::budget::env_on!("BZK_TIME") {
@@ -1759,7 +1758,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     }
     if !*freeform_tried && free_first() {
         *freeform_tried = true;
-        if let Some(r) = freeform_attempt(a, b, op, coarse_volume) {
+        if let Some(r) = freeform_attempt(a, b, op) {
             return Ok(r);
         }
     }
@@ -1780,7 +1779,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
         crate::budget::check("boolean")?;
         if i == 1 && !*freeform_tried && free_early() {
             *freeform_tried = true;
-            if let Some(r) = freeform_attempt(a, b, op, coarse_volume) {
+            if let Some(r) = freeform_attempt(a, b, op) {
                 return Ok(r);
             }
         }
@@ -1788,7 +1787,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
         i += 1;
         let t0 = std::time::Instant::now();
         SPOT.with(|c| c.set(None));
-        let mut r = boolean_ops(a, b, op, rel, false, coarse_volume);
+        let mut r = boolean_ops(a, b, op, rel, false);
         if crate::budget::env_on!("BZK_TIME") {
             match &r { Ok(_) => eprintln!("bool rel {rel}: done in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel}: failed in {:.2} ms: {e}", t0.elapsed().as_secs_f64() * 1e3) }
         }
@@ -1803,7 +1802,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
                 let e0 = e0.clone();
                 let spots = [crate::tess::Spot { c: p, r: 100.0 * d, h: 3.0 * d, d: d / 16.0 }];
                 let t1 = std::time::Instant::now();
-                let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false, coarse_volume));
+                let r2 = crate::tess::with_spots(&spots, || boolean_ops(a, b, op, rel, false));
                 if crate::budget::env_on!("BZK_TIME") {
                     match &r2 { Ok(_) => eprintln!("bool rel {rel} with a spot: done in {:.2} ms", t1.elapsed().as_secs_f64() * 1e3), Err(e) => eprintln!("bool rel {rel} with a spot: failed in {:.2} ms: {e}", t1.elapsed().as_secs_f64() * 1e3) }
                 }
@@ -1842,12 +1841,12 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
 }
 
 fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
-    boolean_ops(a, b, &[op], rel, exact, &mut None).map(|mut v| v.remove(0).0)
+    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0).0)
 }
 
 /// The boolean of a and b for each of ops: the section and the face pieces once, then each
 /// result's selection and assembly.
-fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
+fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<BooleanResult>> {
     // Mesh resolution relative to the parts' size.
     let scale = boolean_scale(a, b);
     if crate::budget::debug_on() {
@@ -1962,9 +1961,6 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
     }
     let (ra, rb) = (grown(b), grown(a));
     let sa = side(a, defl, 0.25, 50.0 * defl, ra.as_deref())?;
-    if ops.len() == 2 {
-        *coarse_volume = Some(crate::gcheck::mesh_volume(&sa.m));
-    }
     lap("mesh a");
     let sb = side(b, defl, 0.25, 50.0 * defl, rb.as_deref())?;
     lap("mesh b");

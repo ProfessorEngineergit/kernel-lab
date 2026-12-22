@@ -1473,8 +1473,6 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
         whole: Option<usize>,
     }
     let mut plans: Vec<FacePlan> = Vec::with_capacity(g.faces.len());
-    let mut coarse_volume = None;
-    let mut mesh_sign: Option<Vec<(f64, f64)>> = None;
     for (fi, f) in g.faces.iter().enumerate() {
         let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
         // Items per wire, in wire order.
@@ -1710,14 +1708,23 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                     });
                     continue;
                 }
-                let ms = mesh_sign.get_or_insert_with(|| face_ranges(g, &pl, scale, &mut coarse_volume));
-                let (mn, mx) = ms[fi];
-                let defl = 2e-3 * scale;
-                let sd = if sd != 0 { sd } else if mn > 2.0 * defl { 1 } else if mx < -2.0 * defl { -1 } else { 0 };
-                if sd == 0 || (sd > 0 && mn < -2.0 * defl) || (sd < 0 && mx > 2.0 * defl) {
-                    return Err("split: a face crosses the plane away from its boundary".into());
+                // On a plane, and along the rulings of a cylinder, a cone or an extrusion, the
+                // distance to the plane is affine, and the face meets each such line in segments
+                // that end on its boundary: its extremes are the boundary's. Where the whole
+                // surface misses the plane there is nothing to look for either.
+                let by_boundary = matches!(f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Extrusion(..));
+                let none = matches!(&zero, Zero::Lines(ls) if ls.is_empty());
+                if sd != 0 && (by_boundary || none) && !crate::budget::env_on!("BZK_NO_BOUNDARY_SIDE") {
+                    plan.whole = Some(whole_side(sd)?);
+                } else {
+                    let (mn, mx) = face_range(g, fi, &pl, scale);
+                    let defl = 2e-3 * scale;
+                    let sd = if sd != 0 { sd } else if mn > 2.0 * defl { 1 } else if mx < -2.0 * defl { -1 } else { 0 };
+                    if sd == 0 || (sd > 0 && mn < -2.0 * defl) || (sd < 0 && mx > 2.0 * defl) {
+                        return Err("split: a face crosses the plane away from its boundary".into());
+                    }
+                    plan.whole = Some(whole_side(sd)?);
                 }
-                plan.whole = Some(whole_side(sd)?);
             }
             Zero::General => {
                 let k = match &f.surf {
@@ -2091,7 +2098,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
     }
     let above = res.pop().unwrap();
     let below = res.pop().unwrap();
-    crate::gcheck::check_partition(g, [&below, &above], coarse_volume)?;
+    crate::gcheck::check_partition(g, [&below, &above])?;
     Ok((below, above, origins))
 }
 
@@ -2225,17 +2232,20 @@ fn leaves_to(g: &GBrep, e: usize, p: &Piece, fi: usize, fw: bool, pl: &Pl) -> R<
     Ok(sg)
 }
 
-/// Per face: the range of h over its display mesh.
-fn face_ranges(g: &GBrep, pl: &Pl, scale: f64, coarse_volume: &mut Option<f64>) -> Vec<(f64, f64)> {
-    let mut r = vec![(f64::INFINITY, f64::NEG_INFINITY); g.faces.len()];
-    if let Ok(m) = tessellate_labeled(g, 2e-3 * scale, 0.5, f64::INFINITY, None) {
-        *coarse_volume = Some(crate::gcheck::mesh_volume(&m));
-        for t in 0..m.idx.len() / 3 {
-            let f = m.tri_face[t] as usize;
-            for k in 0..3 {
-                let h = pl.h(m.pos[m.idx[3 * t + k] as usize]);
-                r[f] = (r[f].0.min(h), r[f].1.max(h));
-            }
+/// The range of h over face fi's display mesh.
+fn face_range(g: &GBrep, fi: usize, pl: &Pl, scale: f64) -> (f64, f64) {
+    let mut part = GBrep { verts: g.verts.clone(), edges: g.edges.clone(), faces: vec![g.faces[fi].clone()], shells: Vec::new(), solids: Vec::new() };
+    for e in part.edges.iter_mut() {
+        e.pcs.retain(|x| x.0 == fi);
+        for x in e.pcs.iter_mut() {
+            x.0 = 0;
+        }
+    }
+    let mut r = (f64::INFINITY, f64::NEG_INFINITY);
+    if let Ok(m) = tessellate_labeled(&part, 2e-3 * scale, 0.5, f64::INFINITY, None) {
+        for &i in &m.idx {
+            let h = pl.h(m.pos[i as usize]);
+            r = (r.0.min(h), r.1.max(h));
         }
     }
     r

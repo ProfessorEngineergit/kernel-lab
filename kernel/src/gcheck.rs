@@ -202,7 +202,7 @@ pub(crate) fn mesh_volume(mesh: &crate::tess::Mesh) -> f64 {
 /// Changes of reference cancel on closed shells. If the two parts have
 /// different local origins, even small gaps can change their combined
 /// volume appreciably, especially for thin walls.
-pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2], coarse_volume: Option<f64>) -> Result<(), String> {
+pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2]) -> Result<(), String> {
     let areas = [check_closure(parts[0], Closure::Split)?, check_closure(parts[1], Closure::Split)?];
     if areas == [[0.; 3]; 2] || parent.verts.is_empty() || parts.iter().any(|g| g.verts.is_empty()) {
         return Ok(());
@@ -221,13 +221,9 @@ pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2], coarse_volume:
     }
     let volume = if let Some(v) = crate::gmass::volume(parent) {
         v.abs()
+    } else if let Some(v) = crate::gmass::volume_estimate(parent, origin) {
+        v
     } else {
-        // A mesh already used to classify faces or trace a section
-        // suffices to screen negligible drift. Keep the finer volume
-        // estimate for anything within a factor ten of the threshold.
-        if coarse_volume.is_some_and(|v| v.is_finite() && estimate < 1e-7 * v) {
-            return Ok(());
-        }
         let (lo, hi) = crate::gprim::bbox(parent);
         let mesh = crate::tess::tessellate(parent, dist(lo, hi).max(1e-6) * 1e-3, 0.15)?;
         mesh_volume(&mesh)

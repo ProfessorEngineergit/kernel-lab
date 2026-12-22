@@ -4079,3 +4079,20 @@ Tests: tests/step_turns.rs, step_heal.rs, step_rings.rs, extend.rs (unit).
 - Corner crossings by boxes of six segments, switches read once: 10 to 13 % on large results, byte-identical.
 - dev2 3052 fuse: BRepCheck calls the solid invalid, though every void lies inside by OCCT's own classifier, faces and
   shells match OCCT's result and the volumes balance to 1.5e-9. Nothing found to correct.
+
+### Splits without a display mesh (2026-12-22, web)
+
+Half to two thirds of a slow split went into meshes: one to tell on which side of the plane a face lies whose boundary
+is on one side, one for the volume that the partition check compares its drift with.
+
+- Side: on planes, cylinders, cones and extrusions the distance to the plane is affine along rulings that end on the
+  boundary, so the boundary decides; a surface that misses the plane needs no test either. What is left meshes that
+  one face. Off: BZK_NO_BOUNDARY_SIDE.
+- Volume: `gmass::volume_estimate`, Green's theorem on every face with quadrature inside, splines included. Against the
+  exact or mesh volume of 105 dev models: 104 within 0.3 % (it only scales a tolerance), ctc_03 has no estimate and is meshed as before.
+- Split, both solve, against native OCCT: dev 4.9x to 9.3x (total time 1.8x to 4.6x), dev2 5.7x to 10.9x (3.4x to 7.0x),
+  measured with other work running. abc 2 split-mid-z 44 to 10.6 ms, 307 67 to 31 ms, byte-identical. No pass lost.
+- Wrong counts go up with the newly read STEP files: splits 0 to 8 (dev) and 1 to 11 (dev2), import/step/mesh likewise.
+  All new ones are volume misses against the reference taken from OCCT's import, which itself depends on the
+  reference point there (see the table above); 130 split-oblique (check mesh not manifold) failed before. They stay counted as wrong; no reference was changed.
+
