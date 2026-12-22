@@ -62,3 +62,21 @@ Development set of 98 cases (dev2). At the start: 36 pass, 3 wrong, 59 refused; 
   1e-6), but one: 630 has points at up to 3.51 instead of 3.175 where the hollow follows a drill
   tip, since a moved cone keeps its sharp apex. OCCT's result is the same there and in volume (1e-9).
 - Limits: faces narrower than the grid get no sample; the synthetic cases were not run through it.
+
+## Free-form faces (gshell_free.rs, kept)
+- The wall behind a spline S is S + d n, fitted as a quintic tensor spline over the same parameters
+  (interpolated, pieces split until points between the sites lie within 2e-10 of the part's size),
+  refused where 1 - d k comes near zero in the face. The representation allowed it: all of the shell
+  works through a signed distance and an outward normal, and both exist for any surface.
+- Measured before building: on the 14 dev2 models with such faces the smooth edges are smooth to
+  2e-5 rad at worst and lie 1e-15 to 6e-6 off their faces, so moved faces part by up to 5e-5. The
+  moved edge runs midway and carries the gap as its tolerance (no more than the old edge's plus
+  5e-5 t). Vertices on such edges are found along the edge, not by meeting all surfaces to 1e-9.
+- Failed first: derivatives from three points 1e-3 of a piece apart blew the 5e-10 noise near a
+  pole up 150 times, and pieces were halved without end. Now five points over a fifth of it.
+- Straight lines turned about an axis become the cylinders, cones and planes they are.
+- New: dev2 3102 (thickness holds to 1e-14 at 12538 points; OCCT fails it). An early version gave
+  3102 back with open wires: a seam's two curves change places when its face is turned over.
+  gshell_check.rs now also asks every wire to close in the parameters and every new edge to lie on its
+  faces within its tolerance; no earlier pass is refused by that.
+- Opt-out: BZK_NO_SHELL_FREE. Tests: kernel/tests/shell_free.rs.

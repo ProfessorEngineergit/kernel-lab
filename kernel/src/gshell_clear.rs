@@ -7,6 +7,7 @@
 use crate::gbrep::*;
 use crate::geom::*;
 use crate::gshell::sdist;
+use crate::gshell_free::free;
 
 type Bx = [P3; 2];
 
@@ -29,6 +30,8 @@ struct Side<'a> {
     f: &'a GFace,
     polys: Vec<Poly<'a>>,
     inner: std::cell::OnceCell<Vec<P3>>,
+    /// Points all over a free-form face, and how far from the nearest of them it goes.
+    net: std::cell::OnceCell<(Vec<(P2, P3)>, f64)>,
     bx: Bx,
     ebx: Vec<Bx>,
 }
@@ -240,7 +243,7 @@ fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], sk
             let m = 0.15 * dist(bx[0], bx[1]);
             widen(&mut bx, m);
         }
-        out.push(Side { id: fi, f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p, dev)).collect(), inner: std::cell::OnceCell::new(), bx, ebx });
+        out.push(Side { id: fi, f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p, dev)).collect(), inner: std::cell::OnceCell::new(), net: std::cell::OnceCell::new(), bx, ebx });
     }
     out
 }
@@ -273,9 +276,40 @@ fn grid(g: &GBrep, f: &GFace, polys: &[Poly]) -> Vec<P3> {
     out
 }
 
+const NET: usize = 20;
+
+fn net(s: &Side) -> (Vec<(P2, P3)>, f64) {
+    let lo = s.polys.iter().fold([f64::INFINITY; 2], |m, p| [m[0].min(p.lo[0]), m[1].min(p.lo[1])]);
+    let hi = s.polys.iter().fold([f64::NEG_INFINITY; 2], |m, p| [m[0].max(p.hi[0]), m[1].max(p.hi[1])]);
+    let mut out = Vec::with_capacity((NET + 1) * (NET + 1));
+    for i in 0..=NET {
+        for j in 0..=NET {
+            let q = [lo[0] + (hi[0] - lo[0]) * i as f64 / NET as f64, lo[1] + (hi[1] - lo[1]) * j as f64 / NET as f64];
+            out.push((q, s.f.surf.at(q[0], q[1])));
+        }
+    }
+    // The longest step to a neighbour: twice what is needed where the points are evenly spread.
+    let mut far: f64 = 0.0;
+    for i in 0..=NET {
+        for j in 0..=NET {
+            let p = out[i * (NET + 1) + j].1;
+            if i < NET {
+                far = far.max(dist(p, out[(i + 1) * (NET + 1) + j].1));
+            }
+            if j < NET {
+                far = far.max(dist(p, out[i * (NET + 1) + j + 1].1));
+            }
+        }
+    }
+    (out, 1.5 * far)
+}
+
 /// No point of the box comes nearer than d to the surface (its distance changes by at most the
 /// way gone from the middle of the box; for a plane, along the box's sides).
 fn beyond(s: &Surface, b: &Bx, d: f64) -> bool {
+    if free(s) {
+        return false;
+    }
     let mid = mul(add(b[0], b[1]), 0.5);
     let half = mul(sub(b[1], b[0]), 0.5);
     let reach = match s {
@@ -290,10 +324,18 @@ fn beyond(s: &Surface, b: &Bx, d: f64) -> bool {
 
 /// The point p lies nearer than d to the face.
 fn nearer(g: &GBrep, s: &Side, p: P3, d: f64) -> bool {
-    if sdist(&s.f.surf, p).is_some_and(|x| x.abs() >= d) {
+    let mut hint = None;
+    if free(&s.f.surf) {
+        let (pts, far) = s.net.get_or_init(|| net(s));
+        let (x, uv) = pts.iter().map(|q| (dist(q.1, p), q.0)).fold((f64::INFINITY, [0.0; 2]), |m, x| if x.0 < m.0 { x } else { m });
+        if x - far >= d {
+            return false;
+        }
+        hint = Some(uv);
+    } else if sdist(&s.f.surf, p).is_some_and(|x| x.abs() >= d) {
         return false;
     }
-    let uv = s.f.surf.invert(p, None);
+    let uv = s.f.surf.invert(p, hint);
     if dist(s.f.surf.at(uv[0], uv[1]), p) >= d {
         return false;
     }

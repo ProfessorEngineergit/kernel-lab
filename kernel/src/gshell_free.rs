@@ -1,0 +1,536 @@
+//! Free-form faces of a shell. The wall behind a spline surface S is S + d n, which is no spline;
+//! it is fitted over the same parameters until the fit lies within a tolerance of it at points
+//! between the ones it goes through, and refused where the offset folds (where d reaches a radius
+//! of curvature). Imported splines meet their neighbours smoothly only to a few 1e-6 in the angle,
+//! so the moved faces part by about d times that along a smooth edge: the moved edge runs midway
+//! and carries the measured gap as its tolerance.
+
+use crate::gbrep::*;
+use crate::geom::*;
+
+type R<T> = Result<T, String>;
+
+pub(crate) fn free(s: &Surface) -> bool {
+    matches!(s, Surface::Nurbs(_) | Surface::Revolution(..))
+}
+
+/// The unit normal, also where the surface comes together in a point: there the limit from inside.
+pub(crate) fn normal(s: &Surface, uv: P2) -> P3 {
+    let (_, a, b) = s.d1(uv[0], uv[1]);
+    let (du, dv) = s.domain();
+    if !(free(s) && du[0].is_finite() && dv[0].is_finite()) {
+        return unit(cross(a, b));
+    }
+    let (la, lb) = (len(a) * (du[1] - du[0]), len(b) * (dv[1] - dv[0]));
+    if la > 1e-6 * lb && lb > 1e-6 * la {
+        return unit(cross(a, b));
+    }
+    // Along the direction that does not collapse, into the surface.
+    let k = if la < lb { 1 } else { 0 };
+    let d = [du, dv][k];
+    let h = 1e-4 * (d[1] - d[0]) * if uv[k] < 0.5 * (d[0] + d[1]) { 1.0 } else { -1.0 };
+    let n = |m: f64| {
+        let mut q = uv;
+        q[k] += m * h;
+        let (_, a, b) = s.d1(q[0], q[1]);
+        unit(cross(a, b))
+    };
+    unit(add(mul(sub(n(1.0), n(2.0)), 3.0), n(3.0)))
+}
+
+/// Signed distance from p to a free-form surface (positive on its normal's side) and the foot's
+/// parameters, searched from `hint`. Past the surface's end, to its tangent plane there.
+pub(crate) fn distance(s: &Surface, p: P3, hint: Option<P2>) -> (f64, P2) {
+    let uv = s.invert(p, hint);
+    let w = sub(p, s.at(uv[0], uv[1]));
+    let x = dot(w, normal(s, uv));
+    let (du, dv) = s.domain();
+    let inside = |t: f64, d: [f64; 2], per: Option<f64>| per.is_some() || t > d[0] && t < d[1];
+    if inside(uv[0], du, s.uperiod()) && inside(uv[1], dv, s.vperiod()) { (len(w).copysign(x), uv) } else { (x, uv) }
+}
+
+const DEG: usize = 5;
+
+/// One direction of the fit: its breaks (with their multiplicities in the knots) and the
+/// parameters it goes through.
+struct Dir {
+    at: Vec<f64>,
+    mult: Vec<usize>,
+}
+
+impl Dir {
+    /// The breaks of k within [a, b]. The offset is a class rougher than the surface: where that
+    /// is less than C2 the fit may bend.
+    fn new(k: &[(f64, usize)], a: f64, b: f64) -> Dir {
+        let eps = 1e-9 * (b - a);
+        let (mut at, mut mult) = (vec![a], vec![DEG + 1]);
+        for &(x, class) in k.iter().filter(|x| x.0 > a + eps && x.0 < b - eps) {
+            at.push(x);
+            mult.push(if class < 2 { DEG } else { DEG - 1 });
+        }
+        at.push(b);
+        mult.push(DEG + 1);
+        Dir { at, mult }
+    }
+    fn knots(&self) -> Knots {
+        Knots::from_mults(DEG, &self.at, &self.mult)
+    }
+    fn sites(k: &Knots) -> Vec<f64> {
+        let n = k.n();
+        let mut s: Vec<f64> = (0..n).map(|i| k.k[i + 1..=i + DEG].iter().sum::<f64>() / DEG as f64).collect();
+        (s[0], s[n - 1]) = k.domain();
+        s
+    }
+    /// Splits the pieces whose error is too large.
+    fn split(&mut self, err: &[f64], tol: f64) -> bool {
+        let (mut at, mut mult) = (vec![self.at[0]], vec![self.mult[0]]);
+        for (i, &e) in err.iter().enumerate() {
+            let (a, b) = (self.at[i], self.at[i + 1]);
+            let n = if e > tol { (1.2 * (e / tol).powf(1.0 / (DEG + 1) as f64)).ceil().clamp(2.0, 8.0) as usize } else { 1 };
+            for j in 1..n {
+                at.push(a + (b - a) * j as f64 / n as f64);
+                mult.push(1);
+            }
+            at.push(b);
+            mult.push(self.mult[i + 1]);
+        }
+        let grown = at.len() > self.at.len();
+        (self.at, self.mult) = (at, mult);
+        grown
+    }
+}
+
+/// The nonzero basis functions at t in the span s.
+fn basis(k: &Knots, s: usize, t: f64) -> [f64; DEG + 1] {
+    let mut n = [0.0; DEG + 1];
+    n[0] = 1.0;
+    for j in 1..=DEG {
+        let mut saved = 0.0;
+        for r in 0..j {
+            let (lo, hi) = (k.k[s + 1 + r - j], k.k[s + 1 + r]);
+            let x = n[r] / (hi - lo);
+            n[r] = saved + (hi - t) * x;
+            saved = (t - lo) * x;
+        }
+        n[j] = saved;
+    }
+    n
+}
+
+/// The banded system of the values at the sites, eliminated once for many right-hand sides (it is
+/// totally positive, so no rows need to change places).
+struct Band {
+    n: usize,
+    /// Row i holds the columns i - DEG ..= i + DEG.
+    a: Vec<[f64; 2 * DEG + 1]>,
+}
+
+impl Band {
+    fn new(k: &Knots, sites: &[f64]) -> R<Band> {
+        let n = k.n();
+        let mut a = vec![[0.0; 2 * DEG + 1]; n];
+        for (i, &t) in sites.iter().enumerate() {
+            let mut s = DEG;
+            while s + 1 < n && k.k[s + 1] <= t {
+                s += 1;
+            }
+            for (r, v) in basis(k, s, t).into_iter().enumerate() {
+                let (col, c) = (s - DEG + r, v);
+                if c != 0.0 {
+                    let at = (col + DEG).checked_sub(i).filter(|&x| x <= 2 * DEG).ok_or("shell: a free-form face does not fit")?;
+                    a[i][at] = c;
+                }
+            }
+        }
+        for i in 0..n {
+            let p = a[i][DEG];
+            if !(p.abs() > 1e-14) {
+                return Err("shell: a free-form face does not fit".into());
+            }
+            for j in i + 1..(i + DEG + 1).min(n) {
+                let f = a[j][DEG + i - j] / p;
+                a[j][DEG + i - j] = f;
+                for c in i + 1..(i + DEG + 1).min(n) {
+                    a[j][DEG + c - j] -= f * a[i][DEG + c - i];
+                }
+            }
+        }
+        Ok(Band { n, a })
+    }
+    /// Solves in place for the values b[at(0)], b[at(1)], ...
+    fn solve(&self, b: &mut [P3], at: impl Fn(usize) -> usize) {
+        for i in 0..self.n {
+            for j in i.saturating_sub(DEG)..i {
+                b[at(i)] = madd(b[at(i)], b[at(j)], -self.a[i][DEG + j - i]);
+            }
+        }
+        for i in (0..self.n).rev() {
+            for j in i + 1..(i + DEG + 1).min(self.n) {
+                b[at(i)] = madd(b[at(i)], b[at(j)], -self.a[i][DEG + j - i]);
+            }
+            b[at(i)] = mul(b[at(i)], 1.0 / self.a[i][DEG]);
+        }
+    }
+}
+
+/// The breaks of a surface's two directions, each with its class (how often it can be derived).
+fn breaks(s: &Surface) -> R<[Vec<(f64, usize)>; 2]> {
+    let of = |k: &Knots| {
+        let (x, m) = k.distinct();
+        x.into_iter().zip(m).map(|(x, m)| (x, k.deg.saturating_sub(m))).collect::<Vec<_>>()
+    };
+    Ok(match s {
+        Surface::Nurbs(n) => [of(&n.ku), of(&n.kv)],
+        Surface::Revolution(c, ..) => match &**c {
+            Curve::Nurbs(n) => [Vec::new(), of(&n.kn)],
+            _ => [Vec::new(), Vec::new()],
+        },
+        _ => return Err("shell: a face of this kind cannot be offset yet".into()),
+    })
+}
+
+/// The surface S + d n over the parameters `lo..hi` of the face, within `tol`.
+pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface> {
+    let (du, dv) = s.domain();
+    let per = [s.uperiod().is_some(), s.vperiod().is_some()];
+    // A little more than the face where the surface goes on: its edges may move outwards.
+    let mut rg = [[0.0; 2]; 2];
+    for k in 0..2 {
+        let dom = [du, dv][k];
+        if !(dom[0].is_finite() && dom[1].is_finite()) {
+            return Err("shell: a face of this kind cannot be offset yet".into());
+        }
+        let pad = 0.05 * (hi[k] - lo[k]);
+        rg[k] = if per[k] { dom } else { [(lo[k] - pad).max(dom[0]), (hi[k] + pad).min(dom[1])] };
+        if !(rg[k][1] > rg[k][0]) {
+            return Err("shell: a free-form face without extent".into());
+        }
+    }
+    let point = |u: f64, v: f64| madd(s.at(u, v), normal(s, [u, v]), d);
+    let [bu, bv] = breaks(s)?;
+    let mut dir = [Dir::new(&bu, rg[0][0], rg[0][1]), Dir::new(&bv, rg[1][0], rg[1][1])];
+    for _ in 0..12 {
+        let k = [dir[0].knots(), dir[1].knots()];
+        let st = [Dir::sites(&k[0]), Dir::sites(&k[1])];
+        let (nu, nv) = (st[0].len(), st[1].len());
+        if nu * nv > 150_000 {
+            break;
+        }
+        let mut b: Vec<P3> = st[0].iter().flat_map(|&u| st[1].iter().map(move |&v| (u, v))).map(|(u, v)| point(u, v)).collect();
+        let bands = [Band::new(&k[0], &st[0])?, Band::new(&k[1], &st[1])?];
+        for i in 0..nu {
+            bands[1].solve(&mut b, |j| i * nv + j);
+        }
+        for j in 0..nv {
+            bands[0].solve(&mut b, |i| i * nv + j);
+        }
+        let pw = b.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
+        let fit = NurbsS::new(k[0].clone(), k[1].clone(), pw, false, tol);
+        // Along the lines through the sites of the other direction the fit errs in one alone.
+        let off = |u: f64, v: f64| dist(fit.at(u, v), point(u, v));
+        let mut grown = false;
+        for q in 0..2 {
+            let other: Vec<f64> = st[1 - q].iter().copied().step_by((st[1 - q].len() / 40).max(1)).collect();
+            let err: Vec<f64> = dir[q]
+                .at
+                .windows(2)
+                .map(|w| {
+                    let mut m: f64 = 0.0;
+                    for x in [0.07, 0.31, 0.5, 0.77, 0.94] {
+                        let x = w[0] + (w[1] - w[0]) * x;
+                        for &y in &other {
+                            m = m.max(if q == 0 { off(x, y) } else { off(y, x) });
+                        }
+                    }
+                    if m.is_finite() { m } else { f64::MAX }
+                })
+                .collect();
+            grown |= dir[q].split(&err, 0.25 * tol);
+        }
+        if grown {
+            continue;
+        }
+        // Between the lines both errors add up; and the offset must not fold in the face.
+        for wu in dir[0].at.windows(2) {
+            for wv in dir[1].at.windows(2) {
+                for (x, y) in [(0.23, 0.61), (0.68, 0.19), (0.45, 0.88)] {
+                    let (u, v) = (wu[0] + (wu[1] - wu[0]) * x, wv[0] + (wv[1] - wv[0]) * y);
+                    if !(off(u, v) <= tol) {
+                        if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                            eprintln!("fit off {:e} of {tol:e} at {u} {v}, pieces {} {}", off(u, v), dir[0].at.len(), dir[1].at.len());
+                        }
+                        return Err("shell: a free-form face does not fit".into());
+                    }
+                    if !per[0] && (u < lo[0] || u > hi[0]) || !per[1] && (v < lo[1] || v > hi[1]) {
+                        continue;
+                    }
+                    let ((_, a, b), (_, p, q)) = (s.d1(u, v), fit.d1(u, v));
+                    // The offset's derivatives in terms of the surface's: both 1 - d k positive.
+                    let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+                    let det = aa * bb - ab * ab;
+                    let co = |x: P3| [(dot(x, a) * bb - dot(x, b) * ab) / det, (dot(x, b) * aa - dot(x, a) * ab) / det];
+                    let (m, n) = (co(p), co(q));
+                    let (tr, dt) = (m[0] + n[1], m[0] * n[1] - m[1] * n[0]);
+                    // The smaller of the two factors.
+                    let least = 0.5 * tr - (0.25 * tr * tr - dt).max(0.0).sqrt();
+                    if !(least > 1e-3) {
+                        return Err("shell: a free-form face folds when moved".into());
+                    }
+                }
+            }
+        }
+        return Ok(Surface::Nurbs(Box::new(fit)));
+    }
+    Err("shell: a free-form face needs too many pieces".into())
+}
+
+/// A smooth edge (or a seam) moved with its faces: over the old edge's parameter t the middle of
+/// the points straight across from it on each face.
+pub(crate) struct Moved<'a> {
+    c: &'a Curve,
+    f: Vec<&'a GFace>,
+    d: f64,
+    hint: Vec<Option<P2>>,
+    lim: (f64, f64),
+}
+
+impl<'a> Moved<'a> {
+    pub(crate) fn new(g: &'a GBrep, e: usize, f: [usize; 2], d: f64) -> R<Moved<'a>> {
+        let ed = &g.edges[e];
+        let c = ed.curve.as_ref().unwrap();
+        if !(ed.t1 > ed.t0) {
+            return Err("shell: a smooth edge runs backwards".into());
+        }
+        let f: Vec<usize> = if f[0] == f[1] { vec![f[0]] } else { f.to_vec() };
+        let hint = f.iter().map(|&f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(0.5 * (ed.t0 + ed.t1)))).collect();
+        let (lo, hi) = c.domain();
+        // Past the old ends as far as the curve goes, but no more than its own length.
+        let l = ed.t1 - ed.t0;
+        let closed = ed.v0 == ed.v1;
+        let lim = if closed { (ed.t0, ed.t1) } else if matches!(c, Curve::Nurbs(_)) { (lo.max(ed.t0 - l), hi.min(ed.t1 + l)) } else { (ed.t0 - l, ed.t1 + l) };
+        Ok(Moved { c, f: f.into_iter().map(|f| &g.faces[f]).collect(), d, hint, lim })
+    }
+    pub(crate) fn at(&self, t: f64) -> P3 {
+        let p = self.c.at(t);
+        let mut m = [0.0; 3];
+        for (f, h) in self.f.iter().zip(&self.hint) {
+            // The hint is the edge's middle: on a closed surface it keeps to one side.
+            let uv = f.surf.invert(p, if free(&f.surf) { None } else { *h });
+            let n = normal(&f.surf, uv);
+            m = add(m, madd(f.surf.at(uv[0], uv[1]), n, if f.rev { -self.d } else { self.d }));
+        }
+        mul(m, 1.0 / self.f.len() as f64)
+    }
+    fn d1(&self, t: f64, h: f64) -> (P3, P3) {
+        // From the side h points to, over four steps: long ones, as the points of a fitted surface
+        // and near its poles are good to about 1e-9 only.
+        let p = self.at(t);
+        let q = [mul(p, -25.0), mul(self.at(t + h), 48.0), mul(self.at(t + 2.0 * h), -36.0), mul(self.at(t + 3.0 * h), 16.0), mul(self.at(t + 4.0 * h), -3.0)];
+        (p, mul(q.into_iter().fold([0.0; 3], add), 1.0 / (12.0 * h)))
+    }
+    /// The parameter near t0 where `f` is zero on the moved edge.
+    pub(crate) fn meet(&self, t0: f64, l: f64, f: impl Fn(P3) -> f64, tol: f64) -> Option<f64> {
+        let clamp = |t: f64| t.clamp(self.lim.0, self.lim.1);
+        let s = 1e-3 * l;
+        let (mut a, mut b) = (t0, if t0 + s > self.lim.1 { t0 - s } else { t0 + s });
+        let (mut fa, mut fb) = (f(self.at(a)), f(self.at(b)));
+        for _ in 0..40 {
+            if fb.abs() <= tol {
+                return Some(b);
+            }
+            if fa.abs() <= tol {
+                return Some(a);
+            }
+            if fb == fa {
+                return None;
+            }
+            let x = clamp(b - fb * (b - a) / (fb - fa));
+            (a, fa) = (b, fb);
+            b = x;
+            fb = f(self.at(b));
+        }
+        None
+    }
+    /// The parameter near t0 whose point is nearest q.
+    pub(crate) fn nearest(&self, t0: f64, l: f64, q: P3) -> f64 {
+        let h = 2e-3 * l;
+        let mut t = t0;
+        for _ in 0..30 {
+            let h = if t + 4.0 * h > self.lim.1 { -h } else { h };
+            let (p, d) = self.d1(t, h);
+            let x = dot(sub(q, p), d) / dot(d, d);
+            let n = (t + x).clamp(self.lim.0, self.lim.1);
+            let done = (n - t).abs() < 1e-13 * l;
+            t = n;
+            if done {
+                break;
+            }
+        }
+        t
+    }
+    /// The moved edge over [a, b]: a line or circle where it is one, else a fitted spline.
+    pub(crate) fn curve(&self, a: f64, b: f64, tol: f64) -> R<(Curve, f64, f64)> {
+        let n = 16;
+        let qs: Vec<P3> = (0..=n).map(|k| self.at(a + (b - a) * k as f64 / n as f64)).collect();
+        let closed = dist(qs[0], qs[n]) < tol;
+        match self.c {
+            Curve::Line { .. } => {
+                let l = dist(qs[0], qs[n]);
+                let x = unit(sub(qs[n], qs[0]));
+                if l > 10.0 * tol && qs.iter().all(|q| len(cross(sub(*q, qs[0]), x)) <= tol) {
+                    return Ok((Curve::Line { p: qs[0], d: x }, 0.0, l));
+                }
+            }
+            Curve::Circle { ax, .. } => {
+                let o = madd(ax.o, ax.z, dot(sub(qs[n / 2], ax.o), ax.z));
+                let r = dist(qs[n / 2], o);
+                if r > 10.0 * tol && qs.iter().all(|q| dot(sub(*q, o), ax.z).abs() <= tol && (dist(*q, o) - r).abs() <= tol) {
+                    let c = Curve::Circle { ax: Ax { o, ..*ax }, r };
+                    let t0 = c.project(qs[0], Some(a));
+                    let t1 = if closed { t0 + b - a } else { c.project(qs[n], Some(b)) };
+                    if t1 > t0 {
+                        return Ok((c, t0, t1));
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut ts = vec![a];
+        if let Curve::Nurbs(c) = self.c {
+            let eps = 1e-4 * (b - a);
+            ts.extend(c.kn.distinct().0.into_iter().filter(|&t| t > a + eps && t < b - eps));
+        }
+        ts.push(b);
+        let mut todo: Vec<[f64; 2]> = ts.windows(2).rev().map(|w| [w[0], w[1]]).collect();
+        let mut done: Vec<(f64, f64, [(P3, P3); 2])> = Vec::new();
+        while let Some([x, y]) = todo.pop() {
+            let h = 0.05 * (y - x);
+            let e = [self.d1(x, h), self.d1(y, -h)];
+            let mut off: f64 = 0.0;
+            for s in [0.2, 0.5, 0.8] {
+                let q = crate::gbool::hermite3(e[0].0, e[0].1, e[1].0, e[1].1, y - x, s);
+                off = off.max(dist(q, self.at(x + (y - x) * s)));
+            }
+            if off <= tol {
+                if dot(sub(e[1].0, e[0].0), e[0].1) <= 0.0 {
+                    return Err("shell: a smooth edge turns when moved".into());
+                }
+                done.push((x, y, e));
+            } else if done.len() + todo.len() > 1000 || y - x < 1e-5 * (b - a) {
+                if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                    eprintln!("moved edge over {a} {b}: piece {x} {y} off {off:e} of {tol:e}, {} pieces", done.len() + todo.len());
+                    for k in 0..=8 {
+                        let q = x + (y - x) * k as f64 / 8.0;
+                        let p = self.c.at(q);
+                        let f: Vec<_> = self.f.iter().map(|f| { let uv = f.surf.invert(p, None); (uv, dist(p, f.surf.at(uv[0], uv[1])), normal(&f.surf, uv)) }).collect();
+                        eprintln!("  {q} {:?} {f:?}", self.at(q));
+                    }
+                }
+                return Err("shell: a moved edge needs too many pieces".into());
+            } else {
+                let m = 0.5 * (x + y);
+                todo.push([m, y]);
+                todo.push([x, m]);
+            }
+        }
+        let mut poles = vec![done[0].2[0].0];
+        let (mut knots, mut mults) = (vec![a], vec![4]);
+        for (k, (x, y, e)) in done.iter().enumerate() {
+            // Where the moved surface bends in its parameters the curve may run on at another pace.
+            if k > 0 {
+                mults.push(if dist(done[k - 1].2[1].1, e[0].1) > 1e-6 * len(e[0].1) { 3 } else { 2 });
+                if mults[k] == 3 {
+                    poles.push(e[0].0);
+                }
+            }
+            let h = (y - x) / 3.0;
+            poles.push(madd(e[0].0, e[0].1, h));
+            poles.push(madd(e[1].0, e[1].1, -h));
+            knots.push(*y);
+        }
+        mults.push(4);
+        poles.push(done.last().unwrap().2[1].0);
+        Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))), a, b))
+    }
+}
+
+/// The solid with its revolved straight lines written as the cylinders and cones they are; None
+/// where there are none.
+pub(crate) fn plain_revolved(g: &GBrep) -> Option<GBrep> {
+    let mut out: Option<GBrep> = None;
+    for (fi, f) in g.faces.iter().enumerate() {
+        let Surface::Revolution(c, o, a) = &f.surf else { continue };
+        let (lo, hi) = c.domain();
+        let (v0, v1) = if lo.is_finite() && hi.is_finite() { (lo, hi) } else { (0.0, 1.0) };
+        let (p, q) = (c.at(v0), c.at(v1));
+        let l = dist(p, q);
+        // Straight, and at an even pace.
+        if !(l > 0.0) || !(1..8).all(|k| { let s = k as f64 / 8.0; dist(c.at(v0 + (v1 - v0) * s), madd(p, sub(q, p), s)) <= 1e-12 * l }) {
+            continue;
+        }
+        let z = unit(*a);
+        let w = sub(p, *o);
+        let h = dot(w, z);
+        let rad = sub(w, mul(z, h));
+        let r = len(rad);
+        let along = dot(sub(q, p), z);
+        let seam = f.wires.iter().flatten().any(|u| f.wires.iter().flatten().filter(|w| w.0 == u.0).count() > 1);
+        if along.abs() <= 1e-12 * l && !seam && !f.wires.iter().flatten().any(|u| g.edges[u.0].curve.is_none()) {
+            // Square to the axis: a plane, with the normal the turning line had.
+            let m = f.surf.normal(0.5, 0.5 * (v0 + v1));
+            let x = unit(sub(q, p));
+            let z = mul(z, dot(m, z).signum());
+            let out = out.get_or_insert_with(|| g.clone());
+            out.faces[fi].surf = Surface::Plane(Ax { o: p, z, x, y: cross(z, x) });
+            for e in out.edges.iter_mut() {
+                e.pcs.retain(|x| x.0 != fi);
+            }
+            continue;
+        }
+        if !(r > 1e-9 * l) || along.abs() < 1e-6 * l {
+            continue;
+        }
+        let x = mul(rad, 1.0 / r);
+        // The line must lie in a plane with the axis.
+        if dot(sub(q, p), cross(z, x)).abs() > 1e-12 * l {
+            continue;
+        }
+        let ax = Ax { o: madd(*o, z, h), z, x, y: cross(z, x) };
+        let up = along.signum();
+        let sa = dot(sub(q, p), x) * up / l;
+        let surf = if sa.abs() < 1e-13 { Surface::Cyl(ax, r) } else { Surface::Cone(ax, r, sa.asin()) };
+        let k = up * l / (v1 - v0);
+        if (0..6).any(|i| { let (u, v) = (i as f64, v0 + (v1 - v0) * i as f64 / 5.0); dist(f.surf.at(u, v), surf.at(u, k * (v - v0))) > 1e-11 * (l + r) }) {
+            continue;
+        }
+        let out = out.get_or_insert_with(|| g.clone());
+        let nf = &mut out.faces[fi];
+        nf.surf = surf;
+        if k < 0.0 {
+            // Its normal points the other way now.
+            nf.rev = !nf.rev;
+            for w in nf.wires.iter_mut() {
+                w.reverse();
+                w.iter_mut().for_each(|u| u.1 = !u.1);
+            }
+        }
+        let m = |p: P2| [p[0], k * (p[1] - v0)];
+        let d = |p: P2| [p[0], k * p[1]];
+        let scaled = |pc: &PCurve| match pc {
+            PCurve::Line { o, d: e } => PCurve::Line { o: m(*o), d: d(*e) },
+            PCurve::Trig { o, d: e, x, y } => PCurve::Trig { o: m(*o), d: d(*e), x: d(*x), y: d(*y) },
+            PCurve::Spline { knots, poles } => PCurve::Spline { knots: knots.clone(), poles: poles.iter().map(|p| m(*p)).collect() },
+        };
+        for e in out.edges.iter_mut() {
+            for (_, pc, pc2) in e.pcs.iter_mut().filter(|x| x.0 == fi) {
+                *pc = scaled(pc);
+                *pc2 = pc2.as_ref().map(|p| scaled(p));
+                // A seam's first curve is that of its forward use, which is the other one now.
+                if let (true, Some(p2)) = (k < 0.0, pc2.as_mut()) {
+                    std::mem::swap(pc, p2);
+                }
+            }
+        }
+    }
+    out
+}

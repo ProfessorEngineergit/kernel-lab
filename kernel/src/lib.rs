@@ -19,6 +19,7 @@ pub mod gshell;
 mod gshell_check;
 mod gshell_clear;
 mod gshell_corner;
+mod gshell_free;
 mod gshell_joins;
 mod gshell_profile;
 mod gshell_ribbon;

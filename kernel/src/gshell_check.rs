@@ -3,6 +3,7 @@
 //! piece, and a volume between nothing and the solid's own.
 
 use crate::gbrep::*;
+use crate::geom::*;
 
 type R<T> = Result<T, String>;
 
@@ -26,6 +27,54 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 let (a, b) = (&out.edges[e], &out.edges[n]);
                 if (if fw { a.v1 } else { a.v0 }) != (if nfw { b.v0 } else { b.v1 }) {
                     return Err("shell: a wire of the result is broken".into());
+                }
+            }
+        }
+    }
+    // Each wire closes in the face's parameters too: a jump by a period there is a seam lost.
+    for (fi, f) in out.faces.iter().enumerate() {
+        let per = [f.surf.uperiod(), f.surf.vperiod()];
+        if per == [None, None] {
+            continue;
+        }
+        for w in &f.wires {
+            let ends: Vec<Option<[P2; 2]>> = w
+                .iter()
+                .enumerate()
+                .map(|(k, &(e, fw))| {
+                    let ed = &out.edges[e];
+                    let (_, pc, pc2) = ed.pcs.iter().find(|x| x.0 == fi)?;
+                    // The backward use of a seam has the second curve.
+                    let seam = w.iter().enumerate().any(|(j, u)| j != k && u.0 == e);
+                    let pc = if seam && !fw { pc2.as_ref().unwrap_or(pc) } else { pc };
+                    Some(if fw { [pc.at(ed.t0), pc.at(ed.t1)] } else { [pc.at(ed.t1), pc.at(ed.t0)] })
+                })
+                .collect();
+            for k in 0..w.len() {
+                let (Some(a), Some(b)) = (ends[k], ends[(k + 1) % w.len()]) else { continue };
+                if (0..2).any(|i| per[i].is_some_and(|t| (a[1][i] - b[0][i]).abs() > 0.5 * t)) {
+                    return Err("shell: a wire of the result is open in its face".into());
+                }
+            }
+        }
+    }
+    // Every new edge lies on its faces within its tolerance, all along.
+    for (e, u) in out.edges.iter().zip(&uses).skip(g.edges.len()) {
+        let Some(c) = &e.curve else { continue };
+        for f in u.iter().map(|u| u.0) {
+            let s = &out.faces[f].surf;
+            let pcs: Vec<_> = e.pcs.iter().filter(|x| x.0 == f).flat_map(|x| [Some(&x.1), x.2.as_ref()]).flatten().collect();
+            for k in 0..=12 {
+                let t = e.t0 + (e.t1 - e.t0) * k as f64 / 12.0;
+                let p = c.at(t);
+                let off = if pcs.is_empty() {
+                    let q = s.invert(p, None);
+                    dist(p, s.at(q[0], q[1]))
+                } else {
+                    pcs.iter().map(|pc| { let q = pc.at(t); dist(p, s.at(q[0], q[1])) }).fold(0.0, f64::max)
+                };
+                if !(off <= 1.5 * e.tol.max(1e-7)) {
+                    return Err("shell: an edge of the result is off its face".into());
                 }
             }
         }
