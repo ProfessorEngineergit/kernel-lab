@@ -803,15 +803,6 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
             }
         }
     }
-    // A crossing where the edge is nearly tangent to the surface is refused too.
-    for &t in &roots {
-        let h = 1e-6 * (t1 - t0).abs();
-        let slope = (g(t + h) - g(t - h)) / (2.0 * h);
-        let speed = len(c.d1(t).1);
-        if slope.abs() < 1e-4 * speed {
-            return dbg("an edge crosses the other surface at a grazing angle");
-        }
-    }
     if param {
         // A sign change of the signed distance is a crossing only where the foot point is on
         // the surface (else the foot sits on the domain's edge and the edge passes beside it);
@@ -833,6 +824,18 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
             }
         }
         roots = kept;
+    }
+    // A crossing where the edge is nearly tangent to the surface is refused too.
+    for &t in &roots {
+        let h = 1e-6 * (t1 - t0).abs();
+        let slope = (g(t + h) - g(t - h)) / (2.0 * h);
+        let speed = len(c.d1(t).1);
+        if slope.abs() < 1e-4 * speed {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("grazing root: t {t} p {:?} g {:e} g+-h {:e} {:e} (h {h:e}) roots {roots:?} pdist {:?}", c.at(t), g(t), g(t - h), g(t + h), if param { Some(pdist(c.at(t), None)) } else { None });
+            }
+            return dbg("an edge crosses the other surface at a grazing angle");
+        }
     }
     roots.sort_by(|a, b| a.partial_cmp(b).unwrap());
     Some(roots)
@@ -4930,6 +4933,47 @@ impl<'a> RayClass<'a> {
             1 => Some(true),
             _ => None,
         }
+    }
+
+    /// Whether the closed boundary's normals point out of the region it encloses (an outer
+    /// shell; a void's point into it): by rays from both sides of a point inside a plane or
+    /// quadric face, two faces agreeing. None where rays do not settle it.
+    pub(crate) fn outward(&self) -> Option<bool> {
+        let margin = 1e-5 * self.scale;
+        let mut seen: Vec<bool> = Vec::new();
+        let mut order: Vec<usize> = (0..self.g.faces.len()).filter(|&f| quadric(&self.g.faces[f].surf, [0.0; 3]).is_some()).collect();
+        // The largest boxes first: a point well inside is likeliest there.
+        order.sort_by(|&a, &b| dist(self.boxes[b].0, self.boxes[b].1).partial_cmp(&dist(self.boxes[a].0, self.boxes[a].1)).unwrap());
+        for f in order.into_iter().take(24) {
+            let face = &self.g.faces[f];
+            let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
+            let Some(dom) = dom.as_ref() else { continue };
+            let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for q in dom.polys.iter().flatten() {
+                bx = [bx[0].min(q[0]), bx[1].min(q[1]), bx[2].max(q[0]), bx[3].max(q[1])];
+            }
+            'pt: for i in 0..7 {
+                for j in 0..7 {
+                    let (a, b) = ((i as f64 + 0.47) / 7.0, (j as f64 + 0.53) / 7.0);
+                    let uv = [bx[0] + (bx[2] - bx[0]) * a, bx[1] + (bx[3] - bx[1]) * b];
+                    let p = face.surf.at(uv[0], uv[1]);
+                    if dom.classify(&face.surf, p, 10.0 * margin).map(|r| r.0) != Some(true) {
+                        continue;
+                    }
+                    let n = unit(face.surf.normal(uv[0], uv[1]));
+                    let n = if face.rev { mul(n, -1.0) } else { n };
+                    let (Some(back), Some(front)) = (self.inside_rays(sub(p, mul(n, margin))), self.inside_rays(add(p, mul(n, margin)))) else { continue };
+                    if back != front {
+                        seen.push(back);
+                        break 'pt;
+                    }
+                }
+            }
+            if seen.len() == 2 {
+                return if seen[0] == seen[1] { Some(seen[0]) } else { None };
+            }
+        }
+        None
     }
 
     pub(crate) fn inside_rays(&self, p: P3) -> Option<bool> {

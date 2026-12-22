@@ -1606,27 +1606,30 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     Ok((x.0, y.0))
 }
 
-/// The attempts below; where all of them refuse, the exact section once more with freeform faces
-/// traced by contours and enclosure (slower than the mesh path, but it resolves what a mesh
-/// cannot).
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
-    boolean_attempts(a, b, op, jitter, coarse_volume).or_else(|e| {
-        let free = |g: &GBrep| g.faces.iter().any(|f| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)));
-        if std::env::var_os("BZK_NO_FREE_LAST").is_some() || std::env::var_os("BZK_NOEXACT").is_some() || !(free(a) || free(b)) {
-            return Err(e);
-        }
-        EXACT_MODE.with(|m| m.set(true));
-        let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true, coarse_volume));
-        EXACT_MODE.with(|m| m.set(false));
-        if std::env::var_os("BZK_DEBUG").is_some() {
-            eprintln!("boolean exact with freeform faces: {}", r.as_ref().err().map_or("done", |x| x));
-        }
-        r.map_err(|_| e)
-    })
+    let mut tried = false;
+    boolean_attempts(a, b, op, jitter, coarse_volume, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op, coarse_volume).ok_or(e) })
 }
 
-fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
+/// The exact section once more with freeform faces traced by contours and enclosure: slower than
+/// the coarsest mesh, but it resolves what a mesh cannot, and faster than the finer ones.
+fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp], coarse_volume: &mut Option<f64>) -> Option<Vec<BooleanResult>> {
+    let free = |g: &GBrep| g.faces.iter().any(|f| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)));
+    if std::env::var_os("BZK_NO_FREE_LAST").is_some() || std::env::var_os("BZK_NOEXACT").is_some() || !(free(a) || free(b)) {
+        return None;
+    }
+    let t0 = std::time::Instant::now();
+    let old = EXACT_MODE.with(|m| m.replace(true));
+    let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true, coarse_volume));
+    EXACT_MODE.with(|m| m.set(old));
+    if std::env::var_os("BZK_DEBUG").is_some() || std::env::var_os("BZK_TIME").is_some() {
+        eprintln!("boolean exact with freeform faces: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
+    }
+    r.ok()
+}
+
+fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>, freeform_tried: &mut bool) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     if let Some(results) = aligned::overlap(a, b, op) {
         return Ok(results);
@@ -1684,6 +1687,12 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
     let mut i = 0;
     while i < rels.len() {
         crate::budget::check("boolean")?;
+        if i == 1 && !*freeform_tried && free_early() {
+            *freeform_tried = true;
+            if let Some(r) = freeform_attempt(a, b, op, coarse_volume) {
+                return Ok(r);
+            }
+        }
         let rel = rels[i];
         i += 1;
         let t0 = std::time::Instant::now();
@@ -3309,6 +3318,16 @@ fn tol_corner_on() -> bool {
     *G.get_or_init(|| std::env::var_os("BZK_NO_TOL_CORNER").is_none())
 }
 
+fn free_early() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_FREE_LATE").is_none())
+}
+
+fn ray_sign_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_RAY_SIGN").is_none())
+}
+
 fn void_sign_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_VOID_SIGN").is_none())
@@ -4046,6 +4065,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     };
     // Exact signs: the shells' volumes from boundary integrals (gmass), where every face is
     // analytic and every shell's volume is clear of the sum's rounding.
+    let mut by_rays = false;
     let exact_signs = if exact_sign_on() {
         let mut vs = Vec::with_capacity(ns);
         for c in 0..ns {
@@ -4064,6 +4084,15 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                     }
                 }
             }
+            // A face without a boundary integral: the shell's orientation by rays.
+            if !ok && ray_sign_on() && EXACT_MODE.with(|m| m.get()) {
+                let part = shell_part(out, c);
+                if let Some(o) = crate::gxsect::RayClass::new(&part, size).and_then(|r| r.outward()) {
+                    by_rays = true;
+                    vs.push(if o { 1.0 } else { -1.0 });
+                    continue;
+                }
+            }
             if !ok || !(sum > 1e-6 * abs || (void_sign_on() && sum < -1e-6 * abs)) {
                 if std::env::var_os("BZK_TIME").is_some() {
                     eprintln!("exact signs: shell {c} of {ns}: {} sum {sum:e} abs {abs:e}", if ok { "unclear or negative" } else { "a face not analytic" });
@@ -4072,6 +4101,25 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 break;
             }
             vs.push(sum / 3.0);
+        }
+        if by_rays && vs.len() == ns {
+            // No volumes then; of shells around each other the inner one has the smaller box,
+            // which is all the sizes are used for.
+            for (c, v) in vs.iter_mut().enumerate() {
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for &(e, _) in out.shells[c].iter().flat_map(|&f| out.faces[f].wires.iter().flatten()) {
+                    let ed = &out.edges[e];
+                    for k in 0..=8 {
+                        let q = ed.curve.as_ref().map_or(out.verts[ed.v0].p, |c| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0));
+                        for i in 0..3 {
+                            lo[i] = lo[i].min(q[i]);
+                            hi[i] = hi[i].max(q[i]);
+                        }
+                    }
+                }
+                *v = v.signum() * dist(lo, hi);
+            }
         }
         if vs.len() == ns { Some(vs) } else { None }
     } else {
