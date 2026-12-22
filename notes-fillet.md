@@ -164,3 +164,53 @@ Also: "another part of the solid is near a rounded corner" took one box round a 
 segment; now a box for every sixteenth.
 
 Full runs of both sets: 4292 fillet to pass, 1584 fillet from refused to outside the range; else as before.
+
+## A radius that changes along an edge
+
+`gfillet::blend_linear(g, [(edge, [radius at its start, at its end])])`, `gfillet_chain/vary.rs`; nothing calls it
+yet, `reference/kernel.ts` has no such operation. Straight convex edges between two planes, one
+other face at either vertex, no shared vertices; anything else is refused.
+
+The balls touch both planes, so their centres run along a line through the point of the edge's line where the
+radius would be zero: the envelope is a cone, exact, tangent to the planes along two lines. A flat wall cuts
+it in a conic whose tangents at the contacts meet in the old vertex: a rational quadratic with that
+vertex as middle pole, also exact. Curved walls go through `cut_on` ruling by ruling.
+
+The definition matters: a ball rolls, so the section square to the edge is not quite a circle of the
+given radius (it takes less, of second order in the slope: 0.15 % at a slope of 1 in 15); the
+contacts lie where such a circle's would. OCCT builds the circles (as far as its public interface shows);
+that is a different surface, so its volumes were not used as a reference here.
+
+Checked: the volume no ball reaches, integrated by section, 28 combinations of angle, slanted
+or round walls and radii (among them 4 to 0.5 over 30): 5e-6 or better. Equal radii give `blend`'s volume.
+
+## Every straight edge of both development sets
+
+A throwaway program put a chamfer with legs s and 1.7 s, a radius from s to 1.7 s and plain blends on the first
+few straight edges between planes of every model (up to 70 faces, 138 models), s from 0.02 to 0.4 times the edge's length,
+and compared the volume taken with section times length, or, where a run goes on, with equal legs or half the
+size. No volume was wrong. Two results could not be meshed, neither seen by the benchmark:
+
+- 3374, chamfer 17 on one side: the end's wall is three quarters of a cylinder; the cut took the missing
+  quarter. An older fault, also with equal legs. Now refused: a changed face on a cylinder or cone whose
+  boundary goes round the axis. Test: a bar with a relief at an inner corner.
+- 4106: imported edges 6e-5 off their faces. The cut, pinned to the point on the edge, doubled back behind it.
+  Now refused if it goes back further than the ends' vertices cover. First tries at that limit refused 3570
+  and 4106, which pass at the benchmark's size (the overshoot there is 0.3 to 2 times the cut's own deviation, in the
+  broken ones 8 to 80); at five times nothing is lost. Loops of 2e-6 remain at one size on 4106, within
+  tolerance, which the mesher rejects.
+
+Changing radii after that: 1615 built, all closed with the right volume; 3029 refused, mostly because the
+larger radius is wider than the side of the wall.
+
+## Still refused
+
+Where OCCT passes: 703 fillet (the edge goes on as the ellipse between two crossing cylinders of one radius, the
+blend tapers to a point); fillet/boss-root (a concave edge, handled by the prism code in the runner);
+2293, 2710 and 2146 chamfer (STEP import).
+
+Where OCCT fails too or lies outside the range: 746, 4146 (general curved edges), ctc_03 and 1255 (an edge goes on
+with a slight turn), 1486 (a side edge with one face), 900, 2605 (the strip meets an edge close to its end),
+3374 (a wall of radius 1.5 under a blend of 1.8), 3406 (a hole's edge exactly on the contact line), 3815, 3820,
+4106 chamfer (imported edges off their faces), 4292 and 1584 chamfer (no chamfer ends on an ellipse yet),
+1042, 2928, 3691, 3911, 4058 (STEP import).

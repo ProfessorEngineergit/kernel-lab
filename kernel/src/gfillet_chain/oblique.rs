@@ -11,11 +11,11 @@ fn on() -> bool {
 
 impl Ctx {
     /// The face at the end of a segment and its edges there with the two blended faces.
-    fn end_wall(&self, s: &Seg, end: usize) -> R<(usize, [usize; 2])> {
+    pub(super) fn end_wall(&self, s: &Seg, end: usize) -> R<(usize, [usize; 2])> {
         let bad = || "blend: a run ends in a rounded corner".to_string();
         let g = &self.g;
         let at: Vec<usize> = at_vertex(g, &live_edges(g), s.v[end]).into_iter().filter(|&x| x != s.e).collect();
-        if !on() || !self.fillet || at.len() != 2 {
+        if !self.fillet || at.len() != 2 {
             return Err(bad());
         }
         let x = |i: usize| at.iter().copied().find(|&x| uses_of(g, x).iter().any(|u| u.0 == s.f[i])).ok_or_else(bad);
@@ -36,7 +36,7 @@ impl Ctx {
         for k in 0..n {
             let s = &run[k];
             let open = [k == 0, k + 1 == n].map(|x| x && s.sweep.is_some());
-            if open == [false; 2] || self.corners.iter().any(|c| s.v.contains(&c.v)) {
+            if open == [false; 2] || !on() || self.corners.iter().any(|c| s.v.contains(&c.v)) {
                 continue;
             }
             let mut walls: [Option<Box<dyn Fn(P3) -> f64>>; 2] = [None, None];
@@ -65,20 +65,25 @@ impl Ctx {
         Ok(run)
     }
 
-    /// The end's topology: one cut across the face there, between the edges on either side.
+    /// The end of a segment that `run_out` led up to the wall.
     pub(super) fn oblique_end(&mut self, s: &Seg, end: usize, regions: &mut Vec<(usize, Vec<P3>, Vec<usize>)>) -> R<Cap> {
         let w = s.sweep.as_ref().unwrap();
-        let (c, t0, t1) = w.cut[end].clone().ok_or("blend: a run ends in a rounded corner")?;
+        let cut = w.cut[end].clone().ok_or("blend: a run ends in a rounded corner")?;
+        self.close_end(s, end, w.ends[end], cut, regions)
+    }
+
+    /// The end's topology: one cut across the face there, between the edges on either side, from the
+    /// first contact to the second. The two blended faces have the contact lines in the edge's place already.
+    pub(super) fn close_end(&mut self, s: &Seg, end: usize, ends: [P3; 2], (c, t0, t1): (Curve, f64, f64), regions: &mut Vec<(usize, Vec<P3>, Vec<usize>)>) -> R<Cap> {
         let v = s.v[end];
         let vp = self.g.verts[v].p;
         let old = self.g.clone();
-        // The two faces have the contact lines in the edge's place already.
         let (h, x) = self.end_wall(s, end)?;
         let mut nv = [0; 2];
         let mut side = [Vec::new(), Vec::new()];
         let mut from = 0.0;
         for i in 0..2 {
-            let p = w.ends[end][i];
+            let p = ends[i];
             let ed = &old.edges[x[i]];
             let ec = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
             let (tv, far) = if ed.v0 == v { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };

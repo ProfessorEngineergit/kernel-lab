@@ -149,6 +149,17 @@ pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) ->
     crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false)
 }
 
+/// Rounds straight edges between flat faces with a radius that goes linearly from the first value at
+/// the edge's start vertex to the second at its end vertex. One other face at either vertex.
+pub fn blend_linear(g: &GBrep, edges: &[(usize, [f64; 2])]) -> R<GBrep> {
+    let _budget = crate::budget::guard();
+    if edges.is_empty() || edges.iter().any(|x| x.0 >= g.edges.len() || x.1.iter().any(|r| !(*r > 0.0 && r.is_finite()))) {
+        return Err("blend: a radius must be positive".into());
+    }
+    let (scale, tol) = sizes(g);
+    crate::gfillet_chain::blend_linear(g, edges, scale, tol)
+}
+
 fn chain_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_CHAIN").is_none())
@@ -895,6 +906,27 @@ fn side_piece(g: &GBrep, (a, s): (usize, f64), v: usize) -> Vec<P3> {
 /// of q0 and q1.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cut_on(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, w01: (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
+    let xe = cut_free(blend, pt, w01, gs, q0, q1, h0, scale)?;
+    // Pinned to a point off the face, the curve can double back there.
+    if let Curve::Nurbs(n) = &xe.curve {
+        let mut t: Vec<f64> = n.kn.k.iter().copied().filter(|t| *t > 0.0 && *t < xe.t1).collect();
+        t.extend([0.0, xe.t1]);
+        t.sort_by(f64::total_cmp);
+        t.dedup();
+        let p: Vec<P3> = t.windows(2).flat_map(|w| [0.0, 0.25, 0.5, 0.75].map(|x| w[0] + (w[1] - w[0]) * x)).chain([xe.t1]).map(|t| xe.curve.at(t)).collect();
+        let (n, on) = (p.len(), unit(sub(q1, q0)));
+        let turns = p.windows(3).any(|w| dot(sub(w[1], w[0]), sub(w[2], w[1])) < 0.0);
+        // Behind its end it crosses the contact line; no further than the ends' vertices cover.
+        let behind = p.iter().map(|&x| dot(sub(p[0], x), on).max(dot(sub(x, p[n - 1]), on))).fold(0.0, f64::max);
+        if turns && behind > (10.0 * (1e-9 * scale).max(1e-7)).max(5.0 * xe.dev) {
+            return Err("blend: an edge at an end lies off its face".into());
+        }
+    }
+    Ok(xe)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cut_free(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, w01: (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
     match cut_fast(blend, pt, w01, gs, q0, q1, h0, scale) {
         Ok(x) => Ok(x),
         Err(_) => cut_general(blend, pt, w01, gs, q0, q1, h0, scale),

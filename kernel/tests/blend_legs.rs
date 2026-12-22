@@ -136,3 +136,26 @@ fn whole_circles() {
     let top = flat(&g, boss, Z);
     check(&g, &chamfer(&g, &[(boss, top)], 2., Other::Leg(3.)).unwrap(), tri(5., -1., 2., 3.));
 }
+
+/// A wide chamfer that runs past an inner corner with a round relief: only three quarters of the relief are
+/// there, the cut would have to go round those. Narrow it is exact; wide it is refused, or right.
+#[test]
+fn a_relief_at_the_end_of_a_wide_chamfer() {
+    let p = [[0., -10.], [40., -10.], [40., 0.], [70., 0.], [70., 20.], [0., 20.]];
+    let at = |q: [f64; 2], z: f64| [q[0], q[1], z];
+    let mut faces: Vec<Vec<P3>> = vec![p.iter().rev().map(|&q| at(q, 0.)).collect(), p.iter().map(|&q| at(q, 18.)).collect()];
+    for k in 0..6 {
+        let (a, b) = (p[k], p[(k + 1) % 6]);
+        faces.push(vec![at(a, 0.), at(b, 0.), at(b, 18.), at(a, 18.)]);
+    }
+    let g = from_poly(&Solid { faces: faces.into_iter().map(|l| Face::from_loops(vec![l])).collect() });
+    let g = boolean(&g, &cylinder_brep([40., 0., -1.], Z, [0.5f64.sqrt(), -(0.5f64.sqrt()), 0.], 1.5, 20.), BoolOp::Cut).unwrap();
+    let e = edge_at(&g, [20., -10., 0.]);
+    let low = flat(&g, e, [0., 0., -1.]);
+    check(&g, &chamfer(&g, &[(e, low)], 5., Other::Leg(4.)).unwrap(), 40. * 10.);
+    for (a, b) in [(17., 5.), (17., 10.), (17., 17.), (14., 6.)] {
+        if let Ok(r) = chamfer(&g, &[(e, low)], a, Other::Leg(b)) {
+            closed(&r);
+        }
+    }
+}

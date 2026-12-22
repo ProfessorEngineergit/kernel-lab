@@ -27,6 +27,7 @@ mod oblique;
 mod over;
 mod round;
 mod tight;
+mod vary;
 
 type R<T> = Result<T, String>;
 
@@ -2406,6 +2407,14 @@ impl Ctx {
                     fresh.push(self.fresh.contains(&e));
                 }
             }
+            // Boundaries that go round an axis come in pairs. One alone: a cut has gone round the wrong
+            // side of a wall, where the face is not.
+            if let Surface::Cyl(..) | Surface::Cone(..) = fc.surf {
+                let turned: f64 = polys.iter().zip(fc.wires.iter().flatten()).map(|(p, u)| p.last().map_or(0.0, |q| q[0] - p[0][0]) * if u.1 { 1.0 } else { -1.0 }).sum();
+                if turned.abs() > PI {
+                    return Err("blend: a cut goes round the wrong side of a wall".into());
+                }
+            }
             let at3 = |q: P2| fc.surf.at(q[0], q[1]);
             // Metric directions of the uses at their ends, to tell a clean corner from a cusp.
             let near = |p: P3, i: usize, j: usize| {
@@ -2491,6 +2500,8 @@ fn bounded() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_CHAIN_NEAR").is_some())
 }
+
+pub(crate) use vary::blend_linear;
 
 /// Blends of whole circles as runs.
 pub(crate) fn rounds_on() -> bool {
