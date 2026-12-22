@@ -92,12 +92,13 @@ A consequence: on the models of the last list where the direct construction work
   across the axis of a prism, refused by the prism code before this one is asked.
 - 0346 chamfer is not in the list of open cases any more: OCCT fails it too with today's range.
 - The models looked at, at 0.3 to 2.6 times the size, with BZK_BLEND_CHAIN and BZK_CHAIN_FAR: wherever both
-  kernels build a valid solid the volumes agree to 1e-8, ftc_07 to 6.5e-7 (radius 2.4 in a corner of
+  kernels build a valid solid the volumes agree to 1e-7, ftc_07 to 6.5e-7 (radius 2.4 in a corner of
   3.05), except 2464 fillet (above).
 - That run found one invalid bzk result (3815 chamfer at 0.6 times the size): imported edges lie 1e-5
   off their faces, the cut starts on the edge and leaves its face, and BRepCheck sees the boundary
   crossing itself. An end is refused now if its cut is more than 50 tolerances off. This gives up 3815
-  fillet and 4106 chamfer, which passed the benchmark at their own size (OCCT fails both).
+  fillet and 4106 chamfer, which passed the benchmark at their own size (OCCT fails both). Repeated
+  after that at 0.3, 0.6, 1.4 and 2.6 times the size (46 programs): 115 built, all valid, 69 refused.
 - 1200 random skewed prisms against OCCT (blend_fuzz seeds 71, 501, 502, 503, two of them with
   BZK_BLEND_CHAIN): two differences, both from the direct construction as before (seed 71 case 23,
   known; seed 502 case 55): OCCT continues over a turn below 0.1 rad.
