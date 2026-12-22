@@ -456,7 +456,7 @@ pub fn with_spots<T>(spots: &[Spot], f: impl FnOnce() -> T) -> T {
     r
 }
 
-fn seg_point_dist(a: P3, b: P3, p: P3) -> f64 {
+pub(crate) fn seg_point_dist(a: P3, b: P3, p: P3) -> f64 {
     let ab = sub(b, a);
     let l2 = dot(ab, ab);
     let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };

@@ -1606,7 +1606,27 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
     Ok((x.0, y.0))
 }
 
+/// The attempts below; where all of them refuse, the exact section once more with freeform faces
+/// traced by contours and enclosure (slower than the mesh path, but it resolves what a mesh
+/// cannot).
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
+    let _budget = crate::budget::guard();
+    boolean_attempts(a, b, op, jitter, coarse_volume).or_else(|e| {
+        let free = |g: &GBrep| g.faces.iter().any(|f| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)));
+        if std::env::var_os("BZK_NO_FREE_LAST").is_some() || std::env::var_os("BZK_NOEXACT").is_some() || !(free(a) || free(b)) {
+            return Err(e);
+        }
+        EXACT_MODE.with(|m| m.set(true));
+        let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true, coarse_volume));
+        EXACT_MODE.with(|m| m.set(false));
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("boolean exact with freeform faces: {}", r.as_ref().err().map_or("done", |x| x));
+        }
+        r.map_err(|_| e)
+    })
+}
+
+fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     if let Some(results) = aligned::overlap(a, b, op) {
         return Ok(results);
@@ -3075,6 +3095,29 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         // invalid result.)
         for x in poly_crossings(&[&fine], false) {
             let p = at3(x);
+            // Edges known only within their tolerance meet somewhere within it: a crossing that
+            // close to a vertex is that vertex, which has to cover it.
+            if tol_corner_on() {
+                let etol: f64 = w.iter().map(|&u| out.edges[uses[u].e].tol).sum();
+                let (d, v) = w.iter().map(|&u| (dist(p, out.verts[uses[u].v1].p), uses[u].v1)).fold((f64::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a });
+                let long = w.iter().all(|&u| { let e = &out.edges[uses[u].e]; e.curve.as_ref().is_some_and(|c| dist(c.at(e.t0), c.at(0.5 * (e.t0 + e.t1))) > 50.0 * d) });
+                // Between the vertex and the crossing the two edges run within their tolerances
+                // of each other (at a small angle that stretch is longer than the tolerance).
+                let near = |i: usize| -> Vec<P3> {
+                    let u = &uses[w[i]];
+                    let at_end = u.v1 == v;
+                    let e = &out.edges[u.e];
+                    let half = e.curve.as_ref().map_or(0.0, |c| dist(c.at(e.t0), c.at(0.5 * (e.t0 + e.t1))));
+                    let reach = (2.0 * d / half.max(1e-300)).min(0.25);
+                    (0..=64).map(|k| reach * k as f64 / 64.0).map(|x| at3(use_at(out, u, plane, if at_end { 1.0 - x } else { x }))).collect()
+                };
+                let (na, nb) = (near(0), near(1));
+                let apart = |x: &[P3], y: &[P3]| x.iter().filter(|&&q| dist(q, out.verts[v].p) <= d).map(|&q| y.windows(2).map(|s| crate::tess::seg_point_dist(s[0], s[1], q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+                let tip = apart(&na, &nb).max(apart(&nb, &na));
+                if tip <= etol && d < 1e-5 * scale && long {
+                    out.verts[v].tol = out.verts[v].tol.max(1.5 * d);
+                }
+            }
             if w.iter().all(|&u| dist(p, out.verts[uses[u].v1].p) > out.verts[uses[u].v1].tol) {
                 if std::env::var_os("BZK_DEBUG").is_some() {
                     let v: Vec<(f64, f64)> = w.iter().map(|&u| (dist(p, out.verts[uses[u].v1].p), out.verts[uses[u].v1].tol)).collect();
@@ -3218,6 +3261,59 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
 // broken level-1 result of 4058 intersect-turned (a face of five intersection edges of
 // tolerance up to 3e-3 whose wire crosses itself), which the full labelled mesh happened to
 // refuse; the result then went through invalid (results.md, r40).
+/// Solids from shells of known exact volume: each shell of positive volume with the voids whose
+/// smallest surrounding shell it is. None where rays do not settle one.
+fn hosts_by_rays(out: &GBrep, vs: &[f64], scale: f64) -> Option<Vec<Vec<usize>>> {
+    let hosts: Vec<usize> = (0..vs.len()).filter(|&c| vs[c] > 0.0).collect();
+    let mut solids: Vec<Vec<usize>> = hosts.iter().map(|&c| vec![c]).collect();
+    let parts: Vec<GBrep> = hosts.iter().map(|&c| shell_part(out, c)).collect();
+    let rays: Vec<_> = parts.iter().map(|g| crate::gxsect::RayClass::new(g, scale)).collect::<Option<_>>()?;
+    for c in (0..vs.len()).filter(|&c| vs[c] < 0.0) {
+        let mut pts: Vec<usize> = out.shells[c].iter().flat_map(|&f| out.faces[f].wires.iter().flatten()).map(|&(e, _)| out.edges[e].v0).collect();
+        pts.sort_unstable();
+        pts.dedup();
+        let mut host: Option<usize> = None;
+        for (i, rc) in rays.iter().enumerate() {
+            // The whole void is on one side of the shell: any vertex the rays settle tells.
+            let ins = pts.iter().take(8).find_map(|&v| rc.inside_rays(out.verts[v].p))?;
+            if ins && host.map_or(true, |h| vs[hosts[i]] < vs[hosts[h]]) {
+                host = Some(i);
+            }
+        }
+        solids[host?].push(c);
+    }
+    Some(solids)
+}
+
+/// One shell alone as a B-rep, its faces renumbered.
+fn shell_part(out: &GBrep, c: usize) -> GBrep {
+    let mut new_of = vec![usize::MAX; out.faces.len()];
+    let mut faces = Vec::new();
+    for &f in &out.shells[c] {
+        new_of[f] = faces.len();
+        faces.push(out.faces[f].clone());
+    }
+    let mut edges = out.edges.clone();
+    for e in edges.iter_mut() {
+        e.pcs.retain(|x| new_of[x.0] != usize::MAX);
+        for x in e.pcs.iter_mut() {
+            x.0 = new_of[x.0];
+        }
+    }
+    let n = faces.len();
+    GBrep { verts: out.verts.clone(), edges, faces, shells: vec![(0..n).collect()], solids: vec![vec![0]] }
+}
+
+fn tol_corner_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_TOL_CORNER").is_none())
+}
+
+fn void_sign_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_VOID_SIGN").is_none())
+}
+
 fn period_chain_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_PERIOD_CHAIN").is_none())
@@ -3949,8 +4045,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         dist(lo, hi)
     };
     // Exact signs: the shells' volumes from boundary integrals (gmass), where every face is
-    // analytic and every shell's volume is clear of the sum's rounding; only when no shell is a
-    // void (a void's host test needs the meshes below).
+    // analytic and every shell's volume is clear of the sum's rounding.
     let exact_signs = if exact_sign_on() {
         let mut vs = Vec::with_capacity(ns);
         for c in 0..ns {
@@ -3969,7 +4064,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                     }
                 }
             }
-            if !ok || !(sum > 1e-6 * abs) {
+            if !ok || !(sum > 1e-6 * abs || (void_sign_on() && sum < -1e-6 * abs)) {
                 if std::env::var_os("BZK_TIME").is_some() {
                     eprintln!("exact signs: shell {c} of {ns}: {} sum {sum:e} abs {abs:e}", if ok { "unclear or negative" } else { "a face not analytic" });
                 }
@@ -3978,15 +4073,28 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
             }
             vs.push(sum / 3.0);
         }
-        if vs.len() == ns { Some((vs, Vec::<f64>::new(), vec![Vec::new(); ns])) } else { None }
+        if vs.len() == ns { Some(vs) } else { None }
     } else {
         None
     };
-    let early = if exact_signs.is_some() {
-        exact_signs
+    // Voids by exact signs: the shells around each by ray parity on the exact faces, no mesh.
+    if let Some(vs) = exact_signs.as_ref().filter(|vs| vs.iter().any(|&v| v < 0.0)) {
+        if let Some(solids) = hosts_by_rays(out, vs, size) {
+            out.solids = solids;
+            return Ok(());
+        }
+    }
+    // Points of the voids by exact signs: only the shells around them are meshed then, until each
+    // of these points is clear of their meshes.
+    let voids: Vec<P3> = match &exact_signs {
+        Some(vs) => (0..ns).filter(|&c| vs[c] < 0.0).map(|c| out.verts[out.edges[out.faces[out.shells[c][0]].wires[0][0].0].v0].p).collect(),
+        None => Vec::new(),
+    };
+    let early = if exact_signs.is_some() && voids.is_empty() {
+        exact_signs.map(|vs| (vs, Vec::<f64>::new(), vec![Vec::new(); ns]))
     } else if coarse_shells() {
-        let mut left: Vec<usize> = (0..ns).collect();
-        let mut vol = vec![0.0; ns];
+        let mut left: Vec<usize> = (0..ns).filter(|&c| exact_signs.as_ref().map_or(true, |vs| vs[c] > 0.0)).collect();
+        let mut vol = exact_signs.clone().unwrap_or_else(|| vec![0.0; ns]);
         let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); ns];
         let mut used = vec![0.0; ns];
         let mut d = 2e-3 * size;
@@ -4040,8 +4148,11 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 ts[c].push(q);
             }
             left.retain(|&c| {
-                if last || v[c].abs() > 1.5 * a[c] * d {
-                    vol[c] = v[c];
+                let clear = if exact_signs.is_some() { voids.iter().all(|&p| ts[c].iter().all(|t| point_tri_dist(p, t) > 2.0 * d)) } else { v[c].abs() > 1.5 * a[c] * d };
+                if last || clear {
+                    if exact_signs.is_none() {
+                        vol[c] = v[c];
+                    }
                     used[c] = d;
                     tris[c] = std::mem::take(&mut ts[c]);
                     false

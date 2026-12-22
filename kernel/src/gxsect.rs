@@ -485,7 +485,7 @@ thread_local! {
 
 fn tight_touch_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_TIGHT_TOUCH").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TIGHT_TOUCH").is_none())
 }
 
 fn touch_face_on() -> bool {
@@ -531,6 +531,25 @@ fn far_skip() -> bool {
 fn golden_exit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_GOLDEN_EXIT").is_none())
+}
+
+/// The band at an edge's end in units of its vertices' tolerance; 0 (the default) sets it by how far
+/// apart the edges at that vertex really end.
+fn end_factor() -> f64 {
+    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BZK_END_FACTOR").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0))
+}
+
+/// Per vertex, the largest distance between the ends of two edges meeting there.
+fn end_spread(g: &GBrep) -> Vec<f64> {
+    let mut at: Vec<Vec<P3>> = vec![Vec::new(); g.verts.len()];
+    for e in &g.edges {
+        if let Some(c) = &e.curve {
+            at[e.v0].push(c.at(e.t0));
+            at[e.v1].push(c.at(e.t1));
+        }
+    }
+    at.iter().map(|ps| ps.iter().enumerate().flat_map(|(i, p)| ps[..i].iter().map(move |q| dist(*p, *q))).fold(0.0, f64::max)).collect()
 }
 
 fn end_dip_on() -> bool {
@@ -628,7 +647,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
     // An end this close to the surface cannot be put on one side. Exact values (an analytic
     // edge against an implicit surface): the band is set by the tolerances of the edge and its
     // vertices, not by a fixed fraction of the size.
-    let eband = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(8.0 * etol) } else { 1e3 * tau };
+    let eband = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(etol) } else { 1e3 * tau };
     if gs[0].abs() < eband || gs[n].abs() < eband {
         if std::env::var_os("BZK_DEBUG").is_some() {
             eprintln!("edge end on surface: g {:e} {:e} tau {tau:e} curve {:?} surf {:?}", gs[0], gs[n], c, s);
@@ -2059,6 +2078,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let ddefl = 1e-6 * scale;
     let cdefl = 2e-4 * scale;
     let solids = [a, b];
+    let spread = [end_spread(a), end_spread(b)];
     if std::env::var_os("BZK_CENSUS").is_some() {
         census(a, b, tau);
     }
@@ -2384,7 +2404,13 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 };
                 let wpad = 4.0 * cdefl;
                 let mut ruled_cs: Option<Vec<Comp>> = None;
-                if let Some(swap) = swap {
+                // Two ruled surfaces: where the first one's rulings do not settle it (a thin hole
+                // through a large cylinder spans too little of a turn there), the other's.
+                let both = ruled(sa) && ruled(sb) && other_rulings_on();
+                for swap in swap.into_iter().chain(if both { Some(true) } else { None }) {
+                    if ruled_cs.is_some() {
+                        break;
+                    }
                     let (rs, os, dm) = if swap { (sb, sa, doms[1][fb].as_ref().unwrap()) } else { (sa, sb, doms[0][fa].as_ref().unwrap()) };
                     // The face's parameter box from its coarse boundary, widened by that boundary's
                     // error (4 x its deflection, in length along the rulings and in angle by the
@@ -2669,7 +2695,11 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         }
                     }
                     if let (false, Some(c)) = (away, &ed.curve) {
+                        // How far apart the edges meeting at its ends really end: beyond that band all of
+                        // them end on one side.
                         let vtol = ed.tol.max(g.verts[ed.v0].tol).max(g.verts[ed.v1].tol);
+                        let sp = &spread[s as usize];
+                        let vtol = if end_factor() == 0.0 { vtol.max(1.01 * sp[ed.v0].max(sp[ed.v1])) } else { end_factor() * vtol };
                         let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull, vtol) else {
                             if std::env::var_os("BZK_DEBUG").is_some() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
@@ -3187,8 +3217,14 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             for w in list.windows(2) {
                 // Apart by less than 1e4 tau along the curve (the parameter of a circle or
                 // ellipse is an angle: scaled by the curve's speed there).
+                // Two exact crossings (analytic edges and surfaces) stay apart ten times closer.
+                let exact = |k: usize| {
+                    let e = &evs[k];
+                    e.side < 2 && solids[e.side as usize].edges[e.edge].tol <= 10.0 * tau && matches!(solids[e.side as usize].edges[e.edge].curve, Some(Curve::Line { .. } | Curve::Circle { .. } | Curve::Ellipse { .. }))
+                };
+                let lim = if tight_touch_on() && exact(w[0].1) && exact(w[1].1) { 1e3 * tau } else { 1e4 * tau };
                 let near = if two_at_len() {
-                    (w[1].0 - w[0].0).abs() * len(c.d1(0.5 * (w[0].0 + w[1].0)).1) < 1e4 * tau
+                    (w[1].0 - w[0].0).abs() * len(c.d1(0.5 * (w[0].0 + w[1].0)).1) < lim
                 } else {
                     (w[1].0 - w[0].0).abs() < 1e4 * tau
                 };
@@ -3222,28 +3258,6 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 }
                 continue;
             }
-            let mut used = vec![0u8; n];
-            let m = if closed { n } else { n - 1 };
-            for i in 0..m {
-                let (t0, k0) = list[i];
-                let (mut t1, k1) = list[(i + 1) % n];
-                if closed && i + 1 == n {
-                    t1 += TAU;
-                }
-                let tm = 0.5 * (t0 + t1);
-                let ins = piece_in(&|t| Some(c.at(t)), t0, t1).or_else(|| dbg("an intersection piece near a face boundary"))?;
-                if ins {
-                    used[i] += 1;
-                    used[(i + 1) % n] += 1;
-                    let hint = walk(c, t0, tm)?;
-                    let (g0, g1) = (dist(evs[k0].p, c.at(t0)), dist(evs[k1].p, c.at(t1)));
-                    // The input's edges can lie off a face's surface within their tolerance: the
-                    // curve then misses the crossing. Exact samples ending at the crossings, so
-                    // the arc meets its vertices.
-                    let samples = if g0.max(g1) > 1e2 * tau { Some(arc_samples(c, t0, t1, evs[k0].p, evs[k1].p, sa, sb, hint, scale)?) } else { None };
-                    arcs.push(XArc { fa, fb, curve: c.clone(), t0, t1, ends: Some((k0, k1)), samples, hint });
-                }
-            }
             // A crossing of an edge bounds one piece; of a seam (an edge twice in its face, the
             // face on both sides) two.
             let want = |k: usize| {
@@ -3258,6 +3272,55 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 let f = if e.side == 0 { fa } else { fb };
                 solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
             };
+            let m = if closed { n } else { n - 1 };
+            let mut known: Vec<Option<bool>> = (0..m)
+                .map(|i| {
+                    let t1 = if i + 1 == n { list[0].0 + TAU } else { list[i + 1].0 };
+                    piece_in(&|t| Some(c.at(t)), list[i].0, t1)
+                })
+                .collect();
+            // A piece too short to tell (a few times the tolerance long, or beside a boundary):
+            // a crossing of one edge has the curve inside both faces on exactly one side, and an
+            // open curve is outside beyond its first and last crossing.
+            if alternate_on() && known.iter().any(|x| x.is_none()) {
+                let one = |i: usize| { let k = list[i].1; evs[k].side < 2 && want(k) == 1 };
+                for _ in 0..m {
+                    for i in 0..m {
+                        if known[i].is_some() {
+                            continue;
+                        }
+                        let j = (i + 1) % n;
+                        let before = if i > 0 { known[i - 1] } else if closed { known[m - 1] } else { Some(false) };
+                        let after = if j < m && (j > 0 || closed) { known[j] } else { Some(false) };
+                        known[i] = match (before, after) {
+                            (Some(x), _) if one(i) => Some(!x),
+                            (_, Some(x)) if one(j) => Some(!x),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+            let mut used = vec![0u8; n];
+            for i in 0..m {
+                let (t0, k0) = list[i];
+                let (mut t1, k1) = list[(i + 1) % n];
+                if closed && i + 1 == n {
+                    t1 += TAU;
+                }
+                let tm = 0.5 * (t0 + t1);
+                let ins = known[i].or_else(|| dbg("an intersection piece near a face boundary"))?;
+                if ins {
+                    used[i] += 1;
+                    used[(i + 1) % n] += 1;
+                    let hint = walk(c, t0, tm)?;
+                    let (g0, g1) = (dist(evs[k0].p, c.at(t0)), dist(evs[k1].p, c.at(t1)));
+                    // The input's edges can lie off a face's surface within their tolerance: the
+                    // curve then misses the crossing. Exact samples ending at the crossings, so
+                    // the arc meets its vertices.
+                    let samples = if g0.max(g1) > 1e2 * tau { Some(arc_samples(c, t0, t1, evs[k0].p, evs[k1].p, sa, sb, hint, scale)?) } else { None };
+                    arcs.push(XArc { fa, fb, curve: c.clone(), t0, t1, ends: Some((k0, k1)), samples, hint });
+                }
+            }
             if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
                 if std::env::var_os("BZK_DEBUG").is_some() {
                     eprintln!("pair {fa} {fb} ({:?} / {:?}) curve {c:?}", std::mem::discriminant(sa), std::mem::discriminant(sb));
@@ -3476,9 +3539,31 @@ fn round_touch_on() -> bool {
     *C.get_or_init(|| std::env::var_os("BZK_NO_ROUND_TOUCH").is_none())
 }
 
+fn other_rulings_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_OTHER_RULINGS").is_none())
+}
+
+fn alternate_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_ALTERNATE").is_none())
+}
+
 fn freeform_on() -> bool {
     static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *C.get_or_init(|| std::env::var_os("BZK_FREEFORM").is_some())
+    FREE_NOW.with(|x| x.get()) || *C.get_or_init(|| std::env::var_os("BZK_FREEFORM").is_some())
+}
+
+thread_local! {
+    static FREE_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs f with freeform faces allowed in the exact section.
+pub(crate) fn with_freeform<T>(f: impl FnOnce() -> T) -> T {
+    let old = FREE_NOW.with(|x| x.replace(true));
+    let r = f();
+    FREE_NOW.with(|x| x.set(old));
+    r
 }
 
 fn family_on() -> bool {
@@ -4847,7 +4932,7 @@ impl<'a> RayClass<'a> {
         }
     }
 
-    fn inside_rays(&self, p: P3) -> Option<bool> {
+    pub(crate) fn inside_rays(&self, p: P3) -> Option<bool> {
         let tau = 1e-9 * self.scale.max(1.0);
         let margin = 1e-5 * self.scale;
         // Fixed, irregular directions (reproducible).
