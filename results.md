@@ -3156,3 +3156,25 @@ with blind pocket 0.779 / 18.935. Two-box previews with changing sizes:
 fillet 0.155 / 4.246, chamfer 0.116 / 3.697, pull 0.451 / 3.693.
 First hide in a fresh session 0.284 / 0.507. Repeated hide after undo
 0.224 / 0.121 remains slower. Undo itself excluded from the timing.
+
+## B1c — coincident faces, second round (2026-12-22, web, base f0b8160)
+
+BZK_RULED_SIDES is on by default now (off: BZK_NO_RULED_SIDES). Further, each decided from the
+geometry instead of the resolution of polylines:
+- Lines and circles in a contact plane meet in closed form (`plane_meets`; off:
+  BZK_NO_EXACT_CONTACT). Before, a vertex or edge within twice the polyline deflection of the other
+  boundary was refused, although the true gap was 1e2 to 1e3 times the tolerance (2185, 3047, 4250).
+- An isolated touch of an edge and a surface outside the face is no contact (BZK_NO_TOUCH_FACE turns
+  it off). It was held back by 3047 fuse-turned, which the corner tolerance has since fixed.
+- Point in solid with spline, torus, extruded or revolved faces: a box from the poles, then the
+  winding number about a mesh, trusted only farther from it than five deflections and only when
+  whole to 1e-6 (BZK_NO_MESH_CLASS). 1703, also 1622 split-mid-z.
+- An edge that leaves the plane tangentially from an end in it (3815), an in-plane edge crossing the
+  tangent edge of a blend (1356): the contact point becomes the event.
+- `wedge_loc` saw a blend tangent to the plane as lying in it; it is now turned to the side the face
+  is known to bend to (1356 boss).
+
+Development boolean, split, cut12 (955 cases) against 4d8e66f: 18 refusals now pass, no other
+change, 0 wrong. The solved contact cases take 1 to 12 ms, the two of 1356 67 and 90 ms and those of 1703 about 70 ms.
+Still refused: cross-cylinders-equal (4 arcs at one point), 307 boss/pocket, 1255 pocket, ftc_11
+boss/pocket (plane tangent to a torus), five mid-plane splits.

@@ -478,7 +478,7 @@ fn tight_touch_on() -> bool {
 
 fn touch_face_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_TOUCH_FACE").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TOUCH_FACE").is_none())
 }
 
 fn edge_tight_on() -> bool {
@@ -1316,7 +1316,7 @@ fn nurbs_strictly_one_side(ns: &crate::geom::NurbsS, po: P3, n: P3, tol: f64) ->
 
 fn ruled_sides_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_RULED_SIDES").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_RULED_SIDES").is_none())
 }
 
 pub(crate) fn coplanar_on() -> bool {
@@ -1380,6 +1380,7 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
             }
         }
     }
+    let exact = exact_contact_on();
     let common = |ka: &Vec<usize>, kb: &Vec<usize>| ka.iter().any(|k| kb.contains(k));
     // Polylines of the in-plane edges, and their boxes.
     struct EP {
@@ -1480,7 +1481,16 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
                     continue;
                 }
                 let ends = [solids[o].verts[ed.v0].p, solids[o].verts[ed.v1].p];
-                if d >= ctol || ends.iter().any(|q| dist(*q, p) < clr) {
+                // On a line or a circle the distance is exact: clear beyond a few tolerances.
+                let ex = exact && matches!(ed.curve, Some(Curve::Line { .. } | Curve::Circle { .. }));
+                let near = if ex { 10.0 * ctol } else { clr };
+                if ex && d >= near {
+                    continue;
+                }
+                if d >= ctol || ends.iter().any(|q| dist(*q, p) < near) {
+                    if std::env::var("BZK_DEBUG_PAIR").is_ok() {
+                        eprintln!("  near vertex: solid {s} v{v} {p:?} edge {} d={d:.3e} ctol={ctol:.1e} clr={clr:.3e} cdefl={cdefl:.3e} margin={margin:.3e} ends={:?} {:?}", y.e, ends.map(|q| dist(q, p)), ed.curve.as_ref().map(std::mem::discriminant));
+                    }
                     return dbg("a vertex next to a boundary in a contact plane");
                 }
                 let i = match cvs.iter().position(|c| c.v[s] == Some(v)) {
@@ -1527,6 +1537,33 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
                     along.push((x.e, y.e));
                 }
                 continue;
+            }
+            // Lines and circles in the plane: every meeting in closed form.
+            if exact {
+                if let Some(ms) = plane_meets(ca, cb, 10.0 * ctol) {
+                    for (pt, touch) in ms {
+                        let at = |ed: &crate::gbrep::GEdge, pl: &[P3]| foot(ed, pl, pt);
+                        let ((ta, da), (tb, db)) = (at(eda, &x.pl)?, at(edb, &y.pl)?);
+                        // The meeting of the whole curves lies off one of the edges.
+                        let off = if touch { 1e3 * ctol } else { 10.0 * ctol };
+                        if da > off || db > off {
+                            continue;
+                        }
+                        // At a contact point already found on both edges, or where one ends.
+                        if cvs.iter().any(|c| dist(c.p, pt) < 10.0 * ctol && c.on.iter().any(|o| o.0 == 0 && o.1 == x.e) && c.on.iter().any(|o| o.0 == 1 && o.1 == y.e)) {
+                            continue;
+                        }
+                        if touch {
+                            return dbg("boundaries touch in a contact plane");
+                        }
+                        let ends = [solids[0].verts[eda.v0].p, solids[0].verts[eda.v1].p, solids[1].verts[edb.v0].p, solids[1].verts[edb.v1].p];
+                        if da > ctol || db > ctol || ends.iter().any(|w| dist(*w, pt) < 10.0 * ctol) {
+                            return dbg("a vertex on a boundary in a contact plane");
+                        }
+                        cvs.push(CVert { p: pt, v: [None, None], on: vec![(0, x.e, ta), (1, y.e, tb)], ev: None });
+                    }
+                    continue;
+                }
             }
             // Transversal: crossings by Newton's method from each close pair of segments.
             let n = cp.planes[*cp.edge_pl[0][x.e].iter().find(|k| cp.edge_pl[1][y.e].contains(k)).unwrap()].1;
@@ -1703,6 +1740,68 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
 
 type FxMapV = crate::fxhash::FxMap<usize, Vec<(usize, f64)>>;
 
+/// Meetings of lines and circles in a contact plane in closed form (BZK_NO_EXACT_CONTACT: only
+/// from polylines, refusing near misses).
+fn exact_contact_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BZK_NO_EXACT_CONTACT").is_err())
+}
+
+/// The points where two whole curves of one plane meet, for lines and circles; None for other
+/// curves. The flag marks a touch: the curves come within `gap` of each other without a clear
+/// crossing (for parallel lines within `gap`, a point of each end is not known: None).
+fn plane_meets(a: &Curve, b: &Curve, gap: f64) -> Option<Vec<(P3, bool)>> {
+    match (a, b) {
+        (Curve::Line { p: pa, d: da }, Curve::Line { p: pb, d: db }) => {
+            let (ua, ub) = (unit(*da), unit(*db));
+            let r = sub(*pb, *pa);
+            let c = cross(ua, ub);
+            let s2 = dot(c, c);
+            if s2 < 1e-18 {
+                let d = len(sub(r, mul(ua, dot(r, ua))));
+                return if d < gap { None } else { Some(vec![]) };
+            }
+            let t = dot(cross(r, ub), c) / s2;
+            Some(vec![(add(*pa, mul(ua, t)), s2 < 1e-6)])
+        }
+        (Curve::Line { p, d }, Curve::Circle { ax, r }) | (Curve::Circle { ax, r }, Curve::Line { p, d }) => {
+            let u = unit(*d);
+            let w = sub(ax.o, *p);
+            let m = add(*p, mul(u, dot(w, u)));
+            let h = dist(m, ax.o);
+            if (h - r).abs() < gap {
+                return Some(vec![(m, true)]);
+            }
+            if h > *r {
+                return Some(vec![]);
+            }
+            let k = (r * r - h * h).sqrt();
+            Some(vec![(add(m, mul(u, k)), false), (sub(m, mul(u, k)), false)])
+        }
+        (Curve::Circle { ax: a1, r: r1 }, Curve::Circle { ax: a2, r: r2 }) => {
+            let w = sub(a2.o, a1.o);
+            let d = len(w);
+            if d < gap && (r1 - r2).abs() < gap {
+                return None;
+            }
+            // Apart, or one inside the other.
+            if d > r1 + r2 + gap || d < (r1 - r2).abs() - gap {
+                return Some(vec![]);
+            }
+            let u = unit(w);
+            let v = cross(unit(a1.z), u);
+            let x = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
+            if (d - r1 - r2).abs() <= gap || (d - (r1 - r2).abs()).abs() <= gap {
+                return Some(vec![(add(a1.o, mul(u, r1 * x.signum())), true)]);
+            }
+            let k = (r1 * r1 - x * x).max(0.0).sqrt();
+            let m = add(a1.o, mul(u, x));
+            Some(vec![(add(m, mul(v, k)), false), (sub(m, mul(v, k)), false)])
+        }
+        _ => None,
+    }
+}
+
 /// The parameter of the point of curve c nearest p, in [t0, t1] (from 64 samples, then Newton).
 pub(crate) fn param_near(c: &Curve, p: P3, t0: f64, t1: f64) -> f64 {
     let (lo, hi) = (t0.min(t1), t0.max(t1));
@@ -1853,11 +1952,39 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         // Clearly off the plane though inside the coarse band: well beyond the edge's own
         // tolerance (an edge that meets the plane tangentially, the side of a blend into it).
         let clear = if ruled_sides_on() { (10.0 * tau).max(4.0 * g.edges[e].tol) } else { f64::INFINITY };
+        // An edge that leaves the plane tangentially from an end in it (a blend running out):
+        // the samples next to that end, rising steadily to one side until clear of the band.
+        let ds: Vec<f64> = pl.iter().map(|q| dot(sub(*q, po), n)).collect();
+        let rises = |it: &mut dyn Iterator<Item = f64>| -> usize {
+            let (mut last, mut cnt) = (it.next().unwrap(), 0usize);
+            if last.abs() > ctol {
+                return 0;
+            }
+            let mut sg = 0.0;
+            for d in it {
+                if d.abs() <= last.abs() || d.abs() <= tau || (sg != 0.0 && d.signum() != sg) {
+                    return 0;
+                }
+                if d.abs() > ctol {
+                    return cnt;
+                }
+                sg = d.signum();
+                last = d;
+                cnt += 1;
+            }
+            0
+        };
+        let (from0, from1) = if ruled_sides_on() { (rises(&mut ds.iter().copied()), rises(&mut ds.iter().rev().copied())) } else { (0, 0) };
         for (i, q) in pl.iter().enumerate() {
-            let d = dot(sub(*q, po), n);
-            if d.abs() <= ctol && !(i != 0 && i != m && d.abs() > clear) {
+            let d = ds[i];
+            if d.abs() <= ctol && !(i != 0 && i != m && (d.abs() > clear || i <= from0 || m - i <= from1)) {
                 // Only an end may lie in the plane.
                 if i != 0 && i != m {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        let ds: Vec<String> = [0, 1, m / 4, m / 2, m - 1, m].iter().map(|&j| format!("{:.2e}", dot(sub(pl[j], po), n))).collect();
+                        let _ = q;
+                        eprintln!("edge {e} of face {f} at contact plane: sample {i}/{m} d {d:.2e} clear {clear:.1e} ctol {ctol:.1e} etol {:.1e} ds {ds:?} {:?} face {:?}", g.edges[e].tol, g.edges[e].curve.as_ref().map(std::mem::discriminant), std::mem::discriminant(&fc.surf));
+                    }
                     return dbg("an edge touches a contact plane");
                 }
                 continue;
@@ -1922,6 +2049,19 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             return Some((Vec::new(), Vec::new()));
         }
         return dbg("no faces meet");
+    }
+    if std::env::var_os("BZK_DEBUG_PAIR").is_some() {
+        // Vertices and whole edges on surfaces of the other solid.
+        eprintln!("scale {scale:e} tau {tau:e}");
+        for s in 0..2 {
+            let (g, og) = (solids[s], solids[1 - s]);
+            for (of, fc) in og.faces.iter().enumerate() {
+                let vs: Vec<usize> = (0..g.verts.len()).filter(|&v| implicit(&fc.surf, g.verts[v].p).is_some_and(|d| d.abs() < 1e3 * tau)).collect();
+                if vs.is_empty() { continue }
+                let es: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].curve.as_ref().is_some_and(|c| (0..=8).all(|i| implicit(&fc.surf, c.at(g.edges[e].t0 + (g.edges[e].t1 - g.edges[e].t0) * i as f64 / 8.0)).is_some_and(|d| d.abs() < 1e3 * tau)))).collect();
+                eprintln!("solid {s}: on surface of face {of} ({:?}): {} vertices {:?}, {} whole edges {:?}", std::mem::discriminant(&fc.surf), vs.len(), vs.iter().take(6).map(|&v| (v, implicit(&fc.surf, g.verts[v].p).unwrap())).collect::<Vec<_>>(), es.len(), es.iter().take(12).collect::<Vec<_>>());
+            }
+        }
     }
     let mut doms: [Vec<Option<FDom>>; 2] = [(0..a.faces.len()).map(|_| None).collect(), (0..b.faces.len()).map(|_| None).collect()];
     // Faces of both solids on a common plane: their boundaries there are handled by the
@@ -2432,13 +2572,41 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             }
                             return None;
                         };
+                        let mut roots = roots;
                         // Touches: refused unless clearly outside the other face.
                         for t in TOUCH_T.with(|x| x.borrow().clone()) {
                             let p = c.at(t);
+                            // An edge in a contact plane against a face that meets that plane
+                            // only along its own edges there: they meet only at the contact
+                            // points, found in the plane.
+                            if let Some(cp) = &copl {
+                                let mut apart = false;
+                                for &k in &cp.edge_pl[s as usize][e] {
+                                    apart = apart || (cp.face_pl[1 - s as usize][of] != Some(k) && copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl) == Some(true));
+                                }
+                                if apart {
+                                    match cp.cv.iter().find(|x| dist(x.p, p) <= 1e4 * tau) {
+                                        None => continue,
+                                        // At a contact point on this edge and an edge of the face
+                                        // (a blend tangent to the plane there): it meets the face
+                                        // in that point.
+                                        Some(x) => {
+                                            let me = x.on.iter().find(|o| o.0 == s as usize && o.1 == e);
+                                            let ot = x.on.iter().any(|o| o.0 == 1 - s as usize && og.faces[of].wires.iter().flatten().any(|y| y.0 == o.1));
+                                            if let (Some(&(_, _, tc)), true) = (me, ot) {
+                                                if !roots.iter().any(|&r| dist(c.at(r), x.p) < 1e4 * tau) {
+                                                    roots.push(tc);
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             let cls = dm.classify(osurf, p, margin).or_else(|| dm.classify_tight(osurf, p, scale));
                             if std::env::var_os("BZK_DEBUG").is_some() {
-                                eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?}", cls.map(|r| r.0));
+                                eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl)).collect::<Vec<_>>()), osurf, c);
                             }
                             if cls.map(|r| r.0) != Some(false) {
                                 return dbg("an edge touches the other surface");
@@ -4482,6 +4650,36 @@ fn poly_param(c: &Comp, p: P3) -> (f64, f64) {
     best
 }
 
+/// Points no ray decides are put against a mesh of the solid (BZK_NO_MESH_CLASS: refused).
+fn mesh_class_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MESH_CLASS").is_none())
+}
+
+/// A box that surely holds a face: that of its edges and surface, and for a torus or a spline
+/// (which rays can only miss) the whole surface's, a spline's from its poles.
+fn ray_box(g: &GBrep, f: usize) -> (P3, P3) {
+    let (mut lo, mut hi) = face_box(g, f);
+    match &g.faces[f].surf {
+        Surface::Torus(ax, a, r) => {
+            let z = unit(ax.z);
+            for k in 0..3 {
+                let h = a.abs() * (1.0 - z[k] * z[k]).max(0.0).sqrt() + r.abs();
+                lo[k] = lo[k].max(ax.o[k] - h);
+                hi[k] = hi[k].min(ax.o[k] + h);
+            }
+        }
+        Surface::Nurbs(ns) if ns.pw.iter().all(|q| q[3] > 0.0) => {
+            for k in 0..3 {
+                lo[k] = ns.pw.iter().fold(f64::INFINITY, |m, q| m.min(q[k] / q[3]));
+                hi[k] = ns.pw.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[k] / q[3]));
+            }
+        }
+        _ => {}
+    }
+    (lo, hi)
+}
+
 /// Point-in-solid by ray parity against the exact faces of a solid of planes, cylinders, cones
 /// and spheres: along a ray each surface's quadric is a quadratic, and every hit is classified
 /// against its face's boundary. A ray that passes near a face boundary, touches a surface or
@@ -4490,20 +4688,56 @@ pub(crate) struct RayClass<'a> {
     g: &'a GBrep,
     doms: Vec<std::cell::OnceCell<Option<FDom<'a>>>>,
     boxes: Vec<(P3, P3)>,
+    mesh: std::cell::OnceCell<Option<crate::tess::Mesh>>,
     scale: f64,
 }
 
 impl<'a> RayClass<'a> {
     pub(crate) fn new(g: &'a GBrep, scale: f64) -> Option<RayClass<'a>> {
         for f in &g.faces {
-            if !matches!(f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..)) {
+            let quad = matches!(f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..));
+            if !quad && !mesh_class_on() {
                 return None;
             }
         }
-        Some(RayClass { g, doms: (0..g.faces.len()).map(|_| std::cell::OnceCell::new()).collect(), boxes: (0..g.faces.len()).map(|f| face_box(g, f)).collect(), scale })
+        Some(RayClass { g, doms: (0..g.faces.len()).map(|_| std::cell::OnceCell::new()).collect(), boxes: (0..g.faces.len()).map(|f| ray_box(g, f)).collect(), mesh: std::cell::OnceCell::new(), scale })
     }
 
+    /// Whether p lies inside the solid: by rays, else against a mesh of the solid.
     pub(crate) fn inside(&self, p: P3) -> Option<bool> {
+        self.inside_rays(p).or_else(|| if mesh_class_on() { self.inside_mesh(p) } else { None })
+    }
+
+    /// The winding number of a closed mesh of the solid about p, trusted only where p is farther
+    /// from the mesh than five times its deflection (the solid's surface cannot pass p there).
+    fn inside_mesh(&self, p: P3) -> Option<bool> {
+        let defl = 1e-3 * self.scale;
+        let m = self.mesh.get_or_init(|| crate::tess::tessellate(self.g, defl, 0.3).ok()).as_ref()?;
+        let mut w = 0.0;
+        for t in m.idx.chunks_exact(3) {
+            let v = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+            if crate::gbool::point_tri_dist(p, &v) < 5.0 * defl {
+                return None;
+            }
+            let [a, b, c] = v.map(|q| sub(q, p));
+            let (la, lb, lc) = (len(a), len(b), len(c));
+            let num = dot(a, cross(b, c));
+            let den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+            w += 2.0 * num.atan2(den);
+        }
+        w /= 2.0 * TAU;
+        // A closed mesh winds a whole number of times.
+        if (w - w.round()).abs() > 1e-6 {
+            return None;
+        }
+        match w.round() as i64 {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn inside_rays(&self, p: P3) -> Option<bool> {
         let tau = 1e-9 * self.scale.max(1.0);
         let margin = 1e-5 * self.scale;
         // Fixed, irregular directions (reproducible).
@@ -4530,7 +4764,8 @@ impl<'a> RayClass<'a> {
                     continue;
                 }
                 let s = &face.surf;
-                let c = quadric(s, p)?;
+                // No closed form for this face: a direction whose ray misses its box may do.
+                let Some(c) = quadric(s, p) else { continue 'dir };
                 let fp = quadric(s, add(p, d))?;
                 let fm = quadric(s, sub(p, d))?;
                 let (qa, qb) = (0.5 * (fp + fm) - c, 0.5 * (fp - fm));

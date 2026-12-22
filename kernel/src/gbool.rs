@@ -1246,7 +1246,7 @@ fn inside_mesh(s: &Side, p: P3) -> R<bool> {
 }
 
 /// Distance from p to the triangle t.
-fn point_tri_dist(p: P3, t: &[P3; 3]) -> f64 {
+pub(crate) fn point_tri_dist(p: P3, t: &[P3; 3]) -> f64 {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let n = cross(ab, ac);
@@ -1420,15 +1420,54 @@ fn into_face(g: &GBrep, f: usize, p: P3, t: P3, fw: bool) -> (P3, P3) {
     (unit(cross(n, tu)), out_normal(fc, uv))
 }
 
+/// The farthest a face's boundary gets from the plane through p with normal n (signed).
+fn farthest_off(g: &GBrep, f: usize, p: P3, n: P3) -> f64 {
+    let mut x: f64 = 0.0;
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let Some(c) = &ed.curve else { continue };
+        for i in 0..=16 {
+            let y = dot(sub(c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 16.0), p), n);
+            if y.abs() > x.abs() {
+                x = y;
+            }
+        }
+    }
+    x
+}
+
+/// The direction w into a curved face at p and its outward normal nf there, both turned a little
+/// to the side the face bends to where it is tangent to one of the contact planes (normals
+/// `planes`) it only runs out into: the section found such a face on one side of the plane.
+fn bent(g: &GBrep, f: usize, p: P3, w: P3, nf: P3, planes: &[P3]) -> (P3, P3) {
+    if matches!(g.faces[f].surf, Surface::Plane(_)) {
+        return (w, nf);
+    }
+    for &n in planes {
+        if dot(w, n).abs() < 1e-6 && len(cross(nf, n)) < 1e-6 {
+            let x = farthest_off(g, f, p, n);
+            let w2 = unit(add(w, mul(n, 0.01 * x.signum())));
+            return (w2, unit(sub(nf, mul(w2, dot(nf, w2)))));
+        }
+    }
+    (w, nf)
+}
+
 /// Where the solid g lies at the point p of its edge (tangent t along the edge's curve; inc:
 /// the two faces of g there, each with the direction it uses the edge), seen in the direction v
 /// across the edge from a face with outward normal nf: on one of the two faces (v along it:
 /// with normals alike or opposite), else inside or outside g's wedge there.
-fn wedge_loc(g: &GBrep, inc: &[(usize, bool)], p: P3, t: P3, v: P3, nf: P3) -> R<Loc> {
+fn wedge_loc(g: &GBrep, inc: &[(usize, bool)], p: P3, t: P3, v: P3, nf: P3, planes: &[P3]) -> R<Loc> {
     if inc.len() != 2 {
         return Err("boolean: an edge in contact not used by two faces".into());
     }
-    let fs: Vec<(P3, P3)> = inc.iter().map(|&(f, fw)| into_face(g, f, p, t, fw)).collect();
+    let fs: Vec<(P3, P3)> = inc
+        .iter()
+        .map(|&(f, fw)| {
+            let (w, n) = into_face(g, f, p, t, fw);
+            bent(g, f, p, w, n, planes)
+        })
+        .collect();
     for &(w, n) in &fs {
         let c = dot(v, w);
         if c > 1.0 - 1e-9 {
@@ -2236,14 +2275,21 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
                     let st = if pc.inface.is_some() || pc.along.is_some() {
                         St::On
                     } else {
-                        let p = c.at(0.5 * (pc.t0 + pc.t1));
                         if rays[1 - s].is_none() {
                             rays[1 - s] = Some(crate::gxsect::RayClass::new(solids[1 - s], scale));
                         }
-                        match rays[1 - s].as_ref().and_then(|r| r.as_ref()).and_then(|r| r.inside(p)) {
+                        // Any inner point decides; the next one where rays do not.
+                        let rc = rays[1 - s].as_ref().and_then(|r| r.as_ref());
+                        match rc.and_then(|r| [0.5, 0.37, 0.71, 0.19, 0.86].iter().find_map(|w| r.inside(c.at(pc.t0 + w * (pc.t1 - pc.t0))))) {
                             Some(true) => St::In,
                             Some(false) => St::Out,
-                            None => return Err("boolean: a piece in a contact plane not classified".into()),
+                            None => {
+                                if std::env::var_os("BZK_DEBUG").is_some() {
+                                    let kinds: Vec<_> = solids[1 - s].faces.iter().filter(|f| !matches!(f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..))).map(|f| std::mem::discriminant(&f.surf)).collect();
+                                    eprintln!("unclassified piece: solid {s} edge {e} [{} {}] {:?} .. {:?} ends {:?} {:?} rays {} other faces {} non-quadric {}", pc.t0, pc.t1, c.at(pc.t0), c.at(pc.t1), pc.x0, pc.x1, rays[1 - s].as_ref().is_some_and(|r| r.is_some()), solids[1 - s].faces.len(), kinds.len());
+                                }
+                                return Err("boolean: a piece in a contact plane not classified".into());
+                            }
                         }
                     };
                     cpst[s][e].push(st);
@@ -2411,7 +2457,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
                                     let (w, nf) = into_face(g_of(s), fi, p, unit(d), fw);
                                     let co = other.edges[eo].curve.as_ref().ok_or("boolean: a degenerate edge in contact")?;
                                     let (_, dob) = co.d1(crate::gxsect::param_near(co, p, other.edges[eo].t0, other.edges[eo].t1));
-                                    wedge_loc(other, &incid[1 - s][eo], p, unit(dob), w, nf)?
+                                    let ns = |o: usize, e: usize| -> Vec<P3> { cp.edge_pl[o][e].iter().map(|&k| cp.planes[k].1).collect() };
+                                    let (w, nf) = bent(g_of(s), fi, p, w, nf, &ns(s, e));
+                                    wedge_loc(other, &incid[1 - s][eo], p, unit(dob), w, nf, &ns(1 - s, eo))?
                                 }
                                 None => if cpst[s][e][j] == St::In { Loc::In } else { Loc::Out },
                                 Some(g) => {
@@ -2423,9 +2471,15 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
                                         if dot(nf, ng) > 0.0 { Loc::Same } else { Loc::Opp }
                                     } else {
                                         let (w, _) = into_face(g_of(s), fi, p, unit(d), fw);
-                                        let x = dot(w, ng);
+                                        let mut x = dot(w, ng);
                                         if x.abs() < 1e-6 {
-                                            return Err("boolean: a face tangent to a contact plane".into());
+                                            // Tangent there (a blend): the section found the face
+                                            // on one side of the plane, which its boundary's
+                                            // farthest point tells.
+                                            x = farthest_off(solids[s], fi, p, ng);
+                                            if x.abs() < 1e-5 * scale {
+                                                return Err("boolean: a face tangent to a contact plane".into());
+                                            }
                                         }
                                         if x < 0.0 { Loc::In } else { Loc::Out }
                                     }
@@ -2509,9 +2563,8 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool, coar
                         let t = unit(d);
                         let nf = out_normal(f, f.surf.invert(p, None));
                         let lv = unit(cross(unit(f.surf.normal(0.0, 0.0)), t));
-                        let _ = k;
-                        let kl = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, lv, nf)?);
-                        let kr = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, mul(lv, -1.0), nf)?);
+                        let kl = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, lv, nf, &[cp.planes[k].1])?);
+                        let kr = keeps(s, op, wedge_loc(other, &incid[o][e2], p, t, mul(lv, -1.0), nf, &[cp.planes[k].1])?);
                         if kl == kr {
                             continue;
                         }
@@ -2788,6 +2841,13 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 cands.push((d2(uses[j].uv0, uv), j));
             }
             if cands.is_empty() {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("open boundary on {surf:?}: from vertex {v}");
+                    for (j, us) in uses.iter().enumerate() {
+                        let re = &out.edges[us.e];
+                        eprintln!("  use {j} done {} edge {} v {}->{} {:?} -> {:?} {:?}", done[j], us.e, us.v0, us.v1, out.verts[us.v0].p, out.verts[us.v1].p, re.curve.as_ref().map(std::mem::discriminant));
+                    }
+                }
                 return Err("boolean: a face boundary does not close".into());
             }
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
