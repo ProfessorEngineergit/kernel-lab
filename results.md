@@ -3805,3 +3805,39 @@ Release build, fillet and chamfer complete on both development sets, against the
 chamfer, 4292 and 4386 fillet, 3444 chamfer). No pass lost. From refused to outside the volume range: 6 on
 the first set, 8 on the second, all discussed above. `cargo test --release`: all pass. Not run: the holdout, WebAssembly, any
 timing.
+
+### Refused booleans on the second development set, one by one (2026-12-22, web, builds m35 to m52)
+Kept, each with an opt-out switch unless it only refuses:
+- **Enclosure by Bezier hulls for general surface pairs** (`gfree.rs`, BZK_NO_HULL_SSI, _FIRST): 2684, 2369, 2605, 703.
+- **Sides by the nearest boundary point** (BZK_NO_EDGE_SIDE) and at ends of ruled intervals (BZK_NO_ZERO_SIDE):
+  602, 1373, 2416, 3052.
+- **Corners on planes by angle among all edge ends within tolerance** (BZK_NO_PLANE_NEAR): 2100, 8 of 8.
+- **Disjoint solids with cavities** (`apart_shells`): 1930. **Touching parts parted at import**
+  (BZK_NO_IMPORT_FANS).
+- **Rays through freeform faces** (BZK_NO_FREE_RAY), finite boxes of swept faces, edges that lie in a contact plane
+  beside the other solid: 1672 boss and pocket.
+- **Splines that are planes, quadrics or tori in truth** (`gcanon.rs`, BZK_NO_CANON): fitted at a few places,
+  checked at enough parameters per piece to 1e-8, one side of the normal throughout. 125 faces of 211
+  models, nearly all in 3102 and 2326. 3102 import 35 -> 9 ms, its booleans 1.5-2.8 s (or out of time) -> 0.16-0.31 s,
+  boss and pocket solved. OCCT needs 8.5-15 s for the same booleans.
+- **Stretches of a tangent ruling that are apart** (BZK_NO_TANGENT_SPAN): 130 boss and pocket, 8 and 17 ms.
+- **Splits**: the room for the body is taken from a finer mesh where chords of the coarsest cross. First
+  tried with the boxes of the faces: for freeform faces these are infinite, and the boolean took a tool
+  without finite coordinates for one that touches nothing: one solid, the whole body, instead of two
+  halves. Booleans now refuse such input.
+- **A plane touching a sphere's pole** (BZK_NO_BALL_TOUCH): solved where the face does not hold the pole or meets
+  others there.
+
+Not kept or still refused:
+- 2562 split-mid-z: the plane touches the bottom of a hollow; the upper half would have thickness zero in one
+  point. OCCT returns it, here it stays refused.
+- 543 splits: closure estimate 8.06e-6 against the limit 6e-6; the limit is not loosened.
+- 2416 fuse and cut, 3052 fuse, 703 fuse, 3955 cut-12 are now built and counted as wrong. 2416: OCCT's check mesh is
+  not closed although volumes balance to 1.5e-7 and BRepCheck passes. 3052: BRepCheck calls voids misplaced, as for OCCT's own
+  voids; balance 3e-9. 703 and 3955: self-intersections in the check mesh; OCCT fails on both too.
+- 3102 tessellate counts as wrong: OCCT's volume is of flat splines with a slightly larger outline than
+  their edges (2150.49259 against 2150.49418, faces differ by up to 5e-3 in area). Same with and without
+  `gcanon`; not explained further.
+
+Regression m47 against m34 (boolean, split, 12 holes; both sets; 12 holes and splits of the first set incomplete when compared):
+no pass lost. Second set, booleans: 518 of the 540 OCCT solves (96 %), 14 counted as wrong.

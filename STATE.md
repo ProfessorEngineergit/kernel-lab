@@ -6,6 +6,14 @@ I1a done. Coincident surfaces next: BZK_RULED_SIDES=1 (off until regressed) deci
 contact plane ruled faces and spline blends lie on. WASM is measured warm with
 `node --expose-gc src/run.ts --driver lab-wasm-warm` (bench/). Numbers in results.md.
 
+### 2026-12-22, evening (build m52)
+- Second development set (`BENCH_SET=dev2`), booleans: 96 % of what native OCCT solves; splits 95 %. 14 booleans counted as wrong.
+- Merged: fillets that meet, jumps, oblique ends, two-leg chamfers (`gfillet::chamfer`) and a linear radius
+  (`gfillet::blend_linear`); neither of the last two is wired to the runner or the adapter.
+- In work on branches of their own: STEP import (edges off their faces, several turns), shell.
+- Next: speed of freeform pairs (602, 3047, ftc_07), then all categories, the holdout (totals only) and WebAssembly.
+- `node src/run.ts --resume` continues an interrupted run.
+
 ## Local work — E1v, R1ak, R1al, R1am, R1an
 
 Next check merged face pulls, shell openings and asymmetric chamfers after multi-body STEP import. Profile repeated hide/undo drawing reuse separately from the first hide. Web offer: general coincident surfaces and occurrence-specific STEP labels.
