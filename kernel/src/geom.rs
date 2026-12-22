@@ -1244,7 +1244,37 @@ pub fn pcurve(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             return r;
         }
     }
-    pcurve_fit(c, t0, t1, s, tol, start)
+    let (pc, dev) = pcurve_fit(c, t0, t1, s, tol, start);
+    let dev = if dev.is_finite() && between_on() { dev.max(dev_between(c, t0, t1, s, &pc)) } else { dev };
+    (pc, dev)
+}
+
+fn between_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BETWEEN").is_none())
+}
+
+/// The distance between a curve and its parameter curve on a spline surface, at places that
+/// follow no pattern. The fit's own samples lie at regular fractions, where a surface that is
+/// itself fitted to the curve in equal pieces can meet it exactly and stray between them.
+fn dev_between(c: &Curve, t0: f64, t1: f64, s: &Surface, pc: &PCurve) -> f64 {
+    let Surface::Nurbs(ns) = s else { return 0.0 };
+    // Two a piece of the surface along the way, at least 16.
+    let (a, b) = (pc.at(t0), pc.at(t1));
+    let pieces = |k: &Knots, x: f64, y: f64| {
+        let (lo, hi) = (x.min(y), x.max(y));
+        k.k.windows(2).filter(|w| w[0] < w[1] && w[1] > lo && w[0] < hi).count()
+    };
+    let n = (2 * (pieces(&ns.ku, a[0], b[0]) + pieces(&ns.kv, a[1], b[1]))).clamp(16, 256);
+    let mut m: f64 = 0.0;
+    for k in 0..n {
+        // Multiples of the golden ratio, modulo 1: evenly spread for every n.
+        let t = t0 + (t1 - t0) * (0.5 + k as f64 * 0.618_033_988_749_894_9).fract();
+        let q = pc.at(t);
+        m = m.max(dist(c.at(t), s.at(q[0], q[1])));
+    }
+    // The largest value may lie between them.
+    1.05 * m
 }
 
 fn exact_pc_on() -> bool {
