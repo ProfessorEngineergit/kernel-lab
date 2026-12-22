@@ -25,7 +25,8 @@ fn search_on() -> bool {
 
 /// The projection of an edge onto its face. On a spline surface that winds many times (the flank
 /// of a thread) the search for the first point can end on the wrong turn, and everything after it
-/// follows there. A poor result is tried again from a start found on a grid finer than the turns.
+/// follows there. A poor result is tried again from a start found on a grid finer than the turns;
+/// a useless one also on simpler surfaces, where two sheets may lie closer than the first grid.
 fn searched(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
     let first = in_parts(c, t0, t1, s, tol, hint);
     let Surface::Nurbs(ns) = s else { return first };
@@ -34,21 +35,22 @@ fn searched(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
     }
     let steps = |k: &Knots| (4 * k.distinct().0.len().saturating_sub(1)).max(8);
     let (mu, mv) = (steps(&ns.ku), steps(&ns.kv));
-    if mu.max(mv) <= 24 || mu * mv > 200_000 {
+    if (mu.max(mv) <= 24 && !(first.1 > 1e-2)) || mu * mv > 200_000 {
         return first;
     }
     let ((u0, u1), (v0, v1)) = (ns.ku.domain(), ns.kv.domain());
     let p = c.at(t0 + 1e-3 * (t1 - t0));
-    let mut best = (f64::INFINITY, [u0, v0]);
+    let mut near: Vec<(f64, P2)> = Vec::with_capacity((mu + 1) * (mv + 1));
     for i in 0..=mu {
         for j in 0..=mv {
             let q = [u0 + (u1 - u0) * i as f64 / mu as f64, v0 + (v1 - v0) * j as f64 / mv as f64];
-            let d = dist(s.at(q[0], q[1]), p);
-            if d < best.0 {
-                best = (d, q);
-            }
+            near.push((dist(s.at(q[0], q[1]), p), q));
         }
     }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The closest grid point may lie on the wrong sheet; the foot from each of a few tells.
+    let foot = near.iter().take(16).map(|x| s.invert(p, Some(x.1))).map(|q| (dist(s.at(q[0], q[1]), p), q));
+    let Some(best) = foot.min_by(|a, b| a.0.total_cmp(&b.0)) else { return first };
     let again = in_parts(c, t0, t1, s, tol, Some(best.1));
     if again.1 < 0.5 * first.1 { again } else { first }
 }

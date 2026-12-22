@@ -37,6 +37,24 @@ fn at_end(k: &[f64], p: usize, lines: &[Vec<[f64; 4]>], by: f64) -> Option<(Vec<
     sound.then_some((nk, out))
 }
 
+/// The line of poles at parameter x across lines of poles on knots k of degree p.
+pub(super) fn line_at(k: &[f64], p: usize, lines: &[Vec<[f64; 4]>], x: f64) -> Option<Vec<[f64; 4]>> {
+    let n = lines.len();
+    if k.len() != n + p + 1 || n < p + 1 {
+        return None;
+    }
+    let s = (p..n).rev().find(|&i| k[i] <= x && k[i] < k[i + 1])?;
+    let mut d: Vec<Vec<[f64; 4]>> = lines[s - p..=s].to_vec();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let (lo, hi) = (k[s - p + j], k[s + 1 + j - r]);
+            let a = (x - lo) / (hi - lo);
+            d[j] = d[j - 1].iter().zip(&d[j]).map(|(u, v)| [0, 1, 2, 3].map(|m| (1.0 - a) * u[m] + a * v[m])).collect();
+        }
+    }
+    d.pop()
+}
+
 fn longer(k: &Knots, lines: &[Vec<[f64; 4]>], by: [f64; 2]) -> Option<(Knots, Vec<Vec<[f64; 4]>>)> {
     let (mut kk, mut l) = (k.k.clone(), lines.to_vec());
     if by[1] > 0.0 {

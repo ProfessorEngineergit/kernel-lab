@@ -370,19 +370,25 @@ impl<'a> Imp<'a> {
             }
             Curve::Nurbs(n) => {
                 let (a0, b0) = n.kn.domain();
-                if closed {
+                let ring = dist(c.at(a0), c.at(b0)) < 1e-7_f64.max(1e-9 * len(sub(p1, p0)));
+                if closed && (!ring || dist(c.at(a0), p0) < 1e-7 || !round_on()) {
                     (a0, b0)
+                } else if closed {
+                    // The vertex lies elsewhere on a closed curve than where its parameter starts.
+                    let t0 = around(&c, p0);
+                    if dist(c.at(t0), p0) < dist(c.at(a0), p0) { (t0, t0 + b0 - a0) } else { (a0, b0) }
                 } else {
-                    let mut t0 = c.project(p0, None);
-                    let mut t1 = c.project(p1, None);
+                    let find = |p: P3| if ring && round_on() { around(&c, p) } else { c.project(p, None) };
+                    let (mut t0, mut t1) = (find(p0), find(p1));
                     if t1 <= t0 {
                         // On a closed curve a vertex at its start is also at its end.
-                        let closed_curve = dist(c.at(a0), c.at(b0)) < 1e-7_f64.max(1e-9 * len(sub(p1, p0)));
                         let span = b0 - a0;
-                        if closed_curve && (b0 - t0).abs() < 1e-9 * span {
+                        if ring && (b0 - t0).abs() < 1e-9 * span {
                             t0 = a0;
-                        } else if closed_curve && (t1 - a0).abs() < 1e-9 * span {
+                        } else if ring && (t1 - a0).abs() < 1e-9 * span {
                             t1 = b0;
+                        } else if ring && round_on() {
+                            t1 += span;
                         }
                     }
                     if t1 <= t0 {
@@ -395,6 +401,15 @@ impl<'a> Imp<'a> {
                 }
             }
         };
+        if let (Curve::Nurbs(n), true) = (&c, std::env::var_os("BZK_DEBUG").is_some()) {
+            eprintln!("spline edge {} #{id} closed {closed} t {t0} {t1} domain {:?} vertices {v0} {v1} off {:e} {:e} gap {:e}", self.b.edges.len(), n.kn.domain(), dist(c.at(t0), p0), dist(c.at(t1), p1), dist(c.at(n.kn.domain().0), c.at(n.kn.domain().1)));
+        }
+        if let Curve::Nurbs(n) = &mut c {
+            // Over the end of a closed curve: it goes round, as the edge does.
+            if t1 > n.kn.domain().1 {
+                n.periodic = true;
+            }
+        }
         let gap = dist(c.at(t0), p0).max(dist(c.at(t1), p1));
         self.b.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
         let ei = self.b.edges.len() - 1;
@@ -585,6 +600,24 @@ fn periodic_in() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PERIODIC_IN").is_none())
 }
 
+/// The parameter nearest p on a closed B-spline curve. The search stops at the ends of the domain,
+/// though the curve goes on at the other one.
+fn around(c: &Curve, p: P3) -> f64 {
+    let (a, b) = c.domain();
+    let t = c.project(p, None);
+    if t > a && t < b {
+        return t;
+    }
+    let other = c.project(p, Some(if t <= a { b } else { a }));
+    if dist(c.at(other), p) < dist(c.at(t), p) { other } else { t }
+}
+
+/// Edges over the end of a closed B-spline curve.
+fn round_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ROUND_EDGE").is_none())
+}
+
 fn snap_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_SNAP").is_some())
@@ -625,7 +658,8 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
         }
         (Surface::Extrusion(bc, d), 0) => Some(Curve::Line { p: bc.at(c), d: *d }),
         (Surface::Nurbs(n), _) => {
-            // The boundary row of poles at the domain's start (a clamped end).
+            // The boundary row of poles at the domain's start; knots that go on beyond the domain
+            // leave the surface's edge inside the net.
             let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
             let (a, b) = ka.domain();
             if ((c - a) / (b - a) - ((c - a) / (b - a)).round()).abs() > 1e-9 {
@@ -633,7 +667,10 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
             }
             let nv = n.kv.n();
             let m = kb.n();
-            let q: Vec<[f64; 4]> = (0..m).map(|j| if dir == 0 { n.pw[j] } else { n.pw[j * nv] }).collect();
+            let row = |i: usize| -> Vec<[f64; 4]> { (0..m).map(|j| if dir == 0 { n.pw[i * nv + j] } else { n.pw[j * nv + i] }).collect() };
+            let q = if ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
+                extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), a)?
+            };
             let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
             let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
             let (ks, ms) = kb.distinct();
@@ -1027,6 +1064,41 @@ impl<'a> Imp<'a> {
         (lo, hi)
     }
 
+    /// The place of edge e near t where its point on face f really has the parameter c. The fitted
+    /// curve that gave t may lie along the edge by its tolerance; both parts are fitted again and
+    /// would end that far beside the seam.
+    fn exactly_at(&self, f: usize, e: usize, t: f64, dir: usize, c: f64, per: f64) -> f64 {
+        let (Some((pc, _)), Some(curve)) = (self.pcs.get(&(e, f)), &self.b.edges[e].curve) else { return t };
+        let surf = &self.b.faces[f].surf;
+        let (t0, t1) = (self.b.edges[e].t0, self.b.edges[e].t1);
+        let h = 1e-6 * (t1 - t0);
+        let rate = (pc.at((t + h).min(t1))[dir] - pc.at((t - h).max(t0))[dir]) / ((t + h).min(t1) - (t - h).max(t0));
+        let off = |t: f64| {
+            let d = surf.invert(curve.at(t), Some(pc.at(t)))[dir] - c;
+            d - per * (d / per).round()
+        };
+        let beside = |d: f64| {
+            let (_, su, sv) = surf.d1(pc.at(t)[0], pc.at(t)[1]);
+            d.abs() * len(if dir == 0 { su } else { sv })
+        };
+        let first = off(t);
+        if !(beside(first) > 2e-8) || !(rate.abs() > 0.0) || std::env::var_os("BZK_NO_EXACT_SEAM").is_some() {
+            return t;
+        }
+        let (mut best, mut x) = ((first.abs(), t), t);
+        for _ in 0..5 {
+            x -= off(x) / rate;
+            if !(x > t0 && x < t1) {
+                break;
+            }
+            let d = off(x).abs();
+            if d < best.0 {
+                best = (d, x);
+            }
+        }
+        best.1
+    }
+
     /// The index of the use of wire `wi` starting at parameter c (direction `dir`, modulo the
     /// period), creating a vertex there (moving a ring's only vertex, or splitting an edge).
     /// A loop that passes c several times (the end of a thread) is met where it lies furthest
@@ -1088,13 +1160,14 @@ impl<'a> Imp<'a> {
         let (_, k, t) = hit.ok_or("seam: no crossing on the loop")?;
         let (e, _) = w[k];
         let ed = self.b.edges[e].clone();
+        let t = self.exactly_at(f, e, t, dir, c, per);
         let ring = w.len() == 1 && ed.v0 == ed.v1 && ed.curve.as_ref().and_then(|c| c.period()).is_some();
         let shared = self.b.edges.iter().enumerate().any(|(i, x)| i != e && (x.v0 == ed.v0 || x.v1 == ed.v0));
         if ring && !shared {
             let pnew = ed.curve.as_ref().unwrap().at(t);
             let ee = &mut self.b.edges[e];
+            ee.t1 = t + (ee.t1 - ee.t0);
             ee.t0 = t;
-            ee.t1 = t + TAU;
             self.b.verts[ed.v0].p = pnew;
             self.pcs.retain(|q, _| q.0 != e);
             return Ok(0);
@@ -1712,7 +1785,7 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
                     let (a, b) = ends(&pc, &im.b.edges[e], fw);
                     let sh = chained[k].0[j];
                     let kind = match &im.b.edges[e].curve { None => "degen", Some(Curve::Line { .. }) => "line", Some(Curve::Circle { .. }) => "circle", Some(Curve::Ellipse { .. }) => "ellipse", Some(Curve::Nurbs(_)) => "nurbs" };
-                    eprintln!("  w{} e{} {} fw {} ({:.4},{:.4}) -> ({:.4},{:.4})", k, e, kind, fw, a[0] + sh[0], a[1] + sh[1], b[0] + sh[0], b[1] + sh[1]);
+                    eprintln!("  w{} e{} {} fw {} v{} v{} ({:.4},{:.4}) -> ({:.4},{:.4})", k, e, kind, fw, im.b.edges[e].v0, im.b.edges[e].v1, a[0] + sh[0], a[1] + sh[1], b[0] + sh[0], b[1] + sh[1]);
                 }
             }
         }
