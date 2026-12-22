@@ -398,6 +398,36 @@ fn touches(t: f64, range: (f64, f64)) -> bool {
     copies(t, Some(TAU), range.0, range.1, 1e-6).iter().any(|&x| x > range.0 + 1e-6 && x < range.1 - 1e-6)
 }
 
+/// The side a spherical face lies on whose pole touches the plane, when the touch cuts nothing: the
+/// face does not reach that pole, or has it at a corner with other faces, or holds it inside with the
+/// material in the ball (there the plane meets the solid in that one point; round a hollow the cut
+/// would touch itself).
+fn ball_touch(g: &GBrep, fi: usize, pl: &Pl, tau: f64, vr: (f64, f64)) -> Option<i8> {
+    let f = &g.faces[fi];
+    let Surface::Sphere(ax, r) = &f.surf else { return None };
+    if std::env::var_os("BZK_NO_BALL_TOUCH").is_some() {
+        return None;
+    }
+    let (a, h0) = (dot(ax.z, pl.n), pl.h(ax.o));
+    if dot(ax.x, pl.n).hypot(dot(ax.y, pl.n)) * r > tau || (h0.abs() - r).abs() > tau {
+        return None;
+    }
+    let side = if h0 > 0.0 { 1 } else { -1 };
+    // The pole towards the plane.
+    let top = -h0 * a > 0.0;
+    let off = |v: f64| (0.5 * PI - v.abs()) * r > 1e3 * tau;
+    let reached = if top { !off(vr.1.max(0.0)) } else { !off(vr.0.min(0.0)) };
+    if !reached {
+        return Some(side);
+    }
+    let pole = add(ax.o, mul(ax.z, if top { *r } else { -r }));
+    let shared = |v: usize| g.faces.iter().enumerate().any(|(k, x)| k != fi && x.wires.iter().flatten().any(|u| g.edges[u.0].v0 == v || g.edges[u.0].v1 == v));
+    let mut at = (0..g.verts.len()).filter(|&v| dist(g.verts[v].p, pole) <= 1e3 * tau);
+    let v = at.next()?;
+    // Where other faces meet it at the pole, the cut there is theirs.
+    (at.next().is_none() && (!f.rev || shared(v))).then_some(side)
+}
+
 /// Zero set of h on a face's surface; `ur`, `vr` are the face's parameter ranges (from its
 /// boundary) for placing periodic copies.
 fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64, f64)) -> R<Zero> {
@@ -1487,7 +1517,10 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
         }
         let has = |s: i8| all.iter().any(|it| it.sign == s);
         let part_of = |s: i8| if s < 0 { 0 } else { 1 };
-        let mut zero = zero_set(&f.surf, &pl, tau, scale, ur, vr)?;
+        let mut zero = match ball_touch(g, fi, &pl, tau, vr) {
+            Some(side) => Zero::Side(side),
+            None => zero_set(&f.surf, &pl, tau, scale, ur, vr)?,
+        };
         // Events: where the boundary meets the plane, at the surface's parameters of the exact
         // point (a parameter curve may drift along its edge).
         let at = |v: usize, hint: P2| -> P2 {
