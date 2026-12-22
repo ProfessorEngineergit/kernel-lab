@@ -168,6 +168,7 @@ fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
     let count = |k: &Knots, lo: f64, hi: f64| (2 * k.k.windows(2).filter(|x| x[0] < x[1] && x[1] > lo && x[0] < hi).count()).clamp(3, 12);
     let (nu, nv) = (count(&n.ku, bb[0], bb[2]), count(&n.kv, bb[1], bb[3]));
     let mut best = [f64::INFINITY; 2];
+    let mut twist: f64 = 0.0;
     for i in 0..nu {
         for j in 0..nv {
             let q = [bb[0] + w[0] * (i as f64 + 0.5) / nu as f64, bb[1] + w[1] * (j as f64 + 0.5) / nv as f64];
@@ -178,6 +179,12 @@ fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
                 continue;
             }
             let nn = mul(nn, 1.0 / ln);
+            // The twist: over a cell a by b the surface leaves its chords by a b |s_uv . n| / 4 and
+            // the normal turns by b |s_uv . n| / |s_u| along u's lines. Straight in both parameters
+            // (a wall of lines between skew edges) a face has no other sag.
+            let h = 0.25 * w[1] / nv as f64;
+            let (da, db) = (s.d1(q[0], q[1] - h), s.d1(q[0], q[1] + h));
+            twist = twist.max(dot(sub(db.1, da.1), nn).abs() / (2.0 * h));
             for d in 0..2 {
                 let h = 0.25 * w[d] / if d == 0 { nu } else { nv } as f64;
                 let mut a = q;
@@ -194,7 +201,9 @@ fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
             }
         }
     }
-    (best[0], best[1])
+    let (a, b) = (best[0].min(w[0]), best[1].min(w[1]));
+    let over = (twist * a * b / (2.0 * defl)).sqrt();
+    if over > 1.0 { (a / over, b / over) } else { (best[0], best[1]) }
 }
 
 fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {

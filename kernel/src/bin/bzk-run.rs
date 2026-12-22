@@ -453,6 +453,74 @@ fn split_poly(a: &Solid, o: P3, n: P3) -> Result<Solid, Fail> {
 }
 
 fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
+    let r = known_step(line, shapes);
+    // What the prisms and solids of revolution do not cover, or cannot trace: general solids.
+    let open = match &r { Err(Fail::Unsupported(_)) => true, Err(Fail::Error(e)) => e.starts_with("2d:"), _ => false };
+    match line.split_whitespace().next() {
+        Some("extrude" | "revolve" | "loft" | "sweep") if open && std::env::var_os("BZK_NO_CREATE").is_none() => create(line),
+        _ => r,
+    }
+}
+
+/// A profile with every kind of segment.
+fn profile_any(t: &mut Tok) -> Result<bzk::gcreate::Profile, Fail> {
+    use bzk::gcreate::Seg2;
+    if t.word()? != "P" {
+        return Err(Fail::Error("profile".into()));
+    }
+    let (o, n, x) = (t.p3()?, t.p3()?, t.p3()?);
+    let mut loops = Vec::new();
+    for _ in 0..t.int()? {
+        let mut l = Vec::new();
+        for _ in 0..t.int()? {
+            let k = t.word()?;
+            let mut p2 = || -> Result<[f64; 2], String> { Ok([t.num()?, t.num()?]) };
+            l.push(match k {
+                "l" => Seg2::Line { a: p2()?, b: p2()? },
+                "a" => Seg2::Arc { a: p2()?, m: p2()?, b: p2()? },
+                "c" => Seg2::Circle { c: p2()?, r: t.num()? },
+                "s" => { let n = t.int()?; Seg2::Spline { poles: (0..n).map(|_| Ok([t.num()?, t.num()?])).collect::<Result<_, String>>()? } }
+                "e" => {
+                    let (c, major) = (p2()?, p2()?);
+                    let (minor, from, sweep) = (t.num()?, t.num()?, t.num()?);
+                    Seg2::Ellipse { c, major, minor, arc: if t.int()? == 1 { None } else { Some((from, sweep)) } }
+                }
+                k => return Err(Fail::Unsupported(format!("segment {k}"))),
+            });
+        }
+        loops.push(l);
+    }
+    Ok(bzk::gcreate::Profile { o, n, x, loops })
+}
+
+/// General solids from sketches (gcreate).
+fn create(line: &str) -> Result<Shape, Fail> {
+    let mut t = Tok { it: line.split_whitespace() };
+    let r = match t.word()? {
+        "extrude" => {
+            let p = profile_any(&mut t)?;
+            let (d, taper) = (t.num()?, t.num()?);
+            if taper == 0.0 { bzk::gcreate::extrude(&p, d) } else { bzk::gcreate::taper(&p, d, taper.to_radians()) }
+        }
+        "revolve" => {
+            let p = profile_any(&mut t)?;
+            bzk::gcreate::revolve(&p, t.p3()?, t.p3()?, t.num()?, t.num()?)
+        }
+        "loft" => {
+            let ruled = t.int()? == 1;
+            let ps = (0..t.int()?).map(|_| profile_any(&mut t)).collect::<Result<Vec<_>, _>>()?;
+            bzk::gcreate::loft(&ps, ruled)
+        }
+        _ => {
+            let (p, path) = (profile_any(&mut t)?, profile_any(&mut t)?);
+            bzk::gcreate::sweep(&p, &path)
+        }
+    };
+    r.map(Shape::G).map_err(Fail::Unsupported)
+}
+
+/// The steps over prisms, solids of revolution, planar solids and general B-reps.
+fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let mut t = Tok { it: line.split_whitespace() };
     let op = t.word()?;
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
@@ -681,9 +749,20 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let flip = rx * hy - ry * hx < 0.0;
             let f = |q: [f64; 2]| [r0 + rx * q[0] + ry * q[1], h0 + hx * q[0] + hy * q[1]];
             let r = map_region(&region, &f, flip);
-            let lo = r.iter().flatten().flatten().map(|g| g.a()[0].min(g.b()[0])).fold(f64::INFINITY, f64::min);
-            if lo < -1e-9 * (1.0 + rmax.abs()) {
+            let eps = 1e-9 * (1.0 + rmax.abs());
+            if r.iter().flatten().flatten().any(|g| least_r(g) < -eps) {
                 return Err(Fail::Unsupported("profile crosses the axis".into()));
+            }
+            // Holes are hollows, and an outline that meets the axis in single points needs a corner
+            // for each of its sides: both are solids of their own kind.
+            let on = |g: &Seg| matches!(g, Seg::Line { a, b } if a[0].abs() <= eps && b[0].abs() <= eps);
+            let point = |l: &[Seg]| (0..l.len()).any(|i| {
+                let (g, next) = (&l[i], &l[(i + 1) % l.len()]);
+                let inner = least_r(g) <= eps && g.a()[0] > eps && g.b()[0] > eps;
+                inner || (g.b()[0] <= eps && !on(g) && !on(next))
+            });
+            if r.iter().any(|part| part.len() > 1) || r.iter().flatten().any(|l| point(l)) {
+                return Err(Fail::Unsupported("revolve of a holed outline or one that meets the axis in a point".into()));
             }
             Ok(Shape::Lathe(Lathe::new(ao, ad, e, r)))
         }
@@ -754,6 +833,9 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let w = |q: [f64; 2]| add(po, add(mul(px, q[0]), mul(py, q[1])));
             let d = sub(w(*b), w(*a));
             let len = dot(d, d).sqrt();
+            if dot(sub(w(*a), o), unit(n)).abs() > 1e-9 * (1.0 + len) {
+                return Err(Fail::Unsupported("sweep path starting off the profile's plane".into()));
+            }
             let c = dot(unit(d), n);
             if (c.abs() - 1.0).abs() > 1e-12 {
                 return Err(Fail::Unsupported("sweep oblique to the profile".into()));
@@ -762,6 +844,22 @@ fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         }
         other => Err(Fail::Unsupported(other.to_string())),
     }
+}
+
+/// The least first coordinate on a segment (its radius in a meridian plane).
+fn least_r(g: &Seg) -> f64 {
+    let ends = g.a()[0].min(g.b()[0]);
+    let Seg::Arc { c, r, a, b, ccw } = *g else { return ends };
+    if a == b {
+        return c[0] - r;
+    }
+    let turn = |p: [f64; 2], q: [f64; 2]| {
+        let t = (q[1] - c[1]).atan2(q[0] - c[0]) - (p[1] - c[1]).atan2(p[0] - c[0]);
+        t.rem_euclid(std::f64::consts::TAU)
+    };
+    let (from, to) = if ccw { (a, b) } else { (b, a) };
+    let left = [c[0] - r, c[1]];
+    if turn(from, left) <= turn(from, to) { left[0] } else { ends }
 }
 
 fn perp(a: P3) -> P3 {
@@ -1272,4 +1370,38 @@ fn keep_the_profile_seam_when_building_a_bore() {
     let g = drilled_prism(&p).unwrap();
     assert!(g.verts.iter().any(|v| v.p == [4., 6., -1.]));
     assert!((bzk::gmass::volume(&g).unwrap() - 3. * (64. - 4. * std::f64::consts::PI)).abs() < 1e-7);
+}
+
+#[cfg(test)]
+mod sketch_tests {
+    use super::*;
+
+    fn volume(line: &str) -> f64 {
+        match run_step(line, &[]) {
+            Ok(Shape::G(g)) => {
+                assert_eq!(g.solids.len(), 1, "{line}");
+                bzk::gmass::volume(&g).unwrap().abs()
+            }
+            Ok(_) => panic!("fast arm: {line}"),
+            Err(_) => panic!("refused: {line}"),
+        }
+    }
+
+    #[test]
+    fn revolves_and_sweeps_the_fast_arms_get_wrong() {
+        use std::f64::consts::PI;
+        let quad = |x0: f64, y0: f64, x1: f64, y1: f64| format!("4 l {x0} {y0} {x1} {y0} l {x1} {y0} {x1} {y1} l {x1} {y1} {x0} {y1} l {x0} {y1} {x0} {y0}");
+        // A ring of 4 x 4 at radius 6 with a hollow of 2 x 2: one solid.
+        let v = volume(&format!("revolve P 0 0 0 0 0 1 1 0 0 2 {} {} 0 0 0 0 1 0 {} 0", quad(4., -2., 8., 2.), quad(5., -1., 7., 1.), 2.0 * PI));
+        assert!((v - 2.0 * PI * 6.0 * 12.0).abs() < 1e-6, "{v}");
+        // A diamond that meets the axis in one point: turned all round it touches itself there.
+        let line = format!("revolve P 0 0 0 0 0 1 1 0 0 1 4 l 0 0 2 -2 l 2 -2 4 0 l 4 0 2 2 l 2 2 0 0 0 0 0 0 1 0 {} 0", 2.0 * PI);
+        assert!(run_step(&line, &[]).is_err());
+        // Turned by one radian it is a solid.
+        let v = volume("revolve P 0 0 0 0 0 1 1 0 0 1 4 l 0 0 2 -2 l 2 -2 4 0 l 4 0 2 2 l 2 2 0 0 0 0 0 0 1 0 1 0");
+        assert!((v - 16.0).abs() < 1e-6, "{v}");
+        // A straight path that starts below the outline's plane.
+        let v = volume(&format!("sweep P 0 0 0 0 0 1 1 0 0 1 {} P 0 0 0 0 1 0 1 0 0 1 1 l 0 3 0 -7", quad(-1., -1., 1., 1.)));
+        assert!((v - 40.0).abs() < 1e-6, "{v}");
+    }
 }
