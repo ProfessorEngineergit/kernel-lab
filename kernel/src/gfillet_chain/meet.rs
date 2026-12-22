@@ -1,0 +1,355 @@
+//! Blended edges that meet at a sharp vertex.
+//!
+//! - Two, the third edge there sharp: a mitre. Both blends touch the common face T, where their
+//!   contact lines meet; from there they are cut by one another, down to the first blend's contact
+//!   with its other face A. If the second one ends further down the third edge, it goes on alone,
+//!   cut by A. The two runs are joined into one, with the mitre as a joint.
+//! - All three, between planes: the ball stands still and leaves a triangle of a sphere, a chamfer
+//!   a flat one. Each run ends on a side of it.
+
+use super::*;
+use crate::gfillet_chain::over::root;
+
+/// A vertex where three blends end.
+#[derive(Clone)]
+pub(super) struct Corner {
+    pub(super) v: usize,
+    /// The contact point in each face: a new vertex.
+    pub(super) at: [(usize, usize); 3],
+    /// The ball's centre.
+    c: Option<P3>,
+    /// Sides made so far.
+    sides: Vec<usize>,
+}
+
+/// Joints of the runs' ends with one another (off: BZK_NO_BLEND_MEET).
+fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_MEET").is_none())
+}
+
+/// Whether runs that meet are followed to their end even where the direct construction can blend the
+/// picked edges alone (opt-in: BZK_BLEND_MEET_FIRST). It is what runs that do not meet do, and OCCT.
+pub(super) fn first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_BLEND_MEET_FIRST").is_some())
+}
+
+const APART: &str = "blend: neighbouring blends do not meet at a corner";
+
+impl Ctx {
+    /// The run through e0, taken on over mitres at its ends to other runs of the `blended` edges.
+    pub(super) fn whole(&self, e0: usize, picks: &[usize], blended: &[usize]) -> R<(Vec<Seg>, bool)> {
+        let (mut run, closed) = self.run(e0, picks)?;
+        if closed || !on() {
+            return Ok((run, closed));
+        }
+        let live = live_edges(&self.g);
+        for end in [1, 0] {
+            loop {
+                let l = if end == 1 { run.last().unwrap() } else { &run[0] };
+                let v = l.v[end];
+                let at = at_vertex(&self.g, &live, v);
+                let next: Vec<usize> = at.iter().copied().filter(|x| *x != l.e && blended.contains(x)).collect();
+                let &[x] = &next[..] else { break };
+                if at.len() != 3 {
+                    break;
+                }
+                let start = if end == 1 { &run[0] } else { run.last().unwrap() };
+                if x == start.e && start.v[1 - end] == v && run.len() > 1 {
+                    run[0].mitre[0] = true;
+                    run.last_mut().unwrap().mitre[1] = true;
+                    return Ok((run, true));
+                }
+                if run.iter().any(|s| s.e == x) {
+                    return Err("blend: a run of edges meets itself".into());
+                }
+                let (mut more, _) = self.run(x, picks)?;
+                let e = if end == 1 { 0 } else { more.len() - 1 };
+                if more[e].e != x || more[e].v[1 - end] != v {
+                    // The other way round.
+                    more = more.iter().rev().map(|s| self.seg(s.e, s.v[1], s.picked)).collect::<R<_>>()?;
+                    self.give_legs(&mut more)?;
+                }
+                if end == 1 {
+                    run.last_mut().unwrap().mitre[1] = true;
+                    more[0].mitre[0] = true;
+                    run.extend(more);
+                } else {
+                    run[0].mitre[0] = true;
+                    more.last_mut().unwrap().mitre[1] = true;
+                    more.extend(run);
+                    run = more;
+                }
+            }
+        }
+        Ok((run, false))
+    }
+
+    /// Where contact line i of s, near its end, meets contact line j of q in their common flat face:
+    /// the length along s.
+    pub(super) fn contacts_meet(&self, s: &Seg, end: usize, i: usize, q: &Seg, j: usize) -> R<f64> {
+        let f = |a: f64| q.across(j, q.coords(s.point(a, s.contact(i))).1);
+        let mut a = end as f64 * s.len;
+        let h = 1e-4 * s.size;
+        for _ in 0..50 {
+            let fa = f(a);
+            if fa.abs() < 1e-13 * self.scale {
+                break;
+            }
+            let k = (f(a + h) - f(a - h)) / (2.0 * h);
+            if k.abs() < 1e-3 {
+                return Err(APART.into());
+            }
+            a -= fa / k;
+        }
+        if f(a).abs() > 0.1 * self.tol || (a - end as f64 * s.len).abs() > 0.5 * s.len.max(4.0 * s.size) {
+            return Err(APART.into());
+        }
+        Ok(a)
+    }
+
+    /// The curve in which the blends of s and q meet, from their common face (side t, point pt) down to
+    /// pa, and how far it strays from them.
+    pub(super) fn crease(&self, segs: [&Seg; 2], surfs: [&Surface; 2], t: usize, pt: P3, pa: P3) -> R<((Curve, f64, f64), f64)> {
+        let [s, q] = segs;
+        let straight = |s: &Seg| matches!(s.path, Path::Line { .. });
+        let (curve, dev) = if !self.fillet && straight(s) && straight(q) {
+            ((Curve::Line { p: pt, d: unit(sub(pa, pt)) }, 0.0, dist(pt, pa)), 0.0)
+        } else if straight(s) && straight(q) {
+            // In the plane that mirrors one blend's axis into the other's.
+            let Surface::Cyl(ax, r) = surfs[0] else { return Err(APART.into()) };
+            let z = unit(add(s.dir_at(0.0), q.dir_at(0.0)));
+            let c = crate::gfillet::cyl_plane(ax, *r, &Ax::new(pt, z, None), pt, pa)?;
+            let u0 = c.project(pt, None);
+            let u1 = c.project(pa, Some(u0));
+            let u1 = u1 + TAU * ((u0 - u1) / TAU).round();
+            if !(u1 > u0) {
+                return Err("blend: a mitre arc of unexpected span".into());
+            }
+            let on = |s: &Seg, p: P3| s.beyond(s.coords(p).1).abs();
+            let mut dev = dist(c.at(u0), pt).max(dist(c.at(u1), pa));
+            for j in 0..=8 {
+                let p = c.at(u0 + (u1 - u0) * j as f64 / 8.0);
+                dev = dev.max(on(s, p)).max(on(q, p));
+            }
+            ((c, u0, u1), dev)
+        } else {
+            // Ruling by ruling of a straight blend, if there is one.
+            let m = usize::from(!straight(s));
+            let (u, w) = (segs[m], surfs[1 - m]);
+            let hint = w.invert(pt, None);
+            let (c, u0, u1, dev, _) = self.cut(u, surfs[m], w, (t as f64, pt), (u.phi(u.coords(pa).1), pa), hint)?;
+            ((c, u0, u1), dev)
+        };
+        if dev > 50.0 * self.tol {
+            return Err(APART.into());
+        }
+        Ok((curve, dev))
+    }
+
+    /// The mitre between s and q, whose end 0 it is: the caps of both. Changes the third edge and
+    /// the face the second cut lies in.
+    pub(super) fn mitre(&mut self, s: &Seg, q: &Seg, surfs: [&Surface; 2]) -> R<[Cap; 2]> {
+        if s.sweep.is_some() || q.sweep.is_some() {
+            return Err("blend: a mitre at a rounded corner".into());
+        }
+        let v = s.v[1];
+        let old = self.g.clone();
+        let live = live_edges(&old);
+        let t = (0..2).find(|&i| s.f[i] == q.f[i] && s.f[1 - i] != q.f[1 - i]).ok_or("blend: two blends at a vertex share no face")?;
+        let o = 1 - t;
+        let x = Self::side_edge(&old, &live, v, s.f[o], q.f[o])?;
+        if !matches!(old.faces[s.f[t]].surf, Surface::Plane(_)) {
+            return Err("blend: a mitre over a curved face".into());
+        }
+        // The common face's point.
+        let at = [self.contacts_meet(s, 1, t, q, t)?, self.contacts_meet(q, 0, t, s, t)?];
+        let pt = s.point(at[0], s.contact(t));
+        if dist(pt, q.point(at[1], q.contact(t))) > 10.0 * self.tol {
+            return Err(APART.into());
+        }
+        // Where either contact line reaches the third edge.
+        let ed = &old.edges[x];
+        let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
+        let t0 = if ed.v0 == v { ed.t0 } else { ed.t1 };
+        let mut par = [0.0; 2];
+        for (k, w) in [s, q].into_iter().enumerate() {
+            par[k] = first_crossing(ed, v, w.t, &|p| w.across(o, w.coords(p).1), &|_| true).flatten().ok_or("blend: the blend runs past a side edge")?;
+        }
+        let p = par.map(|t| c.at(t));
+        let one = dist(p[0], p[1]) < 10.0 * self.tol;
+        // The blend that ends first, and the other.
+        let k = usize::from((par[1] - t0).abs() < (par[0] - t0).abs());
+        let segs = [s, q];
+        let (a, b) = (segs[k], segs[1 - k]);
+        let (mut pa, mut ea) = (p[k], a.coords(p[k]).0);
+        if !one {
+            // On a's contact line, into the solid as seen from the end of the third edge: there b's
+            // surface comes up to the face.
+            let g = |l: f64| b.beyond(b.coords(a.point(l, a.contact(o))).1);
+            let back = if k == 0 { 1.0 } else { -1.0 };
+            let reflex = (at[k] - (1 - k) as f64 * a.len) * back > 0.0;
+            let dir = if reflex { back } else { -back };
+            let l = root(&g, ea, dir, 4.0 * (a.t + b.t)).ok_or(APART)?;
+            (ea, pa) = (l, a.point(l, a.contact(o)));
+            let f = b.phi(b.coords(pa).1);
+            if !(f > 1e-6 && f < 1.0 - 1e-6) {
+                return Err(APART.into());
+            }
+        }
+        let (curve, dev) = self.crease(segs, surfs, t, pt, pa)?;
+        let vt = self.vert(pt, 0.0);
+        let va = self.vert(pa, 0.0);
+        let e = self.edge(curve, vt, va);
+        self.g.edges[e].tol = self.tol.max(1.5 * dev);
+        let edge_of = |ks: Vec<(usize, bool)>| if t == 0 { ks } else { ks.into_iter().rev().map(|(e, fw)| (e, !fw)).collect() };
+        let place = |va: usize, a: f64, at: f64| if t == 0 { ([vt, va], [at, a]) } else { ([va, vt], [a, at]) };
+        let cap = |(v, a): ([usize; 2], [f64; 2]), cuts, down: Vec<P3>| {
+            let flat = vec![old.verts[segs[0].v[1]].p, pt];
+            Cap { v, a, cuts, side: if t == 0 { [flat, down] } else { [down, flat] }, skip: Vec::new() }
+        };
+        if one {
+            self.trim(x, v, par[k], va)?;
+            let down = stretch(ed, v, par[k]);
+            return Ok([s, q].map(|w| {
+                let i = usize::from(std::ptr::eq(w, q));
+                cap(place(va, w.coords(pa).0, at[i]), edge_of(vec![(e, true)]), down.clone())
+            }));
+        }
+        // b goes on over a's face, down to the third edge.
+        let pb = p[1 - k];
+        let vb = self.vert(pb, 0.0);
+        self.trim(x, v, par[1 - k], vb)?;
+        let f = a.f[o];
+        let hint = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: vec![], corners: vec![], legs: None, opened: vec![], ..*self }; near_period(&old.faces[f].surf, old.faces[f].surf.invert(pa, None), c.uv_on(x, f, par[1 - k])) };
+        let (cc, u0, u1, dev, pc) = self.cut(b, surfs[1 - k], &old.faces[f].surf, (b.phi(b.coords(pa).1), pa), (o as f64, pb), hint)?;
+        if dev > 50.0 * self.tol {
+            return Err("blend: an edge at an end lies off its face".into());
+        }
+        let mut over = stretch(ed, v, par[1 - k]);
+        over.extend((0..32).map(|j| cc.at(u1 + (u0 - u1) * j as f64 / 32.0)));
+        over.push(pa);
+        let e2 = self.edge((cc, u0, u1), va, vb);
+        self.g.edges[e2].tol = self.tol.max(1.5 * dev);
+        if let Some(pc) = pc {
+            self.g.edges[e2].pcs.push((f, pc, None));
+        } else if !matches!(old.faces[f].surf, Surface::Plane(_)) {
+            return Err("blend: a cut without a parameter curve".into());
+        }
+        // In the face: between a's contact line and the third edge.
+        let (_, wi, pos, fw) = uses_of(&self.g, a.e).into_iter().find(|u| u.0 == f).ok_or("blend: edge lost")?;
+        let after = (fw == a.fwd) == (k == 0);
+        self.g.faces[f].wires[wi].insert(if after { pos + 1 } else { pos }, (e2, after));
+        self.touched.push(f);
+        let ca = cap(place(va, ea, at[k]), edge_of(vec![(e, true)]), over);
+        let cb = cap(place(vb, b.coords(pb).0, at[1 - k]), edge_of(vec![(e, true), (e2, true)]), stretch(ed, v, par[1 - k]));
+        Ok(if k == 0 { [ca, cb] } else { [cb, ca] })
+    }
+
+    /// The vertex v where the runs' ends `ends` (segment and end) meet, as a corner.
+    pub(super) fn corner(&mut self, v: usize, ends: &[(Seg, usize)]) -> R<()> {
+        let live = live_edges(&self.g);
+        let refuse = || "blend: blended edges share a vertex".to_string();
+        if !on() || ends.len() != 3 || at_vertex(&self.g, &live, v).len() != 3 || ends.iter().any(|(s, _)| s.sweep.is_some() || !matches!(s.path, Path::Line { .. })) {
+            return Err(refuse());
+        }
+        let mut faces: Vec<usize> = ends.iter().flat_map(|(s, _)| s.f).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        if faces.len() != 3 {
+            return Err(refuse());
+        }
+        let mut at = [(0, 0); 3];
+        let mut c: Option<P3> = None;
+        for (k, &f) in faces.iter().enumerate() {
+            let two: Vec<(&Seg, usize, usize)> = ends.iter().filter_map(|(s, end)| s.f.iter().position(|&x| x == f).map(|i| (s, *end, i))).collect();
+            let &[(s, end, i), (q, _, j)] = &two[..] else { return Err(refuse()) };
+            let a = self.contacts_meet(s, end, i, q, j)?;
+            let p = s.point(a, s.contact(i));
+            if self.fillet {
+                let o = s.point(a, s.c);
+                if c.is_some_and(|c| dist(c, o) > 10.0 * self.tol) {
+                    return Err("blend: the corner's ball does not touch all three faces".into());
+                }
+                c = Some(o);
+            }
+            at[k] = (f, self.vert(p, 0.0));
+        }
+        self.corners.push(Corner { v, at, c, sides: Vec::new() });
+        Ok(())
+    }
+
+    /// The end of a run at a corner.
+    pub(super) fn corner_end(&mut self, s: &Seg, end: usize) -> Option<R<Cap>> {
+        let k = self.corners.iter().position(|c| c.v == s.v[end])?;
+        let co = self.corners[k].clone();
+        let v = s.f.map(|f| co.at.iter().find(|x| x.0 == f).map(|x| x.1));
+        let [Some(v0), Some(v1)] = v else { return Some(Err(APART.into())) };
+        let p = [v0, v1].map(|v| self.g.verts[v].p);
+        let a = p.map(|p| s.coords(p).0);
+        let (c, u0, u1) = if self.fillet { s.section(a[0], 0.0, 1.0) } else { (Curve::Line { p: p[0], d: unit(sub(p[1], p[0])) }, 0.0, dist(p[0], p[1])) };
+        if dist(c.at(u0), p[0]).max(dist(c.at(u1), p[1])) > 10.0 * self.tol {
+            return Some(Err(APART.into()));
+        }
+        let e = self.edge((c, u0, u1), v0, v1);
+        self.corners[k].sides.push(e);
+        // Lines of earlier runs in the same faces end in the same points.
+        let live = live_edges(&self.g);
+        let skip = [v0, v1].iter().flat_map(|&v| at_vertex(&self.g, &live, v)).collect();
+        let old = self.g.verts[co.v].p;
+        Some(Ok(Cap { v: [v0, v1], a, cuts: vec![(e, true)], side: p.map(|p| vec![old, p]), skip }))
+    }
+
+    /// The corners' own faces, once all runs are made.
+    pub(super) fn corner_faces(&mut self) -> R<()> {
+        for co in self.corners.clone() {
+            if co.sides.len() != 3 {
+                return Err("blend: a corner without three sides".into());
+            }
+            let pv = self.g.verts[co.v].p;
+            let p = co.at.map(|x| self.g.verts[x.1].p);
+            let (surf, rev) = match co.c {
+                Some(c) => {
+                    // Around the direction to the old vertex: away from the seam and the poles.
+                    let x = unit(sub(pv, c));
+                    let z = unit(cross(x, if x[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+                    (Surface::Sphere(Ax { o: c, z, x, y: cross(z, x) }, self.size), false)
+                }
+                None => {
+                    let ax = Ax::new(p[0], unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))), None);
+                    let rev = dot(ax.z, sub(pv, p[0])) < 0.0;
+                    (Surface::Plane(ax), rev)
+                }
+            };
+            let mut uses: Vec<Use> = Vec::new();
+            let mut beside = 0;
+            for e in co.sides {
+                let u = uses_of(&self.g, e);
+                let &[(bf, _, _, ufw)] = &u[..] else { return Err("blend: a corner's side is not used once".into()) };
+                beside = bf;
+                let fw = !(ufw ^ self.g.faces[bf].rev) ^ rev;
+                let re = &self.g.edges[e];
+                let c = re.curve.as_ref().unwrap();
+                let pc = match &surf {
+                    Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
+                    sf => pcurve(c, re.t0, re.t1, sf, 1e-9 * self.scale, Some([0.0; 2])).0,
+                };
+                let uv = |t: f64| match &surf {
+                    Surface::Plane(ax) => local2(ax, c.at(t)),
+                    _ => pc.at(t),
+                };
+                let (a, b) = (uv(re.t0), uv(re.t1));
+                let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a, b) } else { (re.v1, re.v0, b, a) };
+                uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+            }
+            let nf = crate::gbool::faces_from_uses(&mut self.g, &surf, rev, self.tol, &uses, self.scale)?;
+            if nf.len() != 1 {
+                return Err("blend: a corner face did not close".into());
+            }
+            let sh = self.g.shells.iter().position(|x| x.contains(&beside)).ok_or("blend: a face without a shell")?;
+            self.g.shells[sh].push(nf[0]);
+        }
+        Ok(())
+    }
+}
