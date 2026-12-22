@@ -149,6 +149,54 @@ fn nurbs_per_span() -> usize {
     *G.get_or_init(|| std::env::var("BZK_NURBS_PER_SPAN").ok().and_then(|x| x.parse().ok()).unwrap_or(2))
 }
 
+fn direct_cells_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_DIRECT_CELLS").is_none())
+}
+
+fn edge_refine_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDGE_REFINE").is_none())
+}
+
+/// Parameter steps of a spline face from its curvature: along lines of the grid of samples, the
+/// second derivative's part normal to the surface bounds the sag of a chord (half the deflection
+/// for each direction), and the turn of the normal over a step stays below `ang`.
+fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
+    let Surface::Nurbs(n) = s else { return steps(s, bb, defl, ang) };
+    let w = [bb[2] - bb[0], bb[3] - bb[1]];
+    let count = |k: &Knots, lo: f64, hi: f64| (2 * k.k.windows(2).filter(|x| x[0] < x[1] && x[1] > lo && x[0] < hi).count()).clamp(3, 12);
+    let (nu, nv) = (count(&n.ku, bb[0], bb[2]), count(&n.kv, bb[1], bb[3]));
+    let mut best = [f64::INFINITY; 2];
+    for i in 0..nu {
+        for j in 0..nv {
+            let q = [bb[0] + w[0] * (i as f64 + 0.5) / nu as f64, bb[1] + w[1] * (j as f64 + 0.5) / nv as f64];
+            let (_, su, sv) = s.d1(q[0], q[1]);
+            let nn = cross(su, sv);
+            let ln = len(nn);
+            if !(ln > 1e-9 * len(su) * len(sv)) {
+                continue;
+            }
+            let nn = mul(nn, 1.0 / ln);
+            for d in 0..2 {
+                let h = 0.25 * w[d] / if d == 0 { nu } else { nv } as f64;
+                let mut a = q;
+                let mut b = q;
+                a[d] -= h;
+                b[d] += h;
+                let (da, db) = (s.d1(a[0], a[1]), s.d1(b[0], b[1]));
+                let (ta, tb, t) = if d == 0 { (da.1, db.1, su) } else { (da.2, db.2, sv) };
+                let k = dot(sub(tb, ta), nn).abs() / (2.0 * h);
+                if k > 0.0 {
+                    best[d] = best[d].min((4.0 * defl / k).sqrt());
+                    best[d] = best[d].min(ang * len(t) / k);
+                }
+            }
+        }
+    }
+    (best[0], best[1])
+}
+
 fn steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
     let big = f64::INFINITY;
     match s {
@@ -1050,12 +1098,25 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             m.pos.push(surf.at(uv[0], uv[1]));
             (m.pos.len() - 1) as u32
         };
+        // Distance of c from the surface point at uv, along the normal there.
+        let off = |uv: P2, c: P3, dl: f64| -> f64 {
+            let sp = surf.at(uv[0], uv[1]);
+            let d = dist(sp, c);
+            if d <= dl {
+                return d;
+            }
+            let (_, a, b) = surf.d1(uv[0], uv[1]);
+            let n = cross(a, b);
+            let l = len(n);
+            if l > 1e-9 * len(a) * len(b) { dot(sub(c, sp), n).abs() / l } else { d }
+        };
         let t_bnd = t_face.elapsed().as_secs_f64() * 1e3;
         let mut t_grid = 0.0;
         let mut t_ref = 0.0;
         if plane.is_none() {
             // Interior grid, kept off the boundary.
-            let (mut du, mut dv) = steps(surf, bb, defl, ang);
+            let (mut du, mut dv) = if !labels && edge_refine_on() { curved_steps(surf, bb, defl, ang) } else { steps(surf, bb, defl, ang) };
+            let step0 = (du, dv);
             if !labels {
                 // Display meshes: rows along the rulings of a cylinder or cone too, a few arc
                 // steps apart; without them the boundary fans to a single middle row and the
@@ -1169,6 +1230,109 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 }
                 // Inserted in the same order as before (u-major): equal Delaunay ties resolve alike.
                 grid_pts.sort_unstable();
+                // For display, cells clear of the boundary need no triangulation: two triangles
+                // each. The triangulation gets only the points round them, and their outline as
+                // constraints, which makes the region a hole for it.
+                if !labels && spots.is_empty() && pole[fi].is_none() && us.len() > 2 && vs.len() > 2 && direct_cells_on() {
+                    let (mu, mv) = (us.len() - 1, vs.len() - 1);
+                    let at = |i: usize, j: usize| i * vs.len() + j;
+                    let mut has = vec![false; us.len() * vs.len()];
+                    for &(i, j) in &grid_pts {
+                        has[at(i, j)] = true;
+                    }
+                    let mut solid = vec![false; mu * mv];
+                    for i in 0..mu {
+                        for j in 0..mv {
+                            solid[i * mv + j] = has[at(i, j)] && has[at(i + 1, j)] && has[at(i, j + 1)] && has[at(i + 1, j + 1)];
+                        }
+                    }
+                    // Cells a boundary segment comes into (row by row, a hair wider).
+                    for poly in &uvpolys {
+                        for k in 0..poly.len() {
+                            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                            let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+                            let pad = 1e-6;
+                            let j0 = ((a[1] - vs[0]) / gv - pad).floor().max(0.0) as usize;
+                            let j1 = ((b[1] - vs[0]) / gv + pad).floor();
+                            if j1 < 0.0 {
+                                continue;
+                            }
+                            for j in j0..=(j1 as usize).min(mv - 1) {
+                                let (lo, hi) = (vs[0] + gv * (j as f64 - pad), vs[0] + gv * (j as f64 + 1.0 + pad));
+                                let dv = b[1] - a[1];
+                                let (t0, t1) = if dv > 0.0 { (((lo - a[1]) / dv).clamp(0.0, 1.0), ((hi - a[1]) / dv).clamp(0.0, 1.0)) } else { (0.0, 1.0) };
+                                let (x0, x1) = (a[0] + (b[0] - a[0]) * t0, a[0] + (b[0] - a[0]) * t1);
+                                let i0 = ((x0.min(x1) - us[0]) / gu - pad).floor().max(0.0) as usize;
+                                let i1 = ((x0.max(x1) - us[0]) / gu + pad).floor();
+                                if i1 < 0.0 {
+                                    continue;
+                                }
+                                for i in i0..=(i1 as usize).min(mu - 1) {
+                                    solid[i * mv + j] = false;
+                                }
+                            }
+                        }
+                    }
+                    if solid.iter().any(|&x| x) {
+                        let mut id = vec![u32::MAX; has.len()];
+                        for &(i, j) in &grid_pts {
+                            id[at(i, j)] = new_point(&mut m, [us[i], vs[j]]);
+                        }
+                        // The curvature behind the steps is sampled: the middle of a cell decides.
+                        for i in 0..mu {
+                            for j in 0..mv {
+                                if !solid[i * mv + j] {
+                                    continue;
+                                }
+                                let pt = |i: usize, j: usize| m.pos[id[at(i, j)] as usize];
+                                let c = [0.5 * (us[i] + us[i + 1]), 0.5 * (vs[j] + vs[j + 1])];
+                                let (d0, d1) = (off(c, mul(add(pt(i, j), pt(i + 1, j + 1)), 0.5), defl), off(c, mul(add(pt(i + 1, j), pt(i, j + 1)), 0.5), defl));
+                                if d0.min(d1) > defl {
+                                    solid[i * mv + j] = false;
+                                } else {
+                                    let (a, b, c2, d) = (id[at(i, j)], id[at(i + 1, j)], id[at(i + 1, j + 1)], id[at(i, j + 1)]);
+                                    let two = if d0 <= d1 { [[a, b, c2], [a, c2, d]] } else { [[a, b, d], [b, c2, d]] };
+                                    for t in two {
+                                        m.idx.extend_from_slice(&if f.rev { [t[0], t[2], t[1]] } else { t });
+                                        m.tri_face.push(fi as u32);
+                                    }
+                                }
+                            }
+                        }
+                        let is = |i: isize, j: isize| i >= 0 && j >= 0 && (i as usize) < mu && (j as usize) < mv && solid[i as usize * mv + j as usize];
+                        let mut hd: crate::fxhash::FxMap<usize, FixedVertexHandle> = Default::default();
+                        for &(i, j) in &grid_pts {
+                            let (x, y) = (i as isize, j as isize);
+                            if is(x, y) && is(x - 1, y) && is(x, y - 1) && is(x - 1, y - 1) {
+                                continue;
+                            }
+                            let g = id[at(i, j)];
+                            let uv = [us[i], vs[j]];
+                            let h = cdt.insert(TV { p: if grid_shift() { scb(uv, g) } else { sc(uv) }, g }).map_err(|e| format!("tessellate: {e:?}"))?;
+                            hd.insert(at(i, j), h);
+                        }
+                        let mut wall = |a: usize, b: usize| -> Result<(), String> {
+                            let (Some(&a), Some(&b)) = (hd.get(&a), hd.get(&b)) else { return Err("tessellate: grid outline".into()) };
+                            if a == b || !cdt.can_add_constraint(a, b) {
+                                return Err("tessellate: grid outline meets the boundary".into());
+                            }
+                            cdt.add_constraint(a, b);
+                            Ok(())
+                        };
+                        for i in 0..=mu {
+                            for j in 0..=mv {
+                                let (x, y) = (i as isize, j as isize);
+                                if j < mv && is(x, y) != is(x - 1, y) {
+                                    wall(at(i, j), at(i, j + 1))?;
+                                }
+                                if i < mu && is(x, y) != is(x, y - 1) {
+                                    wall(at(i, j), at(i + 1, j))?;
+                                }
+                            }
+                        }
+                        grid_pts.clear();
+                    }
+                }
                 // A regular grid is cocircular in every cell: the same tiny shift as the boundary's.
                 for uv in grid_pts.into_iter().map(|(iu, iv)| [us[iu], vs[iv]]) {
                     let g = new_point(&mut m, uv);
@@ -1201,7 +1365,25 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             // round before inserted: an insertion (and each flip it makes) creates only triangles
             // at the new point, and the others were tested already.
             let mut fresh: Vec<FixedVertexHandle> = Vec::new();
-            for _round in 0..10 {
+            // For display: a chord's distance from the surface along the normal (the parameters of
+            // its middle may lie beside it on the surface, which is no error), and the
+            // worst edge is split. Centroids alone never shorten an edge, and a triangle whose
+            // centre lies on the surface can still have an edge that does not.
+            let by_edge = !labels && spots.is_empty() && edge_refine_on();
+            // A chord short against the steps has its sag bounded by the curvature behind them: exactly on
+            // the elementary surfaces, sampled on a spline (a wider margin there).
+            let near = match surf {
+                Surface::Nurbs(_) => 0.25,
+                // Their steps are not derived from the curvature.
+                Surface::Extrusion(..) | Surface::Revolution(..) => -1.0,
+                _ => 1.0,
+            };
+            let short = |a: Point2<f64>, b: Point2<f64>| {
+                let (x, y) = ((a.x - b.x) / su / step0.0, (a.y - b.y) / sv / step0.1);
+                x * x + y * y <= near
+            };
+            let rounds = if by_edge { 24 } else { 10 };
+            for _round in 0..rounds {
                 let tq = std::time::Instant::now();
                 let mut cand: Vec<spade::handles::FixedFaceHandle<spade::handles::InnerTag>> = Vec::new();
                 if _round == 0 {
@@ -1223,6 +1405,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 t_in += tq.elapsed().as_secs_f64() * 1e3;
                 let tq = std::time::Instant::now();
                 let mut adds: Vec<P2> = Vec::new();
+                let mut halved: crate::fxhash::FxSet<(usize, usize)> = Default::default();
                 for &fx in &cand {
                     let fh = cdt.face(fx);
                     if !caps.is_empty() {
@@ -1244,6 +1427,43 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                         let q = vs.iter().fold([0.0, 0.0], |a, v| [a[0] + v.position().x, a[1] + v.position().y]);
                         [q[0] / 3.0 / su, q[1] / 3.0 / sv]
                     };
+                    if by_edge {
+                        if in_pole_zone(cuv) {
+                            continue;
+                        }
+                        let mut worst: Option<(f64, P2, (usize, usize))> = None;
+                        let mut long = false;
+                        for e in fh.adjacent_edges() {
+                            let (a, b) = (e.from(), e.to());
+                            if short(a.position(), b.position()) {
+                                continue;
+                            }
+                            long = true;
+                            if e.is_constraint_edge() {
+                                continue;
+                            }
+                            let mid = [(a.position().x + b.position().x) * 0.5 / su, (a.position().y + b.position().y) * 0.5 / sv];
+                            let c = mul(add(m.pos[a.data().g as usize], m.pos[b.data().g as usize]), 0.5);
+                            let d = off(mid, c, defl);
+                            if d > defl && worst.is_none_or(|w| d > w.0) {
+                                let (i, j) = (a.fix().index(), b.fix().index());
+                                worst = Some((d, mid, (i.min(j), i.max(j))));
+                            }
+                        }
+                        if dbg && _round + 1 == rounds {
+                            let q: Vec<_> = vs.iter().map(|v| [v.position().x / su, v.position().y / sv]).collect();
+                            let l: Vec<_> = fh.adjacent_edges().iter().map(|e| (e.is_constraint_edge(), dist(m.pos[e.from().data().g as usize], m.pos[e.to().data().g as usize]), off([(e.from().position().x + e.to().position().x) * 0.5 / su, (e.from().position().y + e.to().position().y) * 0.5 / sv], mul(add(m.pos[e.from().data().g as usize], m.pos[e.to().data().g as usize]), 0.5), 0.0))).collect();
+                            if worst.is_some() || off(cuv, c3, defl) > defl { eprintln!("    left {q:?} centre {:e} edges {l:?}", off(cuv, c3, defl)); }
+                        }
+                        if let Some((_, mid, k)) = worst {
+                            if halved.insert(k) {
+                                adds.push(mid);
+                            }
+                        } else if long && off(cuv, c3, defl) > defl {
+                            adds.push(cuv);
+                        }
+                        continue;
+                    }
                     let s3 = surf.at(cuv[0], cuv[1]);
                     // Near a spot: its deflection and side length.
                     let mut dl = defl;

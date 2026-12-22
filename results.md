@@ -3561,3 +3561,22 @@ OCCT's import against bzk's: 3955 2.6e-2 against below 2e-6; 3102 2.7e-3 against
 7.7e-4 against 4.1e-6. 900: the tight integration gives 32363 and 32367 for the two imports, both default
 integrations 32549.24 and the mesh tends to 32549, so there the tight value is wrong for both. All stay counted
 as wrong; the check is unchanged.
+
+### Display mesh: grid cells emitted directly, refinement by edges (2026-12-22, kept)
+- Idea: the start grid of a spline face follows its normal curvature; cells of the grid clear of the
+  boundary become two triangles each without a triangulation (each checked against the deflection);
+  the band to the boundary is refined at the midpoint of the worst edge, measured along the normal.
+  Edges shorter than the curvature step are not measured again.
+- Reliability: mesh category, both development sets: no status changed (105 and 99 cases). No new
+  open edges on the five hardest faces at deflections 0.05 and 0.01.
+- Speed, best of five: 4211 at 0.05 34.9 -> 7.8 ms, at 0.01 167 -> 31 ms; 1216 at 0.01 501 -> 171 ms;
+  3948 at 0.01 85 -> 33 ms; 2562 6.8 -> 8.2 ms. Instructions on ten models picked by file size: 0 to
+  23 % fewer, none more; of three small ones measured before, 1255 costs 16 % more.
+- Learned: a first version without the direct cells was up to 8 times slower. Volumes at coarse
+  deflection are not closer to the exact ones than before, at fine deflection equal or closer.
+- Switches: BZK_NO_EDGE_REFINE, BZK_NO_DIRECT_CELLS.
+
+### Benchmark runner: shared reference cache and --resume (2026-12-22)
+- Runs side by side overwrote each other's new entries in tight-refs.json (11 entries lost, no value
+  wrong; restored). The file is now merged before it is written and replaced in one step.
+- `--resume` keeps the rows already written and runs the rest. Checks unchanged.

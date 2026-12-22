@@ -2,10 +2,12 @@
  * Runs every case on one driver, checks each result and appends one JSON line per case.
  *
  *   node src/run.ts --driver occt-wasm [--filter regex] [--source constructed|nist|abc]
- *                   [--out results/x.jsonl] [--reps 5] [--budget 1000] [--timeout 60000]
+ *                   [--out results/x.jsonl] [--reps 5] [--budget 1000] [--timeout 60000] [--resume]
+ *
+ * --resume keeps the rows already in the output file (of the same build) and runs the rest.
  */
 import { Worker } from 'node:worker_threads';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Checker } from './check.ts';
@@ -24,13 +26,17 @@ const { values: args } = parseArgs({
     budget: { type: 'string', default: '1000' },
     timeout: { type: 'string', default: '60000' },
     quiet: { type: 'boolean', default: false },
+    resume: { type: 'boolean', default: false },
   },
 });
 
 const driverName = args.driver!;
 const out = resolve(args.out ?? `results/${driverName}.jsonl`);
 mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, '');
+// A run stopped in the middle of a line leaves a partial last line: dropped.
+const kept = args.resume && existsSync(out) ? readFileSync(out, 'utf8').split('\n').slice(0, -1) : [];
+const rows = kept.map((l) => JSON.parse(l) as { id: string; pass: boolean; unsupported: boolean });
+writeFileSync(out, kept.map((l) => l + '\n').join(''));
 
 let cases: Case[] = await allCases();
 if (args.filter) cases = cases.filter((c) => new RegExp(args.filter!).test(c.id));
@@ -76,7 +82,14 @@ async function runOne(c: Case): Promise<RunOutcome> {
 }
 
 let pass = 0, fail = 0, unsupported = 0;
+for (const r of rows) {
+  if (r.unsupported) unsupported++;
+  else if (r.pass) pass++;
+  else fail++;
+}
+const done = new Set(rows.map((r) => r.id));
 for (const c of cases) {
+  if (done.has(c.id)) continue;
   const o = await runOne(c);
   const v = checker.check(c, o);
   if (v.unsupported) unsupported++;

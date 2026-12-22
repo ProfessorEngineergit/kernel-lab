@@ -9,7 +9,7 @@ import type { Case } from './program.ts';
 import type { RunOutcome } from './driver.ts';
 import { analyseMesh, type MeshReport } from './mesh.ts';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const CORPUS = resolve(import.meta.dirname, '../../corpus');
@@ -37,7 +37,12 @@ function tightRef(file: string): number {
   tightRefs ??= existsSync(TIGHT_CACHE) ? JSON.parse(readFileSync(TIGHT_CACHE, 'utf8')) : {};
   if (tightRefs![file] === undefined) {
     tightRefs![file] = tightVolumes([resolve(CORPUS, file)])[0]!;
-    writeFileSync(TIGHT_CACHE, JSON.stringify(tightRefs, null, 1) + '\n');
+    // Several runs share the file: what they added since it was read is kept.
+    const now = existsSync(TIGHT_CACHE) ? JSON.parse(readFileSync(TIGHT_CACHE, 'utf8')) : {};
+    tightRefs = { ...now, ...tightRefs };
+    const tmp = `${TIGHT_CACHE}.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(tightRefs, null, 1) + '\n');
+    renameSync(tmp, TIGHT_CACHE);
   }
   return tightRefs![file]!;
 }
