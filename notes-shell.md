@@ -46,8 +46,9 @@ Development set of 98 cases (dev2). At the start: 36 pass, 3 wrong, 59 refused; 
 - OCCT's "pass" on 3578 is a wrong solid: 7698.98 against 5834.646 in closed form (rounded box less
   rounded box less the opening's slab). Its result is two closed shells which both still have the
   opened face, with no ribbons; the difference is what the missing ribbons add to the volume
-  integral. The bench gives this case only a range, so it cannot tell. 1584 is the other case only
-  OCCT passes; its result has not been examined.
+  integral. The bench gives this case only a range, so it cannot tell. 1584, the other
+  case only OCCT passes, is no shell either: the solid as it was plus one face on a whole plane, and
+  no inner wall at all. So no case is left on dev2 that OCCT solves and we refuse.
 - The clearance check leaves out a zone of 1.5 t round the ends of a ribbon, where the walls meet
   by design. What it no longer sees there is covered by the check below, which is not in the kernel.
 - 170, 2196 now stop at "wires meet", 1178, 1584, 2025, 3820 at concave edges beside the opening.
