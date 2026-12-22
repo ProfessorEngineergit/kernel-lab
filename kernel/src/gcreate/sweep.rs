@@ -357,7 +357,7 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
                         let t = tracks[k].as_ref().unwrap();
                         let x = l.p.tangents().0;
                         let frame = Ax { o: l.p.a(), x, y: cross(n, x), z: n };
-                        let (r, w) = on_track(&base, &Step { track: t, frame });
+                        let (r, w) = on_track(&base, &Step { track: t, frame, level: true });
                         (r, w, lp(&ends, k))
                     }
                 };

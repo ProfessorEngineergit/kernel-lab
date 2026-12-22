@@ -273,7 +273,7 @@ fn screw(s: Outline, ax: &Axis, ang: f64, rise: f64) -> R<GBrep> {
     let reach = s.pieces().flat_map(|p| [p.a(), p.mid(), p.b()]).map(|p| len(ax.split(p).1)).fold(0.0, f64::max) * 1.5;
     let track = Track::screw(ax.o, ax.z, e, ang, rise, reach)?;
     let end = Motion { pt: &|p| madd(add(ax.o, rotv(sub(p, ax.o), ax.z, ang)), ax.z, rise * ang), dir: &|d| rotv(d, ax.z, ang) };
-    let g = carried(&s, &[Step { track: &track, frame: Ax { o: ax.o, z: ax.z, x: e, y } }], &[&end])?;
+    let g = carried(&s, &[Step { track: &track, frame: Ax { o: ax.o, z: ax.z, x: e, y }, level: false }], &[&end])?;
     let mo = s.moments();
     let speed = |p: P3| dot(s.ax.z, madd(cross(ax.z, sub(p, ax.o)), ax.z, rise));
     let c = [speed(s.ax.o), dot(s.ax.z, cross(ax.z, s.ax.x)), dot(s.ax.z, cross(ax.z, s.ax.y))];
@@ -284,6 +284,8 @@ fn screw(s: Outline, ax: &Axis, ang: f64, rise: f64) -> R<GBrep> {
 pub(crate) struct Step<'a> {
     pub track: &'a Track,
     pub frame: Ax,
+    /// The motion stays parallel to the plane of the frame's x and y.
+    pub level: bool,
 }
 
 /// The rail and wall of each piece of a loop, given at the start of the track's step.
@@ -295,7 +297,15 @@ pub(crate) fn on_track(l: &[Piece], st: &Step) -> (Vec<Rail>, Vec<Option<Wall>>)
     let rails = own.iter().map(|p| Rail::Way(st.track.way(p.a()))).collect();
     let walls = own
         .iter()
-        .map(|p| Some(Wall { surf: st.track.wall(p), pcs: Some([iso_v(0.0, 1.0, v0), iso_u(p.t1, 0.0, 1.0), iso_v(0.0, 1.0, v1), iso_u(p.t0, 0.0, 1.0)]) }))
+        .zip(l)
+        .map(|(p, q)| {
+            // A line in the motion's plane sweeps that plane; out is to its right.
+            let t = p.tangents().0;
+            if st.level && p.is_line() && t[2].abs() <= 1e-12 && t[1].abs() > 1e-6 {
+                return Some(plane(q.a(), mul(f.z, -t[1].signum()), sub(q.b(), q.a())));
+            }
+            Some(Wall { surf: st.track.wall(p), pcs: Some([iso_v(0.0, 1.0, v0), iso_u(p.t1, 0.0, 1.0), iso_v(0.0, 1.0, v1), iso_u(p.t0, 0.0, 1.0)]) })
+        })
         .collect();
     (rails, walls)
 }
