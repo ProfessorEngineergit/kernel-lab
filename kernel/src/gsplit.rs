@@ -5,7 +5,7 @@
 //! (within the tolerance); edges are cut at the analytic roots of h along their curves; on a face
 //! the zero set of h is a set of iso-parameter lines for the cases handled here (a plane against
 //! a plane, a cylinder, cone, sphere, torus or surface of revolution whose axis is normal to the
-//! plane, a cylinder or extrusion parallel to it), so the pieces of every face follow from where
+//! plane, a cylinder or extrusion parallel to it, a cone or sphere whose axis lies in it), so the pieces of every face follow from where
 //! the face's boundary meets those lines, ordered along each line. Faces, edges and vertices
 //! that lie on the plane are first-class: an edge on the plane joins the cut faces exactly when
 //! the solid's wedge at the edge holds both sides of the plane there. Where the zero set is a
@@ -1144,7 +1144,7 @@ impl FaceDom {
 /// into the face; the same sign, and none does. `found`: these events with their line. Where it is
 /// tangent along a piece of the boundary on it (`on`), the strip next to that piece within the
 /// tolerance is left out; a branch that runs into it from inside the face is refused later.
-fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: &[Event], [on, points]: [&[Vec<P2>]; 2], found: &mut Vec<(usize, Option<usize>)>) -> R<Zero> {
+fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: &[Event], [on, points]: [&[Vec<P2>]; 2], side: i8, found: &mut Vec<(usize, Option<usize>)>) -> R<Zero> {
     let bx = {
         let mut b = [0.0; 4];
         for k in 0..2 {
@@ -1278,6 +1278,13 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
                     break;
                 }
             }
+        }
+    }
+    // A tangency inside the face, whose whole boundary is clear of the plane on one side.
+    if side != 0 {
+        let out = |q: P2| dot(unit(f.surf.normal(q[0], q[1])), pl.n) * if f.rev { -1.0 } else { 1.0 };
+        if field.rests(&place, side as f64, &out) {
+            return Ok(Zero::Side(side));
         }
     }
     Err(first.unwrap())
@@ -1554,7 +1561,12 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                 let (_, p1, _) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
                 points.push((0..=32).map(|i| p1.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 32.0)).collect());
             }
-            zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], &mut found).inspect_err(|e| {
+            // The side all of the boundary is clear on, if it is.
+            let side = match all.first() {
+                Some(x) if all.iter().all(|it| it.sign == x.sign) && events.is_empty() => x.sign,
+                _ => 0,
+            };
+            zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], side, &mut found).inspect_err(|e| {
                 if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
                     eprintln!("face {fi} (boundary signs {:?}): {e}", all.iter().map(|it| it.sign).collect::<Vec<_>>());
                 }

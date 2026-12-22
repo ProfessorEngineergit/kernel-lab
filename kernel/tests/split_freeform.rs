@@ -193,8 +193,12 @@ fn a_saddle_beside_and_at_its_centre() {
     }
     // Through the centre two branches cross: no manifold pieces.
     assert!(split_plane(&g, [0.; 3], Z).is_err());
-    // Touching the top of a dome.
-    assert!(split_plane(&block(-0.5, -0.5), [0.; 3], Z).is_err());
+    // The top of a dome: the block hangs below the plane, touching it.
+    let (a, b) = split_plane(&block(-0.5, -0.5), [0.; 3], Z).unwrap();
+    assert!(b.faces.is_empty());
+    assert_eq!(a.faces.len(), 6);
+    // The bottom of a bowl: the cap would touch the face in one point.
+    assert!(split_plane(&block(0.5, 0.5), [0.; 3], Z).is_err());
 }
 
 /// A round part about z from walls stacked upwards, each (r, z) at its foot, (r, z) at its top and

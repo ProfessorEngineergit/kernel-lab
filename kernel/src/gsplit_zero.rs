@@ -589,6 +589,44 @@ impl Field {
         self.join(segs, ends, &left_out)
     }
 
+    /// Whether the face, all on one side of the plane but for touching it (side 1: above; never
+    /// farther than the tolerance beyond it), has its material on that side where it touches:
+    /// `out` is the outward normal's height. (With the void there, a cap through the touching point
+    /// would meet the face in it.)
+    pub(crate) fn rests(&self, place: &dyn Fn(&Bx) -> Place, side: f64, out: &dyn Fn(P2) -> f64) -> bool {
+        let mut n = 0;
+        for pt in &self.patches {
+            let mut st = vec![(pt.bx, 0u32)];
+            while let Some((b, depth)) = st.pop() {
+                if !(b[1] > b[0]) || !(b[3] > b[2]) {
+                    continue;
+                }
+                let h = pt.range(&b)[0];
+                let least = if side > 0.0 { h[0] } else { -h[1] };
+                if least > self.tau || place(&b) == Place::Outside {
+                    continue;
+                }
+                n += 1;
+                let c = [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])];
+                if least >= -self.tau && depth >= 12 && out(c) * side < -0.99 {
+                    continue;
+                }
+                if depth > 40 || n > 20000 {
+                    return false;
+                }
+                let (wu, wv) = ((b[1] - b[0]) / (self.bx[1] - self.bx[0]), (b[3] - b[2]) / (self.bx[3] - self.bx[2]));
+                if wu >= wv {
+                    st.push(([b[0], c[0], b[2], b[3]], depth + 1));
+                    st.push(([c[0], b[1], b[2], b[3]], depth + 1));
+                } else {
+                    st.push(([b[0], b[1], b[2], c[1]], depth + 1));
+                    st.push(([b[0], b[1], c[1], b[3]], depth + 1));
+                }
+            }
+        }
+        true
+    }
+
     /// The pieces of the zero set in a cell on which H is strictly monotone along v (dir 0: the
     /// set is a graph over u) or u (dir 1).
     fn leaf(&self, p: usize, b: &Bx, dir: usize, segs: &mut Vec<Seg>, ends: &mut Vec<End>) -> R<()> {
@@ -1083,9 +1121,6 @@ impl Chain {
                 out.push(*b);
             }
             let done = out.len() == ns.len();
-            if std::env::var_os("BZK_DEBUG_ZERO").is_some() {
-                eprintln!("round {round}: {} nodes, deviation {dev:e} (tol {tol:e})", ns.len());
-            }
             ns = out;
             if done {
                 break;
