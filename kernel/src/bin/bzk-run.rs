@@ -454,9 +454,10 @@ fn split_poly(a: &Solid, o: P3, n: P3) -> Result<Solid, Fail> {
 
 fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let r = known_step(line, shapes);
-    match (line.split_whitespace().next(), &r) {
-        // What the prisms and solids of revolution above do not cover: general solids.
-        (Some("extrude" | "revolve" | "loft" | "sweep"), Err(Fail::Unsupported(_))) if std::env::var_os("BZK_NO_CREATE").is_none() => create(line),
+    // What the prisms and solids of revolution do not cover, or cannot trace: general solids.
+    let open = match &r { Err(Fail::Unsupported(_)) => true, Err(Fail::Error(e)) => e.starts_with("2d:"), _ => false };
+    match line.split_whitespace().next() {
+        Some("extrude" | "revolve" | "loft" | "sweep") if open && std::env::var_os("BZK_NO_CREATE").is_none() => create(line),
         _ => r,
     }
 }

@@ -119,13 +119,13 @@ fn corner<'a>(p: &'a Piece, q: &'a Piece, z: P3, s: f64) -> R<Corner<'a>> {
         c.way = Way::Straight(unit(add(x.m, y.m)));
         return Ok(c);
     }
-    if !(sn.abs() > 1e-3) {
-        return Err("taper: a corner of the outline is neither smooth nor sharp".into());
-    }
-    if p.is_line() && q.is_line() {
+    if p.is_line() && q.is_line() && cs > -0.999 {
         // Moved by one unit off both lines.
         c.way = Way::Straight(mul(add(x.m, y.m), 1.0 / (1.0 + cs)));
         return Ok(c);
+    }
+    if !(sn.abs() > 1e-3) {
+        return Err("taper: a corner of the outline is neither smooth nor sharp".into());
     }
     let mut n = 4;
     while n <= 512 {
