@@ -12,6 +12,7 @@
 
 use crate::gbrep::*;
 use crate::geom::*;
+use crate::gshell_free::{Moved, distance, free, normal};
 use crate::gshell_joins::{Ctx, plan};
 
 type R<T> = Result<T, String>;
@@ -36,11 +37,15 @@ pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
             (q[0].hypot(q[1]) - rr).hypot(q[2]) - r
         }
         Surface::Extrusion(c, d) if matches!(**c, Curve::Nurbs(_)) => crate::gshell_profile::distance(c, *d, p),
+        _ if free(s) => distance(s, p, None).0,
         _ => return None,
     })
 }
 
-fn grad(s: &Surface, p: P3, h: f64) -> P3 {
+pub(crate) fn grad(s: &Surface, p: P3, h: f64) -> P3 {
+    if free(s) {
+        return normal(s, s.invert(p, None));
+    }
     let mut g = [0.0; 3];
     for k in 0..3 {
         let (mut a, mut b) = (p, p);
@@ -52,8 +57,8 @@ fn grad(s: &Surface, p: P3, h: f64) -> P3 {
 }
 
 /// The surface moved by `d` along the face's outward normal (n_out at the sample point p).
-/// `span` is the face's range of the first parameter, `tol` what a fitted surface may be off by.
-fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (f64, f64), tol: f64) -> R<Surface> {
+/// `span` is the face's range of parameters, `tol` what a fitted surface may be off by.
+fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (P2, P2), tol: f64) -> R<Surface> {
     let sigma = if dot(grad(s, p, h), n_out) >= 0.0 { 1.0 } else { -1.0 };
     let k = sigma * d;
     let pos = |r: f64| -> R<f64> {
@@ -70,8 +75,9 @@ fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (f64, f64
         Surface::Sphere(a, r) => Surface::Sphere(*a, pos(r + k)?),
         Surface::Torus(a, rr, r) => Surface::Torus(*a, *rr, pos(r + k)?),
         Surface::Extrusion(c, dir) if std::env::var_os("BZK_NO_SHELL_PROFILE").is_none() => {
-            Surface::Extrusion(Box::new(crate::gshell_profile::moved(c, *dir, k, span.0, span.1, tol)?), *dir)
+            Surface::Extrusion(Box::new(crate::gshell_profile::moved(c, *dir, k, span.0[0], span.1[0], tol)?), *dir)
         }
+        _ if free(s) && std::env::var_os("BZK_NO_SHELL_FREE").is_none() => crate::gshell_free::offset(s, span.0, span.1, k, 2.0 * tol)?,
         _ => return Err("shell: a face of this kind cannot be offset yet".into()),
     })
 }
@@ -98,7 +104,7 @@ fn solve3(m: [[f64; 3]; 3], b: P3) -> Option<P3> {
 }
 
 /// A constraint on a point: an offset surface (zero set of its signed distance) or a plane.
-enum Con<'a> {
+pub(crate) enum Con<'a> {
     Surf(&'a Surface),
     Plane(P3, P3),
     /// Distance from an axis (o, unit z) equal to r.
@@ -106,8 +112,14 @@ enum Con<'a> {
 }
 
 impl Con<'_> {
-    fn f(&self, p: P3) -> f64 {
+    /// The value at p; `near` keeps the foot found on a free-form surface for the next call.
+    fn f(&self, p: P3, near: &mut Option<P2>) -> f64 {
         match self {
+            Con::Surf(s) if free(s) => {
+                let (x, uv) = distance(s, p, *near);
+                *near = Some(uv);
+                x
+            }
             Con::Surf(s) => sdist(s, p).unwrap(),
             Con::Plane(o, n) => dot(sub(p, *o), *n),
             Con::Round(o, z, r) => {
@@ -116,8 +128,9 @@ impl Con<'_> {
             }
         }
     }
-    fn g(&self, p: P3, h: f64) -> P3 {
+    fn g(&self, p: P3, h: f64, near: Option<P2>) -> P3 {
         match self {
+            Con::Surf(s) if free(s) => normal(s, s.invert(p, near)),
             Con::Surf(s) => grad(s, p, h),
             Con::Plane(_, n) => *n,
             Con::Round(..) => {
@@ -126,7 +139,7 @@ impl Con<'_> {
                     let (mut a, mut b) = (p, p);
                     a[k] += h;
                     b[k] -= h;
-                    g[k] = (self.f(a) - self.f(b)) / (2.0 * h);
+                    g[k] = (self.f(a, &mut None) - self.f(b, &mut None)) / (2.0 * h);
                 }
                 g
             }
@@ -137,17 +150,18 @@ impl Con<'_> {
 /// Damped Gauss-Newton on the constraints from p0. Returns the point and the smallest
 /// eigenvalue of J^T J relative to its largest (rank: near zero when the solution is not
 /// isolated).
-fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
+pub(crate) fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
     let h = 1e-7 * scale;
     let mut p = p0;
+    let mut near = vec![None; cons.len()];
     for _ in 0..100 {
         let mut jtj = [[0.0; 3]; 3];
         let mut jtr = [0.0; 3];
         let mut worst: f64 = 0.0;
-        for c in cons {
-            let r = c.f(p);
+        for (c, near) in cons.iter().zip(&mut near) {
+            let r = c.f(p, near);
             worst = worst.max(r.abs());
-            let g = c.g(p, h);
+            let g = c.g(p, h, *near);
             for i in 0..3 {
                 for j in 0..3 {
                     jtj[i][j] += g[i] * g[j];
@@ -169,15 +183,15 @@ fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
             break;
         }
     }
-    let worst = cons.iter().map(|c| c.f(p).abs()).fold(0.0, f64::max);
-    if worst > 1e-9 * scale {
+    // Not a number is no solution either.
+    if !cons.iter().zip(&mut near).all(|(c, near)| c.f(p, near).abs() <= 1e-9 * scale) {
         return None;
     }
     // Conditioning: smallest over largest eigenvalue of J^T J (via the characteristic cubic).
     let h = 1e-7 * scale;
     let mut a = [[0.0; 3]; 3];
-    for c in cons {
-        let g = c.g(p, h);
+    for (c, near) in cons.iter().zip(&near) {
+        let g = c.g(p, h, *near);
         for i in 0..3 {
             for j in 0..3 {
                 a[i][j] += g[i] * g[j];
@@ -221,7 +235,7 @@ pub(crate) fn n_out(f: &GFace, p: P3, hint: Option<P2>) -> P3 {
         mul(unit(sub(p, a.o)), dot(cross(a.x, a.y), a.z).signum())
     } else {
         let uv = f.surf.invert(p, hint);
-        unit(f.surf.normal(uv[0], uv[1]))
+        normal(&f.surf, uv)
     };
     if f.rev {
         mul(n, -1.0)
@@ -327,6 +341,16 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
     for w in &f.wires {
         let mut poly: Vec<P2> = Vec::new();
         let mut hint: Option<P2> = None;
+        // Where a free-form face comes together in a point, one parameter there is the pole's to
+        // tell, not the point's: an edge that leaves it starts where the pole's line ends.
+        let mut from_pole = false;
+        if let (true, Some(&(e, fw))) = (free(&f.surf), w.last()) {
+            let ed = &g.edges[e];
+            if let (None, Some((_, pc, _))) = (&ed.curve, ed.pcs.first()) {
+                hint = Some(pc.at(if fw { ed.t1 } else { ed.t0 }));
+                from_pole = true;
+            }
+        }
         for &(e, fw) in w {
             let ed = &g.edges[e];
             let Some(c) = &ed.curve else {
@@ -339,6 +363,7 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
                 };
                 poly.extend((0..4).map(|k| [at(k)[0] + m, at(k)[1]]));
                 hint = Some([at(4)[0] + m, at(4)[1]]);
+                from_pole = free(&f.surf);
                 continue;
             };
             if hint.is_none() && matches!(f.surf, Surface::Cone(..) | Surface::Sphere(..)) && g.edges.iter().any(|x| x.curve.is_none()) {
@@ -349,10 +374,11 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
             for k in 0..n {
                 let s = k as f64 / n as f64;
                 let t = if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 + (ed.t0 - ed.t1) * s };
-                let uv = f.surf.invert(c.at(t), hint);
+                let uv = if from_pole && k == 0 { hint.unwrap() } else { f.surf.invert(c.at(t), hint) };
                 hint = Some(uv);
                 poly.push(uv);
             }
+            from_pole = false;
         }
         polys.push(poly);
     }
@@ -534,8 +560,8 @@ fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol
 
 /// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
 /// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
-/// its parameter curves on both surfaces.
-fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2])> {
+/// its parameter curves on both surfaces, and how far it is off them.
+fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2], f64)> {
     let ed = &g.edges[e];
     let c = ed.curve.as_ref().unwrap();
     let along = (ed.t1 - ed.t0).signum();
@@ -586,10 +612,21 @@ fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 
         xs.push(crate::gbool::XS { p: q, ua, ub, d: w });
     }
     let x = crate::gbool::build_edge(s[0], s[1], xs, tol.min(1e-7_f64.max(1e-10 * scale)), scale).map_err(|e| format!("shell: {e}"))?;
-    if x.dev > 10.0 * tol {
+    // On a spline wall the edge may be off by what the old one was, besides.
+    let most = 10.0 * tol + if s.iter().any(|s| free(s)) { ed.tol } else { 0.0 };
+    if x.dev > most {
+        if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+            let c = &x.curve;
+            eprintln!("section e{e} f{f:?} off {:e} of {tol:e}, t1 {}, ends {:?} {:?}, params {:?} {:?} / {:?} {:?}, domains {:?} {:?}", x.dev, x.t1, c.at(0.0), c.at(x.t1), x.pa.at(0.0), x.pa.at(x.t1), x.pb.at(0.0), x.pb.at(x.t1), s[0].domain(), s[1].domain());
+            for k in 0..=16 {
+                let t = x.t1 * k as f64 / 16.0;
+                let off = |s: &Surface, pc: &PCurve| { let q = pc.at(t); dist(s.at(q[0], q[1]), c.at(t)) };
+                eprintln!("  {k}/16: {:e} {:e}", off(s[0], &x.pa), off(s[1], &x.pb));
+            }
+        }
         return Err("shell: a moved edge is off its faces".into());
     }
-    Ok((x.curve, x.t1, [x.pa, x.pb]))
+    Ok((x.curve, x.t1, [x.pa, x.pb], x.dev))
 }
 
 /// Hollows the solid g: opens the faces `open` and leaves walls of thickness t > 0 inward.
@@ -601,6 +638,23 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if g.solids.len() != 1 || g.solids[0].len() != 1 || g.shells.len() != 1 {
         return Err("shell: one solid with one shell only".into());
     }
+    // An imported solid may carry vertices and edges no face uses.
+    let mut used = vec![false; g.verts.len()];
+    for &(e, _) in g.faces.iter().flat_map(|f| f.wires.iter().flatten()) {
+        used[g.edges[e].v0] = true;
+        used[g.edges[e].v1] = true;
+    }
+    let clean = if used.iter().all(|&u| u) {
+        None
+    } else {
+        let mut c = g.clone();
+        crate::gfillet::compact(&mut c);
+        Some(c)
+    };
+    let g = clean.as_ref().unwrap_or(g);
+    let free_on = std::env::var_os("BZK_NO_SHELL_FREE").is_none();
+    let plain = if free_on { crate::gshell_free::plain_revolved(g) } else { None };
+    let g = plain.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
     let h = 1e-7 * scale;
     let tol = (1e-9 * scale).max(1e-7);
@@ -619,9 +673,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         let p = f.surf.at(uv[0], uv[1]);
         let n = n_out(f, p, Some(uv));
         sdist(&f.surf, p).ok_or("shell: a face of this kind cannot be offset yet")?;
-        let span = match &f.surf {
-            Surface::Extrusion(..) => wire_polys(g, f, f64::INFINITY).iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(q[0]), m.1.max(q[0]))),
-            _ => (0.0, 0.0),
+        let span = if matches!(f.surf, Surface::Extrusion(..)) || free(&f.surf) && !is_open(fi) {
+            let (lo, hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            wire_polys(g, f, f64::INFINITY).iter().flatten().fold((lo, hi), |m, q| ([m.0[0].min(q[0]), m.0[1].min(q[1])], [m.1[0].max(q[0]), m.1[1].max(q[1])]))
+        } else {
+            ([0.0; 2], [0.0; 2])
         };
         let s = if is_open(fi) { f.surf.clone() } else { offset_surface(&f.surf, p, n, d_of(fi), h, span, 1e-10 * scale)? };
         let q = madd(p, n, d_of(fi));
@@ -637,11 +693,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let poles_ok = std::env::var_os("BZK_NO_SHELL_POLES").is_none();
     // Edge kinds.
     let mut kinds = vec![Kind::Convex; g.edges.len()];
+    // Edges where an opened face goes over smoothly into a kept one.
+    let mut tangent_open: Vec<usize> = Vec::new();
     for (e, ed) in g.edges.iter().enumerate() {
         let uses = &ef[e];
         if ed.curve.is_none() && uses.len() == 1 && poles_ok {
             // A pole moves with its vertex.
-            if !matches!(g.faces[uses[0].0].surf, Surface::Cone(..) | Surface::Sphere(..)) || is_open(uses[0].0) {
+            let s = &g.faces[uses[0].0].surf;
+            if !(matches!(s, Surface::Cone(..) | Surface::Sphere(..)) || free(s)) || is_open(uses[0].0) {
                 return Err("shell: a degenerate edge".into());
             }
             kinds[e] = Kind::Seam;
@@ -664,7 +723,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             let (fi, fw) = uses[i];
             let f = &g.faces[fi];
             let uv = f.surf.invert(p, None);
-            let ns = unit(f.surf.normal(uv[0], uv[1]));
+            let ns = normal(&f.surf, uv);
             let tu = if fw { tan } else { mul(tan, -1.0) };
             dd[i] = unit(cross(ns, tu));
             nn[i] = if f.rev { mul(ns, -1.0) } else { ns };
@@ -678,8 +737,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         };
 
         if kinds[e] == Kind::Tangent && d_of(uses[0].0) != d_of(uses[1].0) {
-            return Err("shell: an opened face is tangent to a kept one".into());
+            tangent_open.push(e);
         }
+    }
+    if !tangent_open.is_empty() && std::env::var_os("BZK_NO_SHELL_RIBBON").is_some() {
+        return Err("shell: an opened face is tangent to a kept one".into());
     }
 
     // New vertices: on every offset face at the vertex, and on the moved tangent and seam edges.
@@ -715,12 +777,77 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
     }
     let cx = Ctx { g, ef: &ef, kinds: &kinds, surfs: &surfs, open, t, tol, scale };
-    let joins = plan(&cx, &piped)?;
+    let mut joins = plan(&cx, &piped)?;
+    if std::env::var_os("BZK_NO_SHELL_SPLIT").is_none() {
+        crate::gshell_split::plan(&cx, &mut joins)?;
+    }
     let mut endv = joins.endv.clone();
     let mut split: Vec<bool> = joins.pts[..g.verts.len()].iter().map(|p| p.is_some()).collect();
     for &e in &ring_edges {
         split[g.edges[e].v0] = true;
     }
+    let added: Vec<P3> = joins.pts[g.verts.len()..].iter().map(|p| p.unwrap()).collect();
+    let (ribbons, ribbon_verts, more) = crate::gshell_ribbon::plan(&cx, &tangent_open, g.verts.len() + added.len(), &mut endv)?;
+    if ribbon_verts.iter().any(|x| split[x.0]) {
+        return Err("shell: a pipe ends at a tangent edge of an opened face".into());
+    }
+    // Round free-form faces the smooth edges' faces part a little when moved (gshell_free.rs): at
+    // these vertices the faces need to meet within this much only.
+    let slack = |e: usize| g.edges[e].tol + 5e-5 * t + tol;
+    // Smooth edges whose moved ones are no lines or circles are treated the same way.
+    let odd = |e: usize| free_on && matches!(kinds[e], Kind::Tangent | Kind::Seam) && matches!(g.edges[e].curve, Some(Curve::Ellipse { .. } | Curve::Nurbs(_)));
+    let mut loose: Vec<Option<f64>> = (0..g.verts.len()).map(|v| (vfaces[v].iter().any(|&f| free(&g.faces[f].surf)) || vedges[v].iter().any(|&e| odd(e))).then(|| vedges[v].iter().map(|&e| slack(e)).fold(0.0, f64::max))).collect();
+    let smooth = |e: usize| matches!(kinds[e], Kind::Tangent | Kind::Seam) && g.edges[e].curve.is_some() && !tangent_open.contains(&e);
+    // The moved vertex v where the faces there meet within `lim` only: across from the old one
+    // where all is smooth, else where a moved smooth edge ends at another moved face. None where no
+    // smooth edge ends there.
+    let near_vertex = |v: usize, lim: f64| -> R<Option<P3>> {
+        let p = g.verts[v].p;
+        let ns: Vec<P3> = vfaces[v].iter().map(|&f| n_out(&g.faces[f], p, None)).collect();
+        let d = d_of(vfaces[v][0]);
+        let fits = |q: P3| vfaces[v].iter().all(|&f| sdist(&surfs[f], q).unwrap().abs() <= lim);
+        if ns.iter().all(|n| dot(*n, ns[0]) > 1.0 - 1e-8) && vfaces[v].iter().all(|&f| d_of(f) == d) {
+            let q = madd(p, unit(ns.iter().fold([0.0; 3], |a, n| add(a, *n))), d);
+            if !fits(q) {
+                return Err("shell: smooth faces part at a vertex".into());
+            }
+            return Ok(Some(q));
+        }
+        // Where a smooth edge ends at another face, its moved one ends at the moved face.
+        let mut at = None;
+        for &e in vedges[v].iter().filter(|&&e| smooth(e)) {
+            let ed = &g.edges[e];
+            let (fa, fb) = (ef[e][0].0, ef[e][1].0);
+            let k = vfaces[v].iter().position(|&f| f == fa).unwrap();
+            let across = |i: &usize| dot(ns[*i], ns[k]).abs();
+            let Some(i) = (0..ns.len()).filter(|&i| vfaces[v][i] != fa && vfaces[v][i] != fb).min_by(|a, b| across(a).total_cmp(&across(b))) else { continue };
+            let s = &surfs[vfaces[v][i]];
+            let m = Moved::new(g, e, [fa, fb], d_of(fa))?;
+            let q = m.meet(if ed.v0 == v { ed.t0 } else { ed.t1 }, ed.t1 - ed.t0, |q| sdist(s, q).unwrap(), 1e-11 * scale).map(|t| m.at(t));
+            if let Some(q) = q.filter(|&q| fits(q) && dist(q, p) < 20.0 * t) {
+                at = Some(q);
+                break;
+            }
+        }
+        if at.is_some() {
+            return Ok(at);
+        }
+        if vedges[v].iter().any(|&e| smooth(e)) {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("loose v{v}: within {lim:e}, edges {:?}", vedges[v].iter().map(|&e| (e, kinds[e])).collect::<Vec<_>>());
+                for &e in vedges[v].iter().filter(|&&e| smooth(e)) {
+                    let ed = &g.edges[e];
+                    let m = Moved::new(g, e, [ef[e][0].0, ef[e][1].0], d_of(ef[e][0].0))?;
+                    let (at, l) = if ed.v0 == v { (ed.t0, ed.t0 - ed.t1) } else { (ed.t1, ed.t1 - ed.t0) };
+                    for x in [-0.1, -0.01, 0.0, 0.01, 0.1] {
+                        eprintln!("  e{e} {x}: {:?}", vfaces[v].iter().map(|&f| (f, sdist(&surfs[f], m.at(at + x * l)).unwrap())).collect::<Vec<_>>());
+                    }
+                }
+            }
+            return Err("shell: a vertex of the offset does not solve".into());
+        }
+        Ok(None)
+    };
     let mut nv: Vec<P3> = Vec::with_capacity(g.verts.len());
     for (v, gv) in g.verts.iter().enumerate() {
         let p = gv.p;
@@ -728,9 +855,19 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             nv.push(joins.pts[v].unwrap_or(p));
             continue;
         }
+        if let Some(x) = ribbon_verts.iter().find(|x| x.0 == v) {
+            nv.push(x.1);
+            continue;
+        }
         if let Some(q) = moved_apex(g, &vfaces[v], &vedges[v], &surfs, p, tol)? {
             nv.push(q);
             continue;
+        }
+        if let Some(lim) = loose[v] {
+            if let Some(q) = near_vertex(v, lim)? {
+                nv.push(q);
+                continue;
+            }
         }
         let mut cons: Vec<Con> = vfaces[v].iter().map(|&f| Con::Surf(&surfs[f])).collect();
         for &e in &vedges[v] {
@@ -769,6 +906,18 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 cons.push(Con::Plane(p, unit(ed.curve.as_ref().unwrap().d1(ed.t0).1)));
             }
         }
+        // So with a vertex that only divides an edge between two faces.
+        if let (&[a, b], 2) = (vedges[v].as_slice(), vfaces[v].len()) {
+            let tan = |e: usize| {
+                let ed = &g.edges[e];
+                ed.curve.as_ref().map(|c| unit(c.d1(if ed.v0 == v { ed.t0 } else { ed.t1 }).1))
+            };
+            if free_on && kinds[a] == kinds[b] && matches!(kinds[a], Kind::Convex | Kind::Concave) {
+                if let Some(x) = tan(a).zip(tan(b)).filter(|x| dot(x.0, x.1).abs() > 1.0 - 1e-6) {
+                    cons.push(Con::Plane(p, x.0));
+                }
+            }
+        }
         // All faces with one normal here (tangent neighbours): the vertex moves along it.
         let n0 = n_out(&g.faces[vfaces[v][0]], p, None);
         let d0 = d_of(vfaces[v][0]);
@@ -780,7 +929,25 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
         }
         let guess = vfaces[v].iter().fold(p, |acc, &f| madd(acc, n_out(&g.faces[f], p, None), d_of(f) / vfaces[v].len() as f64));
-        let (q, cond) = solve_point(&cons, guess, scale).ok_or("shell: a vertex of the offset does not solve")?;
+        let solved = solve_point(&cons, guess, scale);
+        if free_on && solved.is_none_or(|x| x.1 < 1e-10) && vedges[v].iter().any(|&e| smooth(e)) {
+            // An imported seam or smooth edge may miss the faces' common point by a little.
+            let lim = vedges[v].iter().map(|&e| slack(e)).fold(0.0, f64::max);
+            if let Ok(Some(q)) = near_vertex(v, lim) {
+                loose[v] = Some(lim);
+                nv.push(q);
+                continue;
+            }
+        }
+        let (q, cond) = solved.ok_or_else(|| {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("vertex v{v} {p:?} does not solve:");
+                for &e in &vedges[v] {
+                    eprintln!("  e{e} {:?} faces {:?}", kinds[e], ef[e].iter().map(|u| (u.0, n_out(&g.faces[u.0], p, None).map(|x| (x * 1e5).round() / 1e5), d_of(u.0), format!("{:?}", g.faces[u.0].surf).chars().take(5).collect::<String>())).collect::<Vec<_>>());
+                }
+            }
+            "shell: a vertex of the offset does not solve"
+        })?;
         if cond < 1e-10 {
             if std::env::var("BZK_DEBUG_SHELL").is_ok() {
                 let ks: Vec<String> = vedges[v].iter().map(|&x| format!("{:?}/{}", kinds[x], match g.edges[x].curve { Some(Curve::Line{..}) => "L", Some(Curve::Circle{..}) => "C", Some(Curve::Ellipse{..}) => "E", _ => "O" })).collect();
@@ -795,7 +962,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         nv.push(q);
     }
 
-    let mut extra: Vec<P3> = joins.pts[g.verts.len()..].iter().map(|p| p.unwrap()).collect();
+    let mut extra: Vec<P3> = added;
+    extra.extend(more);
     // Rings: closed concave circles (a boss on a face) get a torus round them.
     struct Ring {
         e: usize,
@@ -916,22 +1084,65 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             let f = ef[e][0].0;
             let ne = &mut ig.edges[e];
             (ne.v0, ne.v1) = (endv[e][0], endv[e][1]);
+            if free(&surfs[f]) {
+                // The same parameters; the moved surface must still come together there.
+                let q = vpos(endv[e][0]);
+                let pc = &ne.pcs.iter().find(|x| x.0 == f).ok_or("shell: a degenerate edge")?.1;
+                let lim = loose[ed.v0].unwrap_or(tol);
+                if (0..=8).any(|k| { let uv = pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0); !(dist(surfs[f].at(uv[0], uv[1]), q) <= lim) }) {
+                    return Err("shell: a face's point opens up when moved".into());
+                }
+                continue;
+            }
             let v1 = surfs[f].invert(vpos(endv[e][0]), None)[1];
             for (_, pc, _) in ne.pcs.iter_mut() {
                 *pc = pc.shifted(0.0, v1 - pc.at(ed.t0)[1]);
             }
             continue;
         };
+        if let Some(rb) = ribbons.iter().find(|r| r.e == e) {
+            let (a, b) = (rb.moved.project(vpos(ed.v0), Some(ed.t0)), rb.moved.project(vpos(ed.v1), Some(ed.t1)));
+            if !(dist(rb.moved.at(a), rb.moved.at(0.5 * (a + b))) > 5.0 * tol) || b <= a {
+                return Err("shell: an edge of the offset turns".into());
+            }
+            let ne = &mut ig.edges[e];
+            (ne.curve, ne.t0, ne.t1, ne.tol) = (Some(rb.moved.clone()), a, b, tol);
+            ne.pcs.retain(|x| x.0 == rb.k);
+            continue;
+        }
         let (fa, fb) = (ef[e][0].0, ef[e][1].0);
+        let apart = [ed.v0, ed.v1].map(|v| loose[v].is_some());
+        if smooth(e) && (free(&g.faces[fa].surf) || free(&g.faces[fb].surf) || apart[0] || apart[1]) {
+            let m = Moved::new(g, e, [fa, fb], d_of(fa))?;
+            let l = ed.t1 - ed.t0;
+            let (a, b) = if ed.v0 == ed.v1 { (ed.t0, ed.t1) } else { (m.nearest(ed.t0, l, vpos(endv[e][0])), m.nearest(ed.t1, l, vpos(endv[e][1]))) };
+            if !(b - a > 1e-3 * l) {
+                return Err("shell: an edge of the offset turns".into());
+            }
+            let (c, t0, t1) = m.curve(a, b, tol)?;
+            let ne = &mut ig.edges[e];
+            (ne.curve, ne.t0, ne.t1, ne.tol) = (Some(c), t0, t1, tol);
+            (ne.v0, ne.v1) = (endv[e][0], endv[e][1]);
+            continue;
+        }
         let ns = 6;
         let mut qs: Vec<P3> = Vec::new();
         for k in 0..=ns {
             let tk = ed.t0 + (ed.t1 - ed.t0) * k as f64 / ns as f64;
             let (p, tan) = c.d1(tk);
-            let q = if k == 0 {
-                vpos(endv[e][0])
-            } else if k == ns {
-                vpos(endv[e][1])
+            let end = if k == 0 { Some(0) } else if k == ns { Some(1) } else { None };
+            let q = if let Some(i) = end {
+                let q = vpos(endv[e][i]);
+                if apart[i] && [fa, fb].iter().any(|&f| sdist(&surfs[f], q).unwrap().abs() > 1e-10 * scale) {
+                    // The vertex is only near these faces; the edge itself lies on them.
+                    let near = solve_point(&[Con::Surf(&surfs[fa]), Con::Surf(&surfs[fb]), Con::Plane(q, unit(tan))], q, scale).ok_or("shell: an edge of the offset does not solve")?.0;
+                    if dist(near, q) > 10.0 * loose[[ed.v0, ed.v1][i]].unwrap() {
+                        return Err("shell: an edge of the offset does not solve".into());
+                    }
+                    near
+                } else {
+                    q
+                }
             } else if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 madd(p, n_out(&g.faces[fa], p, None), d_of(fa))
             } else {
@@ -946,7 +1157,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         // A line or a circle that stays one is written down; any other edge is the section of the
         // moved surfaces, fitted.
-        let section = |fitted: &mut Vec<Option<[PCurve; 2]>>| -> R<(Curve, f64, f64)> {
+        let mut off = tol;
+        let mut section = |fitted: &mut Vec<Option<[PCurve; 2]>>| -> R<(Curve, f64, f64)> {
             if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 return Err("shell: a tangent edge of this kind".into());
             }
@@ -954,8 +1166,9 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 fitted[e] = Some(pcs);
                 return Ok((cv, u0, u1));
             }
-            let (cv, t1, pcs) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
+            let (cv, t1, pcs, dev) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
             fitted[e] = Some(pcs);
+            off = off.max(1.1 * dev);
             Ok((cv, 0.0, t1))
         };
         let straight = {
@@ -972,6 +1185,9 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 }
                 let nd = mul(sub(qs[ns], qs[0]), 1.0 / l);
                 if dot(nd, unit(dir)) < 1.0 - 1e-9 {
+                    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                        eprintln!("edge e{e} {:?} f{fa} f{fb} v{} v{}: {:?} -> {:?} was {:?} -> {:?}", kinds[e], ed.v0, ed.v1, qs[0], qs[ns], g.verts[ed.v0].p, g.verts[ed.v1].p);
+                    }
                     return Err("shell: an edge of the offset turns".into());
                 }
                 for q in &qs {
@@ -1010,11 +1226,17 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                     (a0, a1)
                 };
                 if (a1 - a0) * (ed.t1 - ed.t0) <= 0.0 || (a1 - a0).abs() < 1e-9 {
+                    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                        eprintln!("arc e{e} {:?} f{fa} f{fb} v{} v{}: {:?} -> {:?} was {:?} -> {:?}", kinds[e], ed.v0, ed.v1, qs[0], qs[ns], g.verts[ed.v0].p, g.verts[ed.v1].p);
+                    }
                     return Err("shell: an arc of the offset turns".into());
                 }
                 // Mid sample must sit on the arc between the ends.
                 let am = nc.project(qs[ns / 2], Some(0.5 * (a0 + a1)));
                 if (am - a0) * (a1 - am) <= 0.0 {
+                    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                        eprintln!("arc e{e} {:?} f{fa} f{fb} v{} v{}: {a0} {am} {a1}, points {qs:?} was {:?} -> {:?}", kinds[e], ed.v0, ed.v1, g.verts[ed.v0].p, g.verts[ed.v1].p);
+                    }
                     return Err("shell: an arc of the offset turns".into());
                 }
                 (nc, a0, a1)
@@ -1026,7 +1248,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         ne.curve = Some(curve);
         ne.t0 = t0;
         ne.t1 = t1;
-        ne.tol = tol;
+        ne.tol = off;
         ne.v0 = endv[e][0];
         ne.v1 = endv[e][1];
     }
@@ -1052,7 +1274,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             ig.edges[e].pcs = pcs;
             continue;
         }
-        for (fi, pc, pc2) in &old.pcs {
+        for (fi, pc, pc2) in old.pcs.iter().filter(|x| !ribbons.iter().any(|r| r.e == e && r.o == x.0)) {
             let start = pc.at(old.t0);
             if let (Surface::Extrusion(_, dir), Curve::Line { d, .. }) = (&surfs[*fi], &c) {
                 if len(cross(*d, *dir)) < 1e-12 {
@@ -1070,6 +1292,17 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             pcs.push((*fi, np, np2));
         }
         ig.edges[e].pcs = pcs;
+    }
+    crate::gshell_free::pin_poles(&mut ig);
+    // Edges end at their vertices within the vertices' tolerance.
+    for e in ig.edges.iter().take(g.edges.len()) {
+        let Some(c) = &e.curve else { continue };
+        for (v, t) in [(e.v0, e.t0), (e.v1, e.t1)] {
+            if loose.get(v).is_some_and(|l| l.is_some()) {
+                let w = &mut ig.verts[v];
+                w.tol = w.tol.max(tol).max(e.tol).max(1.1 * dist(w.p, c.at(t)));
+            }
+        }
     }
     // The pipes' edges and faces.
     let mut new_edges: Vec<usize> = Vec::new();
@@ -1098,6 +1331,30 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 done = true;
                 break;
             }
+        }
+        if !done {
+            return Err("shell: side edges of a join are not in one wire".into());
+        }
+    }
+    for p in &joins.paths {
+        let mut done = false;
+        for w in ig.faces[p.f].wires.iter_mut() {
+            let n = w.len();
+            // The wire of a reversed face runs the other way round.
+            let at = (0..n).find_map(|k| {
+                let ((a, af), (b, bf)) = (w[k], w[(k + 1) % n]);
+                let (x, y) = ((a, af as usize), (b, !bf as usize));
+                if (x, y) == (p.i, p.o) { Some((k, true)) } else if (y, x) == (p.i, p.o) { Some((k, false)) } else { None }
+            });
+            let Some((k, fw)) = at else { continue };
+            let mut run: Vec<(usize, bool)> = p.cuts.iter().map(|&(c, f)| (cut_edges[c], f)).collect();
+            if !fw {
+                run.reverse();
+                run.iter_mut().for_each(|u| u.1 = !u.1);
+            }
+            w.splice(k + 1..k + 1, run);
+            done = true;
+            break;
         }
         if !done {
             return Err("shell: side edges of a join are not in one wire".into());
@@ -1156,6 +1413,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                     let across = &joins.cuts[j.ends[0].chain[0].0];
                     let vh = uv(across.curve.at(0.5 * (across.t0 + across.t1)), [0.0, 0.0])[1];
                     let m = uv(c.at(0.5 * (re.t0 + re.t1)), [0.5 * (ed.t0 + ed.t1), vh]);
+                    if let Curve::Nurbs(_) = c {
+                        let start = uv(c.at(re.t0), [m[0], vh]);
+                        let pc = pcurve(c, re.t0, re.t1, &j.surf, 1e-9 * scale, Some(start)).0;
+                        let (a0, a1) = (pc.at(re.t0), pc.at(re.t1));
+                        let (uv0, uv1, w0, w1) = if fw { (a0, a1, re.v0, re.v1) } else { (a1, a0, re.v1, re.v0) };
+                        uses.push(crate::gbool::Use { e, fw, pc, pc2: None, v0: w0, v1: w1, uv0, uv1 });
+                        continue;
+                    }
                     let (a, b) = (uv(c.at(re.t0), [m[0], vh]), uv(c.at(re.t1), [m[0], vh]));
                     let dt = re.t1 - re.t0;
                     let d = [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
@@ -1259,10 +1524,28 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
             let re = &ig.edges[e];
             let hint = ring_src.iter().find(|x| x.0 == e).and_then(|&(_, src)| g.edges[src].pcs.iter().find(|x| x.0 == fi).map(|x| x.1.at(g.edges[src].t0)));
+            // A cut across a pipe lies next to the edge that ended at its corner.
+            let hint = hint.or_else(|| {
+                let c = cut_edges.iter().position(|&x| x == e)?;
+                let p = joins.paths.iter().find(|p| p.f == fi && p.cuts.iter().any(|x| x.0 == c))?;
+                [p.i, p.o].into_iter().find_map(|(x, k)| {
+                    let ed = &g.edges[x];
+                    ed.pcs.iter().find(|y| y.0 == fi && y.2.is_none()).map(|y| y.1.at(if k == 0 { ed.t0 } else { ed.t1 }))
+                })
+            });
             let (np, _) = pcurve(re.curve.as_ref().unwrap(), re.t0, re.t1, &ig.faces[fi].surf, 1e-9 * scale, hint);
             ig.edges[e].pcs.push((fi, np, None));
         }
     }
+    let nr = ig.faces.len();
+    let tops = crate::gshell_ribbon::build(&cx, &mut ig, &ribbons)?;
+    crate::gshell_free::measure(&mut ig, |e| if e < g.edges.len() && smooth(e) {
+        slack(e)
+    } else if e < g.edges.len() && ef[e].iter().any(|u| free(&g.faces[u.0].surf)) {
+        1.1 * (10.0 * tol + g.edges[e].tol)
+    } else {
+        10.0 * tol
+    })?;
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
     // Walls close together, or a rim, must not seem to meet for the chords of their edges.
     let dev = t / 20.0;
@@ -1270,6 +1553,15 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| aligned(&f.surf, wire_polys(&ig, f, dev))).collect();
     for (fi, after) in ip.iter().enumerate() {
         if !wires_clear(after) || !circles_clear(&ig, &ig.faces[fi], after, tol) {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                let ends = |g: &GBrep| g.faces[fi].wires.iter().map(|w| w.iter().map(|&(e, _)| { let e = &g.edges[e]; [g.verts[e.v0].p, g.verts[e.v1].p].map(|p| p.map(|x| (x * 1e4).round() / 1e4)) }).collect::<Vec<_>>()).collect::<Vec<_>>();
+                let kind = |s: &Surface| format!("{s:?}").chars().take(60).collect::<String>();
+                eprintln!("wires meet f{fi} {} edges {:?}", kind(&ig.faces[fi].surf), ig.faces[fi].wires);
+                if fi < g.faces.len() {
+                    eprintln!("  before {:?}", ends(g));
+                }
+                eprintln!("  after {:?}", ends(&ig));
+            }
             return Err("shell: wires of an offset face meet".into());
         }
         let Some(before) = gp.get(fi) else { continue };
@@ -1293,8 +1585,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if dirs.iter().any(|&d| d != (1, 1) && d != (0, 0)) {
         return Err("shell: faces of the offset do not fit together".into());
     }
+    // Along a ribbon the inner side comes up to the outer one.
+    let meet: Vec<P3> = ribbons.iter().flat_map(|r| r.ends.iter().map(|s| ig.verts[s.w].p)).collect();
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
-    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev) {
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet }) {
         return Err("shell: the offset comes too near to another wall".into());
     }
 
@@ -1331,6 +1625,43 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             out.faces.push(nf);
         }
     }
+    // An edge with a ribbon is cut where the ribbon ends: the parts beside it belong to the rim.
+    // (The ribbon's own edge there is the middle part.)
+    let mut parts: Vec<[Option<usize>; 2]> = Vec::new();
+    for (rb, &top) in ribbons.iter().zip(&tops) {
+        let ed = &g.edges[rb.e];
+        let ends = [(ed.v0, ed.t0), (ed.v1, ed.t1)];
+        let mut part = [None; 2];
+        for i in 0..2 {
+            let s = &rb.ends[i];
+            if s.wall.is_some() {
+                let (a, b) = ((ends[i].0, ends[i].1), (s.w + nvg, s.t));
+                let ((v0, t0), (v1, t1)) = if i == 0 { (a, b) } else { (b, a) };
+                out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new(), ..ed.clone() });
+                part[i] = Some(out.edges.len() - 1);
+            } else {
+                // Its end is the solid's own vertex.
+                for e in out.edges.iter_mut() {
+                    for v in [&mut e.v0, &mut e.v1] {
+                        if *v == s.w + nvg {
+                            *v = ends[i].0;
+                        }
+                    }
+                }
+            }
+        }
+        for w in out.faces[gmap[rb.k]].wires.iter_mut() {
+            if let Some(at) = w.iter().position(|u| u.0 == rb.e) {
+                let fw = w[at].1;
+                let mut run: Vec<(usize, bool)> = [part[0], Some(top + neg), part[1]].into_iter().flatten().map(|e| (e, fw)).collect();
+                if !fw {
+                    run.reverse();
+                }
+                w.splice(at..=at, run);
+            }
+        }
+        parts.push(part);
+    }
     // Rims: the opened face of g with the offset's outer wire as a hole, and per hole of the
     // opened face a ring between the offset's hole (outer) and the face's own hole.
     // (edge, face of g or offset) -> rim face, for the parameter curves.
@@ -1343,12 +1674,51 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         let rev_wire = |w: &Vec<(usize, bool)>| -> Vec<(usize, bool)> { w.iter().rev().map(|&(e, fw)| (e + neg, !fw)).collect() };
         // The outer wire: counter-clockwise in parameter space (not always stored first).
+        let ribbon_at = |e: usize| ribbons.iter().position(|r| r.e == e && r.o == fo);
+        let whole = |k: usize| !f.wires[k].iter().any(|u| ribbon_at(u.0).is_some());
+        // A wire with ribbons leaves a rim along each run of the edges between them.
+        for k in (0..f.wires.len()).filter(|&k| !whole(k)) {
+            let (w, iw) = (&f.wires[k], &fi.wires[k]);
+            let n = w.len();
+            for a in 0..n {
+                let (Some(ra), None) = (ribbon_at(w[a].0), ribbon_at(w[(a + 1) % n].0)) else { continue };
+                let m = (2..=n).find(|&m| ribbon_at(w[(a + m) % n].0).is_some()).ok_or("shell: an opened face changed")?;
+                let b = (a + m) % n;
+                let rb = ribbon_at(w[b].0).unwrap();
+                // The end of the first ribbon's edge, the run, the start of the next one's.
+                let (Some(pa), Some(pb)) = (parts[ra][w[a].1 as usize], parts[rb][!w[b].1 as usize]) else {
+                    return Err("shell: a rim without a wall at its end".into());
+                };
+                let mut lp = vec![(pa, w[a].1)];
+                lp.extend((1..m).map(|j| w[(a + j) % n]));
+                lp.push((pb, w[b].1));
+                for j in (1..m).rev() {
+                    let (e, fw) = iw[(a + j) % n];
+                    lp.push((e + neg, !fw));
+                }
+                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp], tol: f.tol };
+                let mut polys_of = out.clone();
+                for &(e, src) in [(pa, w[a].0), (pb, w[b].0)].iter() {
+                    polys_of.edges[e].pcs = g.edges[src].pcs.clone();
+                }
+                let pr = wire_polys(&polys_of, &rim, dev);
+                if !wires_clear(&pr) || !(area(&pr[0]) > 0.0) {
+                    return Err("shell: the rim between two ribbons folds".into());
+                }
+                let ri = out.faces.len();
+                for &(e, _) in &rim.wires[0] {
+                    rim_of.push((e, ri));
+                }
+                out.faces.push(rim);
+            }
+        }
         let fpolys = wire_polys(g, f, dev);
         let outs: Vec<usize> = (0..fpolys.len()).filter(|&k| area(&fpolys[k]) > 0.0).collect();
         if outs.len() != 1 {
             return Err("shell: an opened face without a single outer wire".into());
         }
         let ko = outs[0];
+        if whole(ko) {
         let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol };
         let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {
@@ -1365,7 +1735,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             rim_of.push((e + neg, mi));
         }
         out.faces.push(main);
-        for k in (0..f.wires.len()).filter(|&k| k != ko) {
+        }
+        for k in (0..f.wires.len()).filter(|&k| k != ko && whole(k)) {
             let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol };
             let pr = wire_polys(&out, &ring, dev);
             if !wires_clear(&pr) || area(&pr[0]) <= 0.0 || area(&pr[1]) >= 0.0 || !poly_in(&pr[0], pr[1][0]) {
@@ -1397,10 +1768,25 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         e.pcs = pcs;
     }
+    // The cut edges keep their parameters on the faces beside them.
+    for ((rb, part), &top) in ribbons.iter().zip(&parts).zip(&tops) {
+        for (f, pc, pc2) in &g.edges[rb.e].pcs {
+            for &e in part.iter().flatten() {
+                let to = if *f == rb.k { Some(gmap[rb.k]) } else { rim_of.iter().find(|x| x.0 == e).map(|x| x.1) };
+                if let Some(to) = to {
+                    out.edges[e].pcs.push((to, pc.clone(), pc2.clone()));
+                }
+            }
+            if *f == rb.k {
+                out.edges[top + neg].pcs.push((gmap[rb.k], pc.clone(), pc2.clone()));
+            }
+        }
+    }
     out.shells = vec![(0..out.faces.len()).collect()];
     out.solids = vec![vec![0]];
     crate::gfillet::compact(&mut out);
     out.fix_tolerances();
+    crate::gshell_check::sound(&out, g)?;
     Ok(out)
 }
 
@@ -1422,6 +1808,15 @@ fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize]
         None => "-".into(),
     };
     eprintln!("t {t} faces {} edges {} open {open:?}", g.faces.len(), g.edges.len());
+    for &o in open {
+        for w in &g.faces[o].wires {
+            eprintln!("  opened wire");
+            for &(e, _) in w {
+                let k = ef[e].iter().map(|u| u.0).find(|&f| f != o).unwrap_or(o);
+                eprintln!("    e{e} {:?} {} | f{k} {} rev {}", kinds[e], cn(&g.edges[e].curve), sn(&g.faces[k].surf), g.faces[k].rev);
+            }
+        }
+    }
     for (fi, f) in g.faces.iter().enumerate() {
         eprintln!("  f{fi} {} rev {} wires {:?}", sn(&f.surf), f.rev, f.wires.iter().map(|w| w.iter().map(|u| u.0).collect::<Vec<_>>()).collect::<Vec<_>>());
     }
