@@ -99,11 +99,20 @@ fn curve_roots(c: &Curve, t0: f64, t1: f64, pl: &Pl, tau: f64) -> R<Roots> {
                 return Ok(Roots::On);
             }
             let mut v = Vec::new();
-            for i in 1..n {
-                if hs[i].abs() <= tau {
+            // Samples on the plane (within tau) inside the edge are left out: between samples off
+            // it on both sides the edge crosses once there (a spline symmetric about the plane is
+            // sampled right on it); back to the same side it touches.
+            let keep: Vec<usize> = (0..=n).filter(|&i| i == 0 || i == n || hs[i].abs() > tau).collect();
+            for w in keep.windows(2) {
+                if w[1] - w[0] > 1 && w[0] != 0 && w[1] != n && (w[1] - w[0] > 3 || hs[w[0]].signum() == hs[w[1]].signum()) {
+                    return Err("split: an edge touches the plane between its ends".into());
+                }
+                if w[1] - w[0] > 4 {
                     return Err("split: an edge touches the plane between its ends".into());
                 }
             }
+            let (ts, hs): (Vec<f64>, Vec<f64>) = keep.iter().map(|&i| (ts[i], hs[i])).unzip();
+            let n = ts.len() - 1;
             for i in 0..n {
                 let (a, b) = (hs[i], hs[i + 1]);
                 if (i == 0 && a.abs() <= tau) || (i + 1 == n && b.abs() <= tau) || a.signum() == b.signum() {
@@ -340,7 +349,10 @@ fn copies(c: f64, period: Option<f64>, lo: f64, hi: f64, eps: f64) -> Vec<f64> {
 /// boundary) for placing periodic copies.
 fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64, f64)) -> R<Zero> {
     let n = pl.n;
-    let eps = 1e-9;
+    // A line can lie just outside the boundary's range (a crossing at its very end, an edge or a
+    // seam along the plane within the tolerance); one that no boundary crossing uses does nothing.
+    let eps = 1e-9 + 1e-2 * (ur.1 - ur.0).min(vr.1 - vr.0).clamp(0.0, 1.0);
+    let eps = if std::env::var_os("BZK_NO_LINE_EPS").is_some() { 1e-9 } else { eps };
     let ulines = |cs: Vec<(f64, f64)>| -> Zero {
         // (u, dh/du sign)
         let mut v = Vec::new();
@@ -771,8 +783,102 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
 }
 
 /// Parent face indices in below-then-above order. New caps have no parent.
+///
+/// What counts as on the plane is a matter of the input's own accuracy: where a tolerance puts an
+/// edge half on the plane, a ten times wider one may put it wholly on it (a narrower one would leave
+/// slivers thinner than the input is exact).
 pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let _budget = crate::budget::guard();
+    let first = split_at(g, o, n, 1.0);
+    match &first {
+        Err(_) if std::env::var_os("BZK_NO_SPLIT_TOL").is_none() => {}
+        _ => return first,
+    }
+    for k in [10.0] {
+        match split_at(g, o, n, k) {
+            Ok(r) => return Ok(r),
+            Err(e) => {
+                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    eprintln!("gsplit at {k}: {e}");
+                }
+            }
+        }
+    }
+    first
+}
+
+/// The pieces of a degenerate edge at a cone's apex or a sphere's pole that lies on the plane:
+/// next to it h goes like a cos u + b sin u + c, so each stretch of u between its roots leaves the
+/// point to one side of the plane. None where that is not clear cut.
+fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, scale: f64) -> Option<Vec<Piece>> {
+    let ed = &g.edges[e];
+    let f = g.faces.iter().find(|f| f.wires.iter().flatten().any(|x| x.0 == e))?;
+    let fi = g.faces.iter().position(|x| std::ptr::eq(x, f))?;
+    if !matches!(f.surf, Surface::Cone(..) | Surface::Sphere(..)) {
+        return None;
+    }
+    let (_, pc, _) = ed.pcs.iter().find(|x| x.0 == fi)?;
+    let (qa, qb) = (pc.at(ed.t0), pc.at(ed.t1));
+    let du = qb[0] - qa[0];
+    if (qb[1] - qa[1]).abs() > 1e-9 * (1.0 + qa[1].abs()) || du.abs() < 1e-6 {
+        return None;
+    }
+    // Into the face: towards the farthest end of its other edges in v.
+    let mut dv = 0.0f64;
+    for &(x, _) in f.wires.iter().flatten() {
+        let (_, p1, _) = g.edges[x].pcs.iter().find(|y| y.0 == fi)?;
+        for t in [g.edges[x].t0, g.edges[x].t1] {
+            let d = p1.at(t)[1] - qa[1];
+            if d.abs() > dv.abs() { dv = d }
+        }
+    }
+    if dv == 0.0 {
+        return None;
+    }
+    let dv = dv.signum() * 1e-3 * dv.abs().min(scale);
+    let p0 = f.surf.at(qa[0], qa[1]);
+    let k = |u: f64| dot(sub(f.surf.at(u, qa[1] + dv), p0), pl.n);
+    let (k0, k1, k2) = (k(0.0), k(0.5 * PI), k(PI));
+    let c = 0.5 * (k0 + k2);
+    let (a, b) = (k0 - c, k1 - c);
+    let r = a.hypot(b);
+    // On a sphere the point next to the pole is off the tangent plane by a second-order c.
+    let c = if matches!(f.surf, Surface::Sphere(..)) { 0.0 } else { c };
+    let unitd = dist(f.surf.at(qa[0], qa[1] + dv), p0);
+    if (r - c.abs()).abs() < 1e-6 * unitd {
+        return None;
+    }
+    let (ulo, uhi) = (qa[0].min(qb[0]), qa[0].max(qb[0]));
+    let mut us: Vec<f64> = Vec::new();
+    if r > c.abs() {
+        let (phi, w) = (b.atan2(a), (-c / r).acos());
+        for z in [phi + w, phi - w] {
+            let mut u = ulo + (z - ulo).rem_euclid(TAU);
+            while u < uhi {
+                if u - ulo < 1e-9 || uhi - u < 1e-9 {
+                    return None;
+                }
+                us.push(u);
+                u += TAU;
+            }
+        }
+    }
+    let t_of = |u: f64| ed.t0 + (ed.t1 - ed.t0) * (u - qa[0]) / du;
+    let mut ts: Vec<f64> = us.into_iter().map(t_of).collect();
+    ts.push(ed.t0);
+    ts.push(ed.t1);
+    ts.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    let val = |u: f64| a * u.cos() + b * u.sin() + c;
+    ts.windows(2)
+        .map(|w| {
+            let q = pc.at(0.5 * (w[0] + w[1]));
+            let x = val(q[0]);
+            (x != 0.0).then(|| Piece { t0: w[0], t1: w[1], v0: ed.v0, v1: ed.v1, sign: if x > 0.0 { 1 } else { -1 } })
+        })
+        .collect()
+}
+
+fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let pl = Pl { o, n: unit(n) };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in &g.verts {
@@ -784,18 +890,21 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
     let scale = dist(lo, hi).max(1e-9);
     // One tolerance for "on the plane", for vertices, edges and faces alike (a vertex just off
     // the plane with an edge crossing it right there is on it).
-    let tau = 10.0 * (1e-9 * scale).max(1e-7);
+    let tau = ktol * 10.0 * (1e-9 * scale).max(1e-7);
     // Vertices: original ones, then crossings on edges. (position, tolerance)
     let vcls: Vec<i8> = g.verts.iter().map(|v| sgn(pl.h(v.p), tau.max(v.tol.min(1e-6 * scale)))).collect();
     // A vertex taken as on the plane covers its distance to it (it bounds the cap there).
     let mut vp: Vec<(P3, f64)> = g.verts.iter().zip(&vcls).map(|(v, &c)| (v.p, if c == 0 { v.tol.max(1.5 * pl.h(v.p).abs()) } else { v.tol })).collect();
     // Edges: pieces between crossings.
     let mut pieces: Vec<Vec<Piece>> = Vec::with_capacity(g.edges.len());
-    for ed in &g.edges {
+    for (ei, ed) in g.edges.iter().enumerate() {
         let Some(c) = &ed.curve else {
             let s = vcls[ed.v0];
             if s == 0 {
-                return Err("split: a degenerate edge (pole, apex) lies on the plane".into());
+                if let Some(ps) = apex_pieces(g, ei, &pl, scale) {
+                    pieces.push(ps);
+                    continue;
+                }
             }
             pieces.push(vec![Piece { t0: ed.t0, t1: ed.t1, v0: ed.v0, v1: ed.v1, sign: s }]);
             continue;
@@ -902,6 +1011,10 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
             match &f.surf {
                 Surface::Plane(ax) => local2(ax, vp[v].0),
                 s => {
+                    // At an apex or a pole any u is the point: the boundary's own.
+                    if all.iter().any(|it| g.edges[it.e].curve.is_none() && (it.va == v || it.vb == v)) {
+                        return hint;
+                    }
                     let q = s.invert(vp[v].0, Some(hint));
                     if dist(s.at(q[0], q[1]), vp[v].0) <= dist(s.at(hint[0], hint[1]), vp[v].0) { q } else { hint }
                 }
@@ -1093,6 +1206,14 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
                     }
                 }
                 if events.iter().zip(&used).any(|(e, u)| !u && e.a != e.b) {
+                    if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                        eprintln!("face {fi} {:?} rev {} ur {ur:?} vr {vr:?} tau {tau:e}", f.surf, f.rev);
+                        for l in &lines { eprintln!("  line o {:?} d {:?} p {:?}", l.o, l.d, l.p); }
+                        for (e, u) in events.iter().zip(&used) {
+                            let sp = f.surf.at(e.uva[0], e.uva[1]);
+                            eprintln!("  event used {u} a {} b {} v {} {} uv {:?} {:?} h {:e} h(surf) {:e} off surf {:e}", e.a, e.b, e.va, e.vb, e.uva, e.uvb, pl.h(vp[e.va].0), pl.h(sp), dist(sp, vp[e.va].0));
+                        }
+                    }
                     return Err("split: a boundary crossing lies on no intersection line".into());
                 }
                 if events.iter().zip(&used).any(|(_, u)| !u) {
@@ -1100,6 +1221,9 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
                 }
                 if plan.arcs.is_empty() && !lines.is_empty() && crossing {
                     return Err("split: a face crosses without an intersection edge".into());
+                }
+                if all.iter().any(|it| it.sign == 0 && g.edges[it.e].curve.is_none()) {
+                    return Err("split: the plane cuts a face through its pole or apex".into());
                 }
                 // Items: off the plane by their sign; on it, by the side of the face next to it.
                 for its in &wires {
@@ -1237,6 +1361,11 @@ pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Optio
                                 x
                             }
                         };
+                        // The edge covers its distance to the cap's plane.
+                        let re = &mut part.out.edges[id];
+                        let c = re.curve.as_ref().unwrap();
+                        let h = (0..=16).map(|i| pl.h(c.at(re.t0 + (re.t1 - re.t0) * i as f64 / 16.0)).abs()).fold(0.0, f64::max);
+                        re.tol = re.tol.max(1.1 * h);
                         (id, fw)
                     }
                 };

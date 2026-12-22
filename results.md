@@ -3178,3 +3178,10 @@ Development boolean, split, cut12 (955 cases) against 4d8e66f: 18 refusals now p
 change, 0 wrong. The solved contact cases take 1 to 12 ms, the two of 1356 67 and 90 ms and those of 1703 about 70 ms.
 Still refused: cross-cylinders-equal (4 arcs at one point), 307 boss/pocket, 1255 pocket, ftc_11
 boss/pocket (plane tangent to a torus), five mid-plane splits.
+- Exact split, four mid-plane cases (ctc_01, 1002, 1356; 307 as well), split 193/214, 0 wrong:
+  a plane through a cone's axis passes its apex (the degenerate edge is cut where h changes sign
+  around the point); a section line just outside the face's parameter range (by 1e-7, or the copy at
+  a seam) was dropped; an edge taken as on the plane now covers its distance to the cap's plane; a
+  spline sampled right on the plane crosses it, it does not touch. Where an edge is half on the
+  plane, a ten times wider tolerance is tried (BZK_NO_SPLIT_TOL). A ten times narrower one was tried
+  and dropped: it left slivers (1002: mesh not closed).
