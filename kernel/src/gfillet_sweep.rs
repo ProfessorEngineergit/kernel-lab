@@ -198,18 +198,27 @@ impl Host {
         Ok(Sweep { ends, lines, t, surf, rev, mid: t.map(|t| Some(c(t))) })
     }
 
-    /// The two chamfer points at a point p of the guide with tangent d (unit).
-    fn chords(&self, p: P3, d: P3, size: f64) -> Option<[P3; 2]> {
+    /// The two chamfer points at a point p of the guide with tangent d (unit): the plane's, then the
+    /// one on the cylinder, or on the flat face `flat` (a point and its outward normal) beside it.
+    fn chords(&self, p: P3, d: P3, size: f64, flat: Option<(P3, P3)>) -> Option<[P3; 2]> {
         // Into the plane's face: away from the material's outside on the left or right of the run.
         let s = if self.plane == 0 { 1.0 } else { -1.0 };
         let a = madd(p, unit(cross(self.n, d)), s * size);
-        // On the cylinder: p + size (c u + s v) in the plane across d; u down into the face.
+        if let Some((o, n)) = flat {
+            // The line of the face in the plane across d, and the point on it at the distance.
+            let m = sub(n, mul(d, dot(n, d)));
+            let foot = madd(p, m, dot(sub(o, p), n) / dot(m, m));
+            let h = dist(foot, p);
+            return (h < 0.5 * size).then(|| [a, madd(foot, unit(cross(n, d)), -s * (size * size - h * h).sqrt())]);
+        }
+        // On the cylinder: p + size (cos u + sin v) in the plane across d; u down into the face.
         let q = sub(p, self.cax.o);
         let rad = mul(unit(sub(q, mul(self.cax.z, dot(q, self.cax.z)))), self.side);
         let u = mul(unit(cross(rad, d)), -s);
         let v = cross(d, u);
+        let at = |x: f64| add(p, add(mul(u, size * x.cos()), mul(v, size * x.sin())));
         let f = |x: f64| {
-            let w = sub(add(p, add(mul(u, size * x.cos()), mul(v, size * x.sin()))), self.cax.o);
+            let w = sub(at(x), self.cax.o);
             len(sub(w, mul(self.cax.z, dot(w, self.cax.z)))) - self.r
         };
         let mut x = 0.0;
@@ -225,14 +234,14 @@ impl Host {
                 break;
             }
         }
-        (x.abs() < 1.0 && f(x).abs() < 1e-12 * (1.0 + self.r)).then(|| [a, add(p, add(mul(u, size * x.cos()), mul(v, size * x.sin())))])
+        (x.abs() < 1.0 && f(x).abs() < 1e-12 * (1.0 + self.r)).then(|| [a, at(x)])
     }
 
-    fn chamfer(&self, guide: &dyn Fn(f64) -> (P3, P3), t: [f64; 2], size: f64, tol: f64) -> R<Sweep> {
+    fn chamfer(&self, guide: &dyn Fn(f64) -> (P3, P3), t: [f64; 2], size: f64, tol: f64, flat: Option<(P3, P3)>) -> R<Sweep> {
         let bad = std::cell::Cell::new(false);
         let at = |t: f64| {
             let (p, d) = guide(t);
-            self.chords(p, unit(d), size).unwrap_or_else(|| {
+            self.chords(p, unit(d), size, flat).unwrap_or_else(|| {
                 bad.set(true);
                 [[f64::NAN; 3]; 2]
             })
@@ -259,21 +268,56 @@ impl Host {
         Ok(Sweep { ends, lines, t, surf, rev, mid: [None; 2] })
     }
 
-    /// The chamfer along the edge itself.
-    pub(crate) fn chamfer_edge(&self, pa: P3, pb: P3, tan: P3, size: f64, tol: f64) -> R<Sweep> {
+    /// The edge from pa to pb as an ellipse by the angle: point and derivative; the angles.
+    fn edge(&self, pa: P3, pb: P3, tan: P3) -> R<(impl Fn(f64) -> (P3, P3) + use<>, [f64; 2])> {
         let (turn, t) = self.range(pa, pb, tan)?;
         let (o, a, b, _) = self.oval(0.0, self.r, turn)?;
-        let g = |t: f64| {
+        let g = move |t: f64| {
             let (s, c) = t.sin_cos();
             (add(o, add(mul(a, c), mul(b, s))), add(mul(a, -s), mul(b, c)))
         };
-        self.chamfer(&g, t, size, tol)
+        Ok((g, t))
+    }
+
+    /// The chamfer along the edge itself, or the part `t` of it; its second contact on the cylinder
+    /// or on a flat face beside it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn chamfer_edge(&self, pa: P3, pb: P3, tan: P3, size: f64, tol: f64, t: Option<[f64; 2]>, flat: Option<(P3, P3)>) -> R<Sweep> {
+        let (g, all) = self.edge(pa, pb, tan)?;
+        self.chamfer(&g, t.unwrap_or(all), size, tol, flat)
+    }
+
+    /// The angle on the edge, from its end `end` on, where the chamfer's second contact comes from the
+    /// flat face beside the cylinder onto it: its own angle about the axis is that of the end.
+    pub(crate) fn chamfer_from(&self, pa: P3, pb: P3, tan: P3, size: f64, end: usize) -> R<f64> {
+        let (g, t) = self.edge(pa, pb, tan)?;
+        let fr = self.oval(0.0, self.r, self.range(pa, pb, tan)?.0)?.3;
+        let sg = if end == 0 { 1.0 } else { -1.0 };
+        let ahead = |x: f64| -> Option<f64> {
+            let (p, d) = g(x);
+            let d = Self::angle(&fr, self.chords(p, unit(d), size, None)?[1]) - t[end];
+            Some(sg * (d - std::f64::consts::TAU * (d / std::f64::consts::TAU).round()))
+        };
+        let bad = "blend: a chamfer is too wide for a rounded corner";
+        let (mut lo, mut hi) = (t[end], 0.5 * (t[0] + t[1]));
+        if !(ahead(lo).ok_or(bad)? < 0.0 && ahead(hi).ok_or(bad)? > 0.0) {
+            return Err(bad.into());
+        }
+        for _ in 0..100 {
+            let m = 0.5 * (lo + hi);
+            if ahead(m).ok_or(bad)? < 0.0 {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        Ok(0.5 * (lo + hi))
     }
 
     /// The chamfer where the edge is still straight (point p, direction d, lengths t) but its second
     /// contact already lies on the cylinder.
     pub(crate) fn chamfer_line(&self, p: P3, d: P3, t: [f64; 2], size: f64, tol: f64) -> R<Sweep> {
-        self.chamfer(&|x| (madd(p, d, x), d), t, size, tol)
+        self.chamfer(&|x| (madd(p, d, x), d), t, size, tol, None)
     }
 
     /// Whether the edge's middle point lies on both surfaces, and the plane and the cylinder at p

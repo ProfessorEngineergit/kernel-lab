@@ -91,13 +91,19 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     }
     let scale = dist(lo, hi).max(1e-9);
     let tol = (1e-9 * scale).max(1e-7);
-    // Single edges with three edges at each end, corners and mitres are built directly; runs of
-    // edges and other ends by the walk (gfillet_chain.rs).
+    // Runs that go on over tangent edges first (gfillet_chain.rs). Single edges with three edges at
+    // each end, corners and mitres are built directly; other ends by the walk of the runs.
+    let chain = |continued| crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol, continued);
     if chain_first() {
-        return crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol);
+        return chain(false);
+    }
+    if chain_on() {
+        if let Ok(r) = chain(true) {
+            return Ok(r);
+        }
     }
     match direct(g, edges, size, fillet, scale, tol) {
-        Err(e) if chain_on() => crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol).map_err(|c| if std::env::var_os("BZK_DEBUG_BLEND").is_some() { format!("{c} ({e})") } else { c }),
+        Err(e) if chain_on() => chain(false).map_err(|c| if std::env::var_os("BZK_DEBUG_BLEND").is_some() { format!("{c} ({e})") } else { c }),
         r => r,
     }
 }
