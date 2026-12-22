@@ -164,6 +164,457 @@ impl Hull {
     }
 }
 
+/// A piece of a surface over the parameter box b, enclosed by the convex hull of `pts` grown by
+/// `e`. For a spline the points are the Bezier poles of the piece (e = 0), else the corners, with
+/// e a bound of the distance from the bilinear patch through them. Both close in on the surface
+/// with the square of the piece's size, so near parallel surfaces part after few splits.
+struct Patch {
+    b: [f64; 4],
+    /// Homogeneous poles, (pu + 1) x (pv + 1), v fastest; empty when not a spline.
+    pw: Vec<[f64; 4]>,
+    deg: (usize, usize),
+    pts: Vec<P3>,
+    e: f64,
+    lo: P3,
+    hi: P3,
+    /// Extents along the two parameters, a normal and two edge directions.
+    ext: [f64; 2],
+    axes: [P3; 3],
+}
+
+/// Bezier poles over [a, b] (within one span) of the spline curve with the poles f(0..n).
+fn bezier_piece(k: &Knots, a: f64, b: f64, f: &dyn Fn(usize) -> [f64; 4]) -> Vec<[f64; 4]> {
+    let p = k.deg;
+    let last = k.n() - 1;
+    let m = 0.5 * (a + b);
+    let mut s = p;
+    while s < last && k.k[s + 1] <= m {
+        s += 1;
+    }
+    let ctl: Vec<[f64; 4]> = (s - p..=s).map(f).collect();
+    (0..=p)
+        .map(|j| {
+            // The blossom at (a, .., a, b, .., b), b taken j times.
+            let mut d = ctl.clone();
+            for r in 1..=p {
+                let t = if r <= p - j { a } else { b };
+                for i in (r..=p).rev() {
+                    let (k0, k1) = (k.k[s - p + i], k.k[s + 1 + i - r]);
+                    let w = (t - k0) / (k1 - k0);
+                    for c in 0..4 {
+                        d[i][c] = d[i - 1][c] * (1.0 - w) + d[i][c] * w;
+                    }
+                }
+            }
+            d[p]
+        })
+        .collect()
+}
+
+/// Bounds of |S_uu|, |S_uv| and |S_vv| over b, for the elementary surfaces.
+fn second_bounds(s: &Surface, b: [f64; 4]) -> Option<[f64; 3]> {
+    Some(match s {
+        Surface::Plane(_) => [0.0; 3],
+        Surface::Cyl(_, r) => [r.abs(), 0.0, 0.0],
+        Surface::Cone(_, r, h) => {
+            let q = |v: f64| (r + v * h.sin()).abs();
+            [q(b[1]).max(q(b[3])), h.sin().abs(), 0.0]
+        }
+        Surface::Sphere(_, r) => [r.abs(); 3],
+        Surface::Torus(_, r0, r1) => [r0.abs() + r1.abs(), r1.abs(), r1.abs()],
+        Surface::Extrusion(c, _) => [curve_bounds(c, b[0], b[2])?.1, 0.0, 0.0],
+        Surface::Revolution(c, o, a) => {
+            let (d1, d2) = curve_bounds(c, b[1], b[3])?;
+            let q = sub(c.at(0.5 * (b[1] + b[3])), *o);
+            [len(cross(q, *a)) + 0.5 * d1 * (b[3] - b[1]), d1, d2]
+        }
+        Surface::Nurbs(_) => return None,
+    })
+}
+
+/// Bounds of |c'| and |c''| over [t0, t1] (for a spline: within one span).
+fn curve_bounds(c: &Curve, t0: f64, t1: f64) -> Option<(f64, f64)> {
+    let n = match c {
+        Curve::Line { .. } => return Some((1.0, 0.0)),
+        Curve::Circle { r, .. } => return Some((r.abs(), r.abs())),
+        Curve::Ellipse { a, b, .. } => return Some((a.abs().max(b.abs()), a.abs().max(b.abs()))),
+        Curve::Nurbs(n) => n,
+    };
+    let (lo, hi) = n.kn.domain();
+    let tiny = 1e-9 * (hi - lo);
+    if t0 < lo - tiny || t1 > hi + tiny || !(t1 > t0) || n.kn.n() != n.pw.len() {
+        return None;
+    }
+    let pw = bezier_piece(&n.kn, t0, t1, &|i| n.pw[i]);
+    if pw.iter().any(|h| !(h[3] > 0.0)) {
+        return None;
+    }
+    let (m, dt) = (pw.len(), t1 - t0);
+    let pts: Vec<P3> = pw.iter().map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]).collect();
+    let o = mul(pts.iter().fold([0.0; 3], |s, q| add(s, *q)), 1.0 / m as f64);
+    let rr = pts.iter().fold(0.0f64, |r, q| r.max(dist(*q, o)));
+    // The curve about o is A / w.
+    let a: Vec<P3> = (0..m).map(|i| mul(sub(pts[i], o), pw[i][3])).collect();
+    let wmin = pw.iter().fold(f64::INFINITY, |w, h| w.min(h[3]));
+    let p = (m - 1) as f64;
+    let (mut a1, mut w1, mut a2, mut w2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for i in 1..m {
+        a1 = a1.max(p / dt * dist(a[i], a[i - 1]));
+        w1 = w1.max(p / dt * (pw[i][3] - pw[i - 1][3]).abs());
+        if i > 1 {
+            let f = p * (p - 1.0) / (dt * dt);
+            a2 = a2.max(f * len(add(sub(a[i], a[i - 1]), sub(a[i - 2], a[i - 1]))));
+            w2 = w2.max(f * (pw[i][3] - 2.0 * pw[i - 1][3] + pw[i - 2][3]).abs());
+        }
+    }
+    let d1 = (a1 + w1 * rr) / wmin;
+    Some((d1, (a2 + 2.0 * w1 * d1 + w2 * rr) / wmin))
+}
+
+impl Patch {
+    fn finish(b: [f64; 4], pw: Vec<[f64; 4]>, deg: (usize, usize), pts: Vec<P3>, e: f64) -> Patch {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k] - e);
+                hi[k] = hi[k].max(q[k] + e);
+            }
+        }
+        let nv = if pw.is_empty() { 2 } else { deg.1 + 1 };
+        let nu = pts.len() / nv;
+        let (c00, c01, c10, c11) = (pts[0], pts[nv - 1], pts[(nu - 1) * nv], pts[nu * nv - 1]);
+        let mut ext = [0.0f64; 2];
+        for j in 0..nv {
+            ext[0] = ext[0].max((1..nu).map(|i| dist(pts[i * nv + j], pts[(i - 1) * nv + j])).sum());
+        }
+        for i in 0..nu {
+            ext[1] = ext[1].max((1..nv).map(|j| dist(pts[i * nv + j], pts[i * nv + j - 1])).sum());
+        }
+        let un = |v: P3| if len(v) > 0.0 { unit(v) } else { [0.0; 3] };
+        let (du, dv) = (add(sub(c10, c00), sub(c11, c01)), add(sub(c01, c00), sub(c11, c10)));
+        let n = un(cross(du, dv));
+        let axes = [n, un(cross(n, du)), un(cross(n, dv))];
+        Patch { b, pw, deg, pts, e, lo, hi, ext, axes }
+    }
+
+    fn of_poles(b: [f64; 4], pw: Vec<[f64; 4]>, deg: (usize, usize)) -> Option<Patch> {
+        if pw.iter().any(|h| !(h[3] > 0.0)) {
+            return None;
+        }
+        let pts = pw.iter().map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]).collect();
+        Some(Patch::finish(b, pw, deg, pts, 0.0))
+    }
+
+    fn of_box(s: &Surface, b: [f64; 4]) -> Option<Patch> {
+        let h = second_bounds(s, b)?;
+        let (du, dv) = (b[2] - b[0], b[3] - b[1]);
+        let e = 0.125 * (h[0] * du * du + 2.0 * h[1] * du * dv + h[2] * dv * dv);
+        let pts = vec![s.at(b[0], b[1]), s.at(b[0], b[3]), s.at(b[2], b[1]), s.at(b[2], b[3])];
+        Some(Patch::finish(b, Vec::new(), (1, 1), pts, e))
+    }
+
+    fn cuts(k: &Knots, lo: f64, hi: f64) -> Vec<f64> {
+        let tiny = 1e-12 * (hi - lo);
+        let mut v = vec![lo];
+        for &t in &k.k[k.deg..=k.n()] {
+            if t > v[v.len() - 1] + tiny && t < hi - tiny {
+                v.push(t);
+            }
+        }
+        v.push(hi);
+        v
+    }
+
+    /// The pieces covering s over b: one per knot span of a spline, a few of another surface.
+    fn cover(s: &Surface, b: [f64; 4]) -> Option<Vec<Patch>> {
+        if let Surface::Nurbs(n) = s {
+            let nv = n.kv.n();
+            if n.ku.n() * nv != n.pw.len() {
+                return None;
+            }
+            let (cu, cv) = (Self::cuts(&n.ku, b[0], b[2]), Self::cuts(&n.kv, b[1], b[3]));
+            let (pu, pv) = (n.ku.deg, n.kv.deg);
+            let mut out = Vec::with_capacity((cu.len() - 1) * (cv.len() - 1));
+            for w in cu.windows(2) {
+                let rows: Vec<Vec<[f64; 4]>> = (0..nv).map(|j| bezier_piece(&n.ku, w[0], w[1], &|i| n.pw[i * nv + j])).collect();
+                for z in cv.windows(2) {
+                    let mut pw = Vec::with_capacity((pu + 1) * (pv + 1));
+                    for i in 0..=pu {
+                        pw.extend(bezier_piece(&n.kv, z[0], z[1], &|j| rows[j][i]));
+                    }
+                    out.push(Patch::of_poles([w[0], z[0], w[1], z[1]], pw, (pu, pv))?);
+                }
+            }
+            return Some(out);
+        }
+        // An angle in eighths of a turn, a spline profile by its spans.
+        let split = |d: usize| -> Vec<f64> {
+            let (lo, hi) = (b[d], b[d + 2]);
+            let turns = match s {
+                Surface::Plane(_) | Surface::Nurbs(_) => false,
+                Surface::Cyl(..) | Surface::Cone(..) => d == 0,
+                Surface::Sphere(..) | Surface::Torus(..) => true,
+                Surface::Extrusion(c, _) | Surface::Revolution(c, ..) => {
+                    if (d == 0) == matches!(s, Surface::Extrusion(..)) {
+                        match &**c {
+                            Curve::Nurbs(n) => return Self::cuts(&n.kn, lo, hi),
+                            Curve::Line { .. } => false,
+                            _ => true,
+                        }
+                    } else {
+                        matches!(s, Surface::Revolution(..))
+                    }
+                }
+            };
+            let n = if turns { ((hi - lo) / (std::f64::consts::TAU / 8.0)).ceil().clamp(1.0, 16.0) as usize } else { 1 };
+            (0..=n).map(|k| if k == n { hi } else { lo + (hi - lo) * k as f64 / n as f64 }).collect()
+        };
+        let (cu, cv) = (split(0), split(1));
+        let mut out = Vec::new();
+        for w in cu.windows(2) {
+            for z in cv.windows(2) {
+                out.push(Patch::of_box(s, [w[0], z[0], w[1], z[1]])?);
+            }
+        }
+        Some(out)
+    }
+
+    fn size(&self) -> f64 {
+        self.ext[0].max(self.ext[1]) + 2.0 * self.e
+    }
+
+    /// Two halves across the longer direction.
+    fn halves(&self, s: &Surface) -> Option<[Patch; 2]> {
+        let u = self.ext[0] >= self.ext[1];
+        let d = if u { 0 } else { 1 };
+        let m = 0.5 * (self.b[d] + self.b[d + 2]);
+        if !(m > self.b[d] && m < self.b[d + 2]) {
+            return None;
+        }
+        let (mut b0, mut b1) = (self.b, self.b);
+        b0[d + 2] = m;
+        b1[d] = m;
+        if self.pw.is_empty() {
+            return Some([Patch::of_box(s, b0)?, Patch::of_box(s, b1)?]);
+        }
+        let (nu, nv) = (self.deg.0 + 1, self.deg.1 + 1);
+        let (mut l, mut r) = (self.pw.clone(), self.pw.clone());
+        let (lines, n, step) = if u { (nv, nu, nv) } else { (nu, nv, 1) };
+        for q in 0..lines {
+            let at = |i: usize| if u { i * step + q } else { q * nv + i };
+            for k in 1..n {
+                for i in (k..n).rev() {
+                    for c in 0..4 {
+                        l[at(i)][c] = 0.5 * (l[at(i - 1)][c] + l[at(i)][c]);
+                    }
+                }
+                for i in 0..n - k {
+                    for c in 0..4 {
+                        r[at(i)][c] = 0.5 * (r[at(i)][c] + r[at(i + 1)][c]);
+                    }
+                }
+            }
+        }
+        Some([Patch::of_poles(b0, l, self.deg)?, Patch::of_poles(b1, r, self.deg)?])
+    }
+
+    /// Whether some axis parts the two enclosures by more than tol: no common point then.
+    fn apart(&self, o: &Patch, tol: f64) -> bool {
+        if (0..3).any(|k| self.lo[k] > o.hi[k] + tol || o.lo[k] > self.hi[k] + tol) {
+            return true;
+        }
+        let m = self.e + o.e + tol;
+        let along = |a: P3| -> bool {
+            if a == [0.0; 3] {
+                return false;
+            }
+            let r = |p: &Patch| p.pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |x, q| {
+                let d = dot(*q, a);
+                (x.0.min(d), x.1.max(d))
+            });
+            let (x, y) = (r(self), r(o));
+            x.0 > y.1 + m || y.0 > x.1 + m
+        };
+        let c = sub(o.pts[o.pts.len() / 2], self.pts[self.pts.len() / 2]);
+        let line = cross(self.axes[0], o.axes[0]);
+        self.axes.iter().chain(&o.axes).any(|&a| along(a))
+            || (len(c) > 0.0 && along(unit(c)))
+            // Across the line in which the two planes meet.
+            || (len(line) > 1e-6 && (along(unit(cross(line, self.axes[0]))) || along(unit(cross(line, o.axes[0])))))
+    }
+
+    fn mid(&self) -> P2 {
+        [0.5 * (self.b[0] + self.b[2]), 0.5 * (self.b[1] + self.b[3])]
+    }
+}
+
+/// Surfaces with an enclosure from their own second derivatives.
+pub(crate) fn elementary(s: &Surface) -> bool {
+    !matches!(s, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..))
+}
+
+pub(crate) fn hull_ssi_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_HULL_SSI").is_none())
+}
+
+/// A face's surface over its parameter box b (t: the box for tracing), and its pieces.
+pub(crate) struct FaceCover {
+    pub(crate) b: [f64; 4],
+    pub(crate) t: [f64; 4],
+    pieces: Option<Vec<std::rc::Rc<Patch>>>,
+    /// The surface closes on itself at the ends of its domain without running on smoothly (no
+    /// period), and the box reaches both: a curve traced over that seam leaves the surface.
+    seam: bool,
+}
+
+impl FaceCover {
+    pub(crate) fn new(s: &Surface, b: [f64; 4], t: [f64; 4]) -> FaceCover {
+        // By their boxes along x, for the first pairing.
+        let pieces = Patch::cover(s, b).map(|mut v| {
+            v.sort_by(|p, q| p.lo[0].total_cmp(&q.lo[0]));
+            v.into_iter().map(std::rc::Rc::new).collect()
+        });
+        let dom = s.domain();
+        let seam = (0..2).any(|k| {
+            let (d, period) = if k == 0 { (dom.0, s.uperiod()) } else { (dom.1, s.vperiod()) };
+            if period.is_some() || !(d[0].is_finite() && d[1].is_finite()) || b[k] > d[0] || b[k + 2] < d[1] {
+                return false;
+            }
+            let at = |x: f64, y: f64| if k == 0 { s.at(x, y) } else { s.at(y, x) };
+            let (o0, o1) = (b[1 - k], b[3 - k]);
+            [0.1, 0.5, 0.9].iter().all(|f| {
+                let o = o0 + (o1 - o0) * f;
+                let (p, q) = (at(d[0], o), at(d[1], o));
+                dist(p, q) < 1e-6 * dist(p, at(0.5 * (d[0] + d[1]), o)).max(1e-3)
+            })
+        });
+        FaceCover { b, t, pieces, seam }
+    }
+}
+
+/// `free_ssi` with the tighter pieces: every pair of small pieces ends apart, in a point the two
+/// surfaces share, or next to a curve traced from such a point; one that ends in none of these
+/// refuses. None: refused; Some(None): a surface without such pieces.
+#[allow(clippy::too_many_arguments)]
+fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usize, scale: f64) -> Option<Option<Vec<Comp>>> {
+    let (Some(pa), Some(pb)) = (&ca.pieces, &cb.pieces) else { return Some(None) };
+    let (ba, bb, ta, tb) = (ca.b, cb.b, ca.t, cb.t);
+    let hmax = 1e-2 * scale;
+    let leaf = 1e-2 * scale;
+    let tol = 1e-9 * scale;
+    let dbgv = std::env::var_os("BZK_DEBUG").is_some();
+    let mut stack: Vec<(std::rc::Rc<Patch>, std::rc::Rc<Patch>)> = Vec::new();
+    for x in pa {
+        for y in pb {
+            if y.lo[0] > x.hi[0] + tol {
+                break;
+            }
+            if !x.apart(y, tol) {
+                stack.push((x.clone(), y.clone()));
+            }
+        }
+    }
+    let mut work = 0usize;
+    let mut comps: Vec<Comp> = Vec::new();
+    // Pairs are split down to the leaf size first; a leaf gives a seed, lies next to a curve
+    // already traced, or is split on, down to where the surfaces count as touching.
+    let last = 1e-6 * scale;
+    while let Some((x, y)) = stack.pop() {
+        work += 1;
+        if work > cap {
+            return dbg("a freeform pair too large to enclose");
+        }
+        let (rx, ry) = (x.size(), y.size());
+        if rx <= leaf && ry <= leaf {
+            let c = mul(add(sa.at(x.mid()[0], x.mid()[1]), sb.at(y.mid()[0], y.mid()[1])), 0.5);
+            // Next to a traced curve, within the pair's own size of it, and the pieces cross at an
+            // angle all over: then they share no second curve.
+            let cross_all = {
+                let normals = |sf: &Surface, b: [f64; 4], m: P2| -> (P3, f64) {
+                    let n = unit(sf.normal(m[0], m[1]));
+                    let w = [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]].iter().fold(0.0f64, |w, q| w.max(len(cross(n, unit(sf.normal(q[0], q[1]))))));
+                    (n, w)
+                };
+                let ((na, wa), (nb, wb)) = (normals(sa, x.b, x.mid()), normals(sb, y.b, y.mid()));
+                len(cross(na, nb)) > 1.5 * (wa + wb)
+            };
+            let near = |comps: &[Comp]| cross_all && comps.iter().any(|k| poly_dist(&k.pts, c) < 0.75 * (rx + ry) + 0.01 * hmax);
+            if near(&comps) {
+                continue;
+            }
+            let (qa, qb) = (x.mid(), y.mid());
+            let pad = |b: [f64; 4]| [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
+            if let Some((ua, ub, p)) = seed(sa, sb, qa, qb, scale) {
+                if inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b)) && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !comps.iter().any(|k| poly_dist(&k.pts, p) < 0.05 * hmax) {
+                    let s = (p, ua, ub);
+                    let (fw, closed) = match trace(sa, sb, ta, tb, s, 1.0, hmax, Some(p), scale) {
+                        Ok(r) => r,
+                        Err(why) => return dbg(why),
+                    };
+                    let pts = if closed {
+                        fw
+                    } else {
+                        let (bw, _) = match trace(sa, sb, ta, tb, s, -1.0, hmax, None, scale) {
+                            Ok(r) => r,
+                            Err(why) => return dbg(why),
+                        };
+                        let mut v: Vec<(P3, P2, P2)> = bw.into_iter().rev().collect();
+                        v.pop();
+                        v.extend(fw);
+                        v
+                    };
+                    comps.push(Comp { pts, closed });
+                    if comps.len() > 64 {
+                        return dbg("too many freeform branches");
+                    }
+                    if near(&comps) {
+                        continue;
+                    }
+                }
+            }
+            if rx <= last && ry <= last {
+                if dbgv {
+                    eprintln!("free touch: {c:?} params {:?} {:?} normals {:?} {:?}", qa, qb, unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
+                }
+                return dbg("freeform surfaces touch where no curve is found");
+            }
+        }
+        if rx >= ry {
+            for k in x.halves(sa)? {
+                if !k.apart(&y, tol) {
+                    stack.push((std::rc::Rc::new(k), y.clone()));
+                }
+            }
+        } else {
+            for k in y.halves(sb)? {
+                if !k.apart(&x, tol) {
+                    stack.push((x.clone(), std::rc::Rc::new(k)));
+                }
+            }
+        }
+    }
+    if dbgv && !comps.is_empty() {
+        eprintln!("hull ssi: work {work}, comps {:?}", comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
+    }
+    Some(Some(comps))
+}
+
+/// Two branches that come close: refused.
+fn branches_clear(comps: &[Comp], scale: f64) -> Option<()> {
+    let gap = 1e-3 * scale;
+    for i in 0..comps.len() {
+        for j in i + 1..comps.len() {
+            for x in &comps[i].pts {
+                if poly_dist(&comps[j].pts, x.0) < gap {
+                    return dbg("two freeform branches nearly meet");
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 fn inside(b: [f64; 4], q: P2, pad: [f64; 2]) -> bool {
     q[0] >= b[0] - pad[0] && q[0] <= b[2] + pad[0] && q[1] >= b[1] - pad[1] && q[1] <= b[3] + pad[1]
 }
@@ -180,6 +631,10 @@ fn seed(sa: &Surface, sb: &Surface, qa: P2, qb: P2, scale: f64) -> Option<(P2, P
     surf_surf(sa, sb, qa, qb, mul(add(pa, pb), 0.5), unit(t), scale)
 }
 
+/// A closed curve turns by at least two pi in all, and a step by at most 0.2: no round has fewer
+/// steps than 31 (some spare: the last step may skip the start).
+const ROUND: usize = 28;
+
 /// The traced curve from x (p, ua, ub) one way (sign of the tangent): points until one leaves
 /// its box (that point included) or the curve returns to `close` (closed: true).
 #[allow(clippy::too_many_arguments)]
@@ -194,7 +649,7 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
         let (p, ua, ub) = *out.last().unwrap();
         if let Some(c) = close {
             let d = sub(c, p);
-            if travelled > 3.0 * hmax && len(d) <= 1.2 * h && dot(d, t) > 0.5 * len(d) {
+            if out.len() > ROUND && len(d) <= 1.2 * h && dot(d, t) > 0.5 * len(d) {
                 return Ok((out, true));
             }
         }
@@ -222,6 +677,14 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
                 let (na, nb) = (unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
                 if len(cross(na, nb)) < 0.05 {
                     return Err("freeform surfaces nearly tangent along their intersection");
+                }
+                // Past the start within this step: closed, the points up to p are the round.
+                if let Some(c) = close {
+                    let (d, e) = (sub(c, p), sub(q, p));
+                    let a = dot(d, e) / dot(e, e);
+                    if out.len() > ROUND && a > 0.0 && a <= 1.0 && dist(d, mul(e, a)) < 0.25 * cl {
+                        return Ok((out, true));
+                    }
                 }
                 out.push((q, qa, qb));
                 travelled += cl;
@@ -260,8 +723,25 @@ fn poly_dist(pts: &[(P3, P2, P2)], p: P3) -> f64 {
 /// The intersection of parametric surfaces sa over the box ba and sb over bb, as polylines of
 /// points on both (parameters on each), open ones traced on to just outside the boxes ta and tb
 /// (which hold ba and bb and may reach beyond the domains, where the surfaces are continued).
-pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], ta: [f64; 4], tb: [f64; 4], tau: f64, scale: f64) -> Option<Vec<Comp>> {
+/// `first`: other methods stand behind this one, so it gives up early.
+pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, first: bool, tau: f64, scale: f64) -> Option<Vec<Comp>> {
     let _ = tau;
+    let (ba, bb, ta, tb) = (ca.b, cb.b, ca.t, cb.t);
+    if hull_ssi_on() {
+        if let Some(comps) = hull_ssi(sa, sb, ca, cb, if first { 20_000 } else { 200_000 }, scale)? {
+            if first && !comps.is_empty() && (ca.seam || cb.seam) {
+                return dbg("a closed surface without a period");
+            }
+            branches_clear(&comps, scale)?;
+            return Some(comps);
+        }
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("no pieces for a freeform pair: {ba:?} {bb:?}");
+        }
+        if first || (elementary(sa) && elementary(sb)) {
+            return None;
+        }
+    }
     let leaf = 1e-2 * scale;
     let hmax = 1e-2 * scale;
     let (ea, eb) = (Enc::new(sa, ba)?, Enc::new(sb, bb)?);
@@ -349,17 +829,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], t
             return dbg("a freeform seed off every traced branch");
         }
     }
-    // Two branches that come close: refused.
-    let gap = 1e-3 * scale;
-    for i in 0..comps.len() {
-        for j in i + 1..comps.len() {
-            for x in &comps[i].pts {
-                if poly_dist(&comps[j].pts, x.0) < gap {
-                    return dbg("two freeform branches nearly meet");
-                }
-            }
-        }
-    }
+    branches_clear(&comps, scale)?;
     if std::env::var_os("BZK_DEBUG").is_some() {
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }

@@ -1234,10 +1234,21 @@ impl<'a> FDom<'a> {
         let mut uv = s.invert(p, None);
         // A point of a spline surface continued beyond its borders: its nearest point is on a
         // border, away from it. An inner nearest point away from it is a failed inversion.
-        if margin > 0.0 && matches!(s, Surface::Nurbs(_)) && foot_on() && dist(s.at(uv[0], uv[1]), p) > margin {
+        // (A turned or swept open spline ends at its domain just so.)
+        let ends = |c: &Curve| crate::gfree::hull_ssi_on() && matches!(c, Curve::Nurbs(n) if !n.periodic);
+        let limited = match s {
+            Surface::Nurbs(_) => [true, true],
+            Surface::Extrusion(c, _) => [ends(c), false],
+            Surface::Revolution(c, ..) => [false, ends(c)],
+            _ => [false, false],
+        };
+        if margin > 0.0 && limited != [false; 2] && foot_on() && dist(s.at(uv[0], uv[1]), p) > margin {
             let d = s.domain();
-            let (eu, ev) = (1e-9 * (d.0[1] - d.0[0]), 1e-9 * (d.1[1] - d.1[0]));
-            let border = uv[0] <= d.0[0] + eu || uv[0] >= d.0[1] - eu || uv[1] <= d.1[0] + ev || uv[1] >= d.1[1] - ev;
+            let border = (0..2).any(|k| {
+                let d = if k == 0 { d.0 } else { d.1 };
+                let e = 1e-9 * (d[1] - d[0]);
+                limited[k] && (uv[k] <= d[0] + e || uv[k] >= d[1] - e)
+            });
             return if border { Some((false, uv)) } else { None };
         }
         // A torus is periodic in v as well: v into the turn that starts at the boundary's
@@ -2272,6 +2283,8 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     // Events of an edge against a face of the other solid, computed once.
     let mut ev_of: crate::fxhash::FxMap<(u8, usize, usize), Vec<usize>> = Default::default();
     let mut hulls: crate::fxhash::FxMap<(u8, usize), Option<crate::gfree::Hull>> = Default::default();
+    // The enclosing pieces of each face's surface over its parameter box.
+    let mut covers: crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>> = Default::default();
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
         if let Some(cp) = &copl {
@@ -2599,6 +2612,26 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         ruled_cs = Some(cs);
                     }
                 }
+                // The enclosures of both faces first: cheap where the faces are apart and general
+                // where they meet. What they refuse goes to the special methods.
+                let mut enclosed = |covers: &mut crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>>, first: bool| -> Option<Vec<Comp>> {
+                    for (s, f, sf) in [(0u8, fa, sa), (1, fb, sb)] {
+                        if !covers.contains_key(&(s, f)) {
+                            let c = uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale).map(|(bx, tx)| std::rc::Rc::new(crate::gfree::FaceCover::new(sf, bx, tx)));
+                            covers.insert((s, f), c);
+                        }
+                    }
+                    let (Some(ca), Some(cb)) = (&covers[&(0, fa)], &covers[&(1, fb)]) else { return dbg("no parameter box for an enclosed pair") };
+                    let cs = crate::gfree::free_ssi(sa, sb, ca, cb, first, tau, scale)?;
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("enclosed pair {fa}/{fb}: ba {:?} bb {:?}: {:?}", ca.b, cb.b, cs.iter().map(|c| (c.closed, c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>());
+                    }
+                    Some(cs)
+                };
+                let tried = ruled_cs.is_none() && crate::gfree::hull_ssi_on() && hull_first_on();
+                if tried {
+                    ruled_cs = enclosed(&mut covers, true);
+                }
                 // A torus against a plane, quadric or torus: by the torus's meridian circles.
                 if ruled_cs.is_none() && family_on() {
                     let tor = |s: &Surface| matches!(s, Surface::Torus(..));
@@ -2647,41 +2680,11 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 }
                 let cs = match ruled_cs {
                     Some(cs) => cs,
-                    None if free2 => {
-                        // Each face's parameter box from its coarse boundary, widened by that
-                        // boundary's error over the surface's least speed there, within the domain.
-                        // (Within the domain for the enclosure; for tracing, as wide again
-                        // beyond it, the surface continued.)
-                        let pbx = |sf: &Surface, dm: &FDom| -> Option<([f64; 4], [f64; 4])> {
-                            let cb = pbox(&dm.polys);
-                            let (_, lo) = param_speed_bounds(sf, cb)?;
-                            let dom = sf.domain();
-                            let mut bx = [0.0; 4];
-                            let mut tx = [0.0; 4];
-                            for k in 0..2 {
-                                let d = if k == 0 { dom.0 } else { dom.1 };
-                                let pad = if lo[k] > 1e-2 * scale.min(1.0) { wpad / lo[k] } else { f64::INFINITY };
-                                bx[k] = cb[k] - pad;
-                                bx[k + 2] = cb[k + 2] + pad;
-                                tx[k] = cb[k] - 2.0 * pad;
-                                tx[k + 2] = cb[k + 2] + 2.0 * pad;
-                                if d[0].is_finite() {
-                                    bx[k] = bx[k].max(d[0]);
-                                    bx[k + 2] = bx[k + 2].min(d[1]);
-                                }
-                                if !(bx[k].is_finite() && bx[k + 2].is_finite()) {
-                                    return None;
-                                }
-                            }
-                            Some((bx, tx))
-                        };
-                        let (ba, bb) = (pbx(sa, doms[0][fa].as_ref().unwrap()), pbx(sb, doms[1][fb].as_ref().unwrap()));
-                        let (Some((ba, ta)), Some((bb, tb))) = (ba, bb) else { return dbg("no parameter box for a freeform pair") };
-                        let cs = crate::gfree::free_ssi(sa, sb, ba, bb, ta, tb, tau, scale).or_else(|| dbg(why))?;
-                        if std::env::var_os("BZK_DEBUG").is_some() {
-                            eprintln!("free pair {fa}/{fb}: ba {ba:?} bb {bb:?}: {:?}", cs.iter().map(|c| (c.closed, c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>());
-                        }
-                        cs
+                    None if free2 || (!free && crate::gfree::hull_ssi_on() && crate::gfree::elementary(sa) && crate::gfree::elementary(sb)) => {
+                        // Two parametric surfaces, or two elementary ones in general position that
+                        // the special methods leave.
+                        if tried { return dbg(why); }
+                        enclosed(&mut covers, false).or_else(|| dbg(why))?
                     }
                     None if contour_on() || free => {
                         // By contours on one face's parameters against the other's implicit
@@ -3133,15 +3136,19 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 }
                 // Across a closed branch's closing segment the parameters can jump by whole
                 // turns (the last sample one turn on from the first): unwrapped toward x.
-                let unturn = |a: f64, b: f64| -> f64 {
-                    let k = ((b - a) / TAU).round();
-                    if zero_seg_on() && k != 0.0 && (b - a - k * TAU).abs() < 1e-3 { b - k * TAU } else { b }
+                // A direction that is an angle: any jump of more than half a turn is one (the
+                // step between samples need not be small). A length keeps its value.
+                let unturn = |s: &Surface, d: usize, a: f64, b: f64| -> f64 {
+                    let own = if turn_seg_on() { if d == 0 { s.uperiod() } else { s.vperiod() } } else { None };
+                    let p = own.unwrap_or(TAU);
+                    let k = ((b - a) / p).round();
+                    if zero_seg_on() && k != 0.0 && (own.is_some() || (b - a - k * p).abs() < 1e-3) { b - k * p } else { b }
                 };
-                let lerp = |a: P2, b: P2| {
-                    let b = [unturn(a[0], b[0]), unturn(a[1], b[1])];
+                let lerp = |s: &Surface, a: P2, b: P2| {
+                    let b = [unturn(s, 0, a[0], b[0]), unturn(s, 1, a[1], b[1])];
                     [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
                 };
-                let (ua, ub, p) = crate::gbool::surf_surf(sa, sb, lerp(x.1, y.1), lerp(x.2, y.2), g, if len(dir) > 0.0 { unit(dir) } else { dir }, scale)?;
+                let (ua, ub, p) = crate::gbool::surf_surf(sa, sb, lerp(sa, x.1, y.1), lerp(sb, x.2, y.2), g, if len(dir) > 0.0 { unit(dir) } else { dir }, scale)?;
                 Some((p, ua, ub))
             };
             let n = list.len();
@@ -3645,6 +3652,67 @@ fn branch_n() -> usize {
 fn rebase_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_REBASE").is_none())
+}
+
+fn pass_through_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_PASS_THROUGH").is_none())
+}
+
+fn hull_first_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_HULL_FIRST").is_none())
+}
+
+/// A face's parameter box from its coarse boundary, widened by that boundary's error (wpad) over
+/// the surface's least speed there, and the box for tracing, as wide again beyond it (a spline
+/// is continued beyond its domain). An angle covering a turn runs on without end in tracing.
+fn uv_box(sf: &Surface, dm: &FDom, wpad: f64, scale: f64) -> Option<([f64; 4], [f64; 4])> {
+    let cb = dm.polys.iter().flatten().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, x| [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[0]), b[3].max(x[1])]);
+    let (_, lo) = speed_bounds(sf, cb)?;
+    let dom = sf.domain();
+    let half = 0.5 * std::f64::consts::PI;
+    let (mut bx, mut tx) = ([0.0; 4], [0.0; 4]);
+    for k in 0..2 {
+        let pad = if lo[k] > 1e-2 * scale.min(1.0) { wpad / lo[k] } else { f64::INFINITY };
+        let angle = match sf {
+            Surface::Plane(_) | Surface::Nurbs(_) | Surface::Extrusion(..) => false,
+            Surface::Torus(..) => true,
+            _ => k == 0,
+        };
+        if angle && !(cb[k + 2] - cb[k] + 2.0 * pad < TAU) {
+            (bx[k], bx[k + 2]) = (cb[k], cb[k] + TAU);
+            (tx[k], tx[k + 2]) = (f64::NEG_INFINITY, f64::INFINITY);
+            continue;
+        }
+        (bx[k], bx[k + 2]) = (cb[k] - pad, cb[k + 2] + pad);
+        (tx[k], tx[k + 2]) = (cb[k] - 2.0 * pad, cb[k + 2] + 2.0 * pad);
+        let d = if k == 0 { dom.0 } else { dom.1 };
+        // A closed spline or profile: past an end of its domain it runs on from the other.
+        let period = if k == 0 { sf.uperiod() } else { sf.vperiod() };
+        if !angle && period.is_some() && d[0].is_finite() && (bx[k] < d[0] || bx[k + 2] > d[1]) {
+            (bx[k], bx[k + 2]) = (d[0], d[1]);
+            (tx[k], tx[k + 2]) = (f64::NEG_INFINITY, f64::INFINITY);
+            continue;
+        }
+        if k == 1 && matches!(sf, Surface::Sphere(..)) {
+            for b in [&mut bx, &mut tx] {
+                (b[1], b[3]) = (b[1].max(-half), b[3].min(half));
+            }
+        } else if !angle && d[0].is_finite() {
+            bx[k] = bx[k].max(d[0]);
+            bx[k + 2] = bx[k + 2].min(d[1]);
+        }
+        if !(bx[k].is_finite() && bx[k + 2].is_finite()) {
+            return None;
+        }
+    }
+    Some((bx, tx))
+}
+
+fn turn_seg_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TURN_SEG").is_none())
 }
 
 fn polish_on() -> bool {
@@ -4823,6 +4891,45 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         } else {
             let k = (((e - s) / (u1 - u0)) * branch_n() as f64).ceil().max(4.0) as usize;
             base.extend((0..=k).map(|i| s + (e - s) * i as f64 / k as f64));
+        }
+        // Where the branch enters or leaves the face's v range, exactly: an interval between two
+        // base samples that passes more of those places than its ends tell of (through the whole
+        // range, or in and out again) gets them, and the middle between them, as samples.
+        if !exact_breaks_on() && !linear && pass_through_on() {
+            let mut brk: Vec<f64> = Vec::new();
+            for wc in [w0, w1] {
+                let q: [f64; 5] = std::array::from_fn(|j| fourier[0][j] * wc * wc + fourier[1][j] * wc + fourier[2][j]);
+                // Of this sheet only: the other root meets the range's end there otherwise.
+                brk.extend(trig2_roots(&q, s, e).into_iter().filter(|&u| {
+                    let (sn, cs) = u.sin_cos();
+                    roots_sc(sn, cs).is_some_and(|(lo, hi)| {
+                        let (x, y) = if upper { (hi, lo) } else { (lo, hi) };
+                        (x - wc).abs() <= (y - wc).abs()
+                    })
+                }));
+            }
+            brk.sort_by(|a, b| a.total_cmp(b));
+            let mut more: Vec<f64> = Vec::new();
+            if !brk.is_empty() {
+                let inside = |u: f64| at(u).is_some_and(|x| x.0 .1 >= w0 && x.0 .1 <= w1);
+                for z in base.windows(2) {
+                    let i0 = brk.partition_point(|&u| u <= z[0]);
+                    let i1 = brk.partition_point(|&u| u < z[1]);
+                    if i1 <= i0 || i1 - i0 <= (inside(z[0]) != inside(z[1])) as usize {
+                        continue;
+                    }
+                    for k in i0..i1 {
+                        more.push(brk[k]);
+                        if k + 1 < i1 {
+                            more.push(0.5 * (brk[k] + brk[k + 1]));
+                        }
+                    }
+                }
+            }
+            if !more.is_empty() {
+                base.extend(more);
+                base.sort_by(|a, b| a.total_cmp(b));
+            }
         }
         let mut out: Vec<(f64, f64)> = Vec::new();
         let mut prev: Option<((f64, f64), P3)> = None;
