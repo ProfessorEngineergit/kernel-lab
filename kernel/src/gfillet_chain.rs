@@ -17,6 +17,7 @@
 
 use crate::gbool::{local2, Use};
 use crate::gbrep::*;
+use crate::gfillet_sweep::{Host, Sweep};
 use crate::geom::*;
 use std::f64::consts::{PI, TAU};
 
@@ -73,9 +74,36 @@ struct Seg {
     half: f64,
     size: f64,
     fillet: bool,
+    /// The lengths between which the blend runs along the segment: its ends, unless a joint moves.
+    span: [f64; 2],
+    /// A changing section (then the rest above holds at the start only).
+    sweep: Option<Box<Sweep>>,
+    /// A piece of the next or previous segment's edge, not an edge of its own.
+    part: bool,
 }
 
 impl Seg {
+    /// The contact point on face i at an end of the segment.
+    fn end_point(&self, end: usize, i: usize) -> P3 {
+        match &self.sweep {
+            Some(w) => w.ends[end][i],
+            None => self.point(self.span[end], self.contact(i)),
+        }
+    }
+    /// The section between two contact points at an end.
+    fn end_section(&self, end: usize) -> (Curve, f64, f64) {
+        let Some(w) = &self.sweep else { return self.section(self.span[end], 0.0, 1.0) };
+        let [p, q] = w.ends[end];
+        match w.mid[end] {
+            None => (Curve::Line { p, d: unit(sub(q, p)) }, 0.0, dist(p, q)),
+            Some(c) => {
+                let x = unit(sub(p, c));
+                let y1 = sub(q, c);
+                let y = unit(sub(y1, mul(x, dot(y1, x))));
+                (Curve::Circle { ax: Ax { o: c, z: cross(x, y), x, y }, r: self.size }, 0.0, dot(y1, y).atan2(dot(y1, x)))
+            }
+        }
+    }
     fn point(&self, a: f64, q: P2) -> P3 {
         match &self.path {
             Path::Line { p, d, x, y } => add(madd(*p, *d, a), add(mul(*x, q[0]), mul(*y, q[1]))),
@@ -200,6 +228,9 @@ impl Seg {
     /// The blend surface, whether its face is reversed, and parameters near the middle of the face
     /// (away from the surface's seams).
     fn surface(&self) -> R<(Surface, bool, P2)> {
+        if let Some(w) = &self.sweep {
+            return Ok((w.surf.clone(), w.rev, [0.5 * (w.t[0] + w.t[1]), 0.5]));
+        }
         let mid = self.on_blend(0.5);
         match (&self.path, self.fillet) {
             (Path::Line { d, .. }, true) => {
@@ -420,13 +451,19 @@ impl Ctx {
                 let fr = Ax { o: ax.o, z, x, y: cross(z, x) };
                 (Path::Arc { ax: fr, r: *r }, r * (ed.t1 - ed.t0).abs(), fr.y)
             }
+            Curve::Ellipse { .. } => {
+                let d = mul(unit(c.d1(if fwd { ed.t0 } else { ed.t1 }).1), if fwd { 1.0 } else { -1.0 });
+                let ax = Ax::new(pa, d, None);
+                (Path::Line { p: pa, d, x: ax.x, y: ax.y }, c.d1(0.5 * (ed.t0 + ed.t1)).1.iter().map(|x| x * x).sum::<f64>().sqrt() * (ed.t1 - ed.t0).abs(), d)
+            }
             _ => return Err("blend: a run over an edge that is neither straight nor circular".into()),
         };
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet };
+        let oblique = matches!(c, Curve::Ellipse { .. });
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, part: false };
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
         for i in 0..2 {
-            let ok = match (&s.path, &g.faces[f[i]].surf) {
+            let ok = oblique || match (&s.path, &g.faces[f[i]].surf) {
                 (Path::Line { d, .. }, Surface::Plane(a)) => dot(*d, a.z).abs() * sl < 10.0 * self.tol,
                 (Path::Arc { ax, .. }, Surface::Plane(a)) => len(cross(ax.z, a.z)) < 1e-7,
                 (Path::Arc { ax, .. }, Surface::Cyl(a, _) | Surface::Cone(a, _, _)) => len(cross(ax.z, a.z)) < 1e-7 && len(cross(sub(ax.o, a.o), a.z)) < 10.0 * self.tol,
@@ -455,7 +492,109 @@ impl Ctx {
         let b = [s.d[0][0] + s.d[1][0], s.d[0][1] + s.d[1][1]];
         let l = b[0].hypot(b[1]);
         s.c = [b[0] / l * s.size / s.half.sin(), b[1] / l * s.size / s.half.sin()];
+        if oblique {
+            let h = self.host(&s)?;
+            let m = c.at(0.5 * (ed.t0 + ed.t1));
+            if !h.holds(m, 10.0 * self.tol) {
+                return Err("blend: an elliptical edge off its faces".into());
+            }
+            let w = if self.fillet { h.fillet(pa, pb, tan, self.size, 0.1 * self.tol)? } else { h.chamfer_edge(pa, pb, tan, self.size, 0.1 * self.tol)? };
+            s.sweep = Some(Box::new(w));
+        }
         Ok(s)
+    }
+
+    /// The plane and the oblique cylinder at a segment's edge.
+    fn host(&self, s: &Seg) -> R<Host> {
+        let g = &self.g;
+        let fc = [&g.faces[s.f[0]], &g.faces[s.f[1]]];
+        let plane = if matches!(fc[0].surf, Surface::Plane(_)) { 0 } else { 1 };
+        match (&fc[plane].surf, &fc[1 - plane].surf) {
+            (Surface::Plane(a), Surface::Cyl(c, r)) => {
+                let n = mul(a.z, if fc[plane].rev { -1.0 } else { 1.0 });
+                Ok(Host { plane, pax: *a, n, cax: *c, r: *r, side: if fc[1 - plane].rev { -1.0 } else { 1.0 } })
+            }
+            _ => Err("blend: a run over a face of another kind".into()),
+        }
+    }
+
+    /// Moves the joints next to segments with a changing section to where the blends meet: the
+    /// contact reaches the smooth edge between the side faces, which need not stand upright on the
+    /// blended edge, before or behind the edges' common vertex.
+    fn settle(&self, run: Vec<Seg>, closed: bool) -> R<Vec<Seg>> {
+        let n = run.len();
+        let mut run = run;
+        let mut out: Vec<Seg> = Vec::new();
+        let mut before: Vec<Option<Seg>> = vec![None; n];
+        let mut after: Vec<Option<Seg>> = vec![None; n];
+        for k in 0..n {
+            let j = (k + 1) % n;
+            if (k + 1 == n && !closed) || run[k].sweep.is_some() == run[j].sweep.is_some() {
+                continue;
+            }
+            // The segment of constant section and its end there.
+            let (c, w, end) = if run[j].sweep.is_some() { (k, j, 1) } else { (j, k, 0) };
+            let s = run[c].clone();
+            if !matches!(s.path, Path::Line { .. }) {
+                return Err("blend: an arc runs into a rounded corner of another kind".into());
+            }
+            let sw = run[w].sweep.as_ref().unwrap();
+            if self.fillet {
+                let a = s.coords(sw.mid[1 - end].unwrap()).0;
+                run[c].span[end] = a;
+                continue;
+            }
+            // Between the point where the chamfer's contact changes from the plane face to the
+            // cylinder and the vertex the edge is straight but its section no longer constant.
+            let h = self.host(&run[w])?;
+            let i = 1 - h.plane;
+            if s.f[h.plane] != run[w].f[h.plane] {
+                return Err("blend: a rounded corner without a common face".into());
+            }
+            let live = live_edges(&self.g);
+            let v = s.v[end];
+            let x = Self::side_edge(&self.g, &live, v, s.f[i], run[w].f[i])?;
+            let ed = &self.g.edges[x];
+            let t = first_crossing(ed, v, s.t, &|p| s.across(i, s.coords(p).1), &|_| true).flatten().ok_or("blend: a joint does not lie on the edge between its faces")?;
+            let a = s.coords(ed.curve.as_ref().unwrap().at(t)).0;
+            let d = if end == 1 { s.len - a } else { a };
+            if d < 0.0 || d > 0.5 * s.len {
+                return Err("blend: a rounded corner leans the other way".into());
+            }
+            run[c].span[end] = a;
+            if d < 10.0 * self.tol {
+                continue;
+            }
+            let Path::Line { p, d, .. } = &s.path else { unreachable!() };
+            let t = if end == 1 { [a, s.len] } else { [0.0, a] };
+            let mut q = run[w].clone();
+            q.sweep = Some(Box::new(h.chamfer_line(*p, *d, t, self.size, 0.1 * self.tol)?));
+            q.part = true;
+            q.v = [v, v];
+            q.len = t[1] - t[0];
+            if end == 1 {
+                before[w] = Some(q);
+            } else {
+                after[w] = Some(q);
+            }
+        }
+        for (k, s) in run.into_iter().enumerate() {
+            out.extend(before[k].take());
+            out.push(s);
+            out.extend(after[k].take());
+        }
+        Ok(out)
+    }
+
+    /// The edge at v between two faces.
+    fn side_edge(g: &GBrep, live: &[bool], v: usize, f0: usize, f1: usize) -> R<usize> {
+        at_vertex(g, live, v)
+            .into_iter()
+            .find(|&x| {
+                let f: Vec<usize> = uses_of(g, x).iter().map(|u| u.0).collect();
+                f.contains(&f0) && f.contains(&f1)
+            })
+            .ok_or("blend: no edge between the faces of a run".into())
     }
 
     /// The run through edge e0, in order, and whether it closes.
@@ -945,9 +1084,10 @@ struct Cap {
 impl Ctx {
     /// Blends one run.
     fn blend_run(&mut self, run: &[Seg], closed: bool) -> R<()> {
-        let n = run.len();
         let old = self.g.clone();
         let live = live_edges(&old);
+        let run = &self.settle(run.to_vec(), closed)?[..];
+        let n = run.len();
         let surfs: Vec<(Surface, bool, P2)> = run.iter().map(|s| s.surface()).collect::<R<_>>()?;
         // Parts of faces removed or gained: (face, boundary points, edges that may touch it).
         let mut regions: Vec<(usize, Vec<P3>, Vec<usize>)> = Vec::new();
@@ -961,9 +1101,12 @@ impl Ctx {
             }
             let (s, q) = (&run[k], &run[(k + 1) % n]);
             let v = s.v[1];
-            let p: Vec<P3> = (0..2).map(|i| s.point(s.len, s.contact(i))).collect();
-            let gap = (0..2).map(|i| dist(p[i], q.point(0.0, q.contact(i)))).fold(0.0, f64::max);
+            let p: Vec<P3> = (0..2).map(|i| s.end_point(1, i)).collect();
+            let gap = (0..2).map(|i| dist(p[i], q.end_point(0, i))).fold(0.0, f64::max);
             if gap > 100.0 * self.tol {
+                if dbg_on() {
+                    eprintln!("joint at v{v}: {p:?} and {:?}", [q.end_point(0, 0), q.end_point(0, 1)]);
+                }
                 return Err("blend: neighbouring blends do not meet".into());
             }
             let mut nv = [0; 2];
@@ -974,13 +1117,7 @@ impl Ctx {
                     continue;
                 }
                 // The smooth edge between the two faces is cut back to the contact.
-                let x = at_vertex(&old, &live, v)
-                    .into_iter()
-                    .find(|&x| {
-                        let f: Vec<usize> = uses_of(&old, x).iter().map(|u| u.0).collect();
-                        f.contains(&s.f[i]) && f.contains(&q.f[i])
-                    })
-                    .ok_or("blend: no edge between the faces of a run")?;
+                let x = Self::side_edge(&old, &live, v, s.f[i], q.f[i])?;
                 let ed = &old.edges[x];
                 let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
                 let t = c.project(p[i], Some(if ed.v0 == v { ed.t0 } else { ed.t1 }));
@@ -992,25 +1129,36 @@ impl Ctx {
                 self.trim(x, v, t, nv[i])?;
                 sides.push(x);
             }
-            if at_vertex(&old, &live, v).len() != sides.len() + 2 {
+            // Between two pieces of one edge nothing changes: the other joint at v is checked.
+            if !(s.part || q.part) || !sides.is_empty() {
+              if at_vertex(&old, &live, v).len() != sides.len() + 2 {
                 return Err("blend: more edges at a joint than its faces".into());
+              }
             }
-            let e = self.edge(s.section(s.len, 0.0, 1.0), nv[0], nv[1]);
+            let e = self.edge(s.end_section(1), nv[0], nv[1]);
             self.g.edges[e].tol = self.tol.max(1.5 * gap);
-            caps[k][1] = Some(Cap { v: nv, a: [s.len; 2], cuts: vec![(e, true)] });
-            caps[(k + 1) % n][0] = Some(Cap { v: nv, a: [0.0; 2], cuts: vec![(e, true)] });
+            caps[k][1] = Some(Cap { v: nv, a: [s.span[1]; 2], cuts: vec![(e, true)] });
+            caps[(k + 1) % n][0] = Some(Cap { v: nv, a: [q.span[0]; 2], cuts: vec![(e, true)] });
         }
         // The contact lines take the edges' places; their ends follow.
         let mut lines: Vec<[usize; 2]> = Vec::new();
-        for s in run {
-            let mut l = [0; 2];
+        for _ in run {
+            lines.push([0, 1].map(|_| self.edge((Curve::Line { p: [0.0; 3], d: [0.0; 3] }, 0.0, 0.0), usize::MAX, usize::MAX)));
+        }
+        let first = (0..n).find(|&k| closed && run[k].e != run[(k + n - 1) % n].e).unwrap_or(0);
+        let order: Vec<usize> = (0..n).map(|k| (first + k) % n).collect();
+        for part in order.chunk_by(|&a, &b| run[a].e == run[b].e) {
+            let s = part.iter().map(|&k| &run[k]).find(|s| !s.part).unwrap();
             for i in 0..2 {
-                l[i] = self.edge(s.along(s.contact(i), 0.0, s.len), usize::MAX, usize::MAX);
                 let (f, wi, pos, fw) = uses_of(&self.g, s.e).into_iter().find(|u| u.0 == s.f[i]).ok_or("blend: edge lost")?;
-                self.g.faces[f].wires[wi][pos] = (l[i], fw == s.fwd);
+                let along = fw == s.fwd;
+                let mut l: Vec<(usize, bool)> = part.iter().map(|&k| (lines[k][i], along)).collect();
+                if !along {
+                    l.reverse();
+                }
+                self.g.faces[f].wires[wi].splice(pos..=pos, l);
                 self.touched.push(f);
             }
-            lines.push(l);
         }
         for (k, end) in [(0, 0), (n - 1, 1)] {
             if closed {
@@ -1023,10 +1171,13 @@ impl Ctx {
         for (k, s) in run.iter().enumerate() {
             let (c0, c1) = (caps[k][0].as_ref().unwrap(), caps[k][1].as_ref().unwrap());
             for i in 0..2 {
-                if !(c1.a[i] - c0.a[i] > 1e-6 * s.len) || c1.a[i] - c0.a[i] < 10.0 * self.tol {
+                if s.sweep.is_none() && (!(c1.a[i] - c0.a[i] > 1e-6 * s.len) || c1.a[i] - c0.a[i] < 10.0 * self.tol) {
                     return Err("blend: the ends of a blend meet".into());
                 }
-                let (c, t0, t1) = s.along(s.contact(i), c0.a[i], c1.a[i]);
+                let (c, t0, t1) = match &s.sweep {
+                    Some(w) => (w.lines[i].clone(), w.t[0], w.t[1]),
+                    None => s.along(s.contact(i), c0.a[i], c1.a[i]),
+                };
                 let sf = &self.g.faces[s.f[i]].surf;
                 let mut pcs = Vec::new();
                 let mut dev = 0.0;
@@ -1067,10 +1218,14 @@ impl Ctx {
                     let l = &self.g.edges[lines[q][i]];
                     let lc = l.curve.as_ref().unwrap();
                     let m = if matches!(s.path, Path::Line { .. }) { 1 } else { 48 };
+                    // A part of an edge's segment starts and ends at the edge's vertex.
+                    let m = if s.sweep.is_some() { 48 } else { m };
                     poly.push(old.verts[s.v[0]].p);
                     back.push(lc.at(l.t0));
                     for x in (1..m).map(|x| x as f64 / m as f64) {
-                        poly.push(ec.at(ed.t0 + (ed.t1 - ed.t0) * if s.fwd { x } else { 1.0 - x }));
+                        if !s.part {
+                            poly.push(ec.at(ed.t0 + (ed.t1 - ed.t0) * if s.fwd { x } else { 1.0 - x }));
+                        }
                         back.push(lc.at(l.t0 + (l.t1 - l.t0) * x));
                     }
                     if q == (first + j - 1) % n {
@@ -1108,6 +1263,8 @@ impl Ctx {
                 let c = re.curve.as_ref().unwrap();
                 let pc = match surf {
                     Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
+                    // Contact lines and surface share their parameter.
+                    _ if s.sweep.is_some() && l.contains(&e) => PCurve::Line { o: [0.0, if e == l[0] { 0.0 } else { 1.0 }], d: [1.0, 0.0] },
                     sf => pcurve(c, re.t0, re.t1, sf, 1e-9 * self.scale, Some(sf.invert(c.at(re.t0), Some(*mid)))).0,
                 };
                 let uv = |t: f64| match surf {
@@ -1137,6 +1294,18 @@ impl Ctx {
             .iter()
             .map(|s| {
                 let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                if let Some(w) = &s.sweep {
+                    for l in &w.lines {
+                        for k in 0..=16 {
+                            let p = l.at(w.t[0] + (w.t[1] - w.t[0]) * k as f64 / 16.0);
+                            for j in 0..3 {
+                                lo[j] = lo[j].min(p[j] - s.size);
+                                hi[j] = hi[j].max(p[j] + s.size);
+                            }
+                        }
+                    }
+                    return (lo, hi);
+                }
                 for k in 0..=8 {
                     for q in [[0.0; 2], s.contact(0), s.contact(1)] {
                         let p = s.point(s.len * k as f64 / 8.0, q);
@@ -1164,6 +1333,13 @@ impl Ctx {
             for k in 0..=m {
                 let p = c.at(e.t0 + (e.t1 - e.t0) * k as f64 / m as f64);
                 for (s, b) in run.iter().zip(&boxes) {
+                    if s.sweep.is_some() {
+                        // No simple test in the section: nothing may come near.
+                        if (0..3).all(|j| p[j] >= b.0[j] && p[j] <= b.1[j]) {
+                            return Err("blend: another part of the solid is near a rounded corner".into());
+                        }
+                        continue;
+                    }
                     if (0..3).all(|j| p[j] >= b.0[j] && p[j] <= b.1[j]) {
                         let (a, q) = s.coords(p);
                         if a > 0.0 && a < s.len && s.in_corner(q, 10.0 * self.tol) {
@@ -1178,6 +1354,9 @@ impl Ctx {
 
     /// Closes the run at an open end.
     fn end(&mut self, s: &Seg, end: usize, surf: &Surface, lines: &[usize; 2], regions: &mut Vec<(usize, Vec<P3>, Vec<usize>)>) -> R<Cap> {
+        if s.sweep.is_some() {
+            return Err("blend: a run ends in a rounded corner".into());
+        }
         // The contact lines stand where the edge was: the walk looks for the edge.
         let mut probe = s.clone();
         let (pieces, start) = {
@@ -1387,7 +1566,11 @@ impl Ctx {
                 cnt[e].1 += if fw != f.rev { 1 } else { -1 };
             }
         }
-        if cnt.iter().any(|c| c.0 != 0 && (c.0 != 2 || c.1 != 0)) {
+        // Singular edges (a cone's tip) have one use.
+        if let Some(e) = (0..cnt.len()).find(|&e| cnt[e].0 != 0 && g.edges[e].curve.is_some() && (cnt[e].0 != 2 || cnt[e].1 != 0)) {
+            if dbg_on() {
+                eprintln!("edge {e} {:?} fresh {} uses {:?}", g.edges[e], self.fresh.contains(&e), uses_of(g, e).iter().map(|u| (u.0, u.3, g.faces[u.0].rev)).collect::<Vec<_>>());
+            }
             return Err("blend: an edge of the result does not join two faces".into());
         }
         let mut faces = self.touched.clone();
