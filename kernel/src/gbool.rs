@@ -38,9 +38,57 @@ pub(crate) fn polys_cross(polys: &[&Vec<P2>]) -> bool {
     !poly_crossings(polys, true).is_empty()
 }
 
+/// Where wires (lists of curves, each over [0, 1]) cross themselves or each other: their
+/// polygons, refined only at the segments that cross until no crossing is left (it was the
+/// chords') or one stays on segments of 1e-9 of the wires' extent.
+fn refined_crossing(wires: &[&Vec<usize>], at: impl Fn(usize, f64) -> P2) -> Option<P2> {
+    // Per wire its points (curve, parameter, place); the segment after point k ends at point k + 1.
+    let mut pts: Vec<Vec<(usize, f64, P2)>> = wires.iter().map(|w| w.iter().flat_map(|&u| (0..64).map(move |k| (u, k as f64 / 64.0))).map(|(u, x)| (u, x, at(u, x))).collect()).collect();
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for q in pts.iter().flatten() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(q.2[k]);
+            hi[k] = hi[k].max(q.2[k]);
+        }
+    }
+    let small = 1e-9 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let gap = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut last = None;
+    for _ in 0..16 {
+        let segs: Vec<(usize, usize)> = pts.iter().enumerate().flat_map(|(w, p)| (0..p.len()).map(move |k| (w, k))).collect();
+        let ends = |i: usize| -> (P2, P2) {
+            let (w, k) = segs[i];
+            (pts[w][k].2, pts[w][(k + 1) % pts[w].len()].2)
+        };
+        let ss: Vec<(P2, P2)> = (0..segs.len()).map(ends).collect();
+        let xs = seg_crossings(&ss, false);
+        let &(q, _, _) = xs.first()?;
+        last = Some(q);
+        let mut cut: Vec<Vec<bool>> = pts.iter().map(|p| vec![false; p.len()]).collect();
+        for &(q, i, j) in &xs {
+            if gap(ss[i].0, ss[i].1) < small && gap(ss[j].0, ss[j].1) < small {
+                return Some(q);
+            }
+            for i in [i, j] {
+                cut[segs[i].0][segs[i].1] = true;
+            }
+        }
+        for (p, c) in pts.iter_mut().zip(&cut) {
+            let old = std::mem::take(p);
+            for (k, &(u, x, q)) in old.iter().enumerate() {
+                p.push((u, x, q));
+                if c[k] {
+                    let x1 = match old.get(k + 1) { Some(n) if n.1 > x => n.1, _ => 1.0 };
+                    p.extend((1..8).map(|i| { let y = x + (x1 - x) * i as f64 / 8.0; (u, y, at(u, y)) }));
+                }
+            }
+        }
+    }
+    last
+}
+
 /// Points where segments of the polygons cross (only the first when `first`).
 fn poly_crossings(polys: &[&Vec<P2>], first: bool) -> Vec<P2> {
-    let mut found = Vec::new();
     let mut segs: Vec<(P2, P2)> = Vec::new();
     for p in polys {
         for k in 0..p.len() {
@@ -50,6 +98,12 @@ fn poly_crossings(polys: &[&Vec<P2>], first: bool) -> Vec<P2> {
             }
         }
     }
+    seg_crossings(&segs, first).into_iter().map(|x| x.0).collect()
+}
+
+/// Where segments cross, with the two segments (only the first when `first`).
+fn seg_crossings(segs: &[(P2, P2)], first: bool) -> Vec<(P2, usize, usize)> {
+    let mut found = Vec::new();
     let mut order: Vec<usize> = (0..segs.len()).collect();
     let lox = |s: &(P2, P2)| s.0[0].min(s.1[0]);
     let hix = |s: &(P2, P2)| s.0[0].max(s.1[0]);
@@ -72,7 +126,7 @@ fn poly_crossings(polys: &[&Vec<P2>], first: bool) -> Vec<P2> {
             let (d3, d4) = (o2(t.0, t.1, s.0), o2(t.0, t.1, s.1));
             if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
                 let f = d1 / (d1 - d2);
-                found.push([t.0[0] + (t.1[0] - t.0[0]) * f, t.0[1] + (t.1[1] - t.0[1]) * f]);
+                found.push(([t.0[0] + (t.1[0] - t.0[0]) * f, t.0[1] + (t.1[1] - t.0[1]) * f], i, j));
                 if first {
                     return found;
                 }
@@ -3022,6 +3076,11 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         for x in poly_crossings(&[&fine], false) {
             let p = at3(x);
             if w.iter().all(|&u| dist(p, out.verts[uses[u].v1].p) > out.verts[uses[u].v1].tol) {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    let v: Vec<(f64, f64)> = w.iter().map(|&u| (dist(p, out.verts[uses[u].v1].p), out.verts[uses[u].v1].tol)).collect();
+                    let e: Vec<_> = w.iter().map(|&u| { let e = &out.edges[uses[u].e]; (e.tol, e.curve.as_ref().map(|c| dist(c.at(e.t0), c.at(0.5 * (e.t0 + e.t1))))) }).collect();
+                    eprintln!("two-edge wire crossing at {p:?}: vertices (dist, tol) {v:?}, edges (tol, half chord) {e:?}, surf {:?}, refined {:?}", std::mem::discriminant(surf), refined_crossing(&[w], |u, x| use_at(out, &uses[u], plane, x)).map(at3));
+                }
                 return Err("boolean: a rebuilt face's boundary crosses itself".into());
             }
         }
@@ -3042,6 +3101,15 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 best = Some((info[o].0, gi));
             }
         }
+        // The chords of a coarse outer polygon can cut off a hole close to a round boundary.
+        if best.is_none() {
+            for (gi, &o) in outers.iter().enumerate() {
+                let fine: Vec<P2> = wires[o].iter().flat_map(|&u| (0..1024).map(move |k| (u, k as f64 / 1024.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect();
+                if point_in_poly(&fine, p) && best.map_or(true, |b| info[o].0 < b.0) {
+                    best = Some((info[o].0, gi));
+                }
+            }
+        }
         let (_, gi) = best.ok_or("boolean: a hole lies in no outer boundary")?;
         groups[gi].push(i);
     }
@@ -3052,9 +3120,8 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         // counts only if 256 samples per edge use still show it.
         let crosses = polys_cross(&polys) && {
             if refine_cross_on() {
-                let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
-                let refs: Vec<&Vec<P2>> = fine.iter().collect();
-                polys_cross(&refs)
+                let ws: Vec<&Vec<usize>> = grp.iter().map(|&wi| &wires[wi]).collect();
+                refined_crossing(&ws, |u, x| use_at(out, &uses[u], plane, x)).is_some()
             } else {
                 true
             }

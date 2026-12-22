@@ -2272,6 +2272,68 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                         continue;
                     }
                 }
+                // A plane tangent to a torus touches it along a circle, to a sphere at a point.
+                if (why == "plane tangent to a torus" || why == "plane tangent to a sphere") && round_touch_on() {
+                    let (pl, ax, rho) = match (sa, sb) {
+                        (Surface::Plane(p), Surface::Torus(a, rr, _)) | (Surface::Torus(a, rr, _), Surface::Plane(p)) => (*p, *a, *rr),
+                        (Surface::Plane(p), Surface::Sphere(a, _)) | (Surface::Sphere(a, _), Surface::Plane(p)) => (*p, *a, 0.0),
+                        _ => unreachable!(),
+                    };
+                    let ctr = sub(ax.o, mul(pl.z, dot(sub(ax.o, pl.o), pl.z)));
+                    // Distance of a point to the contact circle (or point).
+                    let off = |p: P3| {
+                        let r = sub(p, ctr);
+                        let h = dot(r, pl.z);
+                        let q = len(sub(r, mul(pl.z, h)));
+                        (q - rho).hypot(h)
+                    };
+                    let ring = |k: usize, n: usize| {
+                        let (sn, cs) = (TAU * k as f64 / n as f64).sin_cos();
+                        add(ctr, add(mul(ax.x, rho * cs), mul(ax.y, rho * sn)))
+                    };
+                    let n = if rho > 0.0 { 64 } else { 1 };
+                    // The distance to the contact changes by at most the way along the boundary:
+                    // a segment stays off by the smaller end distance less half its length.
+                    let (mut out, mut inside_both) = (false, false);
+                    for (dd, sag) in [(cdefl, ddefl), (1e-3 * cdefl, 1e-3 * cdefl)] {
+                        let band = 4.0 * dd + margin;
+                        let (Some(da), Some(db)) = (face_dom(solids[0], fa, dd, Some(sag)), face_dom(solids[1], fb, dd, Some(sag))) else { return dbg(why) };
+                        for (dm, sf) in [(&da, sa), (&db, sb)] {
+                            let clear = dm.pts.iter().all(|w| w.windows(2).all(|x| off(x[0]).min(off(x[1])) - 0.5 * dist(x[0], x[1]) > band));
+                            // A boundary clear of the contact has all of it on one side.
+                            if clear && dm.classify(sf, ring(0, n), margin).map(|r| r.0) == Some(false) {
+                                out = true;
+                            }
+                        }
+                        if out {
+                            break;
+                        }
+                        for k in 0..n {
+                            let q = ring(k, n);
+                            if da.classify(sa, q, margin).map(|r| r.0) == Some(true) && db.classify(sb, q, margin).map(|r| r.0) == Some(true) {
+                                inside_both = true;
+                                TOUCHES.with(|t| t.borrow_mut().push((fa, fb, q)));
+                                break;
+                            }
+                        }
+                        if inside_both {
+                            break;
+                        }
+                    }
+                    // The contact along an edge of one of the faces: the edge crossings settle it.
+                    let on_ring = |g: &GBrep, f: usize| {
+                        g.faces[f].wires.iter().flatten().any(|&(e, _)| {
+                            let ed = &g.edges[e];
+                            matches!(&ed.curve, Some(c @ Curve::Circle { .. }) if (0..=8).all(|k| off(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0)) <= margin))
+                        })
+                    };
+                    if out || inside_both || (rho > 0.0 && (on_ring(solids[0], fa) || on_ring(solids[1], fb))) {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("round touch: pair {fa}/{fb} clear {out} inside both {inside_both}");
+                        }
+                        continue;
+                    }
+                }
                 if why.starts_with("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") {
                     if std::env::var_os("BZK_DEBUG").is_some() {
                         eprintln!("refused pair {fa}/{fb}: {why}");
@@ -3376,6 +3438,11 @@ fn face_hull(sf: &Surface, dm: &FDom, cdefl: f64, scale: f64) -> Option<crate::g
         }
     }
     if bx.iter().all(|x| x.is_finite()) { crate::gfree::Hull::new(sf, bx, scale) } else { None }
+}
+
+fn round_touch_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_ROUND_TOUCH").is_none())
 }
 
 fn freeform_on() -> bool {
