@@ -1301,14 +1301,24 @@ impl<'a> Imp<'a> {
 }
 
 pub fn import(src: &[u8]) -> R<GBrep> {
-    read(src, None)
+    read(src, None).map(fans_apart)
+}
+
+/// Parts of a solid that touch in a point get a vertex each there: every vertex is a manifold one
+/// for the operations.
+fn fans_apart(mut g: GBrep) -> GBrep {
+    if std::env::var_os("BZK_NO_IMPORT_FANS").is_none() {
+        let second = g.second_fans();
+        g.split_fans(second);
+    }
+    g
 }
 
 /// Return the STEP solid entity number for each output solid.
 /// Repeated occurrences share a source number, in placement order.
 pub fn import_with_sources(src: &[u8]) -> R<(GBrep, Vec<u32>)> {
     let mut ids = Vec::new();
-    let g = read(src, Some(&mut ids))?;
+    let g = fans_apart(read(src, Some(&mut ids))?);
     Ok((g, ids))
 }
 

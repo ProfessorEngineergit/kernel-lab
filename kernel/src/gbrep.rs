@@ -46,6 +46,74 @@ pub struct GBrep {
 }
 
 impl GBrep {
+    /// Edge ends (edge, end, vertex, fan) that belong to a further fan of faces at their vertex,
+    /// not to its first: parts of the solid that touch in that point. The corners of the faces'
+    /// wires at a vertex link its edge ends into one cycle per fan. Vertices of degenerate edges
+    /// are left out.
+    pub(crate) fn second_fans(&self) -> Vec<(usize, usize, usize, usize)> {
+        // Nodes: (edge, end) as 2 e + end.
+        let mut parent: Vec<usize> = (0..2 * self.edges.len()).collect();
+        fn find(p: &mut [usize], x: usize) -> usize {
+            let mut r = x;
+            while p[r] != r {
+                r = p[r];
+            }
+            let mut y = x;
+            while p[y] != r {
+                let n = p[y];
+                p[y] = r;
+                y = n;
+            }
+            r
+        }
+        let mut skip = vec![false; self.verts.len()];
+        for ed in &self.edges {
+            if ed.curve.is_none() {
+                skip[ed.v0] = true;
+                skip[ed.v1] = true;
+            }
+        }
+        for w in self.faces.iter().flat_map(|f| &f.wires) {
+            for (i, &(e0, f0)) in w.iter().enumerate() {
+                let (e1, f1) = w[(i + 1) % w.len()];
+                let (ra, rb) = (find(&mut parent, 2 * e0 + f0 as usize), find(&mut parent, 2 * e1 + !f1 as usize));
+                parent[ra] = rb;
+            }
+        }
+        let mut fan = vec![usize::MAX; self.verts.len()];
+        let mut out = Vec::new();
+        for (e, ed) in self.edges.iter().enumerate() {
+            for (end, v) in [(0, ed.v0), (1, ed.v1)] {
+                if skip[v] {
+                    continue;
+                }
+                let r = find(&mut parent, 2 * e + end);
+                if fan[v] == usize::MAX {
+                    fan[v] = r;
+                } else if fan[v] != r {
+                    out.push((e, end, v, r));
+                }
+            }
+        }
+        out
+    }
+
+    /// Gives each of these fans (second_fans) its own copy of the vertex.
+    pub(crate) fn split_fans(&mut self, second: Vec<(usize, usize, usize, usize)>) {
+        let mut copies: Vec<((usize, usize), usize)> = Vec::new();
+        for (e, end, v, r) in second {
+            let n = match copies.iter().find(|c| c.0 == (v, r)) {
+                Some(c) => c.1,
+                None => {
+                    self.verts.push(self.verts[v].clone());
+                    copies.push(((v, r), self.verts.len() - 1));
+                    self.verts.len() - 1
+                }
+            };
+            if end == 0 { self.edges[e].v0 = n } else { self.edges[e].v1 = n }
+        }
+    }
+
     /// Vertex tolerances covering the edges' ends: their 3D curves and parameter curves.
     pub fn fix_tolerances(&mut self) {
         let mut vt: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();

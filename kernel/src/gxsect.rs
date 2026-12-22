@@ -1212,7 +1212,83 @@ impl<'a> FDom<'a> {
             Some((Box::new(d), m))
         });
         let (d, m) = t.as_ref()?;
-        d.classify_here(s, p, *m)
+        d.classify_here(s, p, *m).or_else(|| if edge_side_on() { self.classify_edge(s, p, scale).map(|i| (i, d.classify_here(s, p, 0.0).map_or_else(|| s.invert(p, None), |x| x.1))) } else { None })
+    }
+
+    /// Whether a point p of the surface next to the face's boundary lies in the face: by the side
+    /// of the nearest boundary point q on the edge curves themselves (nothing of the boundary
+    /// lies between the two). None where q is an end of its edge, where p is not clear of the
+    /// edge by twice its tolerance and its distance from the surface, or not square to it.
+    fn classify_edge(&self, s: &Surface, p: P3, scale: f64) -> Option<bool> {
+        let (g, f, _) = self.src?;
+        let face = &g.faces[f];
+        let mut uses: Vec<(usize, bool)> = face.wires.iter().flatten().copied().collect();
+        uses.sort_unstable();
+        // (distance, edge, forward, parameter, at an end)
+        let mut best: Option<(f64, usize, bool, f64, bool)> = None;
+        for (k, &(e, fwd)) in uses.iter().enumerate() {
+            // A seam (used both ways) bounds nothing.
+            if (k > 0 && uses[k - 1].0 == e) || (k + 1 < uses.len() && uses[k + 1].0 == e) {
+                continue;
+            }
+            let ed = &g.edges[e];
+            let c = ed.curve.as_ref()?;
+            let n = match c {
+                Curve::Line { .. } => 1,
+                Curve::Nurbs(b) => (4 * b.kn.n()).clamp(16, 512),
+                _ => 32,
+            };
+            let (a, dt) = (ed.t0, (ed.t1 - ed.t0) / n as f64);
+            let at = |t: f64| dist(c.at(t), p);
+            let ds: Vec<f64> = (0..=n).map(|i| at(a + dt * i as f64)).collect();
+            for i in 0..=n {
+                // Every sampled local minimum that the nearest point can belong to.
+                let (l, h) = (i.saturating_sub(1), (i + 1).min(n));
+                if ds[i] > ds[l] || ds[i] > ds[h] {
+                    continue;
+                }
+                let (mut x0, mut x1) = (a + dt * l as f64, a + dt * h as f64);
+                for _ in 0..90 {
+                    let (u, v) = (x0 + (x1 - x0) * 0.381966, x0 + (x1 - x0) * 0.618034);
+                    if at(u) <= at(v) { x1 = v } else { x0 = u }
+                    if (x1 - x0).abs() <= 1e-9 * dt.abs() {
+                        break;
+                    }
+                }
+                let t = 0.5 * (x0 + x1);
+                let d = at(t);
+                if best.map_or(true, |b| d < b.0) {
+                    let q = c.at(t);
+                    let end = (q == c.at(ed.t0) || dist(q, c.at(ed.t0)) < 0.5 * d || dist(q, c.at(ed.t1)) < 0.5 * d) && g.edges[e].v0 != g.edges[e].v1;
+                    best = Some((d, e, fwd, t, end));
+                }
+            }
+        }
+        let (d, e, fwd, t, end) = best?;
+        if end {
+            return None;
+        }
+        let ed = &g.edges[e];
+        let c = ed.curve.as_ref()?;
+        let q = c.at(t);
+        let uv = s.invert(q, None);
+        let off = dist(s.at(uv[0], uv[1]), q);
+        if d <= 2.0 * ed.tol.max(off) + 1e-9 * scale {
+            return None;
+        }
+        // Boundaries run with the face on their left about the surface's normal.
+        let h = 1e-6 * (ed.t1 - ed.t0);
+        let tg = sub(c.at(t + h), c.at(t - h));
+        let nm = s.normal(uv[0], uv[1]);
+        if !(len(tg) > 0.0 && len(nm) > 0.0) {
+            return None;
+        }
+        let left = cross(unit(nm), unit(tg));
+        let x = dot(left, sub(p, q)) / d;
+        if x.abs() < 0.9 {
+            return None;
+        }
+        Some((x > 0.0) == fwd)
     }
 
     fn classify_here(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
@@ -3654,6 +3730,16 @@ fn rebase_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_REBASE").is_none())
 }
 
+fn edge_side_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDGE_SIDE").is_none())
+}
+
+fn zero_side_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ZERO_SIDE").is_none())
+}
+
 fn pass_through_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PASS_THROUGH").is_none())
@@ -4856,8 +4942,20 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         // A sample: (u, w) and its point.
         let at = |u: f64| -> Option<((f64, f64), P3)> {
             let (sn, cs) = u.sin_cos();
-            let (lo, hi) = match roots_sc(sn, cs) {
+            // At an end where the quadratic term vanishes one root is infinite, and the rounding
+            // of a would decide on which side: the side it has inside the range.
+            let at_zero = (u == s || u == e) && urange.is_some() && !linear && zero_side_on() && {
+                let (a, b, _) = coef_sc(sn, cs);
+                a.abs() < 1e-12 && b != 0.0
+            };
+            let (lo, hi) = match if at_zero { None } else { roots_sc(sn, cs) } {
                 Some(x) => x,
+                None if at_zero => {
+                    let (_, b, c) = coef_sc(sn, cs);
+                    let y = -c / b;
+                    // The other root is about -b / a.
+                    if -b * a_sign > 0.0 { (y, 1e15 * scale) } else { (-1e15 * scale, y) }
+                }
                 // The turn at an end of the range, its discriminant below zero by rounding: the
                 // double root. Without it the branch would end a step short of its tip.
                 None if tip_on() && !linear && (u == s || u == e) => {

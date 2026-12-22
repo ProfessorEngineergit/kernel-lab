@@ -157,10 +157,22 @@ fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
             v
         })
         .collect();
+    let verts_of = |w: &Vec<usize>| -> Vec<usize> { w.iter().flat_map(|&e| [g.edges[e].v0, g.edges[e].v1]).collect() };
     let spacing = |v: &[(usize, f64, P3)]| v.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| dist(w[0].2, w[1].2)).fold(0.0, f64::max);
     for i in 0..wires.len() {
         for j in i + 1..wires.len() {
-            let (a, b) = (&samples[i], &samples[j]);
+            // Where two boundaries meet in a common vertex they do touch, which is as it should be
+            // (whether the solid does too is seen at the vertex): left out are the vertex and
+            // half a sample step from it.
+            let common: Vec<usize> = verts_of(&wires[i]).into_iter().filter(|v| verts_of(&wires[j]).contains(v)).collect();
+            let clip = |v: &Vec<(usize, f64, P3)>| -> Vec<(usize, f64, P3)> {
+                v.iter().filter(|x| {
+                    let e = &g.edges[x.0];
+                    !((x.1 == e.t0 && common.contains(&e.v0)) || (x.1 == e.t1 && common.contains(&e.v1)))
+                }).copied().collect()
+            };
+            let clipped = (!common.is_empty()).then(|| (clip(&samples[i]), clip(&samples[j])));
+            let (a, b) = clipped.as_ref().map_or((&samples[i], &samples[j]), |c| (&c.0, &c.1));
             if a.is_empty() || b.is_empty() {
                 continue;
             }
@@ -218,7 +230,12 @@ fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
             let (eb, mut tb, _) = b[best.2];
             let (ga, gb) = (&g.edges[ea], &g.edges[eb]);
             let (ca, cb) = (ga.curve.as_ref().unwrap(), gb.curve.as_ref().unwrap());
-            let clamp = |t: f64, e: &GEdge| t.clamp(e.t0.min(e.t1), e.t0.max(e.t1));
+            let clamp = |t: f64, e: &GEdge| {
+                let h = 0.5 * (e.t1 - e.t0) / N as f64;
+                let x = if common.contains(&e.v0) { e.t0 + h } else { e.t0 };
+                let y = if common.contains(&e.v1) { e.t1 - h } else { e.t1 };
+                t.clamp(x.min(y), x.max(y))
+            };
             // Distance from a point of edge a to edge b, minimised over a bracket of samples
             // around the closest pair (ternary search: also converges where the curves touch
             // tangentially, which alternating projections do only very slowly).
@@ -3003,7 +3020,10 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut j = cands[0].1;
-            let near: Vec<usize> = cands.iter().filter(|c| c.0 <= 4.0 * cands[0].0 + 1e-24).map(|c| c.1).collect();
+            // On a plane every edge end at the vertex is at the same place, within its tolerance
+            // (elsewhere the vertex can have several places, a period apart).
+            let same = if plane.is_some() && plane_near_on() { (4.0 * out.verts[v].tol).powi(2) } else { 0.0 };
+            let near: Vec<usize> = cands.iter().filter(|c| c.0 <= (4.0 * cands[0].0 + 1e-24).max(same)).map(|c| c.1).collect();
             if near.len() > 1 {
                 // Clockwise angle from the way back along the current use to each candidate.
                 let back = {
@@ -3235,6 +3255,15 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 true
             }
         };
+        // Boundaries that meet in a vertex may cross within its tolerance.
+        let crosses = crosses && {
+            let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
+            let xs = poly_crossings(&fine.iter().collect::<Vec<_>>(), false);
+            xs.is_empty() || xs.into_iter().any(|x| {
+                let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
+                !grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol)
+            })
+        };
         if crosses {
             if std::env::var_os("BZK_DEBUG").is_some() {
                 let refs: Vec<&Vec<P2>> = polys.clone();
@@ -3431,6 +3460,11 @@ thread_local! {
     static FREE_PTS: std::cell::RefCell<Vec<P3>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn plane_near_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_PLANE_NEAR").is_none())
+}
+
 fn vertex_fan_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_VERTEX_FAN").is_none())
@@ -3497,7 +3531,7 @@ fn apart_on() -> bool {
 /// operation is refused). One solid of one shell each.
 fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<BooleanResult>> {
     if a.solids.len() != 1 || b.solids.len() != 1 || a.solids[0].len() != 1 || b.solids[0].len() != 1 {
-        return Err("boolean: apart solids of several shells".into());
+        return apart_shells(a, b, ops, scale);
     }
     let within = |g: &GBrep, other: &GBrep| -> R<bool> {
         let rc = crate::gxsect::RayClass::new(other, scale).ok_or("boolean: apart solids not classified")?;
@@ -3545,6 +3579,77 @@ fn apart(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<BooleanResul
             (BoolOp::Common, _, true) => (b.clone(), right().collect()),
         })
         .collect())
+}
+
+/// The same for solids of several shells (cavities, several bodies): each shell of one is wholly
+/// inside or outside the other, and a result is bounded by the shells the operation keeps.
+fn apart_shells(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<BooleanResult>> {
+    let within = |g: &GBrep, other: &GBrep| -> R<Vec<bool>> {
+        let rc = crate::gxsect::RayClass::new(other, scale).ok_or("boolean: apart solids not classified")?;
+        g.shells.iter().map(|sh| {
+            let mut vs: Vec<usize> = sh.iter().flat_map(|&f| g.faces[f].wires.iter().flatten()).map(|u| g.edges[u.0].v0).collect();
+            vs.sort_unstable();
+            vs.dedup();
+            let n = vs.len();
+            let picks: Vec<usize> = if n <= 4 { (0..n).collect() } else { vec![0, n / 3, 2 * n / 3, n - 1] };
+            let mut ans = None;
+            for i in picks {
+                let r = rc.inside(g.verts[vs[i]].p).ok_or("boolean: apart solids not classified")?;
+                if ans.is_some_and(|x| x != r) {
+                    return Err("boolean: apart solids classified both ways".into());
+                }
+                ans = Some(r);
+            }
+            ans.ok_or_else(|| "boolean: apart solids not classified".into())
+        }).collect()
+    };
+    let (ia, ib) = (within(a, b)?, within(b, a)?);
+    let (na, nb) = (a.faces.len(), b.faces.len());
+    ops.iter().map(|op| {
+        let ka: Vec<bool> = ia.iter().map(|&i| i == (*op == BoolOp::Common)).collect();
+        let kb: Vec<bool> = ib.iter().map(|&i| i == (*op != BoolOp::Fuse)).collect();
+        let (all_a, none_a) = (ka.iter().all(|&k| k), !ka.contains(&true));
+        let (all_b, none_b) = (kb.iter().all(|&k| k), !kb.contains(&true));
+        let left = (0..na).map(|f| (0, f));
+        let right = (0..nb).map(|f| (1, f));
+        // Whole solids as they are.
+        if none_a && none_b {
+            return Ok((GBrep::default(), Vec::new()));
+        }
+        if all_a && none_b {
+            return Ok((a.clone(), left.collect()));
+        }
+        if none_a && all_b && *op != BoolOp::Cut {
+            return Ok((b.clone(), right.collect()));
+        }
+        // Else the kept shells, grouped into solids anew.
+        let mut g = crate::gprim::merge(a, b);
+        let mut keep = vec![false; na + nb];
+        for (sh, _) in a.shells.iter().zip(&ka).filter(|x| *x.1) {
+            sh.iter().for_each(|&f| keep[f] = true);
+        }
+        for (sh, _) in b.shells.iter().zip(&kb).filter(|x| *x.1) {
+            sh.iter().for_each(|&f| keep[na + f] = true);
+        }
+        if *op == BoolOp::Cut {
+            g.faces[na..].iter_mut().for_each(|f| f.rev = !f.rev);
+        }
+        let mut to = vec![usize::MAX; na + nb];
+        let mut from = Vec::new();
+        for f in (0..na + nb).filter(|&f| keep[f]) {
+            to[f] = from.len();
+            from.push(if f < na { (0, f) } else { (1, f - na) });
+        }
+        let mut k = 0;
+        g.faces.retain(|_| { k += 1; keep[k - 1] });
+        for e in &mut g.edges {
+            e.pcs.retain(|pc| keep[pc.0]);
+            e.pcs.iter_mut().for_each(|pc| pc.0 = to[pc.0]);
+        }
+        crate::gfillet::compact(&mut g);
+        assemble(&mut g, 1e-3 * scale)?;
+        Ok((g, from))
+    }).collect()
 }
 
 fn wire_check() -> bool {
@@ -3879,71 +3984,16 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     // wires there link its edge ends into a single cycle). Two fans meeting at a point (parts
     // touching at a vertex) are refused.
     if vertex_fan_check() {
-        let nv = out.verts.len();
-        // Nodes: (edge, end) as 2 e + end.
-        let mut parent: Vec<usize> = (0..2 * out.edges.len()).collect();
-        fn find(p: &mut Vec<usize>, x: usize) -> usize {
-            let mut r = x;
-            while p[r] != r {
-                r = p[r];
-            }
-            let mut y = x;
-            while p[y] != r {
-                let n = p[y];
-                p[y] = r;
-                y = n;
-            }
-            r
-        }
-        let mut skip = vec![false; nv];
-        for ed in &out.edges {
-            if ed.curve.is_none() {
-                skip[ed.v0] = true;
-                skip[ed.v1] = true;
-            }
-        }
-        for f in &out.faces {
-            for w in &f.wires {
-                let n = w.len();
-                for i in 0..n {
-                    let (e0, f0) = w[i];
-                    let (e1, f1) = w[(i + 1) % n];
-                    let a = 2 * e0 + if f0 { 1 } else { 0 };
-                    let b = 2 * e1 + if f1 { 0 } else { 1 };
-                    let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                    parent[ra] = rb;
-                }
-            }
-        }
-        let mut fan: Vec<usize> = vec![usize::MAX; nv];
         // Edge ends at a crossing point whose fan is not the vertex's first: moved to a copy of
         // the vertex, one per fan.
-        let mut split: Vec<(usize, usize, usize, usize)> = Vec::new();
-        for (e, ed) in out.edges.iter().enumerate() {
-            for (end, v) in [(0usize, ed.v0), (1, ed.v1)] {
-                if skip[v] {
-                    continue;
-                }
-                let r = find(&mut parent, 2 * e + end);
-                if fan[v] == usize::MAX {
-                    fan[v] = r;
-                } else if fan[v] != r {
-                    let p = out.verts[v].p;
-                    if !FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, p) <= out.verts[v].tol + 1e-12)) {
-                        return Err("boolean: parts of the result touch at a vertex".into());
-                    }
-                    split.push((e, end, v, r));
-                }
+        let second = out.second_fans();
+        for &(_, _, v, _) in &second {
+            let p = out.verts[v].p;
+            if !FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, p) <= out.verts[v].tol + 1e-12)) {
+                return Err("boolean: parts of the result touch at a vertex".into());
             }
         }
-        let mut copies: FxMap<(usize, usize), usize> = FxMap::default();
-        for (e, end, v, r) in split {
-            let nvx = *copies.entry((v, r)).or_insert_with(|| {
-                out.verts.push(out.verts[v].clone());
-                out.verts.len() - 1
-            });
-            if end == 0 { out.edges[e].v0 = nvx } else { out.edges[e].v1 = nvx }
-        }
+        out.split_fans(second);
     }
     // A sliver: two edges of one face with the same ends running closer than 1e-4 of the
     // size everywhere (a face thinner than any mesh of it resolves). Refused.
