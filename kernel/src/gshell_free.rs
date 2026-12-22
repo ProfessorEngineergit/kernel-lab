@@ -28,7 +28,7 @@ pub(crate) fn normal(s: &Surface, uv: P2) -> P3 {
     // Along the direction that does not collapse, into the surface.
     let k = if la < lb { 1 } else { 0 };
     let d = [du, dv][k];
-    let h = 1e-4 * (d[1] - d[0]) * if uv[k] < 0.5 * (d[0] + d[1]) { 1.0 } else { -1.0 };
+    let h = 1e-5 * (d[1] - d[0]) * if uv[k] < 0.5 * (d[0] + d[1]) { 1.0 } else { -1.0 };
     let n = |m: f64| {
         let mut q = uv;
         q[k] += m * h;
@@ -281,6 +281,16 @@ pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface
         }
         return Ok(Surface::Nurbs(Box::new(fit)));
     }
+    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+        for (q, d) in dir.iter().enumerate() {
+            let n = d.at.len();
+            let m = d.at.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min);
+            let at: Vec<f64> = d.at.windows(2).filter(|w| w[1] - w[0] < 3.0 * m).map(|w| w[0]).take(6).collect();
+            eprintln!("fit: direction {q} over {} {}: {n} breaks, shortest {m:e} at {at:?}, mults {:?}", d.at[0], d.at[n - 1], &d.mult[..n.min(8)]);
+        }
+    }
+    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+    }
     Err("shell: a free-form face needs too many pieces".into())
 }
 
@@ -451,6 +461,99 @@ impl<'a> Moved<'a> {
         mults.push(4);
         poles.push(done.last().unwrap().2[1].0);
         Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))), a, b))
+    }
+}
+
+/// Gives every edge the tolerance its parameter curves need, measured at places that follow no
+/// pattern (a fit's own estimate looks near its samples), and its vertices no less. An edge may
+/// be off by `most` of it.
+pub(crate) fn measure(g: &mut GBrep, most: impl Fn(usize) -> f64) -> R<()> {
+    // Edges that pipes or rings took the place of are still listed, but in no wire.
+    let mut used: Vec<Vec<usize>> = vec![Vec::new(); g.edges.len()];
+    for (fi, f) in g.faces.iter().enumerate() {
+        f.wires.iter().flatten().for_each(|u| used[u.0].push(fi));
+    }
+    for e in 0..g.edges.len() {
+        let ed = &g.edges[e];
+        let Some(c) = &ed.curve else { continue };
+        let mut off: f64 = 0.0;
+        for (f, pc, pc2) in ed.pcs.iter().filter(|x| used[e].contains(&x.0)) {
+            let s = &g.faces[*f].surf;
+            for pc in [Some(pc), pc2.as_ref()].into_iter().flatten() {
+                // Lines and sinusoids are what the edge is, or nowhere near it; a fit wavers from piece
+                // to piece.
+                let n = match pc {
+                    PCurve::Spline { knots, .. } => (3 * knots.len()).clamp(16, 64),
+                    _ => 5,
+                };
+                for k in 0..n {
+                    let x = match k {
+                        0 => 0.0,
+                        1 => 1.0,
+                        _ => (k as f64 * 0.618_033_988_749_894_9).fract(),
+                    };
+                    let t = ed.t0 + (ed.t1 - ed.t0) * x;
+                    let q = pc.at(t);
+                    off = off.max(dist(c.at(t), s.at(q[0], q[1])));
+                }
+            }
+        }
+        if !(off <= most(e).max(ed.tol)) {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("moved edge e{e} off its faces {:?} by {off:e}", used[e]);
+            }
+            return Err("shell: a moved edge is off its faces".into());
+        }
+        let tol = ed.tol.max(1.1 * off);
+        let (v0, v1) = (ed.v0, ed.v1);
+        g.edges[e].tol = tol;
+        for v in [v0, v1] {
+            g.verts[v].tol = g.verts[v].tol.max(tol);
+        }
+    }
+    Ok(())
+}
+
+/// Lets the parameter curves of edges that end at a pole of a free-form face end where the pole's
+/// line does: in space the point is the same for any parameter along it.
+pub(crate) fn pin_poles(g: &mut GBrep) {
+    for fi in 0..g.faces.len() {
+        if !free(&g.faces[fi].surf) {
+            continue;
+        }
+        let mut pins: Vec<(usize, bool, P2)> = Vec::new();
+        for w in &g.faces[fi].wires {
+            let n = w.len();
+            for k in 0..n {
+                let (e, fw) = w[k];
+                let ed = &g.edges[e];
+                let (None, Some((_, pc, _))) = (&ed.curve, ed.pcs.iter().find(|x| x.0 == fi)) else { continue };
+                let (a, b) = if fw { (pc.at(ed.t0), pc.at(ed.t1)) } else { (pc.at(ed.t1), pc.at(ed.t0)) };
+                let ((p, pf), (q, qf)) = (w[(k + n - 1) % n], w[(k + 1) % n]);
+                // The edge before it ends there, the one after it begins there.
+                pins.push((p, pf, a));
+                pins.push((q, !qf, b));
+            }
+        }
+        for (e, last, to) in pins {
+            let s = &g.faces[fi].surf;
+            let ed = &g.edges[e];
+            let (Some(c), Some(i)) = (&ed.curve, ed.pcs.iter().position(|x| x.0 == fi && x.2.is_none())) else { continue };
+            let PCurve::Spline { knots, poles } = &ed.pcs[i].1 else { continue };
+            let (mut poles, n) = (poles.clone(), knots.len() - 1);
+            let (x, y) = if last { (knots[n - 1], knots[n]) } else { (knots[1], knots[0]) };
+            let (from, near, end) = if last { (3 * n - 3, 3 * n - 1, 3 * n) } else { (3, 1, 0) };
+            let a = poles[from];
+            let m = s.invert(c.at(0.5 * (x + y)), Some([0.5 * (a[0] + to[0]), 0.5 * (a[1] + to[1])]));
+            // The slope at the end of the parabola through the piece's start, its middle and the pole.
+            for k in 0..2 {
+                poles[end][k] = to[k];
+                poles[near][k] = to[k] - (a[k] - 4.0 * m[k] + 3.0 * to[k]) / 3.0;
+            }
+            let pc = PCurve::Spline { knots: knots.clone(), poles };
+            let ed = &mut g.edges[e];
+            ed.pcs[i].1 = pc;
+        }
     }
 }
 

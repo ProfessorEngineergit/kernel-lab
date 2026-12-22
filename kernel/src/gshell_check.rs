@@ -34,9 +34,14 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
     // Each wire closes in the face's parameters too: a jump by a period there is a seam lost.
     for (fi, f) in out.faces.iter().enumerate() {
         let per = [f.surf.uperiod(), f.surf.vperiod()];
-        if per == [None, None] {
+        let spline = crate::gshell_free::free(&f.surf);
+        if per == [None, None] && !spline {
             continue;
         }
+        let (du, dv) = f.surf.domain();
+        // Where it does not repeat, a gap in the parameters of a spline (at a pole there is none in
+        // space). Only for new faces: imported ones are kept as they came.
+        let new = f.wires.iter().flatten().all(|u| u.0 >= g.edges.len());
         for w in &f.wires {
             let ends: Vec<Option<[P2; 2]>> = w
                 .iter()
@@ -52,7 +57,8 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 .collect();
             for k in 0..w.len() {
                 let (Some(a), Some(b)) = (ends[k], ends[(k + 1) % w.len()]) else { continue };
-                if (0..2).any(|i| per[i].is_some_and(|t| (a[1][i] - b[0][i]).abs() > 0.5 * t)) {
+                let most = |i: usize| per[i].map(|t| 0.5 * t).or((spline && new).then(|| 1e-3 * ([du, dv][i][1] - [du, dv][i][0])));
+                if (0..2).any(|i| most(i).is_some_and(|t| (a[1][i] - b[0][i]).abs() > t)) {
                     return Err("shell: a wire of the result is open in its face".into());
                 }
             }
@@ -64,8 +70,8 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
         for f in u.iter().map(|u| u.0) {
             let s = &out.faces[f].surf;
             let pcs: Vec<_> = e.pcs.iter().filter(|x| x.0 == f).flat_map(|x| [Some(&x.1), x.2.as_ref()]).flatten().collect();
-            for k in 0..=12 {
-                let t = e.t0 + (e.t1 - e.t0) * k as f64 / 12.0;
+            for k in 0..=8 {
+                let t = e.t0 + (e.t1 - e.t0) * k as f64 / 8.0;
                 let p = c.at(t);
                 let off = if pcs.is_empty() {
                     let q = s.invert(p, None);
@@ -73,7 +79,11 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 } else {
                     pcs.iter().map(|pc| { let q = pc.at(t); dist(p, s.at(q[0], q[1])) }).fold(0.0, f64::max)
                 };
-                if !(off <= 1.5 * e.tol.max(1e-7)) {
+                if !(off <= 1.01 * e.tol) {
+                    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                        let kind = |x: String| x.chars().take(70).collect::<String>();
+                        eprintln!("edge off {off:e} of {:e} at {k}/8 on f{f} {}: {} parameter curves {}", e.tol, kind(format!("{s:?}")), kind(format!("{c:?}")), kind(format!("{:?}", pcs.first())));
+                    }
                     return Err("shell: an edge of the result is off its face".into());
                 }
             }
@@ -112,6 +122,11 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 at[if fw { ed.v1 } else { ed.v0 }].push(c);
             }
         }
+    }
+    // A pole's two ends are one point of the face.
+    for (k, _) in out.edges.iter().enumerate().filter(|x| x.1.curve.is_none()) {
+        let mut b = std::mem::take(&mut ends[2 * k + 1]);
+        ends[2 * k].append(&mut b);
     }
     for e in ends.iter().filter(|e| !e.is_empty()) {
         for &x in &e[1..] {

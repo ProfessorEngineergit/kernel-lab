@@ -341,6 +341,16 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
     for w in &f.wires {
         let mut poly: Vec<P2> = Vec::new();
         let mut hint: Option<P2> = None;
+        // Where a free-form face comes together in a point, one parameter there is the pole's to
+        // tell, not the point's: an edge that leaves it starts where the pole's line ends.
+        let mut from_pole = false;
+        if let (true, Some(&(e, fw))) = (free(&f.surf), w.last()) {
+            let ed = &g.edges[e];
+            if let (None, Some((_, pc, _))) = (&ed.curve, ed.pcs.first()) {
+                hint = Some(pc.at(if fw { ed.t1 } else { ed.t0 }));
+                from_pole = true;
+            }
+        }
         for &(e, fw) in w {
             let ed = &g.edges[e];
             let Some(c) = &ed.curve else {
@@ -353,6 +363,7 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
                 };
                 poly.extend((0..4).map(|k| [at(k)[0] + m, at(k)[1]]));
                 hint = Some([at(4)[0] + m, at(4)[1]]);
+                from_pole = free(&f.surf);
                 continue;
             };
             if hint.is_none() && matches!(f.surf, Surface::Cone(..) | Surface::Sphere(..)) && g.edges.iter().any(|x| x.curve.is_none()) {
@@ -363,10 +374,11 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
             for k in 0..n {
                 let s = k as f64 / n as f64;
                 let t = if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 + (ed.t0 - ed.t1) * s };
-                let uv = f.surf.invert(c.at(t), hint);
+                let uv = if from_pole && k == 0 { hint.unwrap() } else { f.surf.invert(c.at(t), hint) };
                 hint = Some(uv);
                 poly.push(uv);
             }
+            from_pole = false;
         }
         polys.push(poly);
     }
@@ -548,8 +560,8 @@ fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol
 
 /// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
 /// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
-/// its parameter curves on both surfaces.
-fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2])> {
+/// its parameter curves on both surfaces, and how far it is off them.
+fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2], f64)> {
     let ed = &g.edges[e];
     let c = ed.curve.as_ref().unwrap();
     let along = (ed.t1 - ed.t0).signum();
@@ -603,7 +615,7 @@ fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 
     if x.dev > 10.0 * tol {
         return Err("shell: a moved edge is off its faces".into());
     }
-    Ok((x.curve, x.t1, [x.pa, x.pb]))
+    Ok((x.curve, x.t1, [x.pa, x.pb], x.dev))
 }
 
 /// Hollows the solid g: opens the faces `open` and leaves walls of thickness t > 0 inward.
@@ -1092,7 +1104,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         // A line or a circle that stays one is written down; any other edge is the section of the
         // moved surfaces, fitted.
-        let section = |fitted: &mut Vec<Option<[PCurve; 2]>>| -> R<(Curve, f64, f64)> {
+        let mut off = tol;
+        let mut section = |fitted: &mut Vec<Option<[PCurve; 2]>>| -> R<(Curve, f64, f64)> {
             if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 return Err("shell: a tangent edge of this kind".into());
             }
@@ -1100,8 +1113,9 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 fitted[e] = Some(pcs);
                 return Ok((cv, u0, u1));
             }
-            let (cv, t1, pcs) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
+            let (cv, t1, pcs, dev) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
             fitted[e] = Some(pcs);
+            off = off.max(1.1 * dev);
             Ok((cv, 0.0, t1))
         };
         let straight = {
@@ -1172,7 +1186,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         ne.curve = Some(curve);
         ne.t0 = t0;
         ne.t1 = t1;
-        ne.tol = tol;
+        ne.tol = off;
         ne.v0 = endv[e][0];
         ne.v1 = endv[e][1];
     }
@@ -1208,13 +1222,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                     continue;
                 }
             }
-            let (np, dev) = pcurve(&c, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
-            if dev > ig.edges[e].tol {
-                if !(dev <= slack(e)) {
-                    return Err("shell: a moved edge is off its faces".into());
-                }
-                ig.edges[e].tol = 1.1 * dev;
-            }
+            let (np, _) = pcurve(&c, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
             let np2 = pc2.as_ref().map(|p2| {
                 let a = p2.at(old.t0);
                 np.shifted(a[0] - start[0], a[1] - start[1])
@@ -1223,6 +1231,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         ig.edges[e].pcs = pcs;
     }
+    crate::gshell_free::pin_poles(&mut ig);
     // Edges end at their vertices within the vertices' tolerance.
     for e in ig.edges.iter().take(g.edges.len()) {
         let Some(c) = &e.curve else { continue };
@@ -1468,6 +1477,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     }
     let nr = ig.faces.len();
     let tops = crate::gshell_ribbon::build(&cx, &mut ig, &ribbons)?;
+    crate::gshell_free::measure(&mut ig, |e| if e < g.edges.len() && smooth(e) { slack(e) } else { 10.0 * tol })?;
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
     // Walls close together, or a rim, must not seem to meet for the chords of their edges.
     let dev = t / 20.0;
@@ -1475,6 +1485,15 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| aligned(&f.surf, wire_polys(&ig, f, dev))).collect();
     for (fi, after) in ip.iter().enumerate() {
         if !wires_clear(after) || !circles_clear(&ig, &ig.faces[fi], after, tol) {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                let ends = |g: &GBrep| g.faces[fi].wires.iter().map(|w| w.iter().map(|&(e, _)| { let e = &g.edges[e]; [g.verts[e.v0].p, g.verts[e.v1].p].map(|p| p.map(|x| (x * 1e4).round() / 1e4)) }).collect::<Vec<_>>()).collect::<Vec<_>>();
+                let kind = |s: &Surface| format!("{s:?}").chars().take(60).collect::<String>();
+                eprintln!("wires meet f{fi} {} edges {:?}", kind(&ig.faces[fi].surf), ig.faces[fi].wires);
+                if fi < g.faces.len() {
+                    eprintln!("  before {:?}", ends(g));
+                }
+                eprintln!("  after {:?}", ends(&ig));
+            }
             return Err("shell: wires of an offset face meet".into());
         }
         let Some(before) = gp.get(fi) else { continue };

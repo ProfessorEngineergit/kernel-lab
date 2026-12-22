@@ -80,3 +80,20 @@ Development set of 98 cases (dev2). At the start: 36 pass, 3 wrong, 59 refused; 
   gshell_check.rs now also asks every wire to close in the parameters and every new edge to lie on its
   faces within its tolerance; no earlier pass is refused by that.
 - Opt-out: BZK_NO_SHELL_FREE. Tests: kernel/tests/shell_free.rs.
+- Then 130 and 2369 (dev2; OCCT fails both, thickness holds to 4e-10). Three faults at poles, where a
+  spline's side is drawn together in a point: the limit of the normal was taken over too long a
+  step (3e-8 off, and a jump the fit could never follow); an edge that leaves a pole had its start
+  looked up at the singular point (wires "met"); edges ended at any parameter along the pole's
+  line, now where the line does (first BRepCheck: wire not closed).
+- 130 also showed an old fault: a section fitted up to ten tolerances off was written down with the
+  bare tolerance (1e-7, really 1.4e-7). All inner edges, pipe cuts too, are now measured against
+  their parameter curves and carry what they need. The check of the result asks for it. The price,
+  with all checks: 6 and 11 % more instructions on two typical parts (callgrind).
+- Refused for good reason: 231, 1672 (rounds of radius 1.27 and 1.0 behind walls of 2.5 and 1.17
+  fold), 703, 1373 (a face shrinks to nothing).
+
+## "Wires of an offset face meet" (looked at, not solved)
+- 170, 275, 312, 1978, 2059, 2196, 2749, 2970, 3406: the wall is thicker than the land between two wires, so
+  the hollow has another topology than the part (a ring wall that joins its neighbour, a hole that
+  breaks through a side). No fault of the check. It takes trimming the moved faces against each
+  other, that is a boolean of the inner side with itself. OCCT solves none of them.
