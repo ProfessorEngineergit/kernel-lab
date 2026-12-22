@@ -310,6 +310,7 @@ fn flux(g: &GBrep, fi: usize, o: P3) -> f64 {
             if let Some(Curve::Nurbs(n)) = &ed.curve {
                 ts = cuts(ed.t0, ed.t1, &[knots, n.kn.distinct().0].concat().into_iter().collect::<Vec<_>>(), f64::INFINITY);
                 ts.sort_by(f64::total_cmp);
+                ts.dedup();
             }
             for w in ts.windows(2) {
                 let h = w[1] - w[0];

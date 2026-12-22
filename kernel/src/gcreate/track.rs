@@ -37,7 +37,7 @@ pub(crate) fn bezier(p: &[P3], x: f64) -> P3 {
 }
 
 /// Taylor coefficients up to order 4 of a curve at t.
-fn taylor(c: &Curve, t: f64) -> [P3; 5] {
+pub(crate) fn taylor(c: &Curve, t: f64) -> [P3; 5] {
     let mut out = [[0.0; 3]; 5];
     if let Some((o, a, b)) = conic_parts(c) {
         let (s, k) = t.sin_cos();
@@ -207,7 +207,8 @@ impl Track {
             let mut off: f64 = 0.0;
             for k in 1..12 {
                 let s = k as f64 / 12.0;
-                let (p, d) = c.d1(a + h * s);
+                // The curve's own polynomial, also beyond its ends.
+                let [p, d, ..] = taylor(c, a + h * s);
                 off = off.max(dist(bezier(&g, s), p) + reach * dist(bezier(&x, s), unit(d)));
             }
             if off > 0.5 * FIT {
@@ -244,7 +245,7 @@ impl Track {
         let [g, x, y, z] = &self.f[k];
         (0..8).map(|j| madd(madd(madd(g[j], x[j], q[0]), y[j], q[1]), z[j], q[2])).collect()
     }
-    fn knots(&self) -> Knots { knots(&self.br, 7, 4) }
+    pub fn knots(&self) -> Knots { knots(&self.br, 7, 4) }
     pub fn range(&self) -> (f64, f64) { (self.br[0], self.br[self.br.len() - 1]) }
     /// The way of the point with coordinates q in the frame.
     pub fn way(&self, q: P3) -> Piece {
