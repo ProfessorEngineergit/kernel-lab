@@ -3769,6 +3769,8 @@ fn contour_ssi(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool,
         match contour_grid(pa, ob, bx, uper, vper, plen, tau, scale, h) {
             Ok(cs) => return contour_refine(pa, ob, cs, uper, vper, plen, tau, scale),
             Err(true) if h > hmin * 1.000001 => h = (0.25 * h).max(hmin),
+            // Finer still along a curve that turns sharply or runs through small faces.
+            Err(true) if deep_contour() && h > hmin / 63.0 => h *= 0.25,
             Err(_) => return None,
         }
     }
@@ -3779,6 +3781,11 @@ fn note(why: &str, retry: bool) -> bool {
         eprintln!("contour note: {why}");
     }
     retry
+}
+
+fn deep_contour() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_DEEP_CONTOUR").is_none())
 }
 
 fn fast_contour() -> bool {
@@ -4124,7 +4131,7 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
                     let n = unit(pa.normal(q[0], q[1]));
                     let g = igrad(ob, p, 1e-7 * scale).ok_or(false)?;
                     let gt = sub(g, mul(n, dot(g, n)));
-                    if len(gt) < 0.05 * len(g) {
+                    if len(gt) < if deep_contour() { 0.005 } else { 0.05 } * len(g) {
                         return Err(note("the surfaces nearly touch along the intersection", false));
                     }
                     let on_border = (key.0 == 0 && !vper && (key.2 == 0 || key.2 == nv)) || (key.0 == 1 && !uper && (key.1 == 0 || key.1 == nu));
