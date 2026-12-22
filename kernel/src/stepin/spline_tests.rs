@@ -23,6 +23,7 @@ fn midpoint(entity: &str) -> R<P3> {
         pcs: FxMap::default(),
         vuv: FxMap::default(),
         tol: 1e-7,
+        healed: false,
     };
     let e = file.get(5).unwrap();
     if e.has("B_SPLINE_CURVE_WITH_KNOTS") {

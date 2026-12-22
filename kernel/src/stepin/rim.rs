@@ -8,7 +8,7 @@ pub(super) fn fit(
     tol: f64,
     hint: Option<P2>,
 ) -> (PCurve, f64) {
-    let projected = pcurve(c, t0, t1, s, tol, hint);
+    let projected = searched(c, t0, t1, s, tol, hint);
     if projected.1 <= tol
         || !projected.1.is_finite()
         || !matches!(projected.0, PCurve::Spline { .. })
@@ -16,6 +16,85 @@ pub(super) fn fit(
         return projected;
     }
     natural(c, t0, t1, s, tol, &projected.0).unwrap_or(projected)
+}
+
+fn search_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SPAN_SEARCH").is_none())
+}
+
+/// The projection of an edge onto its face. On a spline surface that winds many times (the flank
+/// of a thread) the search for the first point can end on the wrong turn, and everything after it
+/// follows there. A poor result is tried again from a start found on a grid finer than the turns;
+/// a useless one also on simpler surfaces, where two sheets may lie closer than the first grid.
+fn searched(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
+    let first = in_parts(c, t0, t1, s, tol, hint);
+    let Surface::Nurbs(ns) = s else { return first };
+    if first.1 <= 100.0 * tol || !search_on() {
+        return first;
+    }
+    let steps = |k: &Knots| (4 * k.distinct().0.len().saturating_sub(1)).max(8);
+    let (mu, mv) = (steps(&ns.ku), steps(&ns.kv));
+    if (mu.max(mv) <= 24 && !(first.1 > 1e-2)) || mu * mv > 200_000 {
+        return first;
+    }
+    let ((u0, u1), (v0, v1)) = (ns.ku.domain(), ns.kv.domain());
+    let p = c.at(t0 + 1e-3 * (t1 - t0));
+    let mut near: Vec<(f64, P2)> = Vec::with_capacity((mu + 1) * (mv + 1));
+    for i in 0..=mu {
+        for j in 0..=mv {
+            let q = [u0 + (u1 - u0) * i as f64 / mu as f64, v0 + (v1 - v0) * j as f64 / mv as f64];
+            near.push((dist(s.at(q[0], q[1]), p), q));
+        }
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The closest grid point may lie on the wrong sheet; the foot from each of a few tells.
+    let foot = near.iter().take(16).map(|x| s.invert(p, Some(x.1))).map(|q| (dist(s.at(q[0], q[1]), p), q));
+    let Some(best) = foot.min_by(|a, b| a.0.total_cmp(&b.0)) else { return first };
+    let again = in_parts(c, t0, t1, s, tol, Some(best.1));
+    if again.1 < 0.5 * first.1 { again } else { first }
+}
+
+/// The projection of an edge; a long one (a helix of many turns) that needs more pieces than one
+/// fit may have is fitted in several parts, each starting where the last one ended.
+fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
+    let whole = pcurve(c, t0, t1, s, tol, hint);
+    let Curve::Nurbs(nb) = c else { return whole };
+    let full = |pc: &PCurve| matches!(pc, PCurve::Spline { knots, .. } if knots.len() > 2000);
+    if whole.1.is_finite() || !full(&whole.0) || !search_on() {
+        return whole;
+    }
+    let ks: Vec<f64> = nb.kn.distinct().0.into_iter().filter(|&t| t > t0 && t < t1).collect();
+    let mut at = vec![t0];
+    at.extend(ks.chunks(24).skip(1).map(|k| k[0]));
+    at.push(t1);
+    if at.len() < 3 || at.len() > 400 {
+        return whole;
+    }
+    let (mut knots, mut poles): (Vec<f64>, Vec<P2>) = (vec![t0], Vec::new());
+    let (mut h, mut dev) = (hint, 0f64);
+    for w in at.windows(2) {
+        let (pc, d) = pcurve(c, w[0], w[1], s, tol, h);
+        if !d.is_finite() {
+            return whole;
+        }
+        dev = dev.max(d);
+        h = Some(pc.at(w[1]));
+        let (k, p) = match pc {
+            PCurve::Spline { knots, poles } => (knots, poles),
+            line => (vec![w[0], w[1]], (0..4).map(|i| line.at(w[0] + (w[1] - w[0]) * i as f64 / 3.0)).collect()),
+        };
+        // Both parts found the shared point; they must agree on the turn as well.
+        if let Some(&e) = poles.last() {
+            if dist(s.at(e[0], e[1]), s.at(p[0][0], p[0][1])) > 1e-9 || (e[0] - p[0][0]).abs() + (e[1] - p[0][1]).abs() > 1e-6 {
+                return whole;
+            }
+            poles.pop();
+        }
+        knots.extend(&k[1..]);
+        poles.extend(p);
+    }
+    (PCurve::Spline { knots, poles }, dev)
 }
 
 /// A separately fitted STEP rim may have more spans than its supporting

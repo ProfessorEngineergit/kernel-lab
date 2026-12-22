@@ -10,6 +10,9 @@ mod rim;
 mod spline;
 mod units;
 mod closed;
+mod extend;
+mod heal;
+mod turns;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -30,8 +33,10 @@ struct Imp<'a> {
     pcs: FxMap<(usize, usize), (PCurve, f64)>,
     /// Known parameters of vertices on faces: hints that spare a global search.
     vuv: FxMap<(usize, usize), P2>,
-    /// Vertices only a single closed edge uses (they may be moved along it).
+    /// Largest distance allowed between an edge and its parameter curve.
     tol: f64,
+    /// Edges were recomputed from the faces.
+    healed: bool,
 }
 
 fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
@@ -41,7 +46,7 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 impl<'a> Imp<'a> {
     fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
         Self {
-            f, len, ang, tol, b: GBrep::default(),
+            f, len, ang, tol, healed: false, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
             pcs: FxMap::default(), vuv: FxMap::default(),
         }
@@ -365,19 +370,25 @@ impl<'a> Imp<'a> {
             }
             Curve::Nurbs(n) => {
                 let (a0, b0) = n.kn.domain();
-                if closed {
+                let ring = dist(c.at(a0), c.at(b0)) < 1e-7_f64.max(1e-9 * len(sub(p1, p0)));
+                if closed && (!ring || dist(c.at(a0), p0) < 1e-7 || !round_on()) {
                     (a0, b0)
+                } else if closed {
+                    // The vertex lies elsewhere on a closed curve than where its parameter starts.
+                    let t0 = around(&c, p0);
+                    if dist(c.at(t0), p0) < dist(c.at(a0), p0) { (t0, t0 + b0 - a0) } else { (a0, b0) }
                 } else {
-                    let mut t0 = c.project(p0, None);
-                    let mut t1 = c.project(p1, None);
+                    let find = |p: P3| if ring && round_on() { around(&c, p) } else { c.project(p, None) };
+                    let (mut t0, mut t1) = (find(p0), find(p1));
                     if t1 <= t0 {
                         // On a closed curve a vertex at its start is also at its end.
-                        let closed_curve = dist(c.at(a0), c.at(b0)) < 1e-7_f64.max(1e-9 * len(sub(p1, p0)));
                         let span = b0 - a0;
-                        if closed_curve && (b0 - t0).abs() < 1e-9 * span {
+                        if ring && (b0 - t0).abs() < 1e-9 * span {
                             t0 = a0;
-                        } else if closed_curve && (t1 - a0).abs() < 1e-9 * span {
+                        } else if ring && (t1 - a0).abs() < 1e-9 * span {
                             t1 = b0;
+                        } else if ring && round_on() {
+                            t1 += span;
                         }
                     }
                     if t1 <= t0 {
@@ -390,6 +401,15 @@ impl<'a> Imp<'a> {
                 }
             }
         };
+        if let (Curve::Nurbs(n), true) = (&c, std::env::var_os("BZK_DEBUG").is_some()) {
+            eprintln!("spline edge {} #{id} closed {closed} t {t0} {t1} domain {:?} vertices {v0} {v1} off {:e} {:e} gap {:e}", self.b.edges.len(), n.kn.domain(), dist(c.at(t0), p0), dist(c.at(t1), p1), dist(c.at(n.kn.domain().0), c.at(n.kn.domain().1)));
+        }
+        if let Curve::Nurbs(n) = &mut c {
+            // Over the end of a closed curve: it goes round, as the edge does.
+            if t1 > n.kn.domain().1 {
+                n.periodic = true;
+            }
+        }
         let gap = dist(c.at(t0), p0).max(dist(c.at(t1), p1));
         self.b.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
         let ei = self.b.edges.len() - 1;
@@ -535,20 +555,19 @@ fn offset_curve(c: &Curve, v: P3, d: f64) -> R<Curve> {
     Ok(Curve::Nurbs(Box::new(nb)))
 }
 
-/// The parameter curve plus a linear correction: d0 at t0, d1 at t1 (exact for every form: a
-/// line's and a trigonometric curve's affine part, a spline's Bezier poles).
-/// Re-seaming a closed B-spline surface that a face spans across its end (opt-in): exact, but on
-/// the only corpus model with such a face (2293) OCCT's reading differs (its projected parameter
-/// curves lie 2.4e-2 off the edges), and the volume checks follow OCCT's reading.
+/// Re-seaming a closed B-spline surface that a face spans across its end: exact, the surface only
+/// starts elsewhere.
 fn reseam_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *G.get_or_init(|| std::env::var_os("BZK_RESEAM").is_some())
+    *G.get_or_init(|| std::env::var_os("BZK_NO_IMPORT_RESEAM").is_none())
 }
 
 fn ns_dom(ns: &crate::geom::NurbsS, d: usize) -> (f64, f64) {
     if d == 0 { ns.ku.domain() } else { ns.kv.domain() }
 }
 
+/// The parameter curve plus a linear correction: d0 at t0, d1 at t1 (exact for every form: a
+/// line's and a trigonometric curve's affine part, a spline's Bezier poles).
 fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
     let k = [(d1[0] - d0[0]) / (t1 - t0), (d1[1] - d0[1]) / (t1 - t0)];
     let lin = |t: f64| [d0[0] + k[0] * (t - t0), d0[1] + k[1] * (t - t0)];
@@ -579,6 +598,24 @@ fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
 fn periodic_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PERIODIC_IN").is_none())
+}
+
+/// The parameter nearest p on a closed B-spline curve. The search stops at the ends of the domain,
+/// though the curve goes on at the other one.
+fn around(c: &Curve, p: P3) -> f64 {
+    let (a, b) = c.domain();
+    let t = c.project(p, None);
+    if t > a && t < b {
+        return t;
+    }
+    let other = c.project(p, Some(if t <= a { b } else { a }));
+    if dist(c.at(other), p) < dist(c.at(t), p) { other } else { t }
+}
+
+/// Edges over the end of a closed B-spline curve.
+fn round_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ROUND_EDGE").is_none())
 }
 
 fn snap_on() -> bool {
@@ -621,7 +658,8 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
         }
         (Surface::Extrusion(bc, d), 0) => Some(Curve::Line { p: bc.at(c), d: *d }),
         (Surface::Nurbs(n), _) => {
-            // The boundary row of poles at the domain's start (a clamped end).
+            // The boundary row of poles at the domain's start; knots that go on beyond the domain
+            // leave the surface's edge inside the net.
             let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
             let (a, b) = ka.domain();
             if ((c - a) / (b - a) - ((c - a) / (b - a)).round()).abs() > 1e-9 {
@@ -629,7 +667,10 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
             }
             let nv = n.kv.n();
             let m = kb.n();
-            let q: Vec<[f64; 4]> = (0..m).map(|j| if dir == 0 { n.pw[j] } else { n.pw[j * nv] }).collect();
+            let row = |i: usize| -> Vec<[f64; 4]> { (0..m).map(|j| if dir == 0 { n.pw[i * nv + j] } else { n.pw[j * nv + i] }).collect() };
+            let q = if ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
+                extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), a)?
+            };
             let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
             let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
             let (ks, ms) = kb.distinct();
@@ -646,10 +687,13 @@ impl<'a> Imp<'a> {
             let s = &self.b.faces[f].surf;
             let hint = self.vuv.get(&(f, ed.v0)).copied();
             let tq = std::time::Instant::now();
-            let r = match &ed.curve {
+            let mut r = match &ed.curve {
                 Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
+            if let (true, true, Some(c)) = (self.healed, r.1.is_finite(), &ed.curve) {
+                r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
+            }
             let us = tq.elapsed().as_secs_f64() * 1e6;
             if !r.1.is_finite() && std::env::var_os("BZK_DEBUG_PC").is_some() {
                 if let Some(c) = &ed.curve {
@@ -937,6 +981,19 @@ impl<'a> Imp<'a> {
         }
     }
 
+    /// The end of a closed spline surface that a single loop around it closes over: the domain's
+    /// end on the face's side (left of the loop), if that line is one point.
+    fn spline_pole(&self, ns: &NurbsS, dir: usize, sgn: i64, v: Option<usize>) -> Option<(f64, Option<usize>)> {
+        if std::env::var_os("BZK_NO_CLOSED_POLE").is_some() {
+            return None;
+        }
+        let (across, along) = if dir == 0 { (ns.kv.domain(), ns.ku.domain()) } else { (ns.ku.domain(), ns.kv.domain()) };
+        let end = if (sgn > 0) == (dir == 0) { across.1 } else { across.0 };
+        let at = |x: f64| if dir == 0 { ns.at(x, end) } else { ns.at(end, x) };
+        let p = v.map_or(at(along.0), |v| self.b.verts[v].p);
+        (0..=32).all(|k| dist(p, at(along.0 + (along.1 - along.0) * k as f64 / 32.0)) <= 1e-7).then_some((end, v))
+    }
+
     fn degen(&mut self, f: usize, next: (usize, bool), p: P2, d: f64, out: &mut Vec<(usize, bool)>) {
         if d.abs() < 1e-12 {
             return;
@@ -990,15 +1047,15 @@ impl<'a> Imp<'a> {
         e2
     }
 
-    /// The range a wire covers in parameter direction `dir`, chained.
-    fn wire_range(&mut self, f: usize, w: &[(usize, bool)], dir: usize) -> (f64, f64) {
+    /// The range a wire covers in parameter direction `dir`, chained, from n steps per edge.
+    fn wire_range(&mut self, f: usize, w: &[(usize, bool)], dir: usize, n: usize) -> (f64, f64) {
         let (sh, _, _) = self.chain(f, w);
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for (k, &(e, _)) in w.iter().enumerate() {
             let pc = self.base_pc(e, f).0.clone();
             let ed = &self.b.edges[e];
-            for i in 0..=8 {
-                let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / 8.0;
+            for i in 0..=n {
+                let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64;
                 let x = pc.at(t)[dir] + sh[k][dir];
                 lo = lo.min(x);
                 hi = hi.max(x);
@@ -1007,26 +1064,71 @@ impl<'a> Imp<'a> {
         (lo, hi)
     }
 
+    /// The place of edge e near t where its point on face f really has the parameter c. The fitted
+    /// curve that gave t may lie along the edge by its tolerance; both parts are fitted again and
+    /// would end that far beside the seam.
+    fn exactly_at(&self, f: usize, e: usize, t: f64, dir: usize, c: f64, per: f64) -> f64 {
+        let (Some((pc, _)), Some(curve)) = (self.pcs.get(&(e, f)), &self.b.edges[e].curve) else { return t };
+        let surf = &self.b.faces[f].surf;
+        let (t0, t1) = (self.b.edges[e].t0, self.b.edges[e].t1);
+        let h = 1e-6 * (t1 - t0);
+        let rate = (pc.at((t + h).min(t1))[dir] - pc.at((t - h).max(t0))[dir]) / ((t + h).min(t1) - (t - h).max(t0));
+        let off = |t: f64| {
+            let d = surf.invert(curve.at(t), Some(pc.at(t)))[dir] - c;
+            d - per * (d / per).round()
+        };
+        let beside = |d: f64| {
+            let (_, su, sv) = surf.d1(pc.at(t)[0], pc.at(t)[1]);
+            d.abs() * len(if dir == 0 { su } else { sv })
+        };
+        let first = off(t);
+        if !(beside(first) > 2e-8) || !(rate.abs() > 0.0) || std::env::var_os("BZK_NO_EXACT_SEAM").is_some() {
+            return t;
+        }
+        let (mut best, mut x) = ((first.abs(), t), t);
+        for _ in 0..5 {
+            x -= off(x) / rate;
+            if !(x > t0 && x < t1) {
+                break;
+            }
+            let d = off(x).abs();
+            if d < best.0 {
+                best = (d, x);
+            }
+        }
+        best.1
+    }
+
     /// The index of the use of wire `wi` starting at parameter c (direction `dir`, modulo the
     /// period), creating a vertex there (moving a ring's only vertex, or splitting an edge).
-    fn vertex_at(&mut self, f: usize, wires: &mut Vec<Vec<(usize, bool)>>, wi: usize, dir: usize, c: f64, per: f64) -> R<usize> {
+    /// A loop that passes c several times (the end of a thread) is met where it lies furthest
+    /// toward `side`, the face's side of it: a seam from anywhere else would cross the loop.
+    fn vertex_at(&mut self, f: usize, wires: &mut Vec<Vec<(usize, bool)>>, wi: usize, dir: usize, c: f64, per: f64, side: f64) -> R<usize> {
         let red = |x: f64| x - per * (x / per).round();
         let w = wires[wi].clone();
+        let mut ends_on = Vec::new();
         for k in 0..w.len() {
             let (e, fw) = w[k];
             let pc = self.base_pc(e, f).0.clone();
             let (st, _) = ends(&pc, &self.b.edges[e], fw);
             if red(st[dir] - c).abs() < 1e-9 {
-                return Ok(k);
+                ends_on.push((side * st[1 - dir], k));
             }
         }
-        let mut hit = None;
+        if side == 0.0 || !turns::on() {
+            if let Some(x) = ends_on.first() {
+                return Ok(x.1);
+            }
+        }
+        let mut hits: Vec<(f64, usize, f64)> = Vec::new();
         for k in 0..w.len() {
             let (e, _) = w[k];
             let ed = self.b.edges[e].clone();
             let pc = self.base_pc(e, f).0.clone();
             let g = |t: f64| red(pc.at(t)[dir] - c);
-            let n = 64;
+            // A helix passes c once a turn.
+            let turns = (pc.at(ed.t1)[dir] - pc.at(ed.t0)[dir]).abs() / per;
+            let n = if turns > 4.0 && turns < 1e4 { (16.0 * turns) as usize } else { 64 };
             for i in 0..n {
                 let (ta, tb) = (ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64, ed.t0 + (ed.t1 - ed.t0) * (i + 1) as f64 / n as f64);
                 let (ga, gb) = (g(ta), g(tb));
@@ -1036,24 +1138,36 @@ impl<'a> Imp<'a> {
                         let m = 0.5 * (lo + hi);
                         if (g(lo) <= 0.0) == (g(m) <= 0.0) { lo = m } else { hi = m }
                     }
-                    hit = Some((k, 0.5 * (lo + hi)));
-                    break;
+                    let t = 0.5 * (lo + hi);
+                    // Where an interval starts on c the halving can run to its other end.
+                    if g(t).abs() < 1e-7 * per || side == 0.0 || !turns::on() {
+                        hits.push((side * pc.at(t)[1 - dir], k, t));
+                    }
                 }
             }
-            if hit.is_some() {
-                break;
+        }
+        let far = |a: f64, b: f64| a > b + 1e-5 * (1.0 + b.abs());
+        let first = hits.first().copied();
+        let hit = if side == 0.0 || !turns::on() { first } else {
+            hits.iter().copied().fold(first, |m, x| if m.is_some_and(|m| far(x.0, m.0)) { Some(x) } else { m })
+        };
+        let vertex = ends_on.iter().copied().fold(None, |m: Option<(f64, usize)>, x| if m.is_none_or(|m| far(x.0, m.0)) { Some(x) } else { m });
+        if let Some(v) = vertex {
+            if !hit.is_some_and(|h| far(h.0, v.0)) {
+                return Ok(v.1);
             }
         }
-        let (k, t) = hit.ok_or("seam: no crossing on the loop")?;
+        let (_, k, t) = hit.ok_or("seam: no crossing on the loop")?;
         let (e, _) = w[k];
         let ed = self.b.edges[e].clone();
+        let t = self.exactly_at(f, e, t, dir, c, per);
         let ring = w.len() == 1 && ed.v0 == ed.v1 && ed.curve.as_ref().and_then(|c| c.period()).is_some();
         let shared = self.b.edges.iter().enumerate().any(|(i, x)| i != e && (x.v0 == ed.v0 || x.v1 == ed.v0));
         if ring && !shared {
             let pnew = ed.curve.as_ref().unwrap().at(t);
             let ee = &mut self.b.edges[e];
+            ee.t1 = t + (ee.t1 - ee.t0);
             ee.t0 = t;
-            ee.t1 = t + TAU;
             self.b.verts[ed.v0].p = pnew;
             self.pcs.retain(|q, _| q.0 != e);
             return Ok(0);
@@ -1114,7 +1228,7 @@ impl<'a> Imp<'a> {
         let mut forbidden: Vec<(f64, f64)> = Vec::new();
         for &h in &holes {
             let w = wires[h].clone();
-            forbidden.push(self.wire_range(f, &w, dir));
+            forbidden.push(self.wire_range(f, &w, dir, 8));
         }
         let red = |x: f64| x - per * (x / per).round();
         let free = |c: f64| forbidden.iter().all(|&(lo, hi)| {
@@ -1200,7 +1314,10 @@ impl<'a> Imp<'a> {
             best.1
         };
         let _ = free;
-        let ka = self.vertex_at(f, wires, ia, dir, c_s, per)?;
+        // The face lies to the left of the anchor loop's direction of travel.
+        let sg = sigma * (wind[ia][dir] as f64).signum();
+        let side = if per_o.is_some() { 0.0 } else { sg };
+        let ka = self.vertex_at(f, wires, ia, dir, c_s, per, side)?;
         let mut wa = wires[ia].clone();
         wa.rotate_left(ka);
         let (e0, fw0) = wa[0];
@@ -1214,8 +1331,6 @@ impl<'a> Imp<'a> {
         let c_s = sa[dir];
         let pa = sa[o];
         // Target on the other side: toward the face.
-        // The face lies to the left of the anchor loop's direction of travel.
-        let sg = sigma * (wind[ia][dir] as f64).signum();
         let toward = |pb: f64| -> R<f64> {
             match per_o {
                 Some(p) => {
@@ -1243,7 +1358,7 @@ impl<'a> Imp<'a> {
         };
         if band {
             let ib = back_loop.unwrap();
-            let kb = self.vertex_at(f, wires, ib, dir, c_s, per)?;
+            let kb = self.vertex_at(f, wires, ib, dir, c_s, per, -side)?;
             // vertex_at may have split an edge of A as well (shared edge): refresh A.
             let mut wa2 = wires[ia].clone();
             let ka2 = (0..wa2.len()).find(|&j| {
@@ -1425,7 +1540,17 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
     Ok(body)
 }
 
-fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
+/// The solids as the file has them; where that cannot be read, with its poor edges recomputed.
+fn read_shells(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
+    let again = Imp::new(im.f, im.len, im.ang, im.tol);
+    let first = read_shells_once(im, shells_in, false);
+    match first {
+        Err(e) if heal::on() => read_shells_once(again, shells_in, true).map_err(|_| e),
+        r => r,
+    }
+}
+
+fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool) -> R<GBrep> {
     let file = im.f;
     let mut all_faces: Vec<(usize, Vec<usize>)> = Vec::new();
     for sh in shells_in {
@@ -1477,6 +1602,9 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             return Ok(full);
         }
         closed::check_seam_ends(&im.b)?;
+    }
+    if heal {
+        im.heal()?;
     }
     // Edges through a pole or apex are split there: a parameter curve cannot cross it.
     for fi in 0..im.b.faces.len() {
@@ -1551,6 +1679,7 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
                         match (surf, dir) {
                             (Surface::Sphere(..), 0) => Some((if sgn > 0 { PI / 2.0 } else { -PI / 2.0 }, vloops.first().copied())),
                             (Surface::Cone(_, r, a), 0) => Some((-r / a.sin(), vloops.first().copied())),
+                            (Surface::Nurbs(ns), _) => im.spline_pole(ns, dir, sgn, vloops.first().copied()),
                             _ => None,
                         }
                     } else {
@@ -1569,6 +1698,11 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
                 }
             }
             im.b.faces[fi].wires = wires;
+        }
+    }
+    if turns::on() {
+        for fi in 0..im.b.faces.len() {
+            im.split_turns(fi)?;
         }
     }
     // Parameter curves: chain every wire, place holes inside the outer wire's range.
@@ -1645,7 +1779,7 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             // but 0.2 % off in volume.)
             for (d, per) in [(0usize, pu), (1, pv)] {
                 if let Some(per) = per {
-                    if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) && std::env::var_os("BZK_MULTI_TURN").is_none() {
+                    if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) {
                         return Err("STEP: a face winds more than once round its surface".into());
                     }
                 }
@@ -1666,7 +1800,7 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
                     let (a, b) = ends(&pc, &im.b.edges[e], fw);
                     let sh = chained[k].0[j];
                     let kind = match &im.b.edges[e].curve { None => "degen", Some(Curve::Line { .. }) => "line", Some(Curve::Circle { .. }) => "circle", Some(Curve::Ellipse { .. }) => "ellipse", Some(Curve::Nurbs(_)) => "nurbs" };
-                    eprintln!("  w{} e{} {} fw {} ({:.4},{:.4}) -> ({:.4},{:.4})", k, e, kind, fw, a[0] + sh[0], a[1] + sh[1], b[0] + sh[0], b[1] + sh[1]);
+                    eprintln!("  w{} e{} {} fw {} v{} v{} ({:.4},{:.4}) -> ({:.4},{:.4})", k, e, kind, fw, im.b.edges[e].v0, im.b.edges[e].v1, a[0] + sh[0], a[1] + sh[1], b[0] + sh[0], b[1] + sh[1]);
                 }
             }
         }
