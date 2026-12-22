@@ -5263,7 +5263,34 @@ impl<'a> RayClass<'a> {
 
 #[cfg(test)]
 mod trig_root_tests {
-    use super::trig2_roots;
+    use super::{ruled_ssi_in, trig2_roots};
+    use crate::geom::{Ax, Surface};
+    /// Two equal cylinders 3 degrees apart: every branch runs from one end of the range of w to
+    /// the other, also where one leaves it within a step of its turning point.
+    #[test]
+    fn ruled_branches_reach_their_ends() {
+        let ra = Surface::Cyl(Ax { o: [-30.0, 23.0, -124.32088863926069], z: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }, 3.5);
+        let rb = Surface::Cyl(
+            Ax {
+                o: [-39.54921673929793, 26.8778918698049, -112.93064890826264],
+                z: [0.0548056223316316, -0.01857090625975865, 0.998324328663553],
+                x: [0.9927772787222112, 0.1078777915565939, -0.05249435152273919],
+                y: [-0.10672215615214768, 0.9939906958968797, 0.024349083281989668],
+            },
+            3.5,
+        );
+        for w1 in [140.0, 151.96241621298603, 154.0, 154.8] {
+            let w0 = 96.67936106553535;
+            let bx = [-4.712388986667873, w0, 1.5707963205117128, w1];
+            let cs = ruled_ssi_in(&ra, &rb, bx, None, 1.77e-7, 177.0).unwrap();
+            assert_eq!(cs.len(), 2);
+            for c in &cs {
+                let (a, b) = (c.pts[0].1[1], c.pts.last().unwrap().1[1]);
+                assert!((a.min(b) - w0).abs() < 1e-3 && (a.max(b) - w1).abs() < 1e-3, "{a} to {b}, range {w0} to {w1}");
+            }
+        }
+    }
+
     #[test]
     fn roots_of_known_polynomials() {
         // cos u - 0.5: roots pi/3, 5pi/3.
