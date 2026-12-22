@@ -141,3 +141,28 @@ fn walls_that_pass_through_each_other_are_refused() {
         assert_eq!(shell(&g, &[face_at(&g, 2, 0.)], 1.).is_ok(), ok, "boss {width}");
     }
 }
+
+#[test]
+fn a_bore_opening_into_a_wider_one_keeps_their_common_edge() {
+    let g = op(&block([-10., -10., 0.], [10., 10., 20.]), &cylinder_brep([-20., 0., 10.], X, Z, 3., 40.), BoolOp::Cut);
+    let g = op(&g, &cylinder_brep([1., 0., 10.], Z, [0., -1., 0.], 2., 20.), BoolOp::Cut);
+    // Both bores of radius R and r in a box l long and h high above the wide one's axis.
+    let bores = |big: f64, r: f64, l: f64, h: f64| {
+        let n = 2000;
+        let f = |a: f64| {
+            let (y, w) = (r * a.sin(), r * a.cos());
+            2. * w * (h - (big * big - y * y).sqrt()) * w
+        };
+        let step = PI / n as f64;
+        let above: f64 = (0..n).map(|k| f(-PI / 2. + (k as f64 + 0.5) * step)).sum::<f64>() * step;
+        PI * big * big * l + above
+    };
+    assert!((volume(&g).unwrap() - (8000. - bores(3., 2., 20., 10.))).abs() < 1e-3);
+    // Open at the bottom; the walls leave z = 0 to 19, and the bores grow by the thickness.
+    let inner = 18. * 18. * 19. - bores(4., 3., 18., 9.);
+    let r = shell(&g, &[face_at(&g, 2, 0.)], 1.).unwrap();
+    let left = volume(&r).unwrap();
+    let v = 8000. - bores(3., 2., 20., 10.) - inner;
+    assert!((left - v).abs() < 1e-6 * v, "{left} != {v}");
+    assert_eq!(r.faces.len(), 2 * 8 - 1);
+}

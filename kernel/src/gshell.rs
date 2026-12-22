@@ -319,6 +319,23 @@ fn wire_polys(g: &GBrep, f: &GFace) -> Vec<Vec<P2>> {
     polys
 }
 
+/// The polygons of a periodic surface moved by whole periods into the span of the widest one, so
+/// that a hole is compared with the boundary round it.
+fn aligned(s: &Surface, mut polys: Vec<Vec<P2>>) -> Vec<Vec<P2>> {
+    for (k, per) in [s.uperiod(), s.vperiod()].into_iter().enumerate() {
+        let Some(t) = per else { continue };
+        let span = |p: &[P2]| p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(q[k]), m.1.max(q[k])));
+        let wide = polys.iter().map(|p| span(p)).max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+        let Some((lo, hi)) = wide else { continue };
+        for p in polys.iter_mut() {
+            let (a, b) = span(p);
+            let m = t * ((0.5 * (lo + hi) - 0.5 * (a + b)) / t).round();
+            p.iter_mut().for_each(|q| q[k] += m);
+        }
+    }
+    polys
+}
+
 fn inside_face(g: &GBrep, fi: usize, p: P3) -> bool {
     let f = &g.faces[fi];
     let polys = wire_polys(g, f);
@@ -423,6 +440,50 @@ fn area(p: &[P2]) -> f64 {
         a += u[0] * v[1] - v[0] * u[1];
     }
     0.5 * a
+}
+
+/// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
+/// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
+/// its parameter curves on both surfaces.
+fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2])> {
+    let ed = &g.edges[e];
+    let c = ed.curve.as_ref().unwrap();
+    let along = (ed.t1 - ed.t0).signum();
+    let n = 32;
+    let mut hint = f.map(|f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(ed.t0)));
+    let mut xs: Vec<crate::gbool::XS> = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let (p, tan) = c.d1(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64);
+        let tan = mul(unit(tan), along);
+        let q = if k == 0 {
+            ends[0]
+        } else if k == n {
+            ends[1]
+        } else {
+            let [na, nb] = f.map(|f| n_out(&g.faces[f], p, None));
+            let guess = madd(madd(p, na, 0.5 * d[0]), nb, 0.5 * d[1]);
+            solve_point(&[Con::Surf(s[0]), Con::Surf(s[1]), Con::Plane(p, tan)], guess, scale).ok_or("shell: an edge of the offset does not solve")?.0
+        };
+        let ua = s[0].invert(q, hint[0]);
+        let ub = s[1].invert(q, hint[1]);
+        hint = [Some(ua), Some(ub)];
+        let w = cross(unit(s[0].normal(ua[0], ua[1])), unit(s[1].normal(ub[0], ub[1])));
+        if len(w) < 1e-3 {
+            return Err("shell: two moved faces nearly touch along an edge".into());
+        }
+        let w = unit(w);
+        let w = if dot(w, tan) < 0.0 { mul(w, -1.0) } else { w };
+        // The moved edge must run on the way the old one did.
+        if dot(w, tan) < 1e-3 || xs.last().is_some_and(|x| dot(sub(q, x.p), x.d) <= 0.0 || dot(sub(q, x.p), w) <= 0.0) {
+            return Err("shell: an edge of the offset turns".into());
+        }
+        xs.push(crate::gbool::XS { p: q, ua, ub, d: w });
+    }
+    let x = crate::gbool::build_edge(s[0], s[1], xs, tol.min(1e-7_f64.max(1e-10 * scale)), scale).map_err(|e| format!("shell: {e}"))?;
+    if x.dev > 10.0 * tol {
+        return Err("shell: a moved edge is off its faces".into());
+    }
+    Ok((x.curve, x.t1, [x.pa, x.pb]))
 }
 
 /// Hollows the solid g: opens the faces `open` and leaves walls of thickness t > 0 inward.
@@ -577,6 +638,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 _ => return Err("shell: a tangent edge of this kind".into()),
             }
         }
+        // A closed edge that is alone at its vertex: any point of the moved edge will do, the one
+        // across from the old vertex is taken.
+        if let &[e] = vedges[v].as_slice() {
+            let ed = &g.edges[e];
+            if ed.v0 == ed.v1 && !matches!(kinds[e], Kind::Tangent | Kind::Seam) {
+                cons.push(Con::Plane(p, unit(ed.curve.as_ref().unwrap().d1(ed.t0).1)));
+            }
+        }
         // All faces with one normal here (tangent neighbours): the vertex moves along it.
         let n0 = n_out(&g.faces[vfaces[v][0]], p, None);
         let d0 = d_of(vfaces[v][0]);
@@ -701,6 +770,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     }
     let vpos = |i: usize| if i < nv.len() { nv[i] } else { extra[i - nv.len()] };
 
+    let general = std::env::var_os("BZK_NO_SHELL_SECTION").is_none();
     // New edges.
     let mut ig = g.clone();
     for (v, q) in nv.iter().enumerate() {
@@ -712,6 +782,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     for (fi, f) in ig.faces.iter_mut().enumerate() {
         f.surf = surfs[fi].clone();
     }
+    // Parameter curves that came with a fitted edge.
+    let mut fitted: Vec<Option<[PCurve; 2]>> = vec![None; g.edges.len()];
     for (e, ed) in g.edges.iter().enumerate() {
         if concave.contains(&e) {
             continue;
@@ -739,7 +811,22 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
             qs.push(q);
         }
+        // A line or a circle that stays one is written down; any other edge is the section of the
+        // moved surfaces, fitted.
+        let section = |fitted: &mut Vec<Option<[PCurve; 2]>>| -> R<(Curve, f64, f64)> {
+            if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
+                return Err("shell: a tangent edge of this kind".into());
+            }
+            let (cv, t1, pcs) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
+            fitted[e] = Some(pcs);
+            Ok((cv, 0.0, t1))
+        };
+        let straight = {
+            let l = unit(sub(qs[ns], qs[0]));
+            qs.iter().all(|q| len(cross(sub(*q, qs[0]), l)) <= tol)
+        };
         let (curve, t0, t1) = match c {
+            Curve::Line { .. } if general && !straight => section(&mut fitted)?,
             Curve::Line { d, .. } => {
                 let dir = if ed.t1 >= ed.t0 { *d } else { mul(*d, -1.0) };
                 let l = dist(qs[0], qs[ns]);
@@ -758,6 +845,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 }
                 (Curve::Line { p: qs[0], d: nd }, 0.0, l)
             }
+            Curve::Circle { ax, .. } if general && {
+                let o = madd(ax.o, ax.z, dot(sub(qs[ns / 2], ax.o), ax.z));
+                let r = dist(qs[ns / 2], o);
+                qs.iter().any(|q| dot(sub(*q, o), ax.z).abs() > tol || (dist(*q, o) - r).abs() > tol)
+            } => section(&mut fitted)?,
             Curve::Circle { ax, r: _ } => {
                 // Coaxial: centre on the old axis, same plane normal; radius from the samples.
                 let z = ax.z;
@@ -790,6 +882,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                 }
                 (nc, a0, a1)
             }
+            _ if general => section(&mut fitted)?,
             _ => return Err("shell: an edge of this kind cannot be offset yet".into()),
         };
         let ne = &mut ig.edges[e];
@@ -809,6 +902,16 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         let c = ig.edges[e].curve.clone().unwrap();
         let (t0, t1) = (ig.edges[e].t0, ig.edges[e].t1);
         let mut pcs = Vec::new();
+        if let Some(new) = &fitted[e] {
+            for (k, pc) in new.iter().enumerate() {
+                let f = ef[e][k].0;
+                if old.pcs.iter().any(|x| x.0 == f) {
+                    pcs.push((f, pc.clone(), None));
+                }
+            }
+            ig.edges[e].pcs = pcs;
+            continue;
+        }
         for (fi, pc, pc2) in &old.pcs {
             let start = pc.at(old.t0);
             let (np, _) = pcurve(&c, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
@@ -1013,8 +1116,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
     }
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
-    let gp: Vec<Vec<Vec<P2>>> = g.faces.iter().map(|f| wire_polys(g, f)).collect();
-    let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| wire_polys(&ig, f)).collect();
+    let gp: Vec<Vec<Vec<P2>>> = g.faces.iter().map(|f| aligned(&f.surf, wire_polys(g, f))).collect();
+    let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| aligned(&f.surf, wire_polys(&ig, f))).collect();
     for (fi, after) in ip.iter().enumerate() {
         if !wires_clear(after) || !circles_clear(&ig, &ig.faces[fi], after, tol) {
             return Err("shell: wires of an offset face meet".into());
@@ -1174,7 +1277,8 @@ fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize]
     }
     for (v, gv) in g.verts.iter().enumerate() {
         let es: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].v0 == v || g.edges[e].v1 == v).collect();
-        if !es.iter().any(|&e| kinds[e] == Kind::Concave) {
+        let odd = |e: usize| kinds[e] == Kind::Concave || !matches!(g.edges[e].curve, Some(Curve::Line { .. } | Curve::Circle { .. }));
+        if !es.iter().any(|&e| odd(e)) {
             continue;
         }
         eprintln!("  v{v} {:.4?}", gv.p);

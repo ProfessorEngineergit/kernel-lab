@@ -32,3 +32,15 @@
   near a chord that stands for an arc now ask the edge itself.
 - Also checked: every edge of the offset is used once in each direction.
 - Opt-out: BZK_NO_SHELL_CLEAR. No passing case lost.
+
+## Moved edges that are neither lines nor circles (kept)
+- An edge between two curved walls (a bore opening into a wider one), or a line or circle that
+  does not stay one when its faces move, is the section of the moved surfaces: 33 samples solved
+  in planes across the old edge, refused where the edge would turn round, then fitted with the
+  boolean's own section fit, which also gives the parameter curves.
+- A closed edge alone at its vertex leaves the vertex free along the edge; it is taken across from
+  the old one.
+- 953, 1002, 3215 pass; volumes agree with OCCT's to 4e-7 relative or better.
+- The parameter polygons of a face's wires could lie whole periods apart, so a hole in a cylinder
+  was not compared with the boundary round it. They are moved together before the checks.
+- Test: two bores that meet, against the volume by quadrature. Opt-out: BZK_NO_SHELL_SECTION.
