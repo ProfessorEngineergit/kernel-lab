@@ -5,16 +5,18 @@
 //! (within the tolerance); edges are cut at the analytic roots of h along their curves; on a face
 //! the zero set of h is a set of iso-parameter lines for the cases handled here (a plane against
 //! a plane, a cylinder, cone, sphere, torus or surface of revolution whose axis is normal to the
-//! plane, a cylinder or extrusion parallel to it), so the pieces of every face follow from where
+//! plane, a cylinder or extrusion parallel to it, a cone or sphere whose axis lies in it), so the pieces of every face follow from where
 //! the face's boundary meets those lines, ordered along each line. Faces, edges and vertices
 //! that lie on the plane are first-class: an edge on the plane joins the cut faces exactly when
-//! the solid's wedge at the edge holds both sides of the plane there. No mesh decides topology;
-//! anything else (a general intersection curve, a tangency) is refused.
+//! the solid's wedge at the edge holds both sides of the plane there. Where the zero set is a
+//! general curve it is traced with certified topology (gsplit_zero.rs), loops inside the face
+//! included. No mesh decides topology; anything else (a tangency) is refused.
 
 use crate::fxhash::FxMap;
 use crate::gbool::{assemble, faces_from_uses, local2, out_normal, Use};
 use crate::gbrep::*;
 use crate::geom::*;
+use crate::gsplit_zero::{Chain, Field, Place, Spot};
 use crate::tess::tessellate_labeled;
 use std::f64::consts::{PI, TAU};
 
@@ -166,6 +168,48 @@ enum IsoKind {
     V,
     /// v = f(u): the zero set as a graph over u (s = u).
     Graph(Graph),
+    /// A traced piece of the zero set (s: about its length in the parameters; o, d, p unused).
+    Chain(std::rc::Rc<(std::rc::Rc<Field>, Chain)>),
+}
+
+impl Iso {
+    /// The line's parameter nearest q.
+    fn s_of(&self, q: P2) -> f64 {
+        match &self.kind {
+            IsoKind::Chain(c) => c.1.locate(&c.0, q).0,
+            _ => dot2([q[0] - self.o[0], q[1] - self.o[1]], self.d),
+        }
+    }
+    /// Distance of q from the line.
+    fn offset(&self, q: P2) -> f64 {
+        match &self.kind {
+            IsoKind::Graph(gr) => gr.offset(q),
+            IsoKind::Chain(c) => c.1.locate(&c.0, q).1,
+            _ => (dot2([q[0] - self.o[0], q[1] - self.o[1]], self.p)).abs(),
+        }
+    }
+    /// The side of h > 0 next to the line at s (a graph's can change along it).
+    fn p_at(&self, s: f64) -> R<P2> {
+        match &self.kind {
+            IsoKind::Graph(gr) => gr.pvec(s),
+            IsoKind::Chain(c) => Ok(c.1.frame(&c.0, s).1),
+            _ => Ok(self.p),
+        }
+    }
+    /// The line's direction at s.
+    fn d_at(&self, s: f64) -> P2 {
+        match &self.kind {
+            IsoKind::Chain(c) => c.1.frame(&c.0, s).0,
+            _ => self.d,
+        }
+    }
+    /// The length of a closed line.
+    fn closed(&self) -> Option<f64> {
+        match &self.kind {
+            IsoKind::Chain(c) if c.1.closed => Some(c.1.len()),
+            _ => None,
+        }
+    }
 }
 
 /// h = 0 solved for v as a function of u on a surface that h crosses obliquely.
@@ -345,6 +389,15 @@ fn copies(c: f64, period: Option<f64>, lo: f64, hi: f64, eps: f64) -> Vec<f64> {
     }
 }
 
+/// Whether a line or circle at the angle t, along which the plane is tangent to a round, runs inside the angles a face covers. (At their end it bounds the face: within the angle
+/// over which rounding moves it, far less than the round needs to leave the plane.)
+fn touches(t: f64, range: (f64, f64)) -> bool {
+    if !trace_on() {
+        return !copies(t, Some(TAU), range.0, range.1, 1e-6).is_empty();
+    }
+    copies(t, Some(TAU), range.0, range.1, 1e-6).iter().any(|&x| x > range.0 + 1e-6 && x < range.1 - 1e-6)
+}
+
 /// Zero set of h on a face's surface; `ur`, `vr` are the face's parameter ranges (from its
 /// boundary) for placing periodic copies.
 fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64, f64)) -> R<Zero> {
@@ -406,8 +459,8 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                     Zero::Side(sgn(h0, 0.0))
                 } else if (k.abs() - 1.0).abs() <= tau / rr {
                     let ut = if k > 0.0 { phi } else { phi + PI };
-                    if copies(ut, Some(TAU), ur.0, ur.1, 1e-6).is_empty() {
-                        // The touching line is outside this face: no zero on it.
+                    if !touches(ut, ur) {
+                        // The touching line is outside this face or bounds it: no zero inside.
                         Zero::Side(if k > 0.0 { -1 } else { 1 })
                     } else {
                         return Err("split: the plane touches a cylinder face along a line".into());
@@ -425,6 +478,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
             if bx.hypot(by) * scale <= tau {
                 let (sa, ca) = ang.sin_cos();
                 let c = -h0 / (a * ca);
+                if (r + c * sa).abs() <= tau && trace_on() && (c <= vr.0 - tau || c >= vr.1 + tau) {
+                    // The apex is not on this face: all of it lies to one side.
+                    return Ok(Zero::Side(sgn(a * ca * (0.5 * (vr.0 + vr.1) - c), 0.0)));
+                }
                 if (r + c * sa).abs() <= tau {
                     return Err("split: the plane passes through a cone's apex".into());
                 }
@@ -449,6 +506,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                 } else {
                     vlines(vec![(k.clamp(-1.0, 1.0).asin(), a)])
                 }
+            } else if trace_on() && a.abs() * r <= tau && h0.abs() <= tau {
+                // The plane holds the axis: two meridians.
+                let phi = by.atan2(bx);
+                ulines(vec![(phi + 0.5 * PI, -1.0), (phi - 0.5 * PI, 1.0)])
             } else {
                 Zero::General
             }
@@ -460,6 +521,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                 if k.abs() > 1.0 + tau / r {
                     Zero::Side(sgn(h0, 0.0))
                 } else if (k.abs() - 1.0).abs() <= tau / r {
+                    if trace_on() && !touches(0.5 * PI * k.signum(), vr) {
+                        // The touching circle is outside this face or bounds it.
+                        return Ok(Zero::Side(-sgn(k * a, 0.0)));
+                    }
                     return Err("split: the plane touches a torus".into());
                 } else {
                     let v1 = k.clamp(-1.0, 1.0).asin();
@@ -606,6 +671,11 @@ fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: r * v.cos() }
         }
+        (Surface::Sphere(ax, r), &IsoKind::U) => {
+            let (su, cu) = iso.o[0].sin_cos();
+            let x = add(mul(ax.x, cu), mul(ax.y, su));
+            Curve::Circle { ax: Ax { o: ax.o, z: cross(x, ax.z), x, y: ax.z }, r: *r }
+        }
         (Surface::Torus(ax, big, r), &IsoKind::V) => {
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: big + r * v.cos() }
@@ -725,6 +795,8 @@ struct Item {
     vb: usize,
     uva: P2,
     uvb: P2,
+    /// Parameters just before and just after its middle.
+    uvm: (P2, P2),
 }
 
 /// A place where a face's boundary meets the plane: a vertex on it, or a run of boundary on it.
@@ -736,6 +808,8 @@ struct Event {
     vb: usize,
     uva: P2,
     uvb: P2,
+    /// Where the boundary's own parameter curves are there.
+    raw: (P2, P2),
 }
 
 /// A new edge where a face crosses the plane.
@@ -749,8 +823,117 @@ struct Arc {
     pc: PCurve,
     /// Distance between the curve and the face along the parameter curve.
     dev: f64,
+    /// The least tolerance of the edge.
+    floor: f64,
     /// Use direction (forward or not) that keeps the face's part above the plane on the left.
     fw_above: bool,
+}
+
+/// Leads an end (0: first) of a new edge to the point p and the parameters q where the face's
+/// boundary passes the plane, if it is more than `least` off: input edges can lie some way off
+/// their faces. Left open, such a gap in the parameters counts with the whole width of the face in
+/// its vector area, and the parts' volumes come to depend on where they are measured from. The
+/// shift fades out over a stretch much longer than the gap; the edge becomes a cubic there.
+fn lead_end(a: &mut Arc, surf: &Surface, end: usize, p: P3, q: P2, least: f64, tau: f64) -> R<()> {
+    let te = if end == 0 { a.t0 } else { a.t1 };
+    let (pe, qe) = (a.curve.at(te), a.pc.at(te));
+    let dq = [q[0] - qe[0], q[1] - qe[1]];
+    let dp = sub(p, pe);
+    let gap = len(dp).max(dist(surf.at(q[0], q[1]), surf.at(qe[0], qe[1])));
+    if gap <= least || (gap == 0.0 && dq == [0.0; 2]) {
+        return Ok(());
+    }
+    // Nodes: where both curves are cubic already, else close enough for the tolerance.
+    struct Node {
+        t: f64,
+        p: P3,
+        d: P3,
+        q: P2,
+        e: P2,
+    }
+    let mut ns: Vec<Node> = Vec::new();
+    match (&a.curve, &a.pc) {
+        (Curve::Nurbs(_), PCurve::Spline { knots, poles }) => {
+            let n = knots.len() - 1;
+            for (k, &t) in knots.iter().enumerate() {
+                let (p, d) = a.curve.d1(t);
+                let (i, j, h) = if k < n { (3 * k, 3 * k + 1, knots[k + 1] - t) } else { (3 * n - 1, 3 * n, t - knots[n - 1]) };
+                let e = [0, 1].map(|c| 3.0 * (poles[j][c] - poles[i][c]) / h);
+                ns.push(Node { t, p, d, q: poles[3 * k], e });
+            }
+        }
+        (c, PCurve::Line { d: e, .. }) => {
+            // A circle or ellipse misses its cubic over an angle h by r h^4 / 384.
+            let size = match c {
+                Curve::Circle { r, .. } => *r,
+                Curve::Ellipse { a, .. } => *a,
+                Curve::Line { .. } => 0.0,
+                Curve::Nurbs(_) => return Ok(()),
+            };
+            let h = (384.0 * 0.02 * tau / size.max(1e-300)).powf(0.25);
+            let n = (((a.t1 - a.t0) / h).ceil() as usize).max(8);
+            for k in 0..=n {
+                let t = a.t0 + (a.t1 - a.t0) * k as f64 / n as f64;
+                let (p, d) = c.d1(t);
+                ns.push(Node { t, p, d, q: a.pc.at(t), e: *e });
+            }
+        }
+        _ => return Ok(()),
+    }
+    let n = ns.len() - 1;
+    let step = if end == 0 { ns[1].t - ns[0].t } else { ns[n].t - ns[n - 1].t };
+    let l = step.max(50.0 * gap / len(a.curve.d1(te).1));
+    if l > 0.5 * (a.t1 - a.t0) && n > 1 {
+        return Ok(());
+    }
+    for m in &mut ns {
+        let x = (m.t - te).abs() / l;
+        if x < 1.0 {
+            let w = (1.0 - x) * (1.0 - x) * (1.0 + 2.0 * x);
+            let dw = 6.0 * x * (x - 1.0) / l * if end == 0 { 1.0 } else { -1.0 };
+            m.p = add(m.p, mul(dp, w));
+            m.d = add(m.d, mul(dp, dw));
+            for k in 0..2 {
+                m.q[k] += dq[k] * w;
+                m.e[k] += dq[k] * dw;
+            }
+        }
+    }
+    let (mut b, mut b2) = (vec![ns[0].p], vec![ns[0].q]);
+    for w in ns.windows(2) {
+        let h = (w[1].t - w[0].t) / 3.0;
+        b.push(add(w[0].p, mul(w[0].d, h)));
+        b.push(sub(w[1].p, mul(w[1].d, h)));
+        b2.push([w[0].q[0] + w[0].e[0] * h, w[0].q[1] + w[0].e[1] * h]);
+        b2.push([w[1].q[0] - w[1].e[0] * h, w[1].q[1] - w[1].e[1] * h]);
+        b2.push(w[1].q);
+    }
+    b.push(ns[n].p);
+    let ts: Vec<f64> = ns.iter().map(|m| m.t).collect();
+    let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+    a.curve = Curve::Nurbs(Box::new(Nurbs::new(3, &b, None, &ts, &mults)));
+    a.pc = PCurve::Spline { knots: ts, poles: b2 };
+    a.dev = a.dev.max(2.0 * gap);
+    Ok(())
+}
+
+/// The edges along a traced line from s0 (vertex v0) to s1 (v1), one more vertex at each corner.
+#[allow(clippy::too_many_arguments)]
+fn chain_arcs(c: &(std::rc::Rc<Field>, Chain), face: usize, surf: &Surface, pl: &Pl, tau: f64, s0: f64, s1: f64, v0: usize, v1: usize, vp: &mut Vec<(P3, f64)>, arcs: &mut Vec<Arc>) -> R<()> {
+    let (field, ch) = c;
+    let mut ends = vec![(s0, v0)];
+    for s in ch.corners(field, surf, s0, s1) {
+        let q = ch.at(field, s);
+        vp.push((surf.at(q[0], q[1]), 0.1 * tau));
+        ends.push((s, vp.len() - 1));
+    }
+    ends.push((s1, v1));
+    for w in ends.windows(2) {
+        let (curve, pc, t0, t1, dev) = ch.edge(field, surf, &|p| pl.h(p), w[0].0, w[1].0, tau.min(1e-6), tau)?;
+        let (d, p) = ch.frame(field, 0.5 * (w[0].0 + w[1].0));
+        arcs.push(Arc { face, curve, t0, t1, v0: w[0].1, v1: w[1].1, pc, dev, floor: 1e-7, fw_above: dot2(rot(d), p) > 0.0 });
+    }
+    Ok(())
 }
 
 /// One result solid set being built: below (part 0) or above (part 1).
@@ -789,22 +972,322 @@ pub fn split_plane(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep)> {
 /// slivers thinner than the input is exact).
 pub fn split_with_origins(g: &GBrep, o: P3, n: P3) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let _budget = crate::budget::guard();
-    let first = split_at(g, o, n, 1.0);
+    let first = split_at(g, o, n, 1.0, false);
     match &first {
         Err(_) if std::env::var_os("BZK_NO_SPLIT_TOL").is_none() => {}
         _ => return first,
     }
-    for k in [10.0] {
-        match split_at(g, o, n, k) {
+    // Traced: graphs (a cone's run to infinity, a cylinder's) as certified chains too.
+    let tries: &[(f64, bool)] = if trace_on() { &[(1.0, true), (10.0, false), (10.0, true)] } else { &[(10.0, false)] };
+    for &(k, traced) in tries {
+        match split_at(g, o, n, k, traced) {
             Ok(r) => return Ok(r),
             Err(e) => {
                 if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
-                    eprintln!("gsplit at {k}: {e}");
+                    eprintln!("gsplit at {k} traced {traced}: {e}");
                 }
             }
         }
     }
     first
+}
+
+// General zero sets traced with certified topology (BZK_NO_SPLIT_TRACE turns it off).
+fn trace_on() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("BZK_NO_SPLIT_TRACE").is_none())
+}
+
+/// A face's boundary in its parameters as polygons, for telling points clear of it from inside to
+/// outside.
+struct FaceDom {
+    polys: Vec<Vec<P2>>,
+    /// Copies of the face by whole periods.
+    shifts: Vec<P2>,
+    /// A use is stored a period away from its neighbours: the polygons then stand for the face
+    /// only up to whole periods.
+    moved: bool,
+    /// Points nearer the polygons than this are not decided.
+    margin: f64,
+    /// The parameters the boundary covers, as stored.
+    lo: P2,
+    hi: P2,
+}
+
+impl FaceDom {
+    fn new(g: &GBrep, fi: usize) -> R<FaceDom> {
+        let f = &g.faces[fi];
+        let per = [f.surf.uperiod(), f.surf.vperiod()];
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let mut polys: Vec<Vec<P2>> = Vec::new();
+        let mut dev = 0.0f64;
+        let mut moved = false;
+        for w in &f.wires {
+            let mut poly: Vec<P2> = Vec::new();
+            for &(e, fw) in w {
+                let ed = &g.edges[e];
+                let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
+                // Every second point only measures how far the polygon is from the curve.
+                let mut ts: Vec<f64> = match pc {
+                    PCurve::Line { .. } => vec![ed.t0, ed.t1],
+                    PCurve::Trig { .. } => (0..=128).map(|i| ed.t0 + (ed.t1 - ed.t0) * i as f64 / 128.0).collect(),
+                    PCurve::Spline { knots, .. } => {
+                        let mut v = vec![ed.t0];
+                        for k in knots.windows(2) {
+                            v.extend((1..=8).map(|i| k[0] + (k[1] - k[0]) * i as f64 / 8.0).filter(|&t| t > ed.t0 && t < ed.t1));
+                        }
+                        v.push(ed.t1);
+                        v
+                    }
+                };
+                if !fw {
+                    ts.reverse();
+                }
+                let mut qs: Vec<P2> = ts.iter().map(|&t| pc.at(t)).collect();
+                for q in &qs {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(q[k]);
+                        hi[k] = hi[k].max(q[k]);
+                    }
+                }
+                for c in qs.windows(3) {
+                    let d = [c[2][0] - c[0][0], c[2][1] - c[0][1]];
+                    let l = d[0].hypot(d[1]);
+                    if l > 0.0 {
+                        dev = dev.max((dot2(rot(d), [c[1][0] - c[0][0], c[1][1] - c[0][1]]) / l).abs());
+                    }
+                }
+                // A use stored a period away from the one before it.
+                if let Some(&z) = poly.last() {
+                    for k in 0..2 {
+                        if let Some(p) = per[k] {
+                            let m = ((z[k] - qs[0][k]) / p).round() * p;
+                            moved |= m != 0.0;
+                            qs.iter_mut().for_each(|q| q[k] += m);
+                        }
+                    }
+                }
+                poly.extend(qs);
+            }
+            polys.push(poly);
+        }
+        let ext = (hi[0] - lo[0]).hypot(hi[1] - lo[1]);
+        let mut gap = 0.0f64;
+        for p in &polys {
+            let n = p.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                if i + 1 == n {
+                    gap = gap.max((p[i][0] - p[j][0]).hypot(p[i][1] - p[j][1]));
+                }
+            }
+        }
+        if !(gap <= 1e-3 * ext) {
+            return Err("split: a boundary does not close in its face's parameters".into());
+        }
+        let sh = |k: usize| -> Vec<f64> { per[k].map_or(vec![0.0], |p| vec![-p, 0.0, p]) };
+        let shifts = sh(0).into_iter().flat_map(|a| sh(1).into_iter().map(move |b| [a, b])).collect();
+        Ok(FaceDom { polys, shifts, moved, margin: 2.0 * dev + 2.0 * gap + 1e-7 * ext, lo, hi })
+    }
+    /// Inside the face (or, with `any`, a copy of it), and the distance from the boundary.
+    fn at(&self, q: P2, any: bool) -> (bool, f64) {
+        let (mut inside, mut d) = (false, f64::INFINITY);
+        for s in self.shifts.iter().filter(|s| any || **s == [0.0, 0.0]) {
+            let p = [q[0] - s[0], q[1] - s[1]];
+            let mut odd = false;
+            for poly in &self.polys {
+                let n = poly.len();
+                for i in 0..n {
+                    let (a, b) = (poly[i], poly[(i + 1) % n]);
+                    if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                        odd = !odd;
+                    }
+                    let e = [b[0] - a[0], b[1] - a[1]];
+                    let l2 = dot2(e, e);
+                    let t = if l2 > 0.0 { (dot2([p[0] - a[0], p[1] - a[1]], e) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    d = d.min((p[0] - a[0] - t * e[0]).hypot(p[1] - a[1] - t * e[1]));
+                }
+            }
+            inside |= odd;
+        }
+        (inside, d)
+    }
+    /// Whether a line runs inside the face over [s0, s1], from points clear of the boundary.
+    /// None: no such point (it runs along the boundary).
+    fn line_inside(&self, l: &Iso, s0: f64, s1: f64, any: bool) -> R<Option<bool>> {
+        let IsoKind::Chain(c) = &l.kind else { return Ok(None) };
+        let mut r = None;
+        for k in 0..13 {
+            let (inside, d) = self.at(c.1.at(&c.0, s0 + (s1 - s0) * (k as f64 + 0.5) / 13.0), any);
+            if d <= self.margin {
+                continue;
+            }
+            if r.is_some_and(|x| x != inside) {
+                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    let q = c.1.at(&c.0, s0 + (s1 - s0) * (k as f64 + 0.5) / 13.0);
+                    eprintln!("line {s0} .. {s1} of {} closed {}: at {q:?} inside {inside}, {d:e} from the boundary (margin {:e}, over {:?} {:?})", c.1.len(), c.1.closed, self.margin, self.lo, self.hi);
+                }
+                return Err("split: an intersection curve crosses a boundary unnoticed".into());
+            }
+            r = Some(inside);
+        }
+        Ok(r)
+    }
+}
+
+/// The zero set on a face's surface over the parameters its boundary covers and a little beyond,
+/// traced as chains.
+///
+/// Where the plane is tangent to the surface at a boundary vertex on it, the boundary's signs to
+/// both sides of the vertex settle it: different signs, and exactly one branch runs from there
+/// into the face; the same sign, and none does. `found`: these events with their line. Where it is
+/// tangent along a piece of the boundary on it (`on`), the strip next to that piece within the
+/// tolerance is left out; a branch that runs into it from inside the face is refused later.
+fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: &[Event], [on, points]: [&[Vec<P2>]; 2], side: i8, found: &mut Vec<(usize, Option<usize>)>) -> R<Zero> {
+    let bx = {
+        let mut b = [0.0; 4];
+        for k in 0..2 {
+            let w = (dom.hi[k] - dom.lo[k]).max(1e-9);
+            b[2 * k] = dom.lo[k] - 0.0213 * w;
+            b[2 * k + 1] = dom.hi[k] + 0.0187 * w;
+        }
+        b
+    };
+    let field = Field::new(&f.surf, pl.o, pl.n, tau, bx).ok_or("split: no bounds for this surface's height")?;
+    let place = |b: &[f64; 4]| {
+        let (inside, d) = dom.at([0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])], true);
+        if !inside && d > dom.margin + 0.5 * (b[1] - b[0]).hypot(b[3] - b[2]) {
+            Place::Outside
+        } else if inside && d > dom.margin {
+            Place::Inside
+        } else {
+            Place::Near
+        }
+    };
+    // A surface of curvature 1 / scale leaves the plane by tau within sqrt(2 tau scale).
+    let spot_events: Vec<usize> = (0..events.len()).filter(|&i| events[i].va == events[i].vb).collect();
+    let spots: Vec<Spot> = spot_events
+        .iter()
+        .map(|&i| {
+            let q = events[i].uva;
+            let (_, su, sv) = f.surf.d1(q[0], q[1]);
+            let r = 2.0 * (tau * scale).sqrt();
+            let reach = [len(su), len(sv)].map(|l| if l > 0.0 { r / l } else { 0.0 });
+            Spot { q, reach }
+        })
+        .collect();
+    let strip = |b: &[f64; 4]| {
+        if on.is_empty() {
+            return (false, false);
+        }
+        let (_, su, sv) = f.surf.d1(0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]));
+        let m = [len(su), len(sv)];
+        let r = 2.0 * (tau * scale).sqrt();
+        let near = |q: P2| {
+            on.iter().any(|l| {
+                l.windows(2).any(|w| {
+                    let at = |p: P2| [(p[0] - q[0]) * m[0], (p[1] - q[1]) * m[1]];
+                    let (a, c) = (at(w[0]), at(w[1]));
+                    let e = [c[0] - a[0], c[1] - a[1]];
+                    let l2 = dot2(e, e);
+                    let t = if l2 > 0.0 { (-dot2(a, e) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    (a[0] + t * e[0]).hypot(a[1] + t * e[1]) <= r
+                })
+            })
+        };
+        let all = [[b[0], b[2]], [b[0], b[3]], [b[1], b[2]], [b[1], b[3]]].into_iter().all(near);
+        (all, all || near([0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]))
+    };
+    // Within the margin of a boundary piece on the plane or at one point of it.
+    let near_on = |q: P2| {
+        dom.shifts.iter().any(|s| {
+            let q = [q[0] - s[0], q[1] - s[1]];
+            on.iter().chain(points).flat_map(|c| c.windows(2)).any(|w| {
+                let (a, e) = ([q[0] - w[0][0], q[1] - w[0][1]], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+                let l2 = dot2(e, e);
+                let t = if l2 > 0.0 { (dot2(a, e) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                (a[0] - t * e[0]).hypot(a[1] - t * e[1]) <= dom.margin
+            })
+        })
+    };
+    let mut first = None;
+    for at in [0.5, 0.4713, 0.5391] {
+        match field.chains(&place, &strip, &spots, at) {
+            Ok(mut cs) => {
+                // Fragments between cells left out at the same tangency are part of it.
+                cs.retain(|c| {
+                    let Some(k) = c.spots[0].filter(|_| c.spots[0] == c.spots[1]) else { return true };
+                    let sp = &spots[k];
+                    (0..=8).any(|i| {
+                        let q = c.at(&field, c.len() * i as f64 / 8.0);
+                        (0..2).any(|d| (q[d] - sp.q[d]).abs() > sp.reach[d])
+                    })
+                });
+                for (k, sp) in spots.iter().enumerate() {
+                    if !cs.iter().any(|c| c.spots.contains(&Some(k))) {
+                        continue;
+                    }
+                    let mut into: Vec<(usize, usize)> = Vec::new();
+                    for (ci, c) in cs.iter().enumerate() {
+                        for end in 0..2 {
+                            if c.spots[end] != Some(k) {
+                                continue;
+                            }
+                            // The first point along it clear of the boundary.
+                            let l = c.len();
+                            let clear = (1..=40).rev().find_map(|j| {
+                                let s = l * 0.5f64.powi(j);
+                                let (inside, d) = dom.at(c.at(&field, if end == 0 { s } else { l - s }), dom.moved);
+                                (d > dom.margin).then_some(inside)
+                            });
+                            match clear {
+                                Some(true) => into.push((ci, end)),
+                                Some(false) => {}
+                                // Along the boundary: a piece of it on the plane is no branch into the face.
+                                None if (0..=40).all(|j| near_on(c.at(&field, l * j as f64 / 40.0))) => {}
+                                None => return Err("split: a branch from a tangency runs along the boundary".into()),
+                            }
+                        }
+                    }
+                    let e = &events[spot_events[k]];
+                    if into.len() != (e.a != e.b) as usize {
+                        if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                            eprintln!("tangency at {:?} (reach {:?}), sides {} {}, branches in {into:?}", sp.q, sp.reach, e.a, e.b);
+                            for c in &cs {
+                                eprintln!("  chain {:?} -> {:?} length {} closed {} spots {:?}", c.at(&field, 0.0), c.at(&field, c.len()), c.len(), c.closed, c.spots);
+                            }
+                        }
+                        return Err("split: the plane is tangent to a face at a vertex where several branches meet".into());
+                    }
+                    if let Some(&(ci, end)) = into.first() {
+                        let c = cs[ci].clone();
+                        cs[ci] = c.bridged(&field, end, sp.q);
+                    }
+                    found.push((spot_events[k], into.first().map(|x| x.0)));
+                }
+                let field = std::rc::Rc::new(field);
+                return Ok(Zero::Lines(
+                    cs.into_iter().map(|c| Iso { o: [0.0; 2], d: [0.0; 2], p: [0.0; 2], kind: IsoKind::Chain(std::rc::Rc::new((field.clone(), c))) }).collect(),
+                ));
+            }
+            Err(e) => {
+                let stop = !e.contains("cell") && !e.contains("join");
+                first.get_or_insert(e);
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    // A tangency inside the face, whose whole boundary is clear of the plane on one side.
+    if side != 0 {
+        let out = |q: P2| dot(unit(f.surf.normal(q[0], q[1])), pl.n) * if f.rev { -1.0 } else { 1.0 };
+        if field.rests(&place, side as f64, &out) {
+            return Ok(Zero::Side(side));
+        }
+    }
+    Err(first.unwrap())
 }
 
 /// The pieces of a degenerate edge at a cone's apex or a sphere's pole that lies on the plane:
@@ -878,7 +1361,7 @@ fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, scale: f64) -> Option<Vec<Piece>> {
         .collect()
 }
 
-fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
+fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let pl = Pl { o, n: unit(n) };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in &g.verts {
@@ -989,7 +1472,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                 for k in order {
                     let p = ps[k];
                     let (va, vb, ta, tb) = if fw { (p.v0, p.v1, p.t0, p.t1) } else { (p.v1, p.v0, p.t1, p.t0) };
-                    its.push(Item { e, k, fw, sign: p.sign, va, vb, uva: uv(ta), uvb: uv(tb) });
+                    its.push(Item { e, k, fw, sign: p.sign, va, vb, uva: uv(ta), uvb: uv(tb), uvm: (uv(ta + 0.499 * (tb - ta)), uv(ta + 0.501 * (tb - ta))) });
                 }
             }
             wires.push(its);
@@ -1004,7 +1487,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
         }
         let has = |s: i8| all.iter().any(|it| it.sign == s);
         let part_of = |s: i8| if s < 0 { 0 } else { 1 };
-        let zero = zero_set(&f.surf, &pl, tau, scale, ur, vr)?;
+        let mut zero = zero_set(&f.surf, &pl, tau, scale, ur, vr)?;
         // Events: where the boundary meets the plane, at the surface's parameters of the exact
         // point (a parameter curve may drift along its edge).
         let at = |v: usize, hint: P2| -> P2 {
@@ -1032,7 +1515,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                     // A junction between two pieces off the plane, at a vertex on it.
                     let v = its[i].vb;
                     if v >= g.verts.len() || vcls[v] == 0 {
-                        events.push(Event { a: its[i].sign, b: its[j].sign, va: v, vb: v, uva: at(v, its[i].uvb), uvb: at(v, its[j].uva) });
+                        events.push(Event { a: its[i].sign, b: its[j].sign, va: v, vb: v, uva: at(v, its[i].uvb), uvb: at(v, its[j].uva), raw: (its[i].uvb, its[i].uvb) });
                     }
                     k += 1;
                 } else {
@@ -1042,14 +1525,110 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                         l = (l + 1) % m;
                     }
                     let nx = (l + 1) % m;
-                    events.push(Event { a: its[i].sign, b: its[nx].sign, va: its[j].va, vb: its[l].vb, uva: at(its[j].va, its[j].uva), uvb: at(its[l].vb, its[l].uvb) });
+                    events.push(Event { a: its[i].sign, b: its[nx].sign, va: its[j].va, vb: its[l].vb, uva: at(its[j].va, its[j].uva), uvb: at(its[l].vb, its[l].uvb), raw: (its[j].uva, its[l].uvb) });
                     let steps = (nx + m - i) % m;
                     k += if steps == 0 { m } else { steps };
                 }
             }
         }
+        // General zero sets are traced; the boundary in the parameters goes with them.
+        let mut dom: Option<FaceDom> = None;
+        // Per event at a tangency: the line that ends there, if one does.
+        let mut at_spot: Vec<(usize, Option<usize>)> = Vec::new();
+        let general = match &zero {
+            Zero::General => true,
+            Zero::Lines(ls) => traced && ls.iter().any(|l| matches!(l.kind, IsoKind::Graph(_))),
+            _ => false,
+        };
+        if general && trace_on() {
+            let d = FaceDom::new(g, fi)?;
+            let mut found = Vec::new();
+            // The boundary's pieces on the plane.
+            let mut on: Vec<Vec<P2>> = Vec::new();
+            for it in all.iter().filter(|it| it.sign == 0) {
+                let (_, p1, p2) = g.edges[it.e].pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                let pc = if !it.fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
+                let p = &pieces[it.e][it.k];
+                on.push((0..=32).map(|i| pc.at(p.t0 + (p.t1 - p.t0) * i as f64 / 32.0)).collect());
+            }
+            // Boundary pieces that are one point of the plane (a pole): h vanishes all along them.
+            let mut points: Vec<Vec<P2>> = Vec::new();
+            for it in all.iter().filter(|it| g.edges[it.e].curve.is_none()) {
+                let ed = &g.edges[it.e];
+                if pl.h(g.verts[ed.v0].p).abs() > tau {
+                    continue;
+                }
+                let (_, p1, _) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                points.push((0..=32).map(|i| p1.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 32.0)).collect());
+            }
+            // The side all of the boundary is clear on, if it is.
+            let side = match all.first() {
+                Some(x) if all.iter().all(|it| it.sign == x.sign) && events.is_empty() => x.sign,
+                _ => 0,
+            };
+            zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], side, &mut found).inspect_err(|e| {
+                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                    eprintln!("face {fi} (boundary signs {:?}): {e}", all.iter().map(|it| it.sign).collect::<Vec<_>>());
+                }
+            })?;
+            at_spot = found;
+            dom = Some(d);
+        }
         let mut plan = FacePlan { items: Vec::new(), arcs: Vec::new(), whole: None };
         let crossing = events.iter().any(|e| e.a != e.b);
+        let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
+        let utol = 1e-6 * ext;
+        // Each event on its nearest line; it must lie on it within the parameter tolerance, or in
+        // 3D: the surface at its parameters as near the plane as the boundary there is near the
+        // surface (an edge within its tolerance of the face).
+        let fits = |q: P2, v: usize| {
+            let sp = f.surf.at(q[0], q[1]);
+            pl.h(sp).abs() <= tau + 2.0 * dist(sp, vp[v].0)
+        };
+        let mut owner: Vec<Option<usize>> = Vec::with_capacity(events.len());
+        // Closed lines on which no event changes sides, running inside the face.
+        let mut loops: Vec<bool> = Vec::new();
+        if let Zero::Lines(lines) = &zero {
+            for (ei, e) in events.iter().enumerate() {
+                if let Some(x) = at_spot.iter().find(|x| x.0 == ei) {
+                    owner.push(x.1);
+                    continue;
+                }
+                let mut ds: Vec<(f64, usize)> = lines.iter().enumerate().map(|(li, l)| (l.offset(e.uva).max(l.offset(e.uvb)), li)).collect();
+                ds.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                if dom.is_some() && ds.len() > 1 && ds[1].0 <= utol {
+                    return Err("split: a boundary crossing between two branches of an intersection curve".into());
+                }
+                owner.push(ds.first().filter(|&&(d, _)| d <= utol || (fits(e.uva, e.va) && fits(e.uvb, e.vb))).map(|b| b.1));
+            }
+            for (li, l) in lines.iter().enumerate() {
+                let mine = || events.iter().zip(&owner).filter(|(_, o)| **o == Some(li)).map(|(e, _)| e);
+                let mut is = false;
+                if let (Some(len), Some(dom)) = (l.closed(), &dom) {
+                    if mine().all(|e| e.a == e.b) {
+                        is = match dom.line_inside(l, 0.0, len, dom.moved)? {
+                            Some(x) => x,
+                            // Along a whole boundary that lies on the plane.
+                            None if wires.iter().any(|w| w.iter().all(|it| it.sign == 0)) => false,
+                            None => return Err("split: an intersection curve follows a boundary off the plane".into()),
+                        };
+                    }
+                }
+                loops.push(is);
+            }
+            // The same loop one period on.
+            if let Some(dom) = &dom {
+                for li in 0..lines.len() {
+                    let IsoKind::Chain(c) = &lines[li].kind else { continue };
+                    if loops[li] {
+                        let q = c.1.at(&c.0, 0.0);
+                        let again = |s: &P2| (0..li).any(|j| loops[j] && lines[j].offset([q[0] + s[0], q[1] + s[1]]) <= utol);
+                        loops[li] = !dom.shifts.iter().any(again);
+                    }
+                }
+            }
+        }
+        let crossing = crossing || loops.contains(&true);
         let whole_side = |sd: i8| -> R<usize> {
             if has(-sd) {
                 return Err("split: a face's boundary is on both sides but the face does not cross".into());
@@ -1077,6 +1656,27 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                 } else {
                     0
                 };
+                if sd != 0 && dom.is_some() {
+                    // Traced: no part of the zero set is inside the face.
+                    if let (Zero::Lines(ls), Some(dom)) = (&zero, &dom) {
+                        for l in ls {
+                            let IsoKind::Chain(c) = &l.kind else { continue };
+                            if !dom.moved && dom.line_inside(l, 0.0, c.1.len(), false)? == Some(true) {
+                                return Err("split: an intersection line leaves its face".into());
+                            }
+                        }
+                    }
+                    plan.whole = Some(whole_side(sd)?);
+                    plans.push({
+                        for its in &wires {
+                            for it in its {
+                                plan.items.push((it.clone(), part_of(sd)));
+                            }
+                        }
+                        plan
+                    });
+                    continue;
+                }
                 let ms = mesh_sign.get_or_insert_with(|| face_ranges(g, &pl, scale, &mut coarse_volume));
                 let (mn, mx) = ms[fi];
                 let defl = 2e-3 * scale;
@@ -1100,39 +1700,6 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                 return Err(format!("split: the plane crosses a {k} face along a general curve (not done yet)"));
             }
             Zero::Lines(lines) => {
-                let ext = ((ur.1 - ur.0).hypot(vr.1 - vr.0)).max(1e-12);
-                let utol = 1e-6 * ext;
-                let offset = |l: &Iso, q: P2| match &l.kind {
-                    IsoKind::Graph(gr) => gr.offset(q),
-                    _ => (dot2([q[0] - l.o[0], q[1] - l.o[1]], l.p)).abs(),
-                };
-                let on_line = |l: &Iso, q: P2| offset(l, q) <= utol;
-                // The side of h > 0 next to a line, at s (a graph's can change along it).
-                let p_at = |l: &Iso, s: f64| -> R<P2> {
-                    match &l.kind {
-                        IsoKind::Graph(gr) => gr.pvec(s),
-                        _ => Ok(l.p),
-                    }
-                };
-                let s_of = |l: &Iso, q: P2| dot2([q[0] - l.o[0], q[1] - l.o[1]], l.d);
-                // Each event on its nearest line; it must lie on it within the parameter
-                // tolerance, or in 3D: the surface at its parameters as near the plane as the
-                // boundary there is near the surface (an edge within its tolerance of the face).
-                let fits = |q: P2, v: usize| {
-                    let sp = f.surf.at(q[0], q[1]);
-                    pl.h(sp).abs() <= tau + 2.0 * dist(sp, vp[v].0)
-                };
-                let mut owner: Vec<Option<usize>> = Vec::with_capacity(events.len());
-                for e in &events {
-                    let mut best: Option<(f64, usize)> = None;
-                    for (li, l) in lines.iter().enumerate() {
-                        let d = offset(l, e.uva).max(offset(l, e.uvb));
-                        if best.map_or(true, |b| d < b.0) {
-                            best = Some((d, li));
-                        }
-                    }
-                    owner.push(best.filter(|&(d, _)| d <= utol || (fits(e.uva, e.va) && fits(e.uvb, e.vb))).map(|b| b.1));
-                }
                 let mut used = vec![false; events.len()];
                 for (li, l) in lines.iter().enumerate() {
                     // Events on this line: (s_lo, s_hi, v_lo, v_hi, event index)
@@ -1140,31 +1707,97 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                     for (ei, e) in events.iter().enumerate() {
                         if owner[ei] == Some(li) {
                             used[ei] = true;
-                            let (sa, sb) = (s_of(l, e.uva), s_of(l, e.uvb));
+                            let (sa, sb) = (l.s_of(e.uva), l.s_of(e.uvb));
                             evs.push(if sa <= sb { (sa, sb, e.va, e.vb, ei) } else { (sb, sa, e.vb, e.va, ei) });
                         }
                     }
                     evs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
                     let curve = match &l.kind {
-                        IsoKind::Graph(_) => None,
+                        IsoKind::Graph(_) | IsoKind::Chain(_) => None,
                         _ => Some(iso_curve(&f.surf, l)?),
+                    };
+                    // Whether the face lies after an event that changes sides.
+                    let after_at = |s: f64, e: &Event| -> R<bool> {
+                        let lp = l.p_at(s)?;
+                        let m = if e.b > 0 { lp } else { [-lp[0], -lp[1]] };
+                        Ok(dot2(rot(m), l.d_at(s)) > 0.0)
                     };
                     // Walk along the line: inside the face or not.
                     let mut inside = false;
-                    for (k, &(_, shi, _, vhi, ei)) in evs.iter().enumerate() {
+                    if let Some(len) = l.closed() {
+                        if evs.is_empty() {
+                            if loops[li] {
+                                // A loop inside the face: a closed edge from a new vertex.
+                                let IsoKind::Chain(c) = &l.kind else { unreachable!() };
+                                let q = c.1.at(&c.0, 0.0);
+                                vp.push((f.surf.at(q[0], q[1]), 0.1 * tau));
+                                let v = vp.len() - 1;
+                                let n0 = arcs.len();
+                                chain_arcs(c, fi, &f.surf, &pl, tau, 0.0, len, v, v, &mut vp, &mut arcs)?;
+                                plan.arcs.extend(n0..arcs.len());
+                            }
+                            continue;
+                        }
+                        if evs.iter().any(|x| x.1 - x.0 > utol) {
+                            return Err("split: a closed intersection curve lies partly on a boundary".into());
+                        }
+                        // Start where the line enters the face, and end there one turn on.
+                        let mut k0 = None;
+                        for (k, x) in evs.iter().enumerate() {
+                            if events[x.4].a != events[x.4].b && after_at(x.1, &events[x.4])? {
+                                k0 = Some(k);
+                                break;
+                            }
+                        }
+                        let k0 = match k0 {
+                            Some(k) => k,
+                            None if loops[li] => {
+                                inside = true;
+                                0
+                            }
+                            None if evs.iter().all(|x| events[x.4].a == events[x.4].b) => continue,
+                            None => return Err("split: crossings along an intersection line do not alternate".into()),
+                        };
+                        evs.rotate_left(k0);
+                        let turn = evs.len() - k0;
+                        for x in evs.iter_mut().skip(turn) {
+                            x.0 += len;
+                            x.1 += len;
+                        }
+                        let x = evs[0];
+                        evs.push((x.0 + len, x.1 + len, x.2, x.3, x.4));
+                    }
+                    let n_walk = evs.len() - l.closed().is_some() as usize;
+                    // A traced line must run where the events say it does.
+                    let runs = |s0: f64, s1: f64, want: bool| -> R<()> {
+                        if let Some(dom) = &dom {
+                            if s1 > s0 && !dom.moved && dom.line_inside(l, s0, s1, false)?.is_some_and(|x| x != want) {
+                                if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
+                                    eprintln!("face {fi} rev {} wires {}: line {li} over {s0} .. {s1} is not inside {want}; events {evs:?}", f.rev, wires.len());
+                                    for e in &events {
+                                        eprintln!("  event {} {} v {} {} uv {:?} {:?}", e.a, e.b, e.va, e.vb, e.uva, e.uvb);
+                                    }
+                                }
+                                return Err("split: an intersection curve crosses a boundary unnoticed".into());
+                            }
+                        }
+                        Ok(())
+                    };
+                    if let (IsoKind::Chain(c), None) = (&l.kind, l.closed()) {
+                        runs(0.0, evs.first().map_or(c.1.len(), |x| x.0), false)?;
+                        if let Some(x) = evs.last() {
+                            runs(x.1, c.1.len(), false)?;
+                        }
+                    }
+                    for (k, &(_, shi, _, vhi, ei)) in evs.iter().enumerate().take(n_walk) {
                         let e = &events[ei];
                         if e.a != e.b {
-                            let lp = p_at(l, shi)?;
-                            let m = if e.b > 0 { lp } else { [-lp[0], -lp[1]] };
-                            let after = dot2(rot(m), l.d) > 0.0;
+                            let after = after_at(shi, e)?;
                             if inside == after {
                                 if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
                                     eprintln!("face {fi} {:?}: events along line o {:?} d {:?} p {:?}:", std::mem::discriminant(&f.surf), l.o, l.d, l.p);
                                     for e in &events {
-                                        let off = match &l.kind {
-                                            IsoKind::Graph(gr) => gr.offset(e.uva),
-                                            _ => dot2([e.uva[0] - l.o[0], e.uva[1] - l.o[1]], l.p),
-                                        };
+                                        let off = l.offset(e.uva);
                                         eprintln!("  event v {} {} uv {:?} off {off:e} (utol {utol:e}) h {:e} surf dist {:e} tol {:e}", e.va, e.vb, e.uva, pl.h(vp[e.va].0), dist(f.surf.at(e.uva[0], e.uva[1]), vp[e.va].0), vp[e.va].1);
                                     }
                                     for &(slo, shi, vlo, vhi, ei) in &evs {
@@ -1190,18 +1823,49 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                                 if nlo < shi {
                                     return Err("split: events along a line overlap".into());
                                 }
-                                let fw_above = dot2(rot(l.d), p_at(l, 0.5 * (shi + nlo))?) > 0.0;
-                                let (cv, pc, dev) = match (&curve, &l.kind) {
-                                    (Some(c), _) => (c.clone(), PCurve::Line { o: l.o, d: l.d }, 0.0),
-                                    (None, IsoKind::Graph(gr)) => graph_edge(&f.surf, gr, shi, nlo, 0.1 * tau)?,
+                                runs(shi, nlo, true)?;
+                                // The boundary's parameters at an event, at its end met last or first.
+                                let raw = |ei: usize, last: bool| {
+                                    let e = &events[ei];
+                                    if (l.s_of(e.uva) <= l.s_of(e.uvb)) == last { e.raw.1 } else { e.raw.0 }
+                                };
+                                let to = [raw(ei, true), raw(evs[k + 1].4, false)];
+                                if let IsoKind::Chain(c) = &l.kind {
+                                    let n0 = arcs.len();
+                                    chain_arcs(c, fi, &f.surf, &pl, tau, shi, nlo, vhi, nvlo, &mut vp, &mut arcs)?;
+                                    plan.arcs.extend(n0..arcs.len());
+                                    let n1 = arcs.len() - 1;
+                                    lead_end(&mut arcs[n0], &f.surf, 0, vp[vhi].0, to[0], 0.0, tau)?;
+                                    lead_end(&mut arcs[n1], &f.surf, 1, vp[nvlo].0, to[1], 0.0, tau)?;
+                                    continue;
+                                }
+                                let sm = 0.5 * (shi + nlo);
+                                let fw_above = dot2(rot(l.d_at(sm)), l.p_at(sm)?) > 0.0;
+                                let (cv, pc, t0, t1, dev) = match (&curve, &l.kind) {
+                                    (Some(c), _) => (c.clone(), PCurve::Line { o: l.o, d: l.d }, shi, nlo, 0.0),
+                                    (None, IsoKind::Graph(gr)) => {
+                                        let (c, pc, dev) = graph_edge(&f.surf, gr, shi, nlo, 0.1 * tau)?;
+                                        (c, pc, shi, nlo, dev)
+                                    }
                                     _ => unreachable!(),
                                 };
-                                arcs.push(Arc { face: fi, curve: cv, t0: shi, t1: nlo, v0: vhi, v1: nvlo, pc, dev, fw_above });
+                                // A meridian is exact; a half ball has no edge off the plane to measure a
+                                // wider tolerance against.
+                                let exact = matches!((&f.surf, &l.kind), (Surface::Sphere(..), IsoKind::U));
+                                let floor = if exact { 1e-7 } else { 0.2 * tau };
+                                arcs.push(Arc { face: fi, curve: cv, t0, t1, v0: vhi, v1: nvlo, pc, dev, floor, fw_above });
+                                if plane.is_none() && trace_on() {
+                                    let a = arcs.last_mut().unwrap();
+                                    lead_end(a, &f.surf, 0, vp[vhi].0, to[0], 2.0 * tau, tau)?;
+                                    lead_end(a, &f.surf, 1, vp[nvlo].0, to[1], 2.0 * tau, tau)?;
+                                }
                                 plan.arcs.push(arcs.len() - 1);
                             }
+                        } else if let Some(&(nlo, ..)) = evs.get(k + 1) {
+                            runs(shi, nlo, false)?;
                         }
                     }
-                    if inside {
+                    if inside && l.closed().is_none() {
                         return Err("split: an intersection line leaves its face".into());
                     }
                 }
@@ -1216,7 +1880,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                     }
                     return Err("split: a boundary crossing lies on no intersection line".into());
                 }
-                if events.iter().zip(&used).any(|(_, u)| !u) {
+                if events.iter().zip(&used).enumerate().any(|(ei, (_, u))| !u && !at_spot.iter().any(|x| x.0 == ei)) {
                     return Err("split: a boundary touches the plane off the intersection lines".into());
                 }
                 if plan.arcs.is_empty() && !lines.is_empty() && crossing {
@@ -1231,17 +1895,19 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
                         let sd = if it.sign != 0 {
                             it.sign
                         } else {
-                            let mid = [0.5 * (it.uva[0] + it.uvb[0]), 0.5 * (it.uva[1] + it.uvb[1])];
+                            // (On a traced line the piece's own middle; it may be strongly curved.)
+                            let (qa, qb) = if dom.is_some() { it.uvm } else { (it.uva, it.uvb) };
+                            let mid = [0.5 * (qa[0] + qb[0]), 0.5 * (qa[1] + qb[1])];
                             let l = lines
                                 .iter()
-                                .min_by(|a, b| offset(a, mid).partial_cmp(&offset(b, mid)).unwrap())
-                                .filter(|l| on_line(l, mid) || {
+                                .min_by(|a, b| a.offset(mid).partial_cmp(&b.offset(mid)).unwrap())
+                                .filter(|l| l.offset(mid) <= utol || {
                                     let sp = f.surf.at(mid[0], mid[1]);
                                     pl.h(sp).abs() <= tau + 2.0 * g.edges[it.e].tol.max(tau)
                                 })
                                 .ok_or("split: a boundary piece on the plane lies on no intersection line")?;
-                            let d = [it.uvb[0] - it.uva[0], it.uvb[1] - it.uva[1]];
-                            let x = dot2(rot(d), p_at(l, mid[0])?);
+                            let d = [qb[0] - qa[0], qb[1] - qa[1]];
+                            let x = dot2(rot(d), l.p_at(l.s_of(mid))?);
                             if x == 0.0 {
                                 return Err("split: a boundary piece on the plane has no direction".into());
                             }
@@ -1297,7 +1963,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
             }
             for &ai in &plans[fi].arcs {
                 let a = &arcs[ai];
-                let id = arc_edge(part, ai, a, &vp, tau);
+                let id = arc_edge(part, ai, a, &vp);
                 let fw = a.fw_above == (p == 1);
                 let (uv0, uv1) = (a.pc.at(a.t0), a.pc.at(a.t1));
                 let re = &part.out.edges[id];
@@ -1347,7 +2013,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
             let mut uses: Vec<Use> = Vec::new();
             for cu in &cap_uses {
                 let (id, fw) = match *cu {
-                    CapUse::Arc(ai, fw) => (arc_edge(part, ai, &arcs[ai], &vp, tau), fw),
+                    CapUse::Arc(ai, fw) => (arc_edge(part, ai, &arcs[ai], &vp), fw),
                     CapUse::Piece(e, k, fw) => {
                         let pc = &pieces[e][k];
                         let id = match part.emap.get(&(e, k)) {
@@ -1396,13 +2062,13 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64) -> R<(GBrep, GBrep, Vec<Option<u
     Ok((below, above, origins))
 }
 
-fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)], tau: f64) -> usize {
+fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)]) -> usize {
     if let Some(&x) = part.amap.get(&ai) {
         return x;
     }
     let (v0, v1) = (part.vert(a.v0, vp), part.vert(a.v1, vp));
     let dev = dist(a.curve.at(a.t0), vp[a.v0].0).max(dist(a.curve.at(a.t1), vp[a.v1].0)).max(a.dev);
-    part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: (0.2 * tau).max(1.5 * dev), pcs: Vec::new() });
+    part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: a.floor.max(1.5 * dev), pcs: Vec::new() });
     let x = part.out.edges.len() - 1;
     part.amap.insert(ai, x);
     x
@@ -1438,11 +2104,28 @@ fn section_side(g: &GBrep, e: usize, p: &Piece, uses: &[(usize, bool)], pl: &Pl)
         let on = matches!(f.surf, Surface::Plane(ax) if len(cross(ax.z, pl.n)) < 1e-9);
         dirs.push((d, nout, on));
     }
+    // A curved face tangent to the plane at the edge leaves it to one side all along the edge:
+    // its direction counts as turned to that side by a hair (more than two in the same direction
+    // could not be told apart).
+    let mut lift = [0.0f64; 2];
+    if trace_on() {
+        for (k, &(fi, fw)) in uses.iter().enumerate() {
+            let (d, _, on) = dirs[k];
+            if !on && dot(d, pl.n).abs() < 1e-6 {
+                lift[k] = 1e-6 * leaves_to(g, e, p, fi, fw, pl)?;
+            }
+        }
+        if lift[0] != 0.0 && lift[1] != 0.0 && dot(dirs[0].0, dirs[1].0) > 0.0 {
+            return Err("split: two faces leave the plane tangentially on the same side of an edge".into());
+        }
+    }
     let ang = |d: P3| dot(d, pl.n).atan2(dot(d, w));
     let (d1, n1, on1) = dirs[0];
     let (d2v, _, on2) = dirs[1];
     let s = if dot(mul(n1, -1.0), cross(t, d1)) > 0.0 { 1.0 } else { -1.0 };
-    let (th1, th2) = (ang(d1), ang(d2v));
+    // Turned towards the upper side: up from the direction w, down from -w.
+    let up = |d: P3, l: f64| if l == 0.0 { ang(d) } else if dot(d, w) > 0.0 { l } else { PI - l };
+    let (th1, th2) = (up(d1, lift[0]), up(d2v, lift[1]));
     let span = (s * (th2 - th1)).rem_euclid(TAU);
     let mut res = None;
     for (phi, left) in [(0.0, true), (PI, false)] {
@@ -1464,6 +2147,49 @@ fn section_side(g: &GBrep, e: usize, p: &Piece, uses: &[(usize, bool)], pl: &Pl)
         }
     }
     Ok(res)
+}
+
+/// The side (1: above) to which a face tangent to the plane along an edge on it leaves the plane:
+/// the slope of h a little way into the face, at five places along the edge and at two distances,
+/// must have one sign and grow with the distance as a curvature makes it.
+fn leaves_to(g: &GBrep, e: usize, p: &Piece, fi: usize, fw: bool, pl: &Pl) -> R<f64> {
+    let bad = || -> String { "split: a curved face is tangent to the plane at an edge on it".into() };
+    let ed = &g.edges[e];
+    let f = &g.faces[fi];
+    let c = ed.curve.as_ref().unwrap();
+    let (_, p1, p2) = ed.pcs.iter().find(|x| x.0 == fi).ok_or_else(bad)?;
+    let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
+    let (lo, hi) = crate::gprim::bbox(g);
+    let size = dist(lo, hi);
+    let mut sg = 0.0f64;
+    for k in 0..5 {
+        let t = p.t0 + (p.t1 - p.t0) * (0.1 + 0.2 * k as f64);
+        let q = pc.at(t);
+        let (_, su, sv) = f.surf.d1(q[0], q[1]);
+        let ns = unit(cross(su, sv));
+        let tt = unit(c.d1(t).1);
+        let d = cross(ns, if fw { tt } else { mul(tt, -1.0) });
+        // The parameters' direction of d: least squares in the tangent plane.
+        let (a, b, cc) = (dot(su, su), dot(su, sv), dot(sv, sv));
+        let det = a * cc - b * b;
+        if !(det > 1e-12 * a * cc) {
+            return Err(bad());
+        }
+        let (x, y) = (dot(su, d), dot(sv, d));
+        let w = [(cc * x - b * y) / det, (a * y - b * x) / det];
+        let slope = |r: f64| {
+            let (_, u, v) = f.surf.d1(q[0] + r * w[0], q[1] + r * w[1]);
+            dot(add(mul(u, w[0]), mul(v, w[1])), pl.n)
+        };
+        let s0 = slope(0.0);
+        let (s1, s2) = (slope(1e-4 * size) - s0, slope(2e-4 * size) - s0);
+        let ok = s1.signum() == s2.signum() && s2.abs() > 1.5 * s1.abs() && s2.abs() < 3.0 * s1.abs() && s1.abs() > 1e-7 && s1.abs() > 10.0 * s0.abs();
+        if !ok || (sg != 0.0 && sg != s1.signum()) {
+            return Err(bad());
+        }
+        sg = s1.signum();
+    }
+    Ok(sg)
 }
 
 /// Per face: the range of h over its display mesh.
