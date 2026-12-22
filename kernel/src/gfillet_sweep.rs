@@ -7,6 +7,8 @@
 //! the surface between them (the arc from one contact to the other) is not exact: a cubic Hermite
 //! fit along the angle, the arcs exact as rational quadratics.
 //!
+//! Where a contact line would run into a hole, the ball rolls on the hole's rim instead: `roll`.
+//!
 //! Chamfer: the two points at the given distance from the edge in the plane across it, as OCCT
 //! defines it on curved edges; both contact lines and the ruled surface between them are fitted.
 
@@ -280,4 +282,35 @@ impl Host {
         let q = sub(p, self.cax.o);
         (len(sub(q, mul(self.cax.z, dot(q, self.cax.z)))) - self.r).abs() < tol && dot(sub(p, self.pax.o), self.n).abs() < tol
     }
+}
+
+/// A ball rolling between a rim (an edge it touches as it goes, `rim`) and a face: at parameter t
+/// the rim's point, the ball's centre and its contact with the face. `side` says which of the two
+/// blended faces has the rim. Everything runs forward with t.
+pub(crate) fn roll(at: &dyn Fn(f64) -> [P3; 3], rim: Curve, side: usize, t: [f64; 2], size: f64, tol: f64) -> R<Sweep> {
+    let row = |i: usize| move |x: f64| {
+        let [q, _, b] = at(x);
+        hom(if i == side { q } else { b }, 1.0)
+    };
+    let (ca, cb) = (row(0), row(1));
+    let cm = |x: f64| {
+        let [q, c, b] = at(x);
+        let s = add(sub(q, c), sub(b, c));
+        let w = 0.5 * len(s) / size;
+        hom(madd(c, s, 0.5 / (w * w)), w)
+    };
+    let (p, spans) = fit(&[&ca, &cm, &cb], t, tol)?;
+    if p[1].iter().any(|x| !(x[3] > 0.2)) {
+        return Err("blend: a ball on a rim turns too far".into());
+    }
+    let (k, mu) = knots(t, spans);
+    let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r], p[2][r]]).collect();
+    let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol)));
+    let tm = 0.5 * (t[0] + t[1]);
+    let rev = dot(surf.normal(tm, 0.5), sub(surf.at(tm, 0.5), at(tm)[1])) < 0.0;
+    let q: Vec<P3> = p[2 * (1 - side)].iter().map(|x| [x[0], x[1], x[2]]).collect();
+    let other = Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)));
+    let lines = if side == 0 { [rim, other] } else { [other, rim] };
+    let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
+    Ok(Sweep { ends, lines, t, surf, rev, mid: t.map(|t| Some(at(t)[1])) })
 }
