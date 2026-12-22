@@ -358,3 +358,12 @@ pub(crate) fn roll(at: &dyn Fn(f64) -> [P3; 3], rim: Curve, side: usize, t: [f64
     let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
     Ok(Sweep { ends, lines, t, surf, rev, mid: t.map(|t| Some(at(t)[1])) })
 }
+
+/// A curve through the points f(x), x in [0, 1].
+pub(crate) fn through(f: &dyn Fn(f64) -> P3, tol: f64) -> R<(Curve, f64, f64)> {
+    let g = |x: f64| hom(f(x), 1.0);
+    let (p, spans) = fit(&[&g], [0.0, 1.0], tol)?;
+    let (k, mu) = knots([0.0, 1.0], spans);
+    let q: Vec<P3> = p[0].iter().map(|x| [x[0], x[1], x[2]]).collect();
+    Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu))), 0.0, 1.0))
+}

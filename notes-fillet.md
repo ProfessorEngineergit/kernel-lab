@@ -59,3 +59,57 @@ Now pass: 1978 fillet (equal to OCCT to 1e-10 at 0.2 to 3 times the size), 1978,
 
 Full runs of both development sets after this step (quick build): 1 new pass on the first set, 9 on
 the second, none lost, no wrong result other than 2299 above.
+
+## Blended edges that share a vertex
+
+`gfillet_chain/meet.rs`, switch `BZK_NO_BLEND_MEET`.
+
+- **Two, the third edge sharp.** The two runs are joined into one, the vertex is a joint. The contact
+  lines meet in the common face; from there a crease runs down: a line (chamfers), an ellipse in the
+  plane that mirrors the axes (straight fillets), else the cut of one blend by the other. If the two reach
+  the third edge at different depths, the first one's side face cuts the other blend below the crease.
+  This also closes a run onto its own start.
+- **Three.** Between planes: a ball at rest, or a flat triangle, on the ends of the three runs.
+
+Against OCCT at 0.3 to 2 times the size: 4386 4e-15 (chamfer), 1e-10 (fillet); 3185 6e-14, 1e-12; 65
+1e-13, 5e-12; 3369 1.8e-10 at every size (the import's difference); 2335 -2.0e-8 at every size (the
+import's, too: it does not change with the size). 3338: the three picks that form the closed run with
+its mitres equal OCCT to 1.9e-13. The fourth pick alone differs by 4e-4: there OCCT is wrong. At a tenth of the size its
+fillet takes away 7.1 where section times length gives 0.45 (bzk 0.4454), and what it takes away does not
+go down with the square of the size.
+
+Of all these only 4386 fillet lies inside the benchmark's volume range. The others are counted as
+wrong, as OCCT's own results are.
+
+**Open, for the owner: how far such runs go.** Runs that meet used to be refused by the run code; the
+direct construction then blended the picked edges alone and ended there without a word, although a
+single picked edge is followed. If the runs are followed first, 163, 1744 (fillet and chamfer) and 2679 chamfer
+change from pass to wrong, with OCCT's volume to 1e-9 (e.g. 163 fillet 2546.23416384 for both), since the range covers the picked
+edges only. The task allows no lost pass, so the direct construction still goes first. A plate with two
+rounded corners shows the effect: front and right edge picked, the blend stops at the round; front edge
+alone, it goes round. `BZK_BLEND_MEET_FIRST=1` follows the runs first (OCCT's extent); it should be the
+default.
+
+## Blends as large as the rounded corner or larger
+
+`gfillet_chain/tight.rs`, switch `BZK_NO_BLEND_SPINDLE`. A ball of more than half the corner's radius was
+refused ("does not fit"), though the torus is only awkward to write down, not wrong.
+
+- More than half, less than all of it: the same torus, whose tube now reaches over its axis. Written as
+  an exact rational spline, as no STEP reader takes such a torus.
+- As large: a piece of a sphere (chamfer: a cone with its tip). OCCT fails on 65 there; with
+  a box rounded and blended by the same 1.0 it gives the closed form.
+- Larger: the section reaches the corner's axis below the flat face: a tip, and above it a crease
+  between the two neighbours.
+
+First attempt for "larger": no blend round the corner at all, the corner's own face cut by the two
+neighbours. Valid, but the volume jumped where the ball's size passes the corner's radius (1979.21 to
+1979.46 on a box of 20 x 20 x 5), and the blend no longer touched the side smoothly. Dropped.
+
+OCCT fills such corners with a free-form patch: 65 at 1.7 to 3.5 times the size, 7e-6 to 1.4e-4 apart in volume;
+2335 at 2 to 2.3 times, 4e-4 to 8e-4. No closed form says OCCT's patch is meant; bzk's equals the outline
+drawn in by the section's width at every depth (tests, 1e-6 for chamfers, 3e-4 by mesh for fillets), and goes over
+continuously into the smaller sizes, where both agree.
+
+Full runs of both sets after this step (quick build), against the start: first set 1 new pass, second
+set 10; none lost; new "wrong" 6 and 7, all discussed above.

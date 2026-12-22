@@ -327,7 +327,7 @@ impl Ctx {
         let hint = self.uv_on(e0, wall, t0);
         let (surf, rev) = (g.faces[blend].surf.clone(), g.faces[blend].rev);
         let phi = o.i as f64;
-        let (cc, c0, c1, dev, pb) = self.cut(s, &surf, wall, (phi, p[0]), (phi, p[1]), hint)?;
+        let (cc, c0, c1, dev, pb) = self.cut(s, &surf, &self.g.faces[wall].surf, (phi, p[0]), (phi, p[1]), hint)?;
         if dist(cc.at(c0), p[0]).max(dist(cc.at(c1), p[1])).max(dev) > 50.0 * self.tol {
             return Err("blend: a hole's rim lies off its wall".into());
         }
@@ -386,4 +386,25 @@ impl Ctx {
         self.touched.extend([wall, blend]);
         Ok(())
     }
+}
+
+/// The first zero of f from a on in direction `dir` (a sign), no further than `most`.
+pub(super) fn root(f: &dyn Fn(f64) -> f64, a: f64, dir: f64, most: f64) -> Option<f64> {
+    let n = 256;
+    let pos = f(a) > 0.0;
+    let at = |k: usize| a + dir * most * k as f64 / n as f64;
+    let k = (1..=n).find(|&k| (f(at(k)) > 0.0) != pos)?;
+    let (mut lo, mut hi) = (at(k - 1), at(k));
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if m == lo || m == hi {
+            break;
+        }
+        if (f(m) > 0.0) == pos {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    Some(0.5 * (lo + hi))
 }
