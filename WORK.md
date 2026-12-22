@@ -12,7 +12,8 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2a | local | done | Sparse STEP IDs and name cache verified. |
 | I1a | web | done | Spline pole edges: 307 +6 passes, 1216/1920/4286 import (reference mesh failures as in OCCT). Holdout +18, no new failures. |
 | I1b | web | paused | Unwrap periodic trims beyond one period in abc 785, 2293, 3475. Diagnostic switch BZK_MULTI_TURN; with it 785 and 3475 stop at an open UV wire. |
-| B1w | web | active (base 08e7679) | Slow boolean fallbacks by OCCT time: 307 turned (edge-face crossing), 2862 (too many pieces), 3047 (lost between samples), 220 and ftc_10 (branch points), 746. They are 57 of 72 s hybrid total on development. |
+| B1w | web | paused | Near misses in turned booleans (307, 2862, 3047, 220, ftc_10, 746) need a tolerant exact section. See results.md. |
+| B1c | web | active (base f0b8160) | General coincident surfaces: boss and pocket refusals first (28 development cases). Files: gxsect.rs, gbool.rs. |
 | E1a | local | done | Circular and convex polygon taper in the local bridge. |
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
 | E1c | local | done | Convex plates with round bores, either direction. |
@@ -110,6 +111,31 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I2az | local | done | Retain exact preview vertices and refuse inconsistent arcs. |
 | I2ba | local | done | Reuse local traces across representations. |
 | E1q | local | done | Check edited pockets on imported blocks and STEP round trips. |
+| E1r | local | done | Verify transformed STEP pockets, volume and centre. |
+| R1ae | local | done | Preserve explicit STEP voids and check host membership. Web offer: certify intersecting and nested cavity boundaries. |
+| I2bb | local | done | Reuse hollow prototypes for mapped occurrences. |
+| E1s | local | done | Check pockets on resized STEP supports. |
+| R1af | local | done | Compare both naming orders and grounded references against OCCT WASM. |
+| I2bc | local | done | Check retained cavity groups, units and colours. |
+| I2bd | local | done | Copy STEP files directly as bytes. |
+| I2be | local | done | Write a product per named solid with optional RGB style. |
+| I2bf | local | done | Decode X2 and X4 label escapes and literal backslashes once. |
+| I2bg | local | done | Resolve independent STEP products alongside located parts. |
+| I2bh | local | done | Verify mixed product names, colours, spacing and cached bodies. |
+| I2bi | local | done | Use common occurrence labels for generic SOLID products. |
+| E1t | local | done | Check six targeted through cuts on STEP stacks. |
+| R1ag | local | done | Compose partition, edit and compound face history. |
+| R1ah | local | done | Keep void shell boundaries on both sides of partitions. |
+| R1ai | local | done | Map moved and retained faces back to the original body. |
+| R1aj | local | done | Resolve original tool faces when combining partitioned STEP bodies. |
+| B1a0 | local | done | Resolve aligned equal-section blocks with interleaved ends. Web offer: general coincident surface intersections. |
+| E1u | local | done | Keep targeted pockets on joined STEP solids through overlap edits. |
+| B1a1 | local | done | Share block validation for paired booleans and check both split orders. |
+| E1v | local | done | Check blind pockets on reversed STEP unions at two depths. |
+| R1ak | local | done | Keep visible faces selectable with hidden neighbours. |
+| R1al | local | done | Find the drawn part for pull previews by its original face names. |
+| R1am | local | done | Map parent edge and face picks to extracted solids for direct edits. |
+| R1an | local | done | Reuse native parent maps across whole-piece selections. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

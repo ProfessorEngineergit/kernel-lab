@@ -3063,3 +3063,96 @@ one side (a blend running tangentially into the plane); (3) edge samples inside 
 but beyond 4x the edge's tolerance count as off the plane (the blend's side edges). Single cases:
 3904 boss and pocket, 4135 boss and pocket pass (6-16 ms; OCCT 19-26 ms). Not yet regressed on
 the corpus: off by default until it is.
+
+## R1ae, I2bb, E1r — STEP cavities
+
+The exporter referenced only the first shell. A centred cylindrical cavity of
+radius 5 and length 7 in a 40 × 60 × 15 block vanished on reload (36000
+instead of 35450.221286 mm³). Reversed void occurrences now keep their host.
+Two box voids, mixed solids, invalid hosts and mapped copies checked.
+88 Rust tests passed. No outcome changes from a89ebe1. Development
+1262/301/4 and holdout 1019/309/13 pass/refuse/wrong. Development STEP
+99 byte-identical bodies and 12 unchanged refusals. Interrupted run restarted.
+Local CAD f38bc287 checks 18 cuts on transformed supports. Cross-read both
+writers with OCCT WASM. Warm batch medians including edits and round trips
+14.77 vs 274.30 ms over nine batches. Host assignment does not certify
+that malformed shells never intersect.
+
+## E1s, R1af, I2bc–bd — Bezier STEP supports and output
+
+Local CAD 8f2ca66c and cfd70547. Four support heights retain a named pocket.
+Both writers, naming orders and source/ground placements agree on box planes
+and resulting pocket names. Millimetre and centimetre cavities retain colour
+and grouping through cached reads. Product names take priority over body labels.
+CAD 8b9250b9 avoids expanding exported bytes to doubles. One and 64 prisms,
+31 warm medians, 0.131/3.560 to 0.094/2.464 ms vs OCCT WASM 1.850/2.695 ms.
+Unchanged byte hashes. Reimport counts 1/64 and volumes 30/1920 for both.
+Repeated geometry still costs 276486 bytes vs 25140 in OCCT WASM.
+CAD checks 2090/2092/2093/2094 passed after separating numeric display calls
+from file transfers. WebKit STEP import and rotated grounding/export passed
+in both modes. OPFS skipped. CAD stays local.
+
+## I2be–bf — Product labels and colours
+
+Local CAD 9d38d461. Two previously anonymous prisms now retain distinct
+Unicode names and RGB overrides in reverse request order. Both readers
+recovered ten faces, names, colours and volume 60 from bzk output.
+Two independent prisms, median of 31 warm writes 0.139 ms vs OCCT WASM
+3.176 ms. The latter file mixed a free product with a transformed child
+and bzk refused it as unplaced. A separate OCCT WASM trial using a translated
+copy produced only one prism on reload, excluded from timing comparisons.
+89 Rust and 2096 CAD tests passed. WebKit STEP import and rotated export
+passed in both modes. All outcomes unchanged from dc13dea. Development
+1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.
+
+## I2bg–bi — Mixed STEP roots
+
+An independent prism and a translated product from OCCT WASM previously
+refused as unplaced. Both now survive with volume 60 and centroid x=16/3.
+31 warm reads without reuse 0.268 ms vs OCCT WASM 4.277 ms. In-session
+restore 0.0017 ms. Ambiguous assignments and orphan products refuse.
+90 Rust tests passed. No outcome changes vs 7bf586f. Development 1262/301/4,
+holdout 1019/309/13 pass/refuse/wrong. CAD ddbafada, 2098 checks and
+two WebKit STEP scenarios per mode passed. Conflicting labels stay generic.
+
+## E1t, R1ag–ai — Partition history
+
+Local CAD 971bd9a4 and 9253756e. Six through cuts on two stacked imported
+solids now retain both named top planes at two spacings. Previously a target
+face disappeared. Partitioning a hollow prism now retains its void on both
+sides of a selection and reloads at volume 26.25. Three move/remove sequences
+keep the surviving support as in OCCT WASM. CAD checks 2100 and 2101 passed.
+WebKit through cuts, removal and move/copy passed in both modes.
+
+## R1aj, B1a0–1, E1u — Overlapping STEP blocks
+
+Local CAD c780c083 and 5d45ea45. Original tool picks previously failed after
+the first partition. Remapping exposed coincident walls that the mesh refused.
+Exact aligned blocks with matching cross sections and interleaved ends now
+support cut, union, intersection and paired splits. Checked cap origins across
+all axes and both directions, retained tools, untouched third bodies, invalid
+self-selection and two edited through pockets. Five stack tests passed on
+both kernels. Warm Bezier rebuild medians in ms (31 runs after six warmups,
+bzk / OCCT WASM) were cut 0.237 / 11.157, union 0.199 / 11.238, intersection
+0.199 / 9.510 and three-body union with targeted pocket 1.026 / 20.783.
+These timings cover these fixtures only. 93 Rust tests, 144 focused CAD tests
+and 2104 CAD checks passed. Four multi-body and two extrusion scenarios passed
+in WebKit per mode. Both regression runs preserved all outcomes vs a7060a0.
+Development 1262/301/4 and holdout 1019/309/13 pass/refuse/wrong.
+
+## E1v, R1ak–an — Editing a part in an assembly
+
+Local CAD 4cc71ea9, 18f5ad44, 4654288f, 94e43897, 561157cc. Four blind
+pockets on reversed STEP unions matched analytic volumes and moments on both
+kernels. Hiding a neighbour previously lost all six visible face names.
+Pulls replaced no drawn faces and edge blends and hole radius previews failed.
+Selections now follow partition ownership, reject picks on the other piece
+and survive repeated whole selections. Hole edits survive reopen and undo.
+147 focused tests, 2111 CAD checks and eight WebKit scenarios per mode passed.
+Only the host and bridge changed. No new standalone kernel regression run.
+
+Median ms in Bezier, bzk / OCCT WASM, 31 runs after six warmups. STEP union
+with blind pocket 0.779 / 18.935. Two-box previews with changing sizes:
+fillet 0.155 / 4.246, chamfer 0.116 / 3.697, pull 0.451 / 3.693.
+First hide in a fresh session 0.284 / 0.507. Repeated hide after undo
+0.224 / 0.121 remains slower. Undo itself excluded from the timing.

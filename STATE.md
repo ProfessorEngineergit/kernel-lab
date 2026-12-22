@@ -1,16 +1,14 @@
 # State
 
-## Web work — I1a done (branch claude/busy-johnson-gca21j)
+## Web work — B1c, branch claude/busy-johnson-gca21j
 
-STEP edges ending at a B-spline pole: limit parameters, degenerate pole edges, longer
-fits, pole wedges in the mesher (results.md I1a). Development 1268/292/7, holdout
-1037/291/13 pass/refuse/fail; the three new development failures are reference mesh
-failures shared by both OCCT baselines. Next web item: periodic trims beyond one
-period in 785, 2293, 3475, then the open UV wire in 2326 (PLAN I1).
+I1a done. Coincident surfaces next: BZK_RULED_SIDES=1 (off until regressed) decides which side of a
+contact plane ruled faces and spline blends lie on. WASM is measured warm with
+`node --expose-gc src/run.ts --driver lab-wasm-warm` (bench/). Numbers in results.md.
 
-## Local work — R1ab, I2ax, R1ac, R1ad, I2ay, I2az, I2ba, E1q
+## Local work — E1v, R1ak, R1al, R1am, R1an
 
-Prioritize all Bezier operations without fallback, then wider FreeCAD functionality. Compare workflow outcomes, reliability and speed independently of API compatibility. Next check imported pockets on transformed parts and edited supports. IGES and mesh packets remain missing. Persistent import reuse needs a versioned shape format.
+Next check merged face pulls, shell openings and asymmetric chamfers after multi-body STEP import. Profile repeated hide/undo drawing reuse separately from the first hide. Web offer: general coincident surfaces and occurrence-specific STEP labels.
 On this Mac set DYLD_LIBRARY_PATH to the absolute kernel/target/validation/occ/lib
 directory in the Node process and verify tightvol produces a number first.
 

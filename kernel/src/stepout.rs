@@ -1,6 +1,8 @@
 //! STEP (AP214) export of a `GBrep`, lengths in millimetres. Degenerate edges are left out of
 //! the loops, as STEP has none; seams stay edges used twice by their face.
 
+mod products;
+pub use products::StepPart;
 use crate::gbrep::*;
 use crate::geom::*;
 use std::fmt::Write;
@@ -141,16 +143,24 @@ impl W {
 }
 
 pub fn export(b: &GBrep) -> String {
+    write_file(b, &[])
+}
+
+/// Write a separate product for each solid, keeping the solid and face order.
+pub fn export_parts(b: &GBrep, parts: &[StepPart]) -> Result<String, String> {
+    if parts.len() != b.solids.len() {
+        return Err("STEP: expected one product per solid".into());
+    }
+    Ok(write_file(b, parts))
+}
+
+fn write_file(b: &GBrep, parts: &[StepPart]) -> String {
     let mut w = W { s: String::with_capacity(256 * (b.edges.len() + b.faces.len() + b.verts.len()) + 4096), n: 0 };
     w.s.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('bzk'),'2;1');\nFILE_NAME('','',(''),(''),'bzk','bzk','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n");
     let ac = w.ent("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
     w.ent(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{ac})"));
     let pc = w.ent(&format!("PRODUCT_CONTEXT('',#{ac},'mechanical')"));
-    let pr = w.ent(&format!("PRODUCT('part','part','',(#{pc}))"));
-    let pdf = w.ent(&format!("PRODUCT_DEFINITION_FORMATION('','',#{pr})"));
-    let pdc = w.ent(&format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{ac},'design')"));
-    let pd = w.ent(&format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdc})"));
-    let pds = w.ent(&format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
+    let single = parts.is_empty().then(|| w.product(pc, ac, "part", "part"));
     let lu = w.ent("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let au = w.ent("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
     let su = w.ent("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
@@ -172,16 +182,18 @@ pub fn export(b: &GBrep) -> String {
     let mut solids = Vec::new();
     for so in &b.solids {
         let mut shells = Vec::new();
-        for &si in so {
+        for (index, &si) in so.iter().enumerate() {
             let mut fs = Vec::new();
             for &fi in &b.shells[si] {
                 let f = &b.faces[fi];
+                // STEP stores an outward closed shell, reversed by its void occurrence.
+                let rev = f.rev ^ (index != 0);
                 let surf = w.surface(&f.surf);
                 let mut bounds = Vec::new();
                 for wire in f.wires.iter() {
                     // Loops relative to the face normal.
                     let mut uses: Vec<(usize, bool)> = wire.iter().copied().filter(|u| b.edges[u.0].curve.is_some()).collect();
-                    if f.rev {
+                    if rev {
                         uses.reverse();
                         for u in uses.iter_mut() {
                             u.1 = !u.1;
@@ -194,19 +206,38 @@ pub fn export(b: &GBrep) -> String {
                     let l = w.ent(&format!("EDGE_LOOP('',({}))", W::list(&oes)));
                     bounds.push(w.ent(&format!("FACE_BOUND('',#{l},.T.)")));
                 }
-                fs.push(w.ent(&format!("ADVANCED_FACE('',({}),#{surf},{})", W::list(&bounds), if f.rev { ".F." } else { ".T." })));
+                fs.push(w.ent(&format!("ADVANCED_FACE('',({}),#{surf},{})", W::list(&bounds), if rev { ".F." } else { ".T." })));
             }
             shells.push(w.ent(&format!("CLOSED_SHELL('',({}))", W::list(&fs))));
         }
-        solids.push(w.ent(&format!("MANIFOLD_SOLID_BREP('',#{})", shells[0])));
+        if shells.len() == 1 {
+            solids.push(w.ent(&format!("MANIFOLD_SOLID_BREP('',#{})", shells[0])));
+        } else {
+            let voids: Vec<_> = shells[1..].iter()
+                .map(|si| w.ent(&format!("ORIENTED_CLOSED_SHELL('',*,#{si},.F.)")))
+                .collect();
+            solids.push(w.ent(&format!("BREP_WITH_VOIDS('',#{},({}))", shells[0], W::list(&voids))));
+        }
     }
     let o = w.pt([0.0; 3]);
     let (z, x) = (w.dir([0.0, 0.0, 1.0]), w.dir([1.0, 0.0, 0.0]));
     let a = w.ent(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
-    let mut items = solids.clone();
-    items.push(a);
-    let rep = w.ent(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", W::list(&items)));
-    w.ent(&format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+    if let Some(pds) = single {
+        solids.push(a);
+        w.representation(pds, &solids, ctx);
+    } else {
+        let mut styles = Vec::new();
+        for (i, (&solid, part)) in solids.iter().zip(parts).enumerate() {
+            let pds = w.product(pc, ac, &format!("part-{}", i + 1), &part.name);
+            w.representation(pds, &[solid, a], ctx);
+            if let Some(rgb) = part.colour {
+                styles.push(w.style(solid, rgb));
+            }
+        }
+        if !styles.is_empty() {
+            w.ent(&format!("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{ctx})", W::list(&styles)));
+        }
+    }
     w.s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     w.s
 }

@@ -215,6 +215,10 @@ fn mapped() -> String {
         [0., 0., 1.],
         [2., 3., 4.],
     ));
+    map_pair(source)
+}
+
+fn map_pair(source: String) -> String {
     let rep = source
         .lines()
         .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION"))
@@ -475,4 +479,78 @@ fn source_ids_follow_solid_order_and_repeat_for_instances() {
         assert_eq!(sources.len(), g.solids.len());
         assert_eq!(sources, ids);
     }
+}
+
+#[test]
+fn mapped_cavities_are_not_independent_parts() {
+    let cube = |origin, size| {
+        box_brep(origin, [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [size; 3])
+    };
+    let outer = cube([0.; 3], 6.);
+    let mut inner = cube([1.; 3], 2.);
+    for face in &mut inner.faces {
+        face.rev = !face.rev;
+    }
+    let mut part = bzk::gprim::merge(&outer, &inner);
+    part.solids = vec![vec![0, 1]];
+    let src = map_pair(stepout::export(&part));
+    let (body, ids) = stepin::import_with_sources(src.as_bytes()).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(body.solids, vec![vec![0, 1], vec![2, 3]]);
+    assert!((volume(&body).unwrap() - 416.).abs() < 1e-8);
+}
+
+#[test]
+fn explicit_products_can_coexist_with_placed_parts() {
+    let block = |x| {
+        box_brep(
+            [x, 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [2., 3., 4.],
+        )
+    };
+    let body = bzk::gprim::merge(&block(0.), &block(30.));
+    let src =
+        located(stepout::export_parts(&body, &[Default::default(), Default::default()]).unwrap());
+    let (model, sources) = stepin::import_with_sources(src.as_bytes()).unwrap();
+    assert_eq!(bbox(&model), ([7., 0., 0.], [32., 3., 4.]));
+    // The free product's definition precedes #905 in numeric entity order.
+    let solids: Vec<u32> = src
+        .lines()
+        .filter(|l| l.contains("=MANIFOLD_SOLID_BREP("))
+        .map(|l| l[1..].split_once('=').unwrap().0.parse().unwrap())
+        .collect();
+    assert_eq!(sources, [solids[1], solids[0], solids[0]]);
+    assert!((volume(&model).unwrap() - 72.).abs() < 1e-8);
+    let duplicate = src.replace(
+        &format!("(#{},#", solids[1]),
+        &format!("(#{},#{},#", solids[1], solids[0]),
+    );
+    assert!(duplicate != src);
+    assert_eq!(
+        stepin::import(duplicate.as_bytes()).unwrap_err(),
+        "STEP: ambiguous standalone solid"
+    );
+    let missing_root = src.replace("#905=SHAPE_DEFINITION_REPRESENTATION", "#905=UNKNOWN");
+    assert_eq!(
+        stepin::import(missing_root.as_bytes()).unwrap_err(),
+        "STEP: ambiguous assembly roots"
+    );
+    let link = src
+        .lines()
+        .rev()
+        .find(|line| line.contains("=SHAPE_DEFINITION_REPRESENTATION("))
+        .unwrap();
+    assert!(stepin::import(src.replace(link, "").as_bytes()).is_err());
+    let orphan = src.replace(
+        link,
+        &link.replace(
+            link.split_once('(').unwrap().1.split(',').next().unwrap(),
+            "#9999",
+        ),
+    );
+    assert!(stepin::import(orphan.as_bytes()).is_err());
 }
