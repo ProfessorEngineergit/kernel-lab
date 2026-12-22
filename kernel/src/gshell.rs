@@ -12,12 +12,13 @@
 
 use crate::gbrep::*;
 use crate::geom::*;
+use crate::gshell_joins::{Ctx, plan};
 
 type R<T> = Result<T, String>;
 
 /// Signed distance to an elementary surface (positive away from its axis or along the plane's
 /// x by y normal).
-fn sdist(s: &Surface, p: P3) -> Option<f64> {
+pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
     Some(match s {
         Surface::Plane(a) => dot(sub(p, a.o), unit(cross(a.x, a.y))),
         Surface::Cyl(a, r) => {
@@ -209,7 +210,7 @@ fn min_eig_ratio(a: [[f64; 3]; 3]) -> f64 {
 }
 
 /// Outward unit normal of face f at the surface point nearest p.
-fn n_out(f: &GFace, p: P3, hint: Option<P2>) -> P3 {
+pub(crate) fn n_out(f: &GFace, p: P3, hint: Option<P2>) -> P3 {
     let uv = f.surf.invert(p, hint);
     let n = unit(f.surf.normal(uv[0], uv[1]));
     if f.rev {
@@ -231,7 +232,7 @@ fn edge_faces(g: &GBrep) -> Vec<Vec<(usize, bool)>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Convex,
     Concave,
     Tangent,
@@ -516,53 +517,35 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
         }
     }
-    // Concave edges between kept faces get a rolling-ball join; their end vertices split.
+    if std::env::var("BZK_DEBUG_SHELL").is_ok() {
+        describe(g, &ef, &kinds, open, t);
+    }
+    // Concave edges between kept faces get a rolling-ball join (gshell_joins.rs); closed circles on
+    // their own (a boss on a face) get a whole ring.
     let concave: Vec<usize> = (0..g.edges.len()).filter(|&e| kinds[e] == Kind::Concave && !ef[e].iter().any(|u| is_open(u.0))).collect();
-    let mut split = vec![false; g.verts.len()];
-    // Corners: three concave straight edges between three planes meet; a ball of radius t sits
-    // there, its three arcs end the three cylinders.
-    let mut ccount = vec![0usize; g.verts.len()];
-    for &e in &concave {
+    let is_ring = |e: usize| {
         let ed = &g.edges[e];
-        if ed.v0 != ed.v1 {
-            ccount[ed.v0] += 1;
-            ccount[ed.v1] += 1;
+        ed.v0 == ed.v1 && matches!(ed.curve, Some(Curve::Circle { .. }))
+    };
+    let (ring_edges, piped): (Vec<usize>, Vec<usize>) = concave.iter().partition(|&&e| is_ring(e));
+    for &e in &ring_edges {
+        let v = g.edges[e].v0;
+        if vfaces[v].len() != 2 || vedges[v].iter().any(|&x| x != e && kinds[x] != Kind::Seam) {
+            return Err("shell: a concave ring at a vertex with other edges".into());
         }
     }
-    let corner: Vec<bool> = (0..g.verts.len())
-        .map(|v| {
-            ccount[v] == 3
-                && vedges[v].len() == 3
-                && vfaces[v].len() == 3
-                && vedges[v].iter().all(|&e| matches!(g.edges[e].curve, Some(Curve::Line { .. })))
-                && vfaces[v].iter().all(|&f| matches!(g.faces[f].surf, Surface::Plane(_)) && !is_open(f))
-        })
-        .collect();
-    for &e in &concave {
-        let ed = &g.edges[e];
-        let vs: Vec<usize> = if ed.v0 == ed.v1 { vec![ed.v0] } else { vec![ed.v0, ed.v1] };
-        for v in vs {
-            if corner[v] {
-                split[v] = true;
-                continue;
-            }
-            if split[v] {
-                if std::env::var("BZK_DEBUG_SHELL").is_ok() {
-                    let nc = (0..g.edges.len()).filter(|&x| (g.edges[x].v0 == v || g.edges[x].v1 == v) && kinds[x] == Kind::Concave).count();
-                    let ne = (0..g.edges.len()).filter(|&x| g.edges[x].v0 == v || g.edges[x].v1 == v).count();
-                    let kc: Vec<String> = (0..g.edges.len()).filter(|&x| g.edges[x].v0 == v || g.edges[x].v1 == v).map(|x| format!("{:?}/{}", kinds[x], match g.edges[x].curve { Some(Curve::Line{..}) => "L", Some(Curve::Circle{..}) => "C", _ => "O" })).collect();
-                    eprintln!("corner: {nc} concave of {ne} edges {kc:?}");
-                }
-                return Err("shell: concave edges meet at a vertex (corner ball not built yet)".into());
-            }
-            split[v] = true;
-        }
+    let cx = Ctx { g, ef: &ef, kinds: &kinds, surfs: &surfs, open, t, tol, scale };
+    let joins = plan(&cx, &piped)?;
+    let mut endv = joins.endv.clone();
+    let mut split: Vec<bool> = joins.pts[..g.verts.len()].iter().map(|p| p.is_some()).collect();
+    for &e in &ring_edges {
+        split[g.edges[e].v0] = true;
     }
     let mut nv: Vec<P3> = Vec::with_capacity(g.verts.len());
     for (v, gv) in g.verts.iter().enumerate() {
         let p = gv.p;
         if split[v] {
-            nv.push(p);
+            nv.push(joins.pts[v].unwrap_or(p));
             continue;
         }
         let mut cons: Vec<Con> = vfaces[v].iter().map(|&f| Con::Surf(&surfs[f])).collect();
@@ -620,48 +603,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         nv.push(q);
     }
 
-    // Joins: per concave edge the two tangent lines, the cylinder, and per end the end face,
-    // the side edges there and the two new points.
-    struct JEnd {
-        corner: bool,
-        ia: usize,
-        ib: usize,
-        gface: usize,
-        xa: usize,
-        xb: usize,
-        pa: P3,
-        pb: P3,
-        cut: Curve,
-        c0: f64,
-        c1: f64,
-    }
-    struct Join {
-        e: usize,
-        fa: usize,
-        fb: usize,
-        ax: Ax,
-        ta: Curve,
-        tb: Curve,
-        ends: Vec<JEnd>,
-    }
-    let mut joins: Vec<Join> = Vec::new();
-    let mut extra: Vec<P3> = Vec::new();
-    let mut endv: Vec<[usize; 2]> = g.edges.iter().map(|ed| [ed.v0, ed.v1]).collect();
-    // Per corner: (vertex, face) -> new vertex where the face's two tangent lines meet.
-    let mut cq: Vec<(usize, usize, usize, P3)> = Vec::new();
-    for v in 0..g.verts.len() {
-        if !corner[v] {
-            continue;
-        }
-        for &f in &vfaces[v] {
-            let p = g.verts[v].p;
-            let q = madd(p, n_out(&g.faces[f], p, None), d_of(f));
-            extra.push(q);
-            cq.push((v, f, g.verts.len() + extra.len() - 1, q));
-        }
-    }
-    let cq_of = |v: usize, f: usize| cq.iter().find(|x| x.0 == v && x.1 == f).map(|x| (x.2, x.3)).unwrap();
-    let mut corner_arcs: Vec<(usize, usize)> = Vec::new();
+    let mut extra: Vec<P3> = joins.pts[g.verts.len()..].iter().map(|p| p.unwrap()).collect();
     // Rings: closed concave circles (a boss on a face) get a torus round them.
     struct Ring {
         e: usize,
@@ -678,16 +620,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         arc_t1: f64,
     }
     let mut rings: Vec<Ring> = Vec::new();
-    for &e in &concave {
+    for &e in &ring_edges {
         let ed = &g.edges[e];
         let Some(Curve::Circle { ax: cax, r }) = &ed.curve else { continue };
-        if ed.v0 != ed.v1 {
-            continue;
-        }
         let v = ed.v0;
-        if vfaces[v].len() != 2 || vedges[v].len() != 2 {
-            return Err("shell: a concave ring at a vertex with other edges".into());
-        }
         let (fa, fb) = (ef[e][0].0, ef[e][1].0);
         // Offsets of the circle in each face: constant in the circle's (radial, axial) frame.
         let shift = |f: usize| -> R<(f64, f64)> {
@@ -753,126 +689,15 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         nv[v] = pa;
         extra.push(pb);
         let b = g.verts.len() + extra.len() - 1;
-        // The seam of whichever face has it moves to the side that face is on.
-        let s_e = *vedges[v].iter().find(|&&x| x != e).unwrap();
-        if ef[s_e][0].0 == fb {
-            if g.edges[s_e].v0 == v {
-                endv[s_e][0] = b;
+        // Each seam there moves to the side its face is on.
+        for &x in vedges[v].iter().filter(|&&x| x != e && ef[x][0].0 == fb) {
+            if g.edges[x].v0 == v {
+                endv[x][0] = b;
             } else {
-                endv[s_e][1] = b;
+                endv[x][1] = b;
             }
         }
         rings.push(Ring { e, fa, fb, v, b, ta, tb, tor, va, vb, arc, arc_t1 });
-    }
-    for &e in &concave {
-        let ed = &g.edges[e];
-        if ed.v0 == ed.v1 && matches!(ed.curve, Some(Curve::Circle { .. })) {
-            continue;
-        }
-        let Some(Curve::Line { p: lp, d }) = &ed.curve else { return Err("shell: a concave edge that is not straight".into()) };
-        if ed.v0 == ed.v1 || ed.t1 <= ed.t0 {
-            return Err("shell: a concave edge of this kind".into());
-        }
-        let (fa, fb) = (ef[e][0].0, ef[e][1].0);
-        let pm = ed.curve.as_ref().unwrap().at(0.5 * (ed.t0 + ed.t1));
-        let na = n_out(&g.faces[fa], pm, None);
-        let nb = n_out(&g.faces[fb], pm, None);
-        for p in [g.verts[ed.v0].p, g.verts[ed.v1].p] {
-            if dot(n_out(&g.faces[fa], p, None), na) < 1.0 - 1e-12 || dot(n_out(&g.faces[fb], p, None), nb) < 1.0 - 1e-12 {
-                return Err("shell: a concave edge whose faces turn along it".into());
-            }
-        }
-        let ta = Curve::Line { p: madd(*lp, na, -t), d: *d };
-        let tb = Curve::Line { p: madd(*lp, nb, -t), d: *d };
-        // Cylinder frame: x toward the first tangent line, y toward the second.
-        let x = mul(na, -1.0);
-        let y = unit(sub(mul(nb, -1.0), mul(x, dot(mul(nb, -1.0), x))));
-        let ax = Ax { o: *lp, z: cross(x, y), x, y };
-        let mut ends = Vec::new();
-        for (k, v) in [ed.v0, ed.v1].into_iter().enumerate() {
-            if corner[v] {
-                let (ia, pa) = cq_of(v, fa);
-                let (ib, pb) = cq_of(v, fb);
-                let c = g.verts[v].p;
-                let x = unit(sub(pa, c));
-                let mut z = unit(*d);
-                let mut y = cross(z, x);
-                if dot(sub(pb, c), y) < 0.0 {
-                    z = mul(z, -1.0);
-                    y = mul(y, -1.0);
-                }
-                let cut = Curve::Circle { ax: Ax { o: c, z, x, y }, r: t };
-                let c1 = cut.project(pb, Some(1.0));
-                if !(c1 > 1e-9 && c1 < std::f64::consts::PI) || dist(cut.at(c1), pb) > tol || (dist(pa, c) - t).abs() > tol {
-                    return Err("shell: a corner arc is off".into());
-                }
-                ends.push(JEnd { corner: true, ia, ib, gface: usize::MAX, xa: usize::MAX, xb: usize::MAX, pa, pb, cut, c0: 0.0, c1 });
-                continue;
-            }
-            if vedges[v].len() != 3 || vfaces[v].len() != 3 {
-                return Err("shell: a concave edge ends at a vertex of more than three edges".into());
-            }
-            let gface = *vfaces[v].iter().find(|&&f| f != fa && f != fb).unwrap();
-            let side = |f: usize| -> R<usize> {
-                vedges[v]
-                    .iter()
-                    .copied()
-                    .find(|&x| x != e && ef[x].iter().any(|u| u.0 == f) && ef[x].iter().any(|u| u.0 == gface))
-                    .ok_or_else(|| "shell: no side edge at a concave edge's end".to_string())
-            };
-            let (xa, xb) = (side(fa)?, side(fb)?);
-            if kinds[xa] == Kind::Concave || kinds[xb] == Kind::Concave {
-                return Err("shell: concave edges meet at a vertex (corner ball not built yet)".into());
-            }
-            let s0 = if k == 0 { ed.t0 } else { ed.t1 };
-            let hit = |c: &Curve| -> R<P3> {
-                let mut s = s0;
-                for _ in 0..60 {
-                    let f = sdist(&surfs[gface], c.at(s)).unwrap();
-                    let hs = 1e-6 * scale;
-                    let df = (sdist(&surfs[gface], c.at(s + hs)).unwrap() - sdist(&surfs[gface], c.at(s - hs)).unwrap()) / (2.0 * hs);
-                    if df.abs() < 1e-12 {
-                        return Err("shell: a tangent line runs along an end face".into());
-                    }
-                    let ds = f / df;
-                    s -= ds;
-                    if ds.abs() < 1e-14 * scale {
-                        break;
-                    }
-                }
-                let q = c.at(s);
-                if sdist(&surfs[gface], q).unwrap().abs() > 1e-9 * scale {
-                    return Err("shell: a tangent line misses its end face".into());
-                }
-                Ok(q)
-            };
-            let (pa, pb) = (hit(&ta)?, hit(&tb)?);
-            let Surface::Plane(gax) = &surfs[gface] else { return Err("shell: a concave edge ends at a curved face".into()) };
-            let gax = Ax { z: unit(cross(gax.x, gax.y)), ..*gax };
-            let cut = crate::gfillet::cyl_plane(&ax, t, &gax, pa, pb)?;
-            let c0 = cut.project(pa, None);
-            let mut c1 = cut.project(pb, Some(c0));
-            while c1 - c0 > std::f64::consts::PI {
-                c1 -= std::f64::consts::TAU;
-            }
-            while c0 - c1 > std::f64::consts::PI {
-                c1 += std::f64::consts::TAU;
-            }
-            if !(c1 > c0) {
-                return Err("shell: unexpected direction of a join's end cut".into());
-            }
-            nv[v] = pa;
-            extra.push(pb);
-            let bi = g.verts.len() + extra.len() - 1;
-            let xe = &g.edges[xb];
-            if xe.v0 == v {
-                endv[xb][0] = bi;
-            } else {
-                endv[xb][1] = bi;
-            }
-            ends.push(JEnd { corner: false, ia: v, ib: bi, gface, xa, xb, pa, pb, cut, c0, c1 });
-        }
-        joins.push(Join { e, fa, fb, ax, ta, tb, ends });
     }
     let vpos = |i: usize| if i < nv.len() { nv[i] } else { extra[i - nv.len()] };
 
@@ -995,108 +820,110 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         ig.edges[e].pcs = pcs;
     }
-    // The joins' edges and faces.
+    // The pipes' edges and faces.
     let mut new_edges: Vec<usize> = Vec::new();
     let mut ring_src: Vec<(usize, usize)> = Vec::new();
-    for j in &joins {
+    let mut cut_edges: Vec<usize> = Vec::new();
+    for c in &joins.cuts {
+        ig.edges.push(GEdge { curve: Some(c.curve.clone()), t0: c.t0, t1: c.t1, v0: c.v0, v1: c.v1, tol, pcs: Vec::new() });
+        let ce = ig.edges.len() - 1;
+        cut_edges.push(ce);
+        new_edges.push(ce);
+        // A cut goes into the face that makes it, between the two edges it now joins.
+        let Some((f, xa, xb, v)) = c.insert else { continue };
+        let mut done = false;
+        for w in ig.faces[f].wires.iter_mut() {
+            let n = w.len();
+            if let (Some(pa), Some(pb)) = (w.iter().position(|u| u.0 == xa), w.iter().position(|u| u.0 == xb)) {
+                // The edge that ran to the old vertex comes first.
+                let to_v = |u: (usize, bool)| if u.1 { g.edges[u.0].v1 == v } else { g.edges[u.0].v0 == v };
+                if to_v(w[pa]) && (pa + 1) % n == pb {
+                    w.insert(pa + 1, (ce, true));
+                } else if to_v(w[pb]) && (pb + 1) % n == pa {
+                    w.insert(pb + 1, (ce, false));
+                } else {
+                    return Err("shell: side edges of a join are not neighbours".into());
+                }
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            return Err("shell: side edges of a join are not in one wire".into());
+        }
+    }
+    let mut cut_uses: Vec<Vec<bool>> = vec![Vec::new(); joins.cuts.len()];
+    for j in &joins.pipes {
         let ed = &g.edges[j.e];
-        let (v0, v1) = (ed.v0, ed.v1);
-        let _ = (v0, v1);
-        let (a0, a1) = (j.ends[0].ia, j.ends[1].ia);
-        let (b0, b1) = (j.ends[0].ib, j.ends[1].ib);
-        let mk_line = |c: &Curve, p0: P3, p1: P3, a: usize, b: usize| -> R<GEdge> {
-            let (s0, s1) = (c.project(p0, None), c.project(p1, None));
-            if !(s1 - s0 > 10.0 * tol) {
+        let mut touch = [0usize; 2];
+        for (k, (c, f)) in [(&j.ta, j.fa), (&j.tb, j.fb)].into_iter().enumerate() {
+            let vs = [0, 1].map(|i| if k == 0 { j.ends[i].a } else { j.ends[i].b });
+            let s0 = c.project(vpos(vs[0]), Some(ed.t0));
+            let s1 = c.project(vpos(vs[1]), Some(ed.t1));
+            if !(dist(c.at(s0), c.at(0.5 * (s0 + s1))) > 5.0 * tol) || !(s1 > s0) {
                 return Err("shell: a join's tangent line turns".into());
             }
-            Ok(GEdge { curve: Some(c.clone()), t0: s0, t1: s1, v0: a, v1: b, tol, pcs: Vec::new() })
-        };
-        let ea = mk_line(&j.ta, j.ends[0].pa, j.ends[1].pa, a0, a1)?;
-        let eb = mk_line(&j.tb, j.ends[0].pb, j.ends[1].pb, b0, b1)?;
-        ig.edges.push(ea);
-        let ia = ig.edges.len() - 1;
-        ig.edges.push(eb);
-        let ib = ig.edges.len() - 1;
-        new_edges.extend([ia, ib]);
-        let mut cuts = [0usize; 2];
-        for k in 0..2 {
-            let en = &j.ends[k];
-            let a = if k == 0 { a0 } else { a1 };
-            let b = if k == 0 { b0 } else { b1 };
-            ig.edges.push(GEdge { curve: Some(en.cut.clone()), t0: en.c0, t1: en.c1, v0: a, v1: b, tol, pcs: Vec::new() });
-            cuts[k] = ig.edges.len() - 1;
-            new_edges.push(cuts[k]);
-        }
-        // Tangent lines replace the edge in the moved faces.
-        for (f, ne) in [(j.fa, ia), (j.fb, ib)] {
+            ig.edges.push(GEdge { curve: Some(c.clone()), t0: s0, t1: s1, v0: vs[0], v1: vs[1], tol, pcs: Vec::new() });
+            let ne = ig.edges.len() - 1;
+            touch[k] = ne;
+            new_edges.push(ne);
+            ring_src.push((ne, j.e));
+            // The touching line replaces the edge in the moved face.
             let u = ig.faces[f].wires.iter_mut().flatten().find(|u| u.0 == j.e).ok_or("shell: join edge lost")?;
             u.0 = ne;
         }
-        // Cuts go into the end faces between the side edges.
-        for k in 0..2 {
-            let en = &j.ends[k];
-            if en.corner {
-                corner_arcs.push((g.edges[j.e].v0 * 0 + if k == 0 { g.edges[j.e].v0 } else { g.edges[j.e].v1 }, cuts[k]));
-                continue;
-            }
-            let face = &mut ig.faces[en.gface];
-            let mut done = false;
-            for w in face.wires.iter_mut() {
-                let n = w.len();
-                let pa = w.iter().position(|u| u.0 == en.xa);
-                let pb = w.iter().position(|u| u.0 == en.xb);
-                if let (Some(pa), Some(pb)) = (pa, pb) {
-                    if (pa + 1) % n == pb {
-                        w.insert(pa + 1, (cuts[k], true));
-                    } else if (pb + 1) % n == pa {
-                        w.insert(pb + 1, (cuts[k], false));
-                    } else {
-                        return Err("shell: side edges of a join are not neighbours".into());
-                    }
-                    done = true;
-                    break;
-                }
-            }
-            if !done {
-                return Err("shell: side edges of a join are not in one wire".into());
+        // The pipe's face is bounded by one loop: along fa, across the end, back along fb, across.
+        let rev_b = true;
+        let of_a = ig.faces[j.fa].wires.iter().flatten().find(|u| u.0 == touch[0]).unwrap().1;
+        let fw = !(of_a ^ ig.faces[j.fa].rev) ^ rev_b;
+        let mut lp: Vec<(usize, bool)> = vec![(touch[0], true)];
+        lp.extend(j.ends[1].chain.iter().map(|&(c, f)| (cut_edges[c], f)));
+        lp.push((touch[1], false));
+        lp.extend(j.ends[0].chain.iter().rev().map(|&(c, f)| (cut_edges[c], !f)));
+        if !fw {
+            lp.reverse();
+            lp.iter_mut().for_each(|u| u.1 = !u.1);
+        }
+        for &(e, f) in &lp {
+            if let Some(c) = cut_edges.iter().position(|&x| x == e) {
+                cut_uses[c].push(f);
             }
         }
-        // The cylinder face: each edge used opposite to its other face.
-        let surf = Surface::Cyl(j.ax, t);
-        let rev_b = true;
         let mut uses: Vec<crate::gbool::Use> = Vec::new();
-        let other = |e: usize, ig: &GBrep| -> (usize, bool) {
-            for (fi, f) in ig.faces.iter().enumerate() {
-                if let Some(u) = f.wires.iter().flatten().find(|u| u.0 == e) {
-                    return (fi, u.1);
-                }
-            }
-            (usize::MAX, true)
-        };
-        let mut ta_fw = true;
-        for (k, &e) in [ia, ib, cuts[0], cuts[1]].iter().enumerate() {
-            let (of, ofw) = other(e, &ig);
-            let fw = if of == usize::MAX {
-                // A corner arc, not in any face yet: it follows the chain of the tangent lines
-                // (ta from end 0 to end 1 is followed by the arc at end 1 from a to b).
-                ta_fw == (k == 3)
-            } else {
-                !(ofw ^ ig.faces[of].rev) ^ rev_b
-            };
-            if k == 0 {
-                ta_fw = fw;
-            }
+        for (e, fw) in lp {
             let re = &ig.edges[e];
             let c = re.curve.as_ref().unwrap();
-            let mut pc = pcurve(c, re.t0, re.t1, &surf, 1e-9 * scale, None).0;
-            if pc.at(0.5 * (re.t0 + re.t1))[0] > 1.5 * std::f64::consts::PI {
-                pc = pc.shifted(-std::f64::consts::TAU, 0.0);
-            }
+            let pc = match &j.surf {
+                Surface::Torus(tax, rr, _) => {
+                    // Straight in the torus's parameters: along the ring or round the tube, each
+                    // near the middle of the patch.
+                    let near = |x: f64, h: f64| x + std::f64::consts::TAU * ((h - x) / std::f64::consts::TAU).round();
+                    let uv = |q: P3, h: P2| -> P2 {
+                        let q = tax.local(q);
+                        [near(q[1].atan2(q[0]), h[0]), near(q[2].atan2(q[0].hypot(q[1]) - rr), h[1])]
+                    };
+                    let across = &joins.cuts[j.ends[0].chain[0].0];
+                    let vh = uv(across.curve.at(0.5 * (across.t0 + across.t1)), [0.0, 0.0])[1];
+                    let m = uv(c.at(0.5 * (re.t0 + re.t1)), [0.5 * (ed.t0 + ed.t1), vh]);
+                    let (a, b) = (uv(c.at(re.t0), [m[0], vh]), uv(c.at(re.t1), [m[0], vh]));
+                    let dt = re.t1 - re.t0;
+                    let d = [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
+                    PCurve::Line { o: [a[0] - d[0] * re.t0, a[1] - d[1] * re.t0], d }
+                }
+                _ => {
+                    let pc = pcurve(c, re.t0, re.t1, &j.surf, 1e-9 * scale, None).0;
+                    if pc.at(0.5 * (re.t0 + re.t1))[0] > 1.5 * std::f64::consts::PI {
+                        pc.shifted(-std::f64::consts::TAU, 0.0)
+                    } else {
+                        pc
+                    }
+                }
+            };
             let (a0, a1) = (pc.at(re.t0), pc.at(re.t1));
             let (uv0, uv1, w0, w1) = if fw { (a0, a1, re.v0, re.v1) } else { (a1, a0, re.v1, re.v0) };
             uses.push(crate::gbool::Use { e, fw, pc, pc2: None, v0: w0, v1: w1, uv0, uv1 });
         }
-        let nf = crate::gbool::faces_from_uses(&mut ig, &surf, rev_b, tol, &uses, scale)?;
+        let nf = crate::gbool::faces_from_uses(&mut ig, &j.surf, rev_b, tol, &uses, scale)?;
         if nf.len() != 1 {
             return Err("shell: a join face did not close".into());
         }
@@ -1153,32 +980,21 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             return Err("shell: a concave ring's torus face did not close".into());
         }
     }
-    for v in 0..g.verts.len() {
-        if !corner[v] {
-            continue;
-        }
-        let arcs: Vec<usize> = corner_arcs.iter().filter(|x| x.0 == v).map(|x| x.1).collect();
-        if arcs.len() != 3 {
-            return Err("shell: a corner without three arcs".into());
-        }
-        let c = g.verts[v].p;
-        let m = vfaces[v].iter().fold([0.0; 3], |acc, &f| add(acc, mul(n_out(&g.faces[f], c, None), -1.0)));
-        let x = unit(m);
+    for b in &joins.balls {
+        let x = b.m;
         let zz = unit(cross(x, if x[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
-        let ax = Ax { o: c, z: zz, x, y: cross(zz, x) };
-        let surf = Surface::Sphere(ax, t);
-        let rev_b = true;
+        let surf = Surface::Sphere(Ax { o: b.c, z: zz, x, y: cross(zz, x) }, t);
         let mut uses: Vec<crate::gbool::Use> = Vec::new();
-        for &e in &arcs {
-            let (of, ofw) = ig.faces.iter().enumerate().find_map(|(fi, f)| f.wires.iter().flatten().find(|u| u.0 == e).map(|u| (fi, u.1))).ok_or("shell: corner arc unused")?;
-            let fw = !(ofw ^ ig.faces[of].rev) ^ rev_b;
+        for &c in &b.cuts {
+            let &[ofw] = cut_uses[c].as_slice() else { return Err("shell: corner arc unused".into()) };
+            let (e, fw) = (cut_edges[c], !ofw);
             let re = &ig.edges[e];
             let pc = pcurve(re.curve.as_ref().unwrap(), re.t0, re.t1, &surf, 1e-9 * scale, Some([0.0, 0.0])).0;
             let (q0, q1) = (pc.at(re.t0), pc.at(re.t1));
             let (uv0, uv1, w0, w1) = if fw { (q0, q1, re.v0, re.v1) } else { (q1, q0, re.v1, re.v0) };
             uses.push(crate::gbool::Use { e, fw, pc, pc2: None, v0: w0, v1: w1, uv0, uv1 });
         }
-        let nf = crate::gbool::faces_from_uses(&mut ig, &surf, rev_b, tol, &uses, scale)?;
+        let nf = crate::gbool::faces_from_uses(&mut ig, &surf, true, tol, &uses, scale)?;
         if nf.len() != 1 {
             return Err("shell: a corner ball did not close".into());
         }
@@ -1197,17 +1013,36 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
     }
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
-    for fi in 0..g.faces.len() {
-        let before = wire_polys(g, &g.faces[fi]);
-        let after = wire_polys(&ig, &ig.faces[fi]);
-        if !wires_clear(&after) || !circles_clear(&ig, &ig.faces[fi], &after, tol) {
+    let gp: Vec<Vec<Vec<P2>>> = g.faces.iter().map(|f| wire_polys(g, f)).collect();
+    let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| wire_polys(&ig, f)).collect();
+    for (fi, after) in ip.iter().enumerate() {
+        if !wires_clear(after) || !circles_clear(&ig, &ig.faces[fi], after, tol) {
             return Err("shell: wires of an offset face meet".into());
         }
-        for (a, b) in before.iter().zip(&after) {
+        let Some(before) = gp.get(fi) else { continue };
+        for (a, b) in before.iter().zip(after) {
             if area(a).signum() != area(b).signum() || area(b).abs() < 1e-12 * scale * scale {
                 return Err("shell: an offset face turns".into());
             }
         }
+    }
+    // Every edge of the offset lies between two faces that use it in opposite directions.
+    let mut dirs = vec![(0, 0); ig.edges.len()];
+    for f in &ig.faces {
+        for &(e, fw) in f.wires.iter().flatten() {
+            if fw ^ f.rev {
+                dirs[e].0 += 1;
+            } else {
+                dirs[e].1 += 1;
+            }
+        }
+    }
+    if dirs.iter().any(|&d| d != (1, 1) && d != (0, 0)) {
+        return Err("shell: faces of the offset do not fit together".into());
+    }
+    let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin) {
+        return Err("shell: the offset comes too near to another wall".into());
     }
 
     // Assemble: kept faces of g, kept faces of the offset turned inside out, rims.
@@ -1314,4 +1149,43 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     crate::gfillet::compact(&mut out);
     out.fix_tolerances();
     Ok(out)
+}
+
+/// Prints the faces and the vertices with concave edges (debugging aid).
+fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
+    let sn = |s: &Surface| match s {
+        Surface::Plane(_) => "Plane".to_string(),
+        Surface::Cyl(_, r) => format!("Cyl {r:.4}"),
+        Surface::Cone(_, r, a) => format!("Cone {r:.4} {a:.4}"),
+        Surface::Sphere(_, r) => format!("Sphere {r:.4}"),
+        Surface::Torus(_, a, b) => format!("Torus {a:.4} {b:.4}"),
+        _ => "Other".into(),
+    };
+    let cn = |c: &Option<Curve>| match c {
+        Some(Curve::Line { .. }) => "L".to_string(),
+        Some(Curve::Circle { r, .. }) => format!("C{r:.4}"),
+        Some(Curve::Ellipse { .. }) => "E".into(),
+        Some(_) => "N".into(),
+        None => "-".into(),
+    };
+    eprintln!("t {t} faces {} edges {} open {open:?}", g.faces.len(), g.edges.len());
+    for (fi, f) in g.faces.iter().enumerate() {
+        eprintln!("  f{fi} {} rev {} wires {:?}", sn(&f.surf), f.rev, f.wires.iter().map(|w| w.iter().map(|u| u.0).collect::<Vec<_>>()).collect::<Vec<_>>());
+    }
+    for (v, gv) in g.verts.iter().enumerate() {
+        let es: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].v0 == v || g.edges[e].v1 == v).collect();
+        if !es.iter().any(|&e| kinds[e] == Kind::Concave) {
+            continue;
+        }
+        eprintln!("  v{v} {:.4?}", gv.p);
+        for e in es {
+            let ed = &g.edges[e];
+            let (tv, sg) = if ed.v0 == v { (ed.t0, 1.0) } else { (ed.t1, -1.0) };
+            let c = ed.curve.as_ref().unwrap();
+            let d = mul(unit(c.d1(tv).1), sg);
+            let l: f64 = (0..32).map(|k| dist(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 32.0), c.at(ed.t0 + (ed.t1 - ed.t0) * (k + 1) as f64 / 32.0))).sum();
+            let ns: Vec<String> = ef[e].iter().map(|u| format!("f{}{} n {:.3?}", u.0, if open.contains(&u.0) { "(open)" } else { "" }, n_out(&g.faces[u.0], gv.p, None))).collect();
+            eprintln!("    e{e} {:?} {} len {l:.4} dir {d:.3?} {ns:?}", kinds[e], cn(&ed.curve));
+        }
+    }
 }

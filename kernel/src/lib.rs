@@ -14,6 +14,8 @@ pub mod gfree;
 pub mod gfillet;
 mod grim;
 pub mod gshell;
+mod gshell_clear;
+mod gshell_joins;
 mod gseam;
 pub mod gsplit;
 pub mod gxsect;

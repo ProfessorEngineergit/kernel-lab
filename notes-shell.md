@@ -1,0 +1,34 @@
+# Notes: shell
+
+## Concave edges that meet (gshell_joins.rs, kept)
+- What the reference builds: `MakeThickSolidByJoin(solid, faces, -t, 1e-3)` with the default arc
+  join, so the offset goes inward, opened faces stay where they are, and a concave edge of the
+  solid gets a pipe of radius t round the original edge (the points at distance t from it).
+- One plan for all pipe ends instead of a case per corner: round each vertex the faces form a
+  cycle, tangent faces count as one, and the kinds of the edges left decide.
+  - all concave: arcs of the ball of radius t round the vertex; three or more moved faces add a
+    patch of the ball, two join the pipes (a tangent chain). Edges may be arcs (parts of a torus).
+  - one concave, two convex: the third moved face cuts the pipe (as before).
+  - two concave, one convex: two cylinders of one radius with crossing axes meet in a plane
+    ellipse. If the walls lean differently, the wall met second first cuts the other pipe.
+  - concave, convex, concave, convex: each pipe is cut by one moved face of the other pair.
+- A closed concave circle whose two faces both have a seam at its vertex is a ring as well.
+- Development set: 163, 346, 1792, 2259, 3435 pass, also 444, 2094, 2554, which OCCT fails. Volume
+  and area agree with OCCT's to 1e-6 relative or better, face counts too (3435: 22 for 21, the ring
+  round an edge the file cuts in two stays in two).
+- Tests (kernel/tests/shell_concave.rs) against volumes in closed form: boss, boss with a leaning
+  wall, rounded, half-round and square pocket, the four-edge vertex.
+- Opt-out: BZK_NO_SHELL_JOINS.
+
+## Clearance of the walls (gshell_clear.rs, kept)
+- Found while testing: a blind hole over a floor of 1.5 with walls of 1 gave a body whose floor
+  passes through itself. The checks looked at wires crossing within one moved face; two moved
+  faces passing through each other away from their edges went unseen.
+- Now every sampled point of the inner side must keep distance t from every kept face, and every
+  sampled point of the outer side from every moved face. Edges are sampled once each, curved faces
+  also inside; two flat faces come nearest at a boundary point, so they need no inner samples.
+- A first version took the boundary polygons at their word: their chords cut arcs by enough to
+  give false alarms (2964, then nine more when the side of an edge was asked at a corner). Points
+  near a chord that stands for an arc now ask the edge itself.
+- Also checked: every edge of the offset is used once in each direction.
+- Opt-out: BZK_NO_SHELL_CLEAR. No passing case lost.

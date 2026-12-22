@@ -1,0 +1,143 @@
+//! Shells of parts whose concave edges meet, against volumes in closed form. The inner side is the
+//! solid less everything nearer than t to its kept faces.
+
+use bzk::{
+    gbool::{BoolOp, boolean},
+    gbrep::GBrep,
+    geom::{Curve, P3, Surface},
+    gfillet::blend,
+    gmass::volume,
+    gprim::{box_brep, cylinder_brep, from_poly},
+    gshell::shell,
+    poly::{Face, Solid},
+};
+use std::f64::consts::PI;
+
+const X: P3 = [1.0, 0.0, 0.0];
+const Y: P3 = [0.0, 1.0, 0.0];
+const Z: P3 = [0.0, 0.0, 1.0];
+
+fn block(lo: P3, hi: P3) -> GBrep {
+    box_brep(lo, X, Y, Z, [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
+}
+
+fn op(a: &GBrep, b: &GBrep, o: BoolOp) -> GBrep {
+    boolean(a, b, o).unwrap()
+}
+
+/// The planar face with this height along an axis.
+fn face_at(g: &GBrep, axis: usize, x: f64) -> usize {
+    let at = |f: &bzk::gbrep::GFace| matches!(f.surf, Surface::Plane(a) if a.z[axis].abs() > 0.999 && (a.o[axis] - x).abs() < 1e-9);
+    g.faces.iter().position(at).unwrap()
+}
+
+/// Shells with the bottom at height z open; checks the volume left and the number of faces.
+fn check(g: &GBrep, z: f64, t: f64, inner: f64, faces: usize) {
+    let v = volume(g).unwrap() - inner;
+    let r = shell(g, &[face_at(g, 2, z)], t).unwrap();
+    assert!((volume(&r).unwrap() - v).abs() < 1e-7 * v, "{} != {v}", volume(&r).unwrap());
+    assert_eq!(r.faces.len(), faces);
+}
+
+#[test]
+fn pipes_round_the_foot_of_a_boss_are_mitred() {
+    let g = op(&block([-10., -10., 0.], [10., 10., 5.]), &block([-5., -5., 5.], [5., 5., 10.]), BoolOp::Fuse);
+    // Round the foot, at depth w below the plate's top, the boss's section is 5 - sqrt(1 - w^2) half wide.
+    let inner = 18. * 18. * 4. + 8. * 8. * 4. + (100. - 10. * PI + 8. / 3.);
+    check(&g, 0., 1., inner, 2 * 11 - 1 + 4);
+}
+
+#[test]
+fn a_leaning_wall_cuts_the_next_pipe_before_the_mitre() {
+    for lean in [0.15f64, -0.15] {
+        let boss = block([-5., -5., 5.], [8., 5., 10.]);
+        // Cut away beyond the plane x = 5 - tan(lean) (z - 5).
+        let (s, c) = lean.sin_cos();
+        let knife = box_brep([5. + 20. * s, -10., 5. - 20. * c], [c, 0., s], Y, [-s, 0., c], [30., 20., 60.]);
+        let g = op(&block([-10., -10., 0.], [10., 10., 5.]), &op(&boss, &knife, BoolOp::Cut), BoolOp::Fuse);
+        // Half widths left at height z beside a wall leaning by a: the wall moved in by 1, below
+        // its touching point the unit circle round its foot.
+        let half = |z: f64, a: f64| {
+            let u = z - 5.;
+            let touch = -a.sin();
+            if u > touch { 5. - 1. / a.cos() - u * a.tan() } else { 5. - (1. - u * u).max(0.).sqrt() }
+        };
+        let f = |z: f64| (half(z, 0.) + half(z, lean)) * 2. * half(z, 0.);
+        // Simpson's rule in an angle from z = 4 (where the sections start with a vertical tangent).
+        let mut column = 0.;
+        let cuts = [4., 5. - lean.sin().max(0.), 5., 5. + (-lean.sin()).max(0.), 9.];
+        for w in cuts.windows(2) {
+            let n = 2000;
+            let (a, b) = (w[0], w[1]);
+            for k in 0..n {
+                let g = |s: f64| {
+                    let q = s * PI / 2.;
+                    f(a + (b - a) * (1. - q.cos())) * (b - a) * q.sin() * PI / 2.
+                };
+                let (s0, s1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+                column += (g(s0) + 4. * g(0.5 * (s0 + s1)) + g(s1)) / (6. * n as f64);
+            }
+        }
+        check(&g, 0., 1., 18. * 18. * 4. + column, 2 * 11 - 1 + 4);
+    }
+}
+
+#[test]
+fn pipes_run_on_round_a_pocket_and_meet_in_balls_at_corners() {
+    // Areas and perimeters of the pockets' outlines; depth 5 from the top, corners of the outline.
+    let plate = block([-10., -10., 0.], [10., 10., 10.]);
+    let square = block([-3., -3., 5.], [3., 3., 15.]);
+    let upright: Vec<usize> = (0..square.edges.len()).filter(|&e| matches!(square.edges[e].curve, Some(Curve::Line { d, .. }) if d[2].abs() > 0.5)).collect();
+    let rounded = blend(&square, &upright, 1., true).unwrap();
+    let half = op(&cylinder_brep([0., 0., 5.], Z, [0., -1., 0.], 3., 10.), &block([-5., 0., 4.], [5., 5., 16.]), BoolOp::Common);
+    for (tool, area, perimeter, corners) in [(rounded, 32. + PI, 16. + 2. * PI, 0), (half, 4.5 * PI, 6. + 3. * PI, 2), (square, 36., 24., 4)] {
+        let g = op(&plate, &tool, BoolOp::Cut);
+        let walls = g.faces.len() - 7;
+        // The pocket grown by a disc of radius s: area + perimeter s + pi s^2.
+        let grown = (area + perimeter + PI) * 4. + (area + perimeter * PI / 4. + PI * 2. / 3.);
+        // Pipes at the foot of every wall and up every corner, a ball at each corner's foot.
+        check(&g, 0., 1., 18. * 18. * 9. - grown, 2 * g.faces.len() - 1 + walls + 2 * corners);
+    }
+}
+
+#[test]
+fn walls_that_change_sides_at_a_vertex() {
+    // x < 0 behind y = 0 and z < 0 before it: four edges at the origin, concave and convex in turn.
+    let faces: [&[P3]; 10] = [
+        &[[-10., 10., -10.], [0., 10., -10.], [0., 0., -10.], [10., 0., -10.], [10., -10., -10.], [-10., -10., -10.]],
+        &[[-10., 0., 10.], [0., 0., 10.], [0., 10., 10.], [-10., 10., 10.]],
+        &[[-10., -10., 0.], [10., -10., 0.], [10., 0., 0.], [0., 0., 0.], [-10., 0., 0.]],
+        &[[-10., -10., -10.], [-10., -10., 0.], [-10., 0., 0.], [-10., 0., 10.], [-10., 10., 10.], [-10., 10., -10.]],
+        &[[0., 0., -10.], [0., 10., -10.], [0., 10., 10.], [0., 0., 10.], [0., 0., 0.]],
+        &[[-10., 0., 0.], [0., 0., 0.], [0., 0., 10.], [-10., 0., 10.]],
+        &[[10., 0., -10.], [0., 0., -10.], [0., 0., 0.], [10., 0., 0.]],
+        &[[10., -10., -10.], [10., 0., -10.], [10., 0., 0.], [10., -10., 0.]],
+        &[[-10., -10., -10.], [10., -10., -10.], [10., -10., 0.], [-10., -10., 0.]],
+        &[[0., 10., -10.], [-10., 10., -10.], [-10., 10., 10.], [0., 10., 10.]],
+    ];
+    let g = from_poly(&Solid { faces: faces.iter().map(|l| Face::from_loops(vec![l.to_vec()])).collect() });
+    assert!((volume(&g).unwrap() - 4000.).abs() < 1e-9);
+    let inner = 1216. + 1296. + 8. * (10. - PI / 4.) + 9. * (9. - PI / 4.);
+    check(&g, -10., 1., inner, 2 * g.faces.len() - 1 + 2);
+}
+
+#[test]
+fn walls_that_pass_through_each_other_are_refused() {
+    // The floor under a blind hole is thinner than both walls; no two boundaries cross.
+    let plate = block([-10., -10., 0.], [10., 10., 10.]);
+    for (floor, ok) in [(2.5, true), (1.5, false), (0.5, false)] {
+        let g = op(&plate, &cylinder_brep([0., 0., floor], Z, X, 3., 20.), BoolOp::Cut);
+        assert_eq!(shell(&g, &[face_at(&g, 0, 10.)], 1.).is_ok(), ok, "floor {floor}");
+    }
+    // Two square pockets with a rib between them.
+    for (rib, ok) in [(2.5, true), (1.9, false), (1.0, false)] {
+        let g = op(&plate, &block([-6., -3., 5.], [-0.5 * rib, 3., 15.]), BoolOp::Cut);
+        let g = op(&g, &block([0.5 * rib, -3., 5.], [6., 3., 15.]), BoolOp::Cut);
+        assert_eq!(shell(&g, &[face_at(&g, 2, 0.)], 1.).is_ok(), ok, "rib {rib}");
+    }
+    // A boss no wider than its walls.
+    for (width, ok) in [(2.2, true), (1.8, false)] {
+        let g = op(&plate, &block([-0.5 * width, -3., 10.], [0.5 * width, 3., 15.]), BoolOp::Fuse);
+        assert_eq!(shell(&g, &[face_at(&g, 2, 0.)], 1.).is_ok(), ok, "boss {width}");
+    }
+}
