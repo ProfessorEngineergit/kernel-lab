@@ -65,8 +65,8 @@ OCCT's integral of its own import is what is off. For 2326, 4058, 2928 and 3691 
 integral and our volume, so there the evidence is the spread and the edges, not the mesh.
 
 So step-roundtrip, tessellate and the splits of these models are counted wrong against references that are
-themselves undefined at 1e-6. OCCT fails its own splits of all these thread and healed models except 785 (split: we refuse), 3691. No
-reference was changed. 1889 has no cases (OCCT reads no solid): 27 faces, valid, 18125 by OCCT's mesher at
+themselves undefined at 1e-6. OCCT misses them itself: it fails both splits of 785, 790, 2834, 3475, 2293, 2326, 2710,
+4058, 2146, 2928 and 3911 (not of 1042 and 3691). No reference was changed. 1889 has no cases (OCCT reads no solid): 27 faces, valid, 18125 by OCCT's mesher at
 0.003; its adaptive integration gives 18349, off on extrusion surfaces, so that volume is not confirmed.
 3911: the faces of one corner pass each other by 1.8e-4, its volume is certain only to 1e-5.
 
@@ -87,8 +87,8 @@ Failures that are not a matter of the reference:
 ## Imports that were wrong, not refused
 
 Tight volumes of all 209 against OCCT's import: apart from the models above only 900, 1216 and 1486 differ by more
-than 5e-7. 900: both spread alike by 1e-2, the integration is off for both. 1216 and 1486: ours lie on their edges,
-OCCT's parameter curves are 1e-3 and 1e-2 off. 1216, 1920 and 4286 import: mesh failures that OCCT shares.
+than 5e-7. 900: both spread alike by 1e-2, the integration is off for both. 1216 and 1486: our parameter curves lie on
+the edges within their tolerance, OCCT's are 1e-3 and 1e-2 off. 1216, 1920 and 4286 import: mesh failures that OCCT shares.
 2562/step-roundtrip was the checker's default integration, fixed there before.
 
 ## Tried and dropped
