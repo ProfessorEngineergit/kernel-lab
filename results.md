@@ -3190,8 +3190,9 @@ boss/pocket (plane tangent to a torus), five mid-plane splits.
   parameter curve valid, so a section refused for an edge in a special position is tried once more
   with the seams elsewhere. Two equal crossing cylinders (seam through the point where the two
   ellipses cross) become exact: 0.5 to 0.6 ms. Test: kernel/tests/equal_pipes.rs, against 16 r^3 / 3.
-- Totals for the day, development boolean, split, cut12: 834 to 858 of 955 pass, 0 wrong; cases OCCT
-  native passes and bzk refuses: 91 to 66. Holdout (aggregates, the state before the split and seam
+- Totals for the day, development boolean, split, cut12: 820 to 844 of 955 pass, 0 wrong; cases OCCT
+  native passes and bzk refuses: 89 to 66 (corrected: first logged as 834 to 858 and 91 to 66;
+  recounted from the result files). Holdout (aggregates, the state before the split and seam
   work): 5 refusals pass, no other change (7 wrong as before).
 
 ## STEP refusals looked at again (2026-12-22, web): no change to the kernel
@@ -3207,3 +3208,38 @@ The largest block of missing cases is six STEP files (25 of the 66 above, plus i
   import, its default integral 423.05. bzk's parameter curves lie within 1e-7 of the edges, OCCT's
   within 5.3e-4. Both switches stay off; accepting threads needs faces cut per turn and an owner
   decision on the reference volume.
+
+## Freeform faces in the exact boolean, and near misses settled (2026-12-22, web, builds m17 to m26)
+
+Idea: the cases left were booleans the mesh path cannot resolve (thin wedges, spline and extruded
+faces). The exact section already had contour and enclosure tracing for freeform faces, opt-in and
+rarely successful. Each refusal traced to its cause, one general fix each:
+
+- Near misses: touch band 1e3 tau instead of 1e4 (2862, 2920); short pieces between crossings settled
+  by alternation (4314); corners where two edges meet within their tolerances (1441, 3331, 4346).
+- Signs without a mesh: voids by exact volumes and ray parity; shells with spline faces by rays from
+  both sides of a face (BZK_NO_VOID_SIGN, BZK_NO_RAY_SIGN).
+- Two cylinders: where one's rulings do not settle it, the other's (3369, twelve holes).
+- Torus sections: several turning points on one meridian (a plane of symmetry), and **a real gap
+  closed**: a branch narrower than a sampling step was skipped without notice (746; the wire check
+  caught it). Now every interval is covered: h(u, v) is a trigonometric polynomial, its coefficients
+  bound how fast h and dh/dv change, and intervals are halved until no turning point fits
+  (BZK_NO_TURN_COVER).
+- Contours: cells down to 1/64 of the old smallest, crossings down to 0.3 degrees (220, 1255);
+  roots where the foot point jumps dropped before the grazing test (1486); a point of a spline
+  surface continued past its border is outside (746); parameter periods of closed extrusions (746).
+- A section edge ending past the border of a spline face (ftc_07: a file edge 5.3e-3 off its face)
+  stays on the border, the offset goes into the edge's tolerance.
+- The freeform attempt runs after the coarsest mesh and before the finer ones.
+
+Development set, boolean + split + cut12 (955; OCCT native passes 872): 844 pass at m11, 861 at m18,
+867 at m23, nothing lost between them; cases OCCT passes and bzk refuses 66, 49, 43; wrong 0, 1, 3. m24 to m26 so far only on the models named: 220, 1255, 1486 and ftc_07 pass all their
+booleans; full run pending.
+
+Six results count as wrong and stay counted: 2920 fuse, 2 cut-shifted, 307 fuse, 746 fuse and
+intersect (and any the full run adds). For 2, 307, 746 and 2920 the volumes balance (fuse + common =
+2 parts, or cut + common = part) to about 1e-8 relative. In 2 and 746 both OCCT versions fail the same
+mesh check with their own results: two faces meet in a wedge thinner than the check's deflection and
+their triangles coincide. The checks are unchanged.
+
+Speed: 0.3 to 1.3 s for these freeform cases under load, not yet optimised.
