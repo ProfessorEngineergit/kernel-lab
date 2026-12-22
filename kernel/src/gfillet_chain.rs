@@ -359,8 +359,8 @@ fn out_n(g: &GBrep, f: usize, p: P3) -> Option<P3> {
     (l > 0.0 && l.is_finite()).then(|| mul(n, if fc.rev { -1.0 / l } else { 1.0 / l }))
 }
 
-/// An edge between two faces that touch tangentially there (checked at an end and inside).
-fn smooth(g: &GBrep, e: usize, v: usize) -> bool {
+/// An edge between two faces that meet at an angle below `tol` there (checked at an end and inside).
+fn smooth(g: &GBrep, e: usize, v: usize, tol: f64) -> bool {
     let u = uses_of(g, e);
     if u.len() != 2 {
         return false;
@@ -371,7 +371,7 @@ fn smooth(g: &GBrep, e: usize, v: usize) -> bool {
     let Some(c) = &g.edges[e].curve else { return true };
     let (t0, t1) = (g.edges[e].t0, g.edges[e].t1);
     [g.verts[v].p, c.at(0.5 * (t0 + t1))].iter().all(|&p| match (out_n(g, u[0].0, p), out_n(g, u[1].0, p)) {
-        (Some(a), Some(b)) => len(cross(a, b)) < 1e-2 && dot(a, b) > 0.0,
+        (Some(a), Some(b)) => len(cross(a, b)) < tol && dot(a, b) > 0.0,
         _ => false,
     })
 }
@@ -390,14 +390,16 @@ fn away(g: &GBrep, e: usize, v: usize) -> Option<P3> {
 fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<usize>> {
     let Some(d) = away(g, e, v) else { return Ok(None) };
     let at = at_vertex(g, live, v);
-    // OCCT continues over turns of up to 0.1 rad.
+    // OCCT continues over turns of up to 0.1 rad, of the edges as of the faces beside them. Below
+    // that but not tangent, what is meant is not certain.
+    let near = 0.1f64.sin();
     let next: Vec<usize> = at.iter().copied().filter(|&x| x != e && away(g, x, v).is_some_and(|a| dot(a, d) < -(0.1f64.cos()))).collect();
-    let next: Vec<usize> = next.into_iter().filter(|&x| !smooth(g, x, v) && at.iter().all(|&y| y == e || y == x || smooth(g, y, v))).collect();
+    let next: Vec<usize> = next.into_iter().filter(|&x| !smooth(g, x, v, 1e-2) && at.iter().all(|&y| y == e || y == x || smooth(g, y, v, near))).collect();
     match next[..] {
         [] => Ok(None),
         [x] => {
             let a = away(g, x, v).unwrap();
-            if len(cross(a, d)) > 1e-5 {
+            if len(cross(a, d)) > 1e-5 || at.iter().any(|&y| y != e && y != x && !smooth(g, y, v, 1e-2)) {
                 return Err("blend: an edge continues with a slight turn".into());
             }
             Ok(Some(x))
@@ -581,7 +583,6 @@ impl Ctx {
             let v = s.v[end];
             let x = Self::side_edge(&self.g, &live, v, s.f[i], run[w].f[i])?;
             let ed = &self.g.edges[x];
-            // The smooth edge starts at the vertex, where the contact line is still ahead.
             let t = first_crossing(ed, v, s.t, &|p| s.across(i, s.coords(p).1), &|_| true).flatten().ok_or("blend: a joint does not lie on the edge between its faces")?;
             let a = s.coords(ed.curve.as_ref().unwrap().at(t)).0;
             let d = if end == 1 { s.len - a } else { a };
@@ -1231,10 +1232,8 @@ impl Ctx {
                 sides.push(x);
             }
             // Between two pieces of one edge nothing changes: the other joint at v is checked.
-            if !(s.part || q.part) || !sides.is_empty() {
-              if at_vertex(&old, &live, v).len() != sides.len() + 2 {
+            if (!(s.part || q.part) || !sides.is_empty()) && at_vertex(&old, &live, v).len() != sides.len() + 2 {
                 return Err("blend: more edges at a joint than its faces".into());
-              }
             }
             let e = self.edge(s.end_section(1), nv[0], nv[1]);
             self.g.edges[e].tol = self.tol.max(1.5 * gap);
@@ -1244,7 +1243,10 @@ impl Ctx {
         // The contact lines take the edges' places; their ends follow.
         let mut lines: Vec<[usize; 2]> = Vec::new();
         for s in run {
-            lines.push([0, 1].map(|i| if let Some(r) = s.rim.as_ref().filter(|r| r.side == i) { r.e } else { self.edge((Curve::Line { p: [0.0; 3], d: [0.0; 3] }, 0.0, 0.0), usize::MAX, usize::MAX) }));
+            lines.push([0, 1].map(|i| match s.rim.as_ref().filter(|r| r.side == i) {
+                Some(r) => r.e,
+                None => self.edge((Curve::Line { p: [0.0; 3], d: [0.0; 3] }, 0.0, 0.0), usize::MAX, usize::MAX),
+            }));
         }
         let first = (0..n).find(|&k| closed && run[k].e != run[(k + n - 1) % n].e).unwrap_or(0);
         let order: Vec<usize> = (0..n).map(|k| (first + k) % n).collect();
@@ -1831,6 +1833,15 @@ impl Ctx {
                 c.uv_on(p.from.2, p.f, par(p.from.2, u, p.from.1))
             };
             let (c, t0, t1, dev, pb) = self.cut(s, surf, p.f, (p.from.0, p.from.1), (p.to.0, p.to.1), hint)?;
+            // An imported edge can lie off its faces by far more than the tolerance; the cut, pinned to
+            // the point on the edge, then leaves the face beside it, and the two can cross there.
+            let miss = dist(c.at(t0), self.g.verts[cur].p).max(dist(c.at(t1), p.to.1));
+            if dbg_on() {
+                eprintln!("  cut on face {}: misses its ends by {miss:e}, off by {dev:e}, from {:?} tolerance {:e}", p.f, p.from.1, self.tol);
+            }
+            if miss.max(dev) > 50.0 * self.tol {
+                return Err("blend: an edge at an end lies off its face".into());
+            }
             let e = self.edge((c, t0, t1), cur, nv);
             self.g.edges[e].tol = self.tol.max(1.5 * dev);
             if let Some(pb) = pb {
