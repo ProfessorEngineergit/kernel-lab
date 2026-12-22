@@ -1590,15 +1590,7 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * h.t).min(0.1 * h.t);
     // Along a rib the hollow comes up to the outer side.
     let at: Vec<P3> = places.iter().copied().filter(|&p| (0..h.ribs.len()).any(|e| h.ribs[e].is_some() && h.on_rib(e, p).is_some_and(|x| x.1 < h.near))).collect();
-    // (On its opened side the distance from the face it ends does not count there.)
-    let on = |p: P3| {
-        let beside = |e: usize| h.ribs[e].is_some() && h.open_side(e, p) && {
-            let (ed, c) = h.edge(e);
-            nearest(ed, c, p).0 <= h.t + h.near
-        };
-        h.ribbed && (0..h.ribs.len()).any(beside) && h.gap(p) >= -margin
-    };
-    if !keeps_distance(g, gp, &ig, &polys, h.open, base, h.t, margin, dev, &Meet { faces: 0..0, at: &at, on: &on }) {
+    if !keeps_distance(g, gp, &ig, &polys, h.open, base, h.t, margin, dev, &Meet { faces: 0..0, at: &at }) {
         return Err("shell: the hollow comes too near to a wall".into());
     }
     crate::gfillet::compact(&mut out);
