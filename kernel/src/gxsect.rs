@@ -1331,30 +1331,17 @@ pub(crate) fn take_copl() -> Option<Copl> {
 /// combination of the poles whose basis functions are positive there; those are, per direction,
 /// the indices i with k_i < t < k_{i+p+1}. Every such block over the open spans and the interior
 /// knots must hold a pole strictly off the plane, all off-plane poles on one side.
-fn nurbs_strictly_one_side(ns: &crate::geom::NurbsS, po: P3, n: P3, tol: f64) -> bool {
+///
+/// With `near`, only the blocks whose hull meets that box count (none: nothing of it there).
+fn nurbs_strictly_one_side(ns: &crate::geom::NurbsS, po: P3, n: P3, tol: f64, near: Option<(P3, P3)>) -> bool {
     let (nu, nv) = (ns.ku.n(), ns.kv.n());
-    if nu * nv != ns.pw.len() {
+    if nu * nv != ns.pw.len() || ns.pw.iter().any(|q| !(q[3] > 0.0)) {
         return false;
     }
-    let mut side = 0i8;
-    let mut off = vec![false; ns.pw.len()];
-    for (idx, q) in ns.pw.iter().enumerate() {
-        if !(q[3] > 0.0) {
-            return false;
-        }
-        let d = dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n);
-        if d.abs() > tol {
-            let sg = if d > 0.0 { 1 } else { -1 };
-            if side != 0 && side != sg {
-                return false;
-            }
-            side = sg;
-            off[idx] = true;
-        }
-    }
-    if side == 0 {
-        return false;
-    }
+    let pole = |i: usize, j: usize| -> P3 {
+        let q = ns.pw[i * nv + j];
+        [q[0] / q[3], q[1] / q[3], q[2] / q[3]]
+    };
     // Per direction, the sets of positive basis functions over the open domain.
     let sets = |kn: &crate::geom::Knots| -> Vec<(usize, usize)> {
         let (p, k, m) = (kn.deg, &kn.k, kn.n());
@@ -1377,14 +1364,84 @@ fn nurbs_strictly_one_side(ns: &crate::geom::NurbsS, po: P3, n: P3, tol: f64) ->
             .collect()
     };
     let (su, sv) = (sets(&ns.ku), sets(&ns.kv));
+    let mut side = 0i8;
     for &(u0, u1) in &su {
         for &(v0, v1) in &sv {
-            if !(u0..=u1).any(|i| (v0..=v1).any(|j| off[i * nv + j])) {
+            if let Some(nb) = &near {
+                let mut b = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for i in u0..=u1 {
+                    for j in v0..=v1 {
+                        let q = pole(i, j);
+                        for d in 0..3 {
+                            b.0[d] = b.0[d].min(q[d]);
+                            b.1[d] = b.1[d].max(q[d]);
+                        }
+                    }
+                }
+                if !boxes_meet(&b, nb) {
+                    continue;
+                }
+            }
+            let mut off = false;
+            for i in u0..=u1 {
+                for j in v0..=v1 {
+                    let d = dot(sub(pole(i, j), po), n);
+                    if d.abs() > tol {
+                        let sg = if d > 0.0 { 1 } else { -1 };
+                        if side != 0 && side != sg {
+                            return false;
+                        }
+                        side = sg;
+                        off = true;
+                    }
+                }
+            }
+            if !off {
                 return false;
             }
         }
     }
-    true
+    side != 0 || near.is_some()
+}
+
+/// Whether the distance to the plane (po, n) is strictly monotone in u for every v, or in v for
+/// every u, on a spline surface. Along a parameter line the surface is a rational curve whose
+/// control values d_j(t) = sum N_i(t) w_ij d_ij / sum N_i(t) w_ij; where they rise strictly in j
+/// so does the curve (positive weights: no more sign changes than its control values). And
+/// d_(j+1)(t) > d_j(t) where, cleared of its denominators, every product N_i N_k of basis
+/// functions that are positive together has a positive coefficient.
+fn nurbs_monotone(ns: &crate::geom::NurbsS, po: P3, n: P3) -> bool {
+    let (nu, nv) = (ns.ku.n(), ns.kv.n());
+    if nu * nv != ns.pw.len() || nu < 2 || nv < 2 || ns.pw.iter().any(|q| !(q[3] > 0.0)) {
+        return false;
+    }
+    // Weight and distance of a pole, (i, j) = (along the lines' family, along the line).
+    let get = |i: usize, j: usize, by_v: bool| -> (f64, f64) {
+        let q = if by_v { ns.pw[i * nv + j] } else { ns.pw[j * nv + i] };
+        (q[3], dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n))
+    };
+    let size = ns.pw.iter().fold(0.0f64, |m, q| m.max(dist([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po)));
+    let least = 1e-12 * size;
+    [true, false].into_iter().any(|by_v| {
+        let (ni, nj, deg) = if by_v { (nu, nv, ns.ku.deg) } else { (nv, nu, ns.kv.deg) };
+        [1.0, -1.0].into_iter().any(|sg| {
+            (0..nj - 1).all(|j| {
+                (0..ni).all(|i| {
+                    (i..ni.min(i + deg + 1)).all(|k| {
+                        let ((wi0, di0), (wi1, di1)) = (get(i, j, by_v), get(i, j + 1, by_v));
+                        let ((wk0, dk0), (wk1, dk1)) = (get(k, j, by_v), get(k, j + 1, by_v));
+                        let (a, b) = (wi1 * wk0, wk1 * wi0);
+                        sg * (a * (di1 - dk0) + b * (dk1 - di0)) > least * (a + b)
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn monotone_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MONOTONE").is_none())
 }
 
 fn ruled_sides_on() -> bool {
@@ -1907,7 +1964,27 @@ pub(crate) fn param_near(c: &Curve, p: P3, t0: f64, t1: f64) -> f64 {
 /// side of the plane, touching it only along its in-plane edges and their ends (Some(true)), or
 /// has no edge in it (Some(false)). None: refused (it crosses the plane, or its surface is one
 /// whose side cannot be read from its boundary).
-fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cdefl: f64) -> Option<bool> {
+/// With `near`, only the part of g within that box counts: what it meets there is what matters to
+/// a face of the other solid that lies in the box.
+fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cdefl: f64, near: Option<(P3, P3)>) -> Option<bool> {
+    let near = near.filter(|_| near_sides_on());
+    let r = one_sided_in(cp, g, o, f, k, tau, cdefl, None);
+    if r.is_none() && near.is_some() {
+        return one_sided_in(cp, g, o, f, k, tau, cdefl, near);
+    }
+    r
+}
+
+fn near_sides_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_NEAR_SIDES").is_none())
+}
+
+fn boxes_meet(a: &(P3, P3), b: &(P3, P3)) -> bool {
+    (0..3).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k])
+}
+
+fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cdefl: f64, near: Option<(P3, P3)>) -> Option<bool> {
     let fc = &g.faces[f];
     if !fc.wires.iter().flatten().any(|&(e, _)| cp.edge_pl[o][e].contains(&k)) {
         return Some(false);
@@ -1990,12 +2067,16 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
             Surface::Nurbs(ns) => (ns.ku.deg == 1 && ns.ku.n() == 2) || (ns.kv.deg == 1 && ns.kv.n() == 2),
             _ => false,
         };
-    let blocks = !hull && ruled_sides_on() && matches!(&fc.surf, Surface::Nurbs(ns) if nurbs_strictly_one_side(ns, po, n, ctol0));
+    let blocks = !hull && ruled_sides_on() && matches!(&fc.surf, Surface::Nurbs(ns) if nurbs_strictly_one_side(ns, po, n, ctol0, near));
+    // The distance to the plane strictly monotone along one parameter: the face meets each such
+    // parameter line in segments that end on its boundary, so its extremes are the boundary's.
+    let monotone = !hull && !blocks && monotone_on() && matches!(&fc.surf, Surface::Nurbs(ns) if nurbs_monotone(ns, po, n));
     let ok_surf = tangent
         || striped
         || hull
         || blocks
         || ruled
+        || monotone
         || match &fc.surf {
             Surface::Plane(_) => true,
             Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
@@ -2003,7 +2084,13 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         };
     if !ok_surf {
         if std::env::var_os("BZK_DEBUG").is_some() {
-            eprintln!("contact plane face: {:?}", std::mem::discriminant(&fc.surf));
+            eprintln!("contact plane face: {:?} solid {o} face {f} near {near:?} plane {po:?} {n:?}", std::mem::discriminant(&fc.surf));
+            for &(e, _) in fc.wires.iter().flatten() {
+                if let Some(pl) = edge_poly(&g.edges[e], cdefl) {
+                    let m = pl.len() - 1;
+                    eprintln!("  edge {e} in plane {} : {:?}", cp.edge_pl[o][e].contains(&k), [0, m / 4, m / 2, 3 * m / 4, m].map(|i| (pl[i], dot(sub(pl[i], po), n))));
+                }
+            }
             if let Surface::Nurbs(ns) = &fc.surf {
                 let (nu, nv) = (ns.ku.n(), ns.kv.n());
                 let ds: Vec<String> = ns.pw.iter().map(|q| format!("{:.2e}", dot(sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], po), n))).collect();
@@ -2020,8 +2107,22 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         if cp.edge_pl[o][e].contains(&k) {
             continue;
         }
+        // A degenerate edge (a corner where a patch closes to a point) is a vertex, an end of the
+        // edges beside it.
+        if g.edges[e].curve.is_none() && monotone_on() {
+            continue;
+        }
         let pl = edge_poly(&g.edges[e], cdefl)?;
         let m = pl.len() - 1;
+        // A sample counts where a chord at it comes near the box.
+        let counts = |i: usize| {
+            near.as_ref().is_none_or(|nb| {
+                [(i.max(1) - 1, i), (i, (i + 1).min(m))].iter().any(|&(x, y)| {
+                    let (x, y) = (pl[x], pl[y]);
+                    boxes_meet(&(std::array::from_fn(|d| x[d].min(y[d]) - cdefl), std::array::from_fn(|d| x[d].max(y[d]) + cdefl)), nb)
+                })
+            })
+        };
         // Clearly off the plane though inside the coarse band: well beyond the edge's own
         // tolerance (an edge that meets the plane tangentially, the side of a blend into it).
         let clear = if ruled_sides_on() { (10.0 * tau).max(4.0 * g.edges[e].tol) } else { f64::INFINITY };
@@ -2049,6 +2150,9 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         };
         let (from0, from1) = if ruled_sides_on() { (rises(&mut ds.iter().copied()), rises(&mut ds.iter().rev().copied())) } else { (0, 0) };
         for (i, q) in pl.iter().enumerate() {
+            if !counts(i) {
+                continue;
+            }
             let d = ds[i];
             if d.abs() <= ctol && !(i != 0 && i != m && (d.abs() > clear || i <= from0 || m - i <= from1)) {
                 // Only an end may lie in the plane.
@@ -2159,9 +2263,12 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             // in-plane edges: they meet only there.
             let mut skip = false;
             for (f, o, g, k) in [(fa, 1usize, fb, ka), (fb, 0usize, fa, kb)] {
-                let _ = f;
                 if let Some(k) = k {
-                    if copl_one_sided(cp, solids[o], o, g, k, tau, cdefl)? {
+                    // The other solid's contact face, with room to spare.
+                    let bx = &boxes[1 - o][f];
+                    let w = cdefl + 1e-3 * scale + 0.05 * dist(bx.0, bx.1);
+                    let bx = (sub(bx.0, [w; 3]), add(bx.1, [w; 3]));
+                    if copl_one_sided(cp, solids[o], o, g, k, tau, cdefl, Some(bx))? {
                         skip = true;
                     }
                 }
@@ -2728,7 +2835,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             if let Some(cp) = &copl {
                                 let mut apart = false;
                                 for &k in &cp.edge_pl[s as usize][e] {
-                                    apart = apart || (cp.face_pl[1 - s as usize][of] != Some(k) && copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl) == Some(true));
+                                    apart = apart || (cp.face_pl[1 - s as usize][of] != Some(k) && copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl, None) == Some(true));
                                 }
                                 if apart {
                                     match cp.cv.iter().find(|x| dist(x.p, p) <= 1e4 * tau) {
@@ -2752,7 +2859,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             let cls = dm.classify(osurf, p, margin).or_else(|| dm.classify_tight(osurf, p, scale));
                             if std::env::var_os("BZK_DEBUG").is_some() {
-                                eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl)).collect::<Vec<_>>()), osurf, c);
+                                eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl, None)).collect::<Vec<_>>()), osurf, c);
                             }
                             if cls.map(|r| r.0) != Some(false) {
                                 return dbg("an edge touches the other surface");
