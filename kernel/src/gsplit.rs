@@ -506,6 +506,10 @@ fn zero_set(s: &Surface, pl: &Pl, tau: f64, scale: f64, ur: (f64, f64), vr: (f64
                 } else {
                     vlines(vec![(k.clamp(-1.0, 1.0).asin(), a)])
                 }
+            } else if trace_on() && a.abs() * r <= tau && h0.abs() <= tau {
+                // The plane holds the axis: two meridians.
+                let phi = by.atan2(bx);
+                ulines(vec![(phi + 0.5 * PI, -1.0), (phi - 0.5 * PI, 1.0)])
             } else {
                 Zero::General
             }
@@ -666,6 +670,11 @@ fn iso_curve(s: &Surface, iso: &Iso) -> R<Curve> {
         (Surface::Sphere(ax, r), &IsoKind::V) => {
             let v = iso.o[1];
             Curve::Circle { ax: Ax { o: add(ax.o, mul(ax.z, r * v.sin())), ..*ax }, r: r * v.cos() }
+        }
+        (Surface::Sphere(ax, r), &IsoKind::U) => {
+            let (su, cu) = iso.o[0].sin_cos();
+            let x = add(mul(ax.x, cu), mul(ax.y, su));
+            Curve::Circle { ax: Ax { o: ax.o, z: cross(x, ax.z), x, y: ax.z }, r: *r }
         }
         (Surface::Torus(ax, big, r), &IsoKind::V) => {
             let v = iso.o[1];
@@ -1135,7 +1144,7 @@ impl FaceDom {
 /// into the face; the same sign, and none does. `found`: these events with their line. Where it is
 /// tangent along a piece of the boundary on it (`on`), the strip next to that piece within the
 /// tolerance is left out; a branch that runs into it from inside the face is refused later.
-fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: &[Event], on: &[Vec<P2>], found: &mut Vec<(usize, Option<usize>)>) -> R<Zero> {
+fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: &[Event], [on, points]: [&[Vec<P2>]; 2], found: &mut Vec<(usize, Option<usize>)>) -> R<Zero> {
     let bx = {
         let mut b = [0.0; 4];
         for k in 0..2 {
@@ -1190,6 +1199,18 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
         let all = [[b[0], b[2]], [b[0], b[3]], [b[1], b[2]], [b[1], b[3]]].into_iter().all(near);
         (all, all || near([0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]))
     };
+    // Within the margin of a boundary piece on the plane or at one point of it.
+    let near_on = |q: P2| {
+        dom.shifts.iter().any(|s| {
+            let q = [q[0] - s[0], q[1] - s[1]];
+            on.iter().chain(points).flat_map(|c| c.windows(2)).any(|w| {
+                let (a, e) = ([q[0] - w[0][0], q[1] - w[0][1]], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+                let l2 = dot2(e, e);
+                let t = if l2 > 0.0 { (dot2(a, e) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                (a[0] - t * e[0]).hypot(a[1] - t * e[1]) <= dom.margin
+            })
+        })
+    };
     let mut first = None;
     for at in [0.5, 0.4713, 0.5391] {
         match field.chains(&place, &strip, &spots, at) {
@@ -1223,6 +1244,8 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
                             match clear {
                                 Some(true) => into.push((ci, end)),
                                 Some(false) => {}
+                                // Along the boundary: a piece of it on the plane is no branch into the face.
+                                None if (0..=40).all(|j| near_on(c.at(&field, l * j as f64 / 40.0))) => {}
                                 None => return Err("split: a branch from a tangency runs along the boundary".into()),
                             }
                         }
@@ -1521,7 +1544,17 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                 let p = &pieces[it.e][it.k];
                 on.push((0..=32).map(|i| pc.at(p.t0 + (p.t1 - p.t0) * i as f64 / 32.0)).collect());
             }
-            zero = traced_zero(f, &pl, tau, scale, &d, &events, &on, &mut found).inspect_err(|e| {
+            // Boundary pieces that are one point of the plane (a pole): h vanishes all along them.
+            let mut points: Vec<Vec<P2>> = Vec::new();
+            for it in all.iter().filter(|it| g.edges[it.e].curve.is_none()) {
+                let ed = &g.edges[it.e];
+                if pl.h(g.verts[ed.v0].p).abs() > tau {
+                    continue;
+                }
+                let (_, p1, _) = ed.pcs.iter().find(|x| x.0 == fi).ok_or("split: an edge without parameter curve on its face")?;
+                points.push((0..=32).map(|i| p1.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 32.0)).collect());
+            }
+            zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], &mut found).inspect_err(|e| {
                 if std::env::var_os("BZK_DEBUG_SPLIT").is_some() {
                     eprintln!("face {fi} (boundary signs {:?}): {e}", all.iter().map(|it| it.sign).collect::<Vec<_>>());
                 }
@@ -1804,7 +1837,11 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                                     }
                                     _ => unreachable!(),
                                 };
-                                arcs.push(Arc { face: fi, curve: cv, t0, t1, v0: vhi, v1: nvlo, pc, dev, floor: 0.2 * tau, fw_above });
+                                // A meridian is exact; a half ball has no edge off the plane to measure a
+                                // wider tolerance against.
+                                let exact = matches!((&f.surf, &l.kind), (Surface::Sphere(..), IsoKind::U));
+                                let floor = if exact { 1e-7 } else { 0.2 * tau };
+                                arcs.push(Arc { face: fi, curve: cv, t0, t1, v0: vhi, v1: nvlo, pc, dev, floor, fw_above });
                                 if plane.is_none() && trace_on() {
                                     let a = arcs.last_mut().unwrap();
                                     lead_end(a, &f.surf, 0, vp[vhi].0, to[0], 2.0 * tau, tau)?;

@@ -314,3 +314,31 @@ fn a_tangency_at_a_vertex_or_along_an_edge_is_settled_by_the_height_beside_it() 
     close(meshed(&a, 1e-5), 2., 1e-6, "below");
     close(meshed(&b, 1e-5), 1. / 6., 1e-4, "above");
 }
+
+#[test]
+fn plane_along_a_meridian_that_bounds_a_sphere_face() {
+    // One eighth of a ball: the plane holds a flat side, the pole and a bounding meridian.
+    let mut g = sphere_brep([0.; 3], Z, [1., 0., 0.], 1.);
+    for n in [[1., 0., 0.], [0., 1., 0.], Z] {
+        g = split_plane(&g, [0.; 3], n).unwrap().1;
+    }
+    close(volume(&g).unwrap(), PI / 6., 1e-9, "octant");
+    for n in [[1., 0., 0.], [0., 1., 0.], Z] {
+        let (a, b) = split_plane(&g, [0.; 3], n).unwrap();
+        assert!(a.faces.is_empty());
+        close(volume(&b).unwrap(), PI / 6., 1e-9, "above");
+        closed(&b);
+        let (a, b) = split_plane(&g, [0.; 3], [-n[0], -n[1], -n[2]]).unwrap();
+        assert!(b.faces.is_empty());
+        close(volume(&a).unwrap(), PI / 6., 1e-9, "below");
+    }
+    // Touching it at the pole alone.
+    let (a, b) = split_plane(&g, [0., 0., 1.], unit([1., 1., -3.])).unwrap();
+    assert!(a.faces.is_empty());
+    close(volume(&b).unwrap(), PI / 6., 1e-9, "at the pole");
+    // Through the pole and into the face.
+    let n = unit([1., -1., 0.]);
+    let (a, b) = split_plane(&g, [0.; 3], n).unwrap();
+    close(volume(&a).unwrap(), PI / 12., 1e-9, "one half");
+    close(volume(&b).unwrap(), PI / 12., 1e-9, "other half");
+}
