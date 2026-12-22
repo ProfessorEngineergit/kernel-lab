@@ -4187,3 +4187,29 @@ relative), and no crossing triangles where the motion alone does not rule crossi
   ends was not noticed either. Tests in `bzk-run.rs`.
 - All 29 constructed cases of extrude, revolve, loft, sweep, draft, transform, rebuild, offset and remove pass. Mesh:
   no status changed on 204 models.
+
+### Ruled pairs: no samples where the curve is off the face (2026-12-22, web)
+
+Of 2.1 million samples of intersection branches in dev2 602 (5239 branches) 5 % lay on the face. Where a branch passes the
+ends of the face's v range is known (roots of a trigonometric polynomial of degree 2, found with bounds on its
+derivatives); a stretch between two such places that is outside at every eighth sample keeps only its ends. The
+samples on the face are the same, so results are byte-identical. The roots serve both sheets, those for skipping come from
+Newton steps; sines of the first 513 samples are kept per range. 602: 267 to 163 ms, cut-shifted 130 to 110, 3102 118 to 104.
+Off: BZK_NO_BRANCH_SKIP.
+
+dev2 790 intersect came back invalid: a piece 0.02 long of an edge that is 1.4e-4 off its faces loops in the face's
+parameters (the file's edge zigzags). First refused, which also lost abc 785 intersect (and dev2 1042 cut-12 while kinks
+counted as loops). Now the loop is cut out of the parameter curve, the edge's tolerance covers what that moves (at most 20
+times the old one, else refused): both valid. Off: BZK_NO_LOOP_CHECK.
+
+### Nearly parallel freeform faces, and foot points (2026-12-22, web)
+
+- The contour grid (a spline against an elementary surface) proved a cell free of the curve by speed bounds, so cells had to
+  shrink to the distance between the surfaces: up to 140,000 evaluations for one cell where a spline runs 1e-3 from a
+  cylinder. Now the piece of the spline over the cell is enclosed by its Bezier poles, over which the distance is linear but
+  for a second-order term. dev2 1042 cut-12: 1574 to 82 ms, byte-identical. Off: BZK_NO_SPLINE_CLEAR.
+- The search for the foot of a point on a surface leaves the curvature out of its matrix and so closes in only by a
+  constant factor away from the surface; along a domain bound it could jump between two points until it gave up after 40
+  steps (one search in seven in dev2 130). A rank one secant update supplies the missing term: 2710 intersect 750,000 to
+  344,000 steps, 1042 cut-12 a further 82 to 45 ms, 2710 cut-shifted 107 to 86. Off: BZK_NO_FOOT_SECANT.
+- Halving steps that lead away from the point as well: fewer steps, no time saved, results move by 1e-11. Not kept.

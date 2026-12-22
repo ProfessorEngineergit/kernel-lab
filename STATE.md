@@ -2,17 +2,26 @@
 
 ## Web work — B1c, branch claude/busy-johnson-gca21j
 
-I1a done. Coincident surfaces next: BZK_RULED_SIDES=1 (off until regressed) decides which side of a
-contact plane ruled faces and spline blends lie on. WASM is measured warm with
-`node --expose-gc src/run.ts --driver lab-wasm-warm` (bench/). Numbers in results.md.
+WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` (bench/). Numbers and
+experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
+development set (99 fresh ABC models).
 
-### 2026-12-22, evening (build m52)
-- Second development set (`BENCH_SET=dev2`), booleans: 96 % of what native OCCT solves; splits 95 %. 14 booleans counted as wrong.
-- Merged: fillets that meet, jumps, oblique ends, two-leg chamfers (`gfillet::chamfer`) and a linear radius
-  (`gfillet::blend_linear`); neither of the last two is wired to the runner or the adapter.
-- In work on branches of their own: STEP import (edges off their faces, several turns), shell.
-- Next: speed of freeform pairs (602, 3047, ftc_07), then all categories, the holdout (totals only) and WebAssembly.
-- `node src/run.ts --resume` continues an interrupted run.
+### 2026-12-22, night
+| native, against native OCCT 7.6 | dev: solved of OCCT's | of OCCT's failures | dev2: solved of OCCT's | of OCCT's failures |
+|---|---|---|---|---|
+| boolean | 576/576 | 44/58 | 536/540 | 29/48 |
+| split | 194/194 | 8/20 | 181/185 | 1/13 |
+| 12 holes | 101/103 | 3/4 | 91/92 | 4/7 |
+| extrude, revolve, loft, sweep, draft, transform, rebuild, offset, remove | 29 of 29 cases pass | | | |
+
+- Merged today: STEP import of files with threads and edges off their faces (209 of 211 models), solids from sketches
+  (`gcreate`: revolve by any angle and pitch, sweep, loft, taper), shell and blend work.
+- Splits use no display mesh any more (9 to 11x OCCT), ruled pairs skip samples outside the face.
+- Counted wrong: mostly volumes against OCCT's own inaccurate import of unclean files, and thin wedges in the
+  checker's mesh; see "The last cases OCCT solves and we do not" in results.md. No reference or check was changed.
+- In work: shells whose inner walls meet (branch wt/shell3).
+- Next: all categories, then the holdout (totals only), warm WebAssembly and clean timings on an idle machine.
+- `gfillet::chamfer` (two legs) and `gfillet::blend_linear` are not wired to the runner or the adapter.
 
 ## Local work — E1v, R1ak, R1al, R1am, R1an
 

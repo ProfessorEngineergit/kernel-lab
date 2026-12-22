@@ -2995,6 +2995,69 @@ fn use_at(out: &GBrep, us: &Use, plane: Option<Ax>, s: f64) -> P2 {
     }
 }
 
+/// The parameter curve of a use without its loops, and the tolerance the edge then needs. None: it
+/// has none. An error where they are larger than a few times the edge's tolerance.
+fn unlooped(out: &GBrep, u: &Use, surf: &Surface) -> R<Option<(PCurve, f64)>> {
+    const N: usize = 128;
+    let e = &out.edges[u.e];
+    let mut p: Vec<P2> = (0..=N).map(|k| use_at(out, u, None, k as f64 / N as f64)).collect();
+    // A loop turns back somewhere.
+    if !p.windows(3).any(|x| (x[1][0] - x[0][0]) * (x[2][0] - x[1][0]) + (x[1][1] - x[0][1]) * (x[2][1] - x[1][1]) < 0.0) {
+        return Ok(None);
+    }
+    let widest = |p: &[P2]| {
+        let segs: Vec<(P2, P2)> = p.windows(2).map(|x| (x[0], x[1])).collect();
+        seg_crossings(&segs, false).into_iter().map(|x| (x.1.min(x.2), x.1.max(x.2))).max_by_key(|x| x.1 - x.0)
+    };
+    let mut cut = false;
+    while let Some((lo, hi)) = widest(&p) {
+        // Straight from the start of the first segment to the end of the second.
+        let (a, b) = (p[lo], p[hi + 1]);
+        if a == b || hi + 1 - lo > N / 2 {
+            return Err("boolean: an imprecise edge loops on its face".into());
+        }
+        for k in lo + 1..=hi {
+            let f = (k - lo) as f64 / (hi + 1 - lo) as f64;
+            p[k] = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        }
+        cut = true;
+    }
+    if !cut {
+        return Ok(None);
+    }
+    if !u.fw {
+        p.reverse();
+    }
+    // Pieces with the slopes of their neighbours, flat enough to stay between the samples.
+    let slope = |k: usize| -> P2 {
+        if k == 0 || k == N {
+            let (a, b) = if k == 0 { (0, 1) } else { (N - 1, N) };
+            return [p[b][0] - p[a][0], p[b][1] - p[a][1]];
+        }
+        std::array::from_fn(|d| {
+            let (x, y) = (p[k][d] - p[k - 1][d], p[k + 1][d] - p[k][d]);
+            if x * y <= 0.0 { 0.0 } else { 2.0 * x * y / (x + y) }
+        })
+    };
+    let mut poles = vec![p[0]];
+    for k in 0..N {
+        let (a, b) = (slope(k), slope(k + 1));
+        poles.push([p[k][0] + a[0] / 3.0, p[k][1] + a[1] / 3.0]);
+        poles.push([p[k + 1][0] - b[0] / 3.0, p[k + 1][1] - b[1] / 3.0]);
+        poles.push(p[k + 1]);
+    }
+    let pc = PCurve::Spline { knots: (0..=N).map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / N as f64).collect(), poles };
+    let c = e.curve.as_ref().ok_or("boolean: a degenerate edge loops on its face")?;
+    let off = (0..=4 * N).map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / (4 * N) as f64).map(|t| { let q = pc.at(t); dist(surf.at(q[0], q[1]), c.at(t)) }).fold(0.0, f64::max);
+    if crate::budget::debug_on() {
+        eprintln!("edge {} (tol {:.1e}): loops cut out, off by {off:.1e}", u.e, e.tol);
+    }
+    if off > 20.0 * e.tol {
+        return Err("boolean: an imprecise edge loops on its face".into());
+    }
+    Ok(Some((pc, 1.5 * off)))
+}
+
 /// Chains the uses of one face into closed wires (each next use starts at the vertex the last
 /// one ended at, nearest in uv; where several start at the same place, the one turning most to
 /// the right, so regions that touch at a vertex stay separate faces), then makes one face per
@@ -3176,6 +3239,22 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         }
         if wid < 10.0 * ea.tol.max(eb.tol) {
             return Err("boolean: a sliver face within its edges' tolerance".into());
+        }
+    }
+    // The parameter curve of a short piece of an imprecise edge may loop, which bounds nothing:
+    // the loops are cut out of it.
+    if plane.is_none() && !crate::budget::env_on!("BZK_NO_LOOP_CHECK") {
+        for i in wires.iter().flatten().copied() {
+            let e = &out.edges[uses[i].e];
+            if e.tol < 1e-5 || matches!(e.curve, Some(Curve::Line { .. }) | None) {
+                continue;
+            }
+            if let Some((pc, tol)) = unlooped(out, &uses[i], surf)? {
+                let u = &mut uses[i];
+                if !u.fw && u.pc2.is_some() { u.pc2 = Some(pc) } else { u.pc = pc }
+                let e = &mut out.edges[u.e];
+                e.tol = e.tol.max(tol);
+            }
         }
     }
     // Two edges between the same vertices can leave them nearly tangent to each other and

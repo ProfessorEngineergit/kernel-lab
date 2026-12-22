@@ -3726,6 +3726,11 @@ fn exact_breaks_on() -> bool {
 /// bisection on a sign change). Intervals that stay undecided down to 1e-13 (a double root, a
 /// tangency) give their midpoint.
 pub(crate) fn trig2_roots(k: &[f64; 5], s: f64, e: f64) -> Vec<f64> {
+    trig2_roots_to(k, s, e, false)
+}
+
+/// As `trig2_roots`; `quick`: each root to about 1e-12 by Newton steps kept in its bracket.
+fn trig2_roots_to(k: &[f64; 5], s: f64, e: f64, quick: bool) -> Vec<f64> {
     let f = |u: f64| {
         let (sn, cs) = u.sin_cos();
         let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
@@ -3757,6 +3762,22 @@ pub(crate) fn trig2_roots(k: &[f64; 5], s: f64, e: f64) -> Vec<f64> {
             // Monotone: a root only on a sign change.
             if (fa < 0.0) != (fb < 0.0) && fb != 0.0 {
                 let (mut x0, mut x1, mut f0) = (a, b, fa);
+                if quick {
+                    let (mut x, mut fx) = (m, fm);
+                    for _ in 0..100 {
+                        if (fx < 0.0) == (fa < 0.0) { x0 = x } else { x1 = x }
+                        let y = x - fx / df(x);
+                        let y = if y > x0 && y < x1 { y } else { 0.5 * (x0 + x1) };
+                        let done = (y - x).abs() < 1e-12 * (1.0 + y.abs());
+                        x = y;
+                        if done {
+                            break;
+                        }
+                        fx = f(x);
+                    }
+                    out.push(x);
+                    continue;
+                }
                 for _ in 0..200 {
                     let xm = 0.5 * (x0 + x1);
                     let v = f(xm);
@@ -4382,19 +4403,153 @@ fn contour_refine(pa: &Surface, ob: &Surface, cs: Vec<Comp>, uper: bool, vper: b
     Some(out)
 }
 
+/// The value and gradient of `implicit` at c, and a bound of its second derivative within r of c.
+fn implicit_near(s: &Surface, c: P3, r: f64) -> Option<(f64, P3, f64)> {
+    let polar = |a: &Ax| {
+        let q = sub(c, a.o);
+        let h = dot(q, a.z);
+        let e = sub(q, mul(a.z, h));
+        (h, len(e), e)
+    };
+    let inv = |x: f64| if x > 0.0 { Some(1.0 / x) } else { None };
+    Some(match s {
+        Surface::Plane(a) => (dot(sub(c, a.o), a.z), a.z, 0.0),
+        Surface::Cyl(a, r0) => {
+            let (_, rho, e) = polar(a);
+            (rho - r0, mul(e, inv(rho)?), inv(rho - r)?)
+        }
+        Surface::Cone(a, r0, al) => {
+            let (h, rho, e) = polar(a);
+            let (sn, cs) = al.sin_cos();
+            ((rho - (r0 + h * al.tan())) * cs, sub(mul(e, cs * inv(rho)?), mul(a.z, sn)), cs.abs() * inv(rho - r)?)
+        }
+        Surface::Sphere(a, r0) => {
+            let q = sub(c, a.o);
+            let d = len(q);
+            (d - r0, mul(q, inv(d)?), inv(d - r)?)
+        }
+        Surface::Torus(a, rr, r0) => {
+            let (h, rho, e) = polar(a);
+            let t = (rho - rr).hypot(h);
+            let g = add(mul(e, (rho - rr) * inv(rho)? * inv(t)?), mul(a.z, h * inv(t)?));
+            (t - r0, g, inv(t - r)?.max(inv(rho - r)?))
+        }
+        _ => return None,
+    })
+}
+
+/// The Bezier poles over [a, b] (inside span `s`) as combinations of the span's control points.
+fn bezier_rows(k: &crate::geom::Knots, s: usize, a: f64, b: f64) -> [[f64; 6]; 6] {
+    let p = k.deg;
+    let mut out = [[0.0; 6]; 6];
+    for (j, row) in out.iter_mut().enumerate().take(p + 1) {
+        let mut d = [[0.0; 6]; 6];
+        for (i, x) in d.iter_mut().enumerate() {
+            x[i] = 1.0;
+        }
+        for r in 1..=p {
+            let t = if r <= p - j { a } else { b };
+            for i in (r..=p).rev() {
+                let (k0, k1) = (k.k[s - p + i], k.k[s + 1 + i - r]);
+                let w = (t - k0) / (k1 - k0);
+                for c in 0..=p {
+                    d[i][c] = d[i - 1][c] * (1.0 - w) + d[i][c] * w;
+                }
+            }
+        }
+        *row = d[p];
+    }
+    out
+}
+
+/// Whether the spline surface over the box b is certainly clear of ob's zero set: span by span the
+/// piece lies in the hull of its Bezier poles, where the distance is linear but for a term of
+/// second order. So nearly parallel surfaces part on cells as large as their curvature
+/// allows, where the bound by speeds needs cells as small as their distance.
+fn spline_clear(ns: &NurbsS, ob: &Surface, b: [f64; 4], tau: f64) -> bool {
+    let (ku, kv) = (&ns.ku, &ns.kv);
+    let (p, q) = (ku.deg, kv.deg);
+    let nv = kv.n();
+    if p > 5 || q > 5 || ku.n() * nv != ns.pw.len() {
+        return false;
+    }
+    let spans = |k: &crate::geom::Knots, a: f64, b: f64| -> Option<Vec<(usize, f64, f64)>> {
+        let (lo, hi) = k.domain();
+        if a < lo || b > hi || !(b > a) {
+            return None;
+        }
+        let v: Vec<_> = (k.deg..k.n()).filter(|&s| k.k[s + 1] > a && k.k[s] < b && k.k[s + 1] > k.k[s]).map(|s| (s, a.max(k.k[s]), b.min(k.k[s + 1]))).collect();
+        (v.len() <= 3).then_some(v)
+    };
+    let (Some(us), Some(vs)) = (spans(ku, b[0], b[2]), spans(kv, b[1], b[3])) else { return false };
+    let rv: Vec<_> = vs.iter().map(|&(s, a, b)| (s, bezier_rows(kv, s, a, b))).collect();
+    let mut sign = 0.0f64;
+    for &(su, a0, a1) in &us {
+        let ru = bezier_rows(ku, su, a0, a1);
+        for (sv, rv) in &rv {
+            // First along v, then along u.
+            let mut half = [[[0.0f64; 4]; 6]; 6];
+            for i in 0..=p {
+                for (l, row) in rv.iter().enumerate().take(q + 1) {
+                    for (j, w) in row.iter().enumerate().take(q + 1) {
+                        let c = &ns.pw[(su - p + i) * nv + sv - q + j];
+                        for d in 0..4 {
+                            half[i][l][d] += w * c[d];
+                        }
+                    }
+                }
+            }
+            let mut pts = [[0.0f64; 3]; 36];
+            let mut n = 0;
+            let mut mean = [0.0; 3];
+            for row in ru.iter().take(p + 1) {
+                for l in 0..=q {
+                    let mut h = [0.0f64; 4];
+                    for (i, w) in row.iter().enumerate().take(p + 1) {
+                        for d in 0..4 {
+                            h[d] += w * half[i][l][d];
+                        }
+                    }
+                    if !(h[3] > 0.0) {
+                        return false;
+                    }
+                    pts[n] = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                    mean = add(mean, pts[n]);
+                    n += 1;
+                }
+            }
+            let c = mul(mean, 1.0 / n as f64);
+            let r = pts[..n].iter().fold(0.0f64, |m, x| m.max(dist(*x, c)));
+            let Some((f0, g, k)) = implicit_near(ob, c, r) else { return false };
+            let (lo, hi) = pts[..n].iter().map(|x| dot(sub(*x, c), g)).fold((0.0f64, 0.0f64), |m, x| (m.0.min(x), m.1.max(x)));
+            let slack = 0.5 * k * r * r * (1.0 + 1e-9) + 4.0 * tau;
+            let sg = if f0 + lo > slack { 1.0 } else if f0 + hi < -slack { -1.0 } else { return false };
+            if sign != 0.0 && sg != sign {
+                return false;
+            }
+            sign = sg;
+        }
+    }
+    sign != 0.0
+}
+
 /// Whether f has no zero over the parameter cell b: |f| at the centre above the most it can
 /// change there (speeds hi, f a distance), else the same on its four quarters, `depth` levels.
-fn cell_clear(f: &dyn Fn(f64, f64) -> f64, b: [f64; 4], hi: [f64; 2], tau: f64, depth: u32) -> bool {
+/// `sure` may settle a cell first.
+fn cell_clear(f: &dyn Fn(f64, f64) -> f64, sure: &dyn Fn([f64; 4]) -> bool, b: [f64; 4], hi: [f64; 2], tau: f64, depth: u32) -> bool {
     let (uc, vc) = (0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]));
     let r = 0.5 * (hi[0] * (b[2] - b[0]) + hi[1] * (b[3] - b[1]));
     if f(uc, vc).abs() > r * (1.0 + 1e-9) + 4.0 * tau {
         return true;
     }
+    if sure(b) {
+        return true;
+    }
     depth > 0
-        && cell_clear(f, [b[0], b[1], uc, vc], hi, tau, depth - 1)
-        && cell_clear(f, [uc, b[1], b[2], vc], hi, tau, depth - 1)
-        && cell_clear(f, [b[0], vc, uc, b[3]], hi, tau, depth - 1)
-        && cell_clear(f, [uc, vc, b[2], b[3]], hi, tau, depth - 1)
+        && cell_clear(f, sure, [b[0], b[1], uc, vc], hi, tau, depth - 1)
+        && cell_clear(f, sure, [uc, b[1], b[2], vc], hi, tau, depth - 1)
+        && cell_clear(f, sure, [b[0], vc, uc, b[3]], hi, tau, depth - 1)
+        && cell_clear(f, sure, [uc, vc, b[2], b[3]], hi, tau, depth - 1)
 }
 
 fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool, plen: [f64; 2], tau: f64, scale: f64, h: f64) -> Result<Vec<Comp>, bool> {
@@ -4413,6 +4568,10 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
     let (du, dv) = (wu / nu as f64, wv / nv as f64);
     let ui = |i: usize| bx[0] + du * i as f64;
     let vj = |j: usize| bx[1] + dv * j as f64;
+    let sure = |b: [f64; 4]| match pa {
+        Surface::Nurbs(ns) if !crate::budget::env_on!("BZK_NO_SPLINE_CLEAR") => spline_clear(ns, ob, b, tau),
+        _ => false,
+    };
     // Quadtree over index ranges: the cells that may hold part of the curve.
     let mut leaves: Vec<(usize, usize)> = Vec::new();
     let mut stack = vec![(0usize, 0usize, nu, nv)];
@@ -4422,6 +4581,9 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
         let r = 0.5 * (hi[0] * du * (i1 - i0) as f64 + hi[1] * dv * (j1 - j0) as f64);
         evals += 1;
         if f(uc, vc).abs() > r * (1.0 + 1e-9) + 4.0 * tau {
+            continue;
+        }
+        if sure([ui(i0), vj(j0), ui(i1), vj(j1)]) {
             continue;
         }
         if i1 - i0 == 1 && j1 - j0 == 1 {
@@ -4468,7 +4630,7 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
         let (u0, v0, u1, v1) = (ui(i), vj(j), ui(i + 1), vj(j + 1));
         // No sign change at the corners and no zero inside, by the same bound on smaller
         // cells: nothing here (surfaces nearly parallel, closer than the cell is wide).
-        if c.iter().all(|x| (*x > 0.0) == (c[0] > 0.0)) && cell_clear(&f, [u0, v0, u1, v1], hi, tau, 10) {
+        if c.iter().all(|x| (*x > 0.0) == (c[0] > 0.0)) && cell_clear(&f, &sure, [u0, v0, u1, v1], hi, tau, 10) {
             continue;
         }
         // The surface's gradient keeps its direction over the cell (no critical point, so no
@@ -4883,6 +5045,30 @@ fn clear_box_on() -> bool {
 
 /// The section of ruled ra with quadric rb over bx; with `urange` = Some((u0, u1)), only over that
 /// range of u, whose ends are rulings parallel to an asymptote of rb (not refused there).
+/// f of the sines and cosines at `us`, the even samples of [u0, u1]: a face meets many others over
+/// the same range.
+fn range_sines<T>(u0: f64, u1: f64, us: &[f64], f: impl FnOnce(&[(f64, f64)]) -> T) -> T {
+    type Kept = Vec<([u64; 2], Vec<(f64, f64)>)>;
+    thread_local! {
+        static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        let key = [u0.to_bits(), u1.to_bits()];
+        let i = match k.iter().position(|x| x.0 == key && x.1.len() == us.len()) {
+            Some(i) => i,
+            None => {
+                if k.len() >= 16 {
+                    k.remove(0);
+                }
+                k.push((key, us.iter().map(|u| u.sin_cos()).collect()));
+                k.len() - 1
+            }
+        };
+        f(&k[i].1)
+    })
+}
+
 fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f64)>, tau: f64, scale: f64) -> Option<Vec<Comp>> {
     let full = urange.is_none() && bx[2] - bx[0] > TAU - 1e-9;
     let (u0, u1) = match urange {
@@ -4936,7 +5122,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();
     let mut a_sign = 0.0;
     let mut a_zeros: Vec<f64> = Vec::new();
-    let co: Vec<(f64, f64, f64)> = us.iter().map(|&u| coef(u)).collect();
+    let co: Vec<(f64, f64, f64)> = range_sines(u0, u1, &us, |x| x.iter().map(|&(sn, cs)| coef_sc(sn, cs)).collect());
     for (i, &u) in us.iter().enumerate() {
         let a = co[i].0;
         if !linear {
@@ -5121,8 +5307,25 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         let (p, d) = ruling_at(sn, cs);
         add(p, mul(d, w))
     };
+    let pad = 1e-6 * (w1 - w0).abs().max(1.0);
+    let skip = !exact_breaks_on() && !crate::budget::env_on!("BZK_NO_BRANCH_SKIP");
+    // The trigonometric polynomial that vanishes where a root is wc.
+    let at_level = |wc: f64| -> [f64; 5] { std::array::from_fn(|j| fourier[0][j] * wc * wc + fourier[1][j] * wc + fourier[2][j]) };
+    let cuts_of = |s: f64, e: f64| -> Vec<f64> {
+        if !skip {
+            return Vec::new();
+        }
+        let mut cuts: Vec<f64> = Vec::new();
+        for wc in [w0 - 2.0 * pad, w1 + 2.0 * pad] {
+            cuts.extend(trig2_roots_to(&at_level(wc), s, e, true));
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        cuts
+    };
     // Samples of one root branch over [s, e], refined until neighbours are hmax apart.
-    let branch = |s: f64, e: f64, upper: bool| -> Option<Vec<(f64, f64)>> {
+    // `cuts`: where either root passes just outside the face's v range; `ends`: where one is at
+    // either end of it.
+    let branch = |s: f64, e: f64, upper: bool, cuts: &[f64], ends: &[(f64, Vec<f64>)]| -> Option<Vec<(f64, f64)>> {
         // A sample: (u, w) and its point.
         let at = |u: f64| -> Option<((f64, f64), P3)> {
             let (sn, cs) = u.sin_cos();
@@ -5179,10 +5382,9 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         // range, or in and out again) gets them, and the middle between them, as samples.
         if !exact_breaks_on() && !linear && pass_through_on() {
             let mut brk: Vec<f64> = Vec::new();
-            for wc in [w0, w1] {
-                let q: [f64; 5] = std::array::from_fn(|j| fourier[0][j] * wc * wc + fourier[1][j] * wc + fourier[2][j]);
+            for (wc, us) in ends {
                 // Of this sheet only: the other root meets the range's end there otherwise.
-                brk.extend(trig2_roots(&q, s, e).into_iter().filter(|&u| {
+                brk.extend(us.iter().copied().filter(|&u| {
                     let (sn, cs) = u.sin_cos();
                     roots_sc(sn, cs).is_some_and(|(lo, hi)| {
                         let (x, y) = if upper { (hi, lo) } else { (lo, hi) };
@@ -5212,6 +5414,40 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 base.extend(more);
                 base.sort_by(|a, b| a.total_cmp(b));
             }
+        }
+        // Between two of the cuts a branch stays in the range or out of it. A stretch that is out
+        // on one side at every eighth sample keeps its first and last: nothing between them could
+        // end up in a piece.
+        if skip && base.len() > 16 {
+            let side = |u: f64| -> i8 {
+                let (sn, cs) = u.sin_cos();
+                match roots_sc(sn, cs) {
+                    Some((lo, hi)) => {
+                        let w = if upper { hi } else { lo };
+                        if w < w0 - 2.0 * pad { -1 } else if w > w1 + 2.0 * pad { 1 } else { 0 }
+                    }
+                    None => 0,
+                }
+            };
+            let mut kept: Vec<f64> = Vec::with_capacity(64);
+            let mut a = 0;
+            for c in cuts.iter().copied().chain(std::iter::once(f64::INFINITY)) {
+                let b = a + base[a..].partition_point(|&u| u <= c);
+                // Ends of the whole range are special to `at` (a turn, an asymptote).
+                let (x, y) = (a.max(1), b.min(base.len() - 1));
+                let out_there = y > x + 8 && {
+                    let sd = side(base[x]);
+                    sd != 0 && side(base[y - 1]) == sd && (x..y).step_by(8).all(|i| side(base[i]) == sd)
+                };
+                if out_there {
+                    kept.extend_from_slice(&base[a..=x]);
+                    kept.extend_from_slice(&base[y - 1..b]);
+                } else {
+                    kept.extend_from_slice(&base[a..b]);
+                }
+                a = b;
+            }
+            base = kept;
         }
         let mut out: Vec<(f64, f64)> = Vec::new();
         let mut prev: Option<((f64, f64), P3)> = None;
@@ -5251,13 +5487,19 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     let mut comps: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut closed_flags: Vec<bool> = Vec::new();
     for &(s, e, st, et) in &ivs {
+        let cuts = cuts_of(s, e);
+        let ends: Vec<(f64, Vec<f64>)> = if (skip && cuts.is_empty()) || linear || !pass_through_on() {
+            Vec::new()
+        } else {
+            [w0, w1].map(|wc| (wc, trig2_roots(&at_level(wc), s, e))).into()
+        };
         if linear {
-            comps.push(branch(s, e, false)?);
+            comps.push(branch(s, e, false, &cuts, &ends)?);
             closed_flags.push(false);
             continue;
         }
-        let lo = branch(s, e, false)?;
-        let hi = branch(s, e, true)?;
+        let lo = branch(s, e, false, &cuts, &ends)?;
+        let hi = branch(s, e, true, &cuts, &ends)?;
         if st && et {
             // A loop: lower forward, upper back.
             let mut l = lo;
@@ -5299,7 +5541,6 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     // Keep the samples inside the face's v range (and on valid nappes); a branch leaving it is
     // split there (outside the face, so no piece of the result lies there).
     let mut out: Vec<Comp> = Vec::new();
-    let pad = 1e-6 * (w1 - w0).abs().max(1.0);
     for (c, closed) in comps.into_iter().zip(closed_flags) {
         let ok = |x: &(f64, f64)| x.1 >= w0 - pad && x.1 <= w1 + pad && on_nappe(ra, point(x.0, x.1), tau) && on_nappe(rb, point(x.0, x.1), tau);
         if c.iter().all(ok) {
@@ -5794,4 +6035,58 @@ mod trig_root_tests {
         // No root.
         assert!(trig2_roots(&[2.0, 1.0, 0.0, 0.5, 0.0], 0.0, 6.3).is_empty());
     }
+}
+
+#[test]
+fn quick_trig_roots_are_the_same_roots() {
+    let mut x = 0.37f64;
+    let mut next = || { x = (x * 997.13 + 0.123).fract(); 2.0 * x - 1.0 };
+    let mut found = 0;
+    for _ in 0..20_000 {
+        let k = [next(), next(), next(), next(), next()];
+        let (a, b) = (trig2_roots(&k, -1.0, 5.0), trig2_roots_to(&k, -1.0, 5.0, true));
+        assert_eq!(a.len(), b.len(), "{k:?}");
+        for (p, q) in a.iter().zip(&b) {
+            assert!((p - q).abs() < 1e-7, "{k:?} {p} {q}");
+        }
+        found += a.len();
+    }
+    assert!(found > 20_000);
+}
+
+#[test]
+fn a_spline_off_a_cylinder_is_clear_and_one_through_it_is_not() {
+    // A bicubic patch bulging as a cylinder of radius 1.01 does, near one of radius 1.
+    let ax = Ax { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+    let knots = |n: usize| crate::geom::Knots { k: [vec![0.0; 4], (1..n - 3).map(|i| i as f64 / (n - 3) as f64).collect(), vec![1.0; 4]].concat(), deg: 3 };
+    let patch = |r: f64, tilt: f64| {
+        let (nu, nv) = (9, 5);
+        let mut pw = Vec::new();
+        for i in 0..nu {
+            for j in 0..nv {
+                let (t, z) = (0.1 * i as f64, 0.25 * j as f64);
+                let q = r + tilt * z;
+                pw.push([q * t.cos(), q * t.sin(), z, 1.0]);
+            }
+        }
+        NurbsS { ku: knots(nu), kv: knots(nv), pw, rational: false, uclosed: false, vclosed: false, patches: Default::default() }
+    };
+    let cyl = Surface::Cyl(ax, 1.0);
+    let ns = patch(1.01, 0.0);
+    // The bound by speeds needs cells of the size of the distance; this one parts it at once.
+    assert!(spline_clear(&ns, &cyl, [0.1, 0.1, 0.2, 0.3], 1e-9));
+    let ns = patch(0.99, 0.02);
+    let mut clear = 0;
+    for i in 0..20 {
+        for j in 0..20 {
+            let b = [i as f64 / 20.0, j as f64 / 20.0, (i + 1) as f64 / 20.0, (j + 1) as f64 / 20.0];
+            if !spline_clear(&ns, &cyl, b, 1e-9) {
+                continue;
+            }
+            clear += 1;
+            let vals: Vec<f64> = (0..=8).flat_map(|k| (0..=8).map(move |l| (k, l))).map(|(k, l)| implicit(&cyl, ns.at(b[0] + (b[2] - b[0]) * k as f64 / 8.0, b[1] + (b[3] - b[1]) * l as f64 / 8.0)).unwrap()).collect();
+            assert!(vals.iter().all(|x| *x > 0.0) || vals.iter().all(|x| *x < 0.0), "{b:?}");
+        }
+    }
+    assert!((200..400).contains(&clear), "{clear}");
 }

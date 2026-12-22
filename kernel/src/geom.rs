@@ -1104,6 +1104,15 @@ impl Surface {
         let mut uv = start;
         let mut first: Option<P3> = None;
         let mut last: Option<P3> = None;
+        // The steps below leave out the surface's curvature (r . S_uu and so on), so away from
+        // the surface they close in by a constant factor only. Once they do so steadily, what the
+        // gradient (r . S_u, r . S_v) changed by over the last step gives the missing term (a
+        // symmetric rank one update e of the matrix).
+        let quick = !crate::budget::env_on!("BZK_NO_FOOT_SECANT");
+        let mut e = [0.0f64; 3];
+        let mut before: Option<(P2, P2, f64)> = None;
+        // The same along a bound of the domain: direction, bound, parameter, gradient.
+        let mut on_bound: Option<(usize, f64, f64, f64)> = None;
         for _it in 0..40 {
             if count_on() {
                 ITERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1125,6 +1134,25 @@ impl Surface {
             } else {
                 (0.0, 0.0)
             };
+            let mut x = x;
+            let mut y = y;
+            if let Some((uv0, g0, s0)) = before.filter(|_| quick) {
+                let (p, q) = (uv[0] - uv0[0], uv[1] - uv0[1]);
+                let z = [g0[0] - ra - ((aa + e[0]) * p + (ab + e[1]) * q), g0[1] - rb - ((ab + e[1]) * p + (bb + e[2]) * q)];
+                let zs = z[0] * p + z[1] * q;
+                if zs.abs() > 1e-8 * (z[0] * z[0] + z[1] * z[1]).sqrt() * (p * p + q * q).sqrt() {
+                    e = [e[0] + z[0] * z[0] / zs, e[1] + z[0] * z[1] / zs, e[2] + z[1] * z[1] / zs];
+                }
+                let plain = len(add(mul(a, x), mul(b, y)));
+                let (h0, h1, h2) = (aa + e[0], ab + e[1], bb + e[2]);
+                let d = h0 * h2 - h1 * h1;
+                if plain < 0.7 * s0 && h0 > 0.2 * aa && h2 > 0.2 * bb && d > 0.1 * det && det > 1e-12 * aa * bb {
+                    let w = ((ra * h2 - rb * h1) / d, (h0 * rb - h1 * ra) / d);
+                    if len(add(mul(a, w.0), mul(b, w.1))) < 4.0 * plain {
+                        (x, y) = w;
+                    }
+                }
+            }
             let old = uv;
             uv[0] += x;
             uv[1] += y;
@@ -1142,13 +1170,27 @@ impl Surface {
             }
             // At a domain bound the step along the other direction alone (the nearest point on
             // the boundary curve).
+            let mut along = |k: usize, g: f64, gg: f64| -> f64 {
+                let (at, x) = (uv[1 - k], old[k]);
+                let mut step = g / gg;
+                if quick {
+                    if let Some((_, _, x0, g0)) = on_bound.filter(|o| o.0 == k && o.1 == at && o.2 != x) {
+                        let slope = (g - g0) / (x - x0);
+                        if slope < -0.2 * gg {
+                            step = -g / slope;
+                        }
+                    }
+                    on_bound = (old[1 - k] == at).then_some((k, at, x, g));
+                }
+                x + step
+            };
             if cv && !cu && aa > 0.0 {
-                uv[0] = old[0] + ra / aa;
+                uv[0] = along(0, ra, aa);
                 if !up && du[0].is_finite() {
                     uv[0] = clampd(uv[0], du);
                 }
             } else if cu && !cv && bb > 0.0 {
-                uv[1] = old[1] + rb / bb;
+                uv[1] = along(1, rb, bb);
                 if !vp && dv[0].is_finite() {
                     uv[1] = clampd(uv[1], dv);
                 }
@@ -1156,6 +1198,7 @@ impl Surface {
             // Converged when the step taken moves the surface point by less than 1e-11 (mm).
             let (x, y) = (uv[0] - old[0], uv[1] - old[1]);
             let step3 = len(add(mul(a, x), mul(b, y)));
+            before = if cu || cv { None } else { Some((old, [ra, rb], step3)) };
             if _it >= 37 && crate::budget::env_on!("BZK_DBGINV") {
                 eprintln!("inv it {} uv {:?} step {:?} step3 {:e} r {:e} dom {:?} {:?}", _it, uv, [x, y], step3, len(r), du, dv);
             }

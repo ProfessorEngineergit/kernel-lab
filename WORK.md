@@ -11,9 +11,9 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1b | local | reference discrepancy | FTC 07 trims and FTC 11 mesh isolated. Both checks still fail. |
 | I2a | local | done | Sparse STEP IDs and name cache verified. |
 | I1a | web | done | Spline pole edges: 307 +6 passes, 1216/1920/4286 import (reference mesh failures as in OCCT). Holdout +18, no new failures. |
-| I1b | web | paused | Unwrap periodic trims beyond one period in abc 785, 2293, 3475. Diagnostic switch BZK_MULTI_TURN; with it 785 and 3475 stop at an open UV wire. |
+| I1b | web | done | Threads and edges off their faces read: 209 of 211 development models. Refused: ctc_02, ctc_05. |
 | B1w | web | paused | Near misses in turned booleans (307, 2862, 3047, 220, ftc_10, 746) need a tolerant exact section. See results.md. |
-| B1c | web | active (base f0b8160) | General coincident surfaces: boss and pocket refusals first (28 development cases). Files: gxsect.rs, gbool.rs. |
+| B1c | web | active (base f0b8160) | Contact, freeform section, speed of booleans and splits; shells whose walls meet; solids from sketches (gcreate). Files: gxsect.rs, gfree.rs, gbool.rs, gsplit.rs, gcreate*, gshell*. |
 | E1a | local | done | Circular and convex polygon taper in the local bridge. |
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
 | E1c | local | done | Convex plates with round bores, either direction. |
