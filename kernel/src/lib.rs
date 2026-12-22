@@ -21,6 +21,7 @@ mod gshell_clear;
 mod gshell_corner;
 mod gshell_joins;
 mod gshell_profile;
+mod gshell_ribbon;
 mod gseam;
 pub mod gsplit;
 mod gsplit_zero;

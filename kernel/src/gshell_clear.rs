@@ -304,13 +304,21 @@ fn nearer(g: &GBrep, s: &Side, p: P3, d: f64) -> bool {
     s.f.wires.iter().flatten().enumerate().any(near) || holds(g, s.f, &s.polys, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
 }
 
+/// Where the two sides come together by design: the inner side's faces that reach the outer side
+/// (ribbons along the edges of an opening), and the points where a wall joins them.
+pub(crate) struct Meet<'a> {
+    pub faces: std::ops::Range<usize>,
+    pub at: &'a [P3],
+}
+
 /// Whether the inner side ig keeps the distance t from the outer one g; the faces `open` (and
 /// their images, of the same numbers) take no part. `margin` is what the models' own tolerances
 /// allow; `dev` is how far the polygons' chords stray from their edges.
-pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], t: f64, margin: f64, dev: f64) -> bool {
+pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], t: f64, margin: f64, dev: f64, meet: &Meet) -> bool {
     let d = t - margin;
-    let (ra, rb) = (rails(g, open), rails(ig, open));
-    let (a, b) = (sides(g, gp, &ra, open, dev), sides(ig, ip, &rb, open, dev));
+    let inner: Vec<usize> = open.iter().copied().chain(meet.faces.clone()).collect();
+    let (ra, rb) = (rails(g, open), rails(ig, &inner));
+    let (a, b) = (sides(g, gp, &ra, open, dev), sides(ig, ip, &rb, &inner, dev));
     let one_way = |ga: &GBrep, a: &[Side], gb: &GBrep, b: &[Side], rb: &[Option<Rail>]| -> bool {
         for t in a {
             let plane = match &t.f.surf {
@@ -320,6 +328,9 @@ pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[V
             let far = |bx: &Bx| apart(&t.bx, bx, d) || beyond(&t.f.surf, bx, d);
             let near = |p: &P3| {
                 let p = *p;
+                if meet.at.iter().any(|&q| dist(p, q) < 1.5 * d) {
+                    return false;
+                }
                 if plane.is_some_and(|(o, n)| dot(sub(p, o), n).abs() >= d) || apart(&t.bx, &[p, p], d) || !nearer(ga, t, p, d) {
                     return false;
                 }

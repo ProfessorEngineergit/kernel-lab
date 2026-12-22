@@ -36,3 +36,28 @@ Development set of 98 cases (dev2). At the start: 36 pass, 3 wrong, 59 refused; 
 - dev2: 1449, 1844, 3338, 3444, 4292 pass, volumes as OCCT's (1e-8, 3338 see above). First set: ftc_09, 1973,
   2016, 2223, 3292, 4346 pass, all of which OCCT fails.
 - Opt-out: BZK_NO_SHELL_CORNER. Tests: kernel/tests/shell_corner.rs.
+
+## An opened face that goes over smoothly into a kept one (gshell_ribbon.rs, kept)
+- The flat top of a rounded box. The opened face stays, the kept one moves, so along their edge the
+  wall ends in a ribbon straight across it. Built for edges that are lines or circles; the next
+  wall of the opening ends the ribbon, or the next ribbon follows. Refused: ribbons that are flat
+  rings or cones (no part to test them on), two opened faces there, slanted or curved end walls.
+- New: dev2 3052, 3578; first set 590, 2679, 3047. Closed forms in kernel/tests/shell_ribbon.rs.
+- OCCT's "pass" on 3578 is a wrong solid: 7698.98 against 5834.646 in closed form (rounded box less
+  rounded box less the opening's slab). Its result is two closed shells which both still have the
+  opened face, with no ribbons; the difference is what the missing ribbons add to the volume
+  integral. The bench gives this case only a range, so it cannot tell. 1584 is the other case only
+  OCCT passes; its result has not been examined.
+- The clearance check leaves out a zone of 1.5 t round the ends of a ribbon, where the walls meet
+  by design. What it no longer sees there is covered by the check below, which is not in the kernel.
+- 170, 2196 now stop at "wires meet", 1178, 1584, 2025, 3820 at concave edges beside the opening.
+- Opt-out: BZK_NO_SHELL_RIBBON.
+
+## Wall thickness, checked from outside
+- A scratch program on OCCT's distance code: 7 x 7 points on every face of a result lie on the
+  original solid, or exactly t from the nearest kept face; within 1.01 t of the opening others are
+  allowed and counted. It fails when given a wrong t. Tolerance 1e-3 t + 1e-5.
+- All passes of dev2 and all imported ones of the first set hold, nearly all to 1e-13 (worst
+  1e-6), but one: 630 has points at up to 3.51 instead of 3.175 where the hollow follows a drill
+  tip, since a moved cone keeps its sharp apex. OCCT's result is the same there and in volume (1e-9).
+- Limits: faces narrower than the grid get no sample; the synthetic cases were not run through it.

@@ -616,6 +616,23 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     };
     let g = clean.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
+    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+        for (fi, f) in g.faces.iter().enumerate() {
+            let cn = |c: &Curve| match c {
+                Curve::Line { .. } => "line".to_string(),
+                Curve::Circle { r, .. } => format!("circle {r:.4}"),
+                Curve::Ellipse { a, b, .. } => format!("ellipse {a:.4} {b:.4}"),
+                Curve::Nurbs(n) => format!("spline deg {} poles {} rational {} periodic {}", n.kn.deg, n.pw.len(), n.rational, n.periodic),
+            };
+            let what = match &f.surf {
+                Surface::Nurbs(n) => format!("spline {}x{} poles {} rational {}", n.ku.deg, n.kv.deg, n.pw.len(), n.rational),
+                Surface::Extrusion(c, _) => format!("extruded {}", cn(c)),
+                Surface::Revolution(c, ..) => format!("revolved {}", cn(c)),
+                _ => continue,
+            };
+            eprintln!("free-form f{fi}{} t {t:.4} of {scale:.4}: {what}, edges {:?}", if open.contains(&fi) { " (open)" } else { "" }, f.wires.iter().flatten().map(|u| g.edges[u.0].curve.as_ref().map_or("-".into(), cn)).collect::<Vec<_>>());
+        }
+    }
     let h = 1e-7 * scale;
     let tol = (1e-9 * scale).max(1e-7);
     let ef = edge_faces(g);
@@ -651,6 +668,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let poles_ok = std::env::var_os("BZK_NO_SHELL_POLES").is_none();
     // Edge kinds.
     let mut kinds = vec![Kind::Convex; g.edges.len()];
+    // Edges where an opened face goes over smoothly into a kept one.
+    let mut tangent_open: Vec<usize> = Vec::new();
     for (e, ed) in g.edges.iter().enumerate() {
         let uses = &ef[e];
         if ed.curve.is_none() && uses.len() == 1 && poles_ok {
@@ -692,8 +711,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         };
 
         if kinds[e] == Kind::Tangent && d_of(uses[0].0) != d_of(uses[1].0) {
-            return Err("shell: an opened face is tangent to a kept one".into());
+            tangent_open.push(e);
         }
+    }
+    if !tangent_open.is_empty() && std::env::var_os("BZK_NO_SHELL_RIBBON").is_some() {
+        return Err("shell: an opened face is tangent to a kept one".into());
     }
 
     // New vertices: on every offset face at the vertex, and on the moved tangent and seam edges.
@@ -735,11 +757,20 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     for &e in &ring_edges {
         split[g.edges[e].v0] = true;
     }
+    let added: Vec<P3> = joins.pts[g.verts.len()..].iter().map(|p| p.unwrap()).collect();
+    let (ribbons, ribbon_verts, more) = crate::gshell_ribbon::plan(&cx, &tangent_open, g.verts.len() + added.len(), &mut endv)?;
+    if ribbon_verts.iter().any(|x| split[x.0]) {
+        return Err("shell: a pipe ends at a tangent edge of an opened face".into());
+    }
     let mut nv: Vec<P3> = Vec::with_capacity(g.verts.len());
     for (v, gv) in g.verts.iter().enumerate() {
         let p = gv.p;
         if split[v] {
             nv.push(joins.pts[v].unwrap_or(p));
+            continue;
+        }
+        if let Some(x) = ribbon_verts.iter().find(|x| x.0 == v) {
+            nv.push(x.1);
             continue;
         }
         if let Some(q) = moved_apex(g, &vfaces[v], &vedges[v], &surfs, p, tol)? {
@@ -809,7 +840,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         nv.push(q);
     }
 
-    let mut extra: Vec<P3> = joins.pts[g.verts.len()..].iter().map(|p| p.unwrap()).collect();
+    let mut extra: Vec<P3> = added;
+    extra.extend(more);
     // Rings: closed concave circles (a boss on a face) get a torus round them.
     struct Ring {
         e: usize,
@@ -936,6 +968,16 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
             continue;
         };
+        if let Some(rb) = ribbons.iter().find(|r| r.e == e) {
+            let (a, b) = (rb.moved.project(vpos(ed.v0), Some(ed.t0)), rb.moved.project(vpos(ed.v1), Some(ed.t1)));
+            if !(dist(rb.moved.at(a), rb.moved.at(0.5 * (a + b))) > 5.0 * tol) || b <= a {
+                return Err("shell: an edge of the offset turns".into());
+            }
+            let ne = &mut ig.edges[e];
+            (ne.curve, ne.t0, ne.t1, ne.tol) = (Some(rb.moved.clone()), a, b, tol);
+            ne.pcs.retain(|x| x.0 == rb.k);
+            continue;
+        }
         let (fa, fb) = (ef[e][0].0, ef[e][1].0);
         let ns = 6;
         let mut qs: Vec<P3> = Vec::new();
@@ -1066,7 +1108,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             ig.edges[e].pcs = pcs;
             continue;
         }
-        for (fi, pc, pc2) in &old.pcs {
+        for (fi, pc, pc2) in old.pcs.iter().filter(|x| !ribbons.iter().any(|r| r.e == e && r.o == x.0)) {
             let start = pc.at(old.t0);
             if let (Surface::Extrusion(_, dir), Curve::Line { d, .. }) = (&surfs[*fi], &c) {
                 if len(cross(*d, *dir)) < 1e-12 {
@@ -1318,6 +1360,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             ig.edges[e].pcs.push((fi, np, None));
         }
     }
+    let nr = ig.faces.len();
+    let tops = crate::gshell_ribbon::build(&cx, &mut ig, &ribbons)?;
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
     // Walls close together, or a rim, must not seem to meet for the chords of their edges.
     let dev = t / 20.0;
@@ -1348,8 +1392,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if dirs.iter().any(|&d| d != (1, 1) && d != (0, 0)) {
         return Err("shell: faces of the offset do not fit together".into());
     }
+    // Along a ribbon the inner side comes up to the outer one.
+    let meet: Vec<P3> = ribbons.iter().flat_map(|r| r.ends.iter().map(|s| ig.verts[s.w].p)).collect();
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
-    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev) {
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet }) {
         return Err("shell: the offset comes too near to another wall".into());
     }
 
@@ -1386,6 +1432,43 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             out.faces.push(nf);
         }
     }
+    // An edge with a ribbon is cut where the ribbon ends: the parts beside it belong to the rim.
+    // (The ribbon's own edge there is the middle part.)
+    let mut parts: Vec<[Option<usize>; 2]> = Vec::new();
+    for (rb, &top) in ribbons.iter().zip(&tops) {
+        let ed = &g.edges[rb.e];
+        let ends = [(ed.v0, ed.t0), (ed.v1, ed.t1)];
+        let mut part = [None; 2];
+        for i in 0..2 {
+            let s = &rb.ends[i];
+            if s.wall.is_some() {
+                let (a, b) = ((ends[i].0, ends[i].1), (s.w + nvg, s.t));
+                let ((v0, t0), (v1, t1)) = if i == 0 { (a, b) } else { (b, a) };
+                out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new(), ..ed.clone() });
+                part[i] = Some(out.edges.len() - 1);
+            } else {
+                // Its end is the solid's own vertex.
+                for e in out.edges.iter_mut() {
+                    for v in [&mut e.v0, &mut e.v1] {
+                        if *v == s.w + nvg {
+                            *v = ends[i].0;
+                        }
+                    }
+                }
+            }
+        }
+        for w in out.faces[gmap[rb.k]].wires.iter_mut() {
+            if let Some(at) = w.iter().position(|u| u.0 == rb.e) {
+                let fw = w[at].1;
+                let mut run: Vec<(usize, bool)> = [part[0], Some(top + neg), part[1]].into_iter().flatten().map(|e| (e, fw)).collect();
+                if !fw {
+                    run.reverse();
+                }
+                w.splice(at..=at, run);
+            }
+        }
+        parts.push(part);
+    }
     // Rims: the opened face of g with the offset's outer wire as a hole, and per hole of the
     // opened face a ring between the offset's hole (outer) and the face's own hole.
     // (edge, face of g or offset) -> rim face, for the parameter curves.
@@ -1398,12 +1481,51 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         let rev_wire = |w: &Vec<(usize, bool)>| -> Vec<(usize, bool)> { w.iter().rev().map(|&(e, fw)| (e + neg, !fw)).collect() };
         // The outer wire: counter-clockwise in parameter space (not always stored first).
+        let ribbon_at = |e: usize| ribbons.iter().position(|r| r.e == e && r.o == fo);
+        let whole = |k: usize| !f.wires[k].iter().any(|u| ribbon_at(u.0).is_some());
+        // A wire with ribbons leaves a rim along each run of the edges between them.
+        for k in (0..f.wires.len()).filter(|&k| !whole(k)) {
+            let (w, iw) = (&f.wires[k], &fi.wires[k]);
+            let n = w.len();
+            for a in 0..n {
+                let (Some(ra), None) = (ribbon_at(w[a].0), ribbon_at(w[(a + 1) % n].0)) else { continue };
+                let m = (2..=n).find(|&m| ribbon_at(w[(a + m) % n].0).is_some()).ok_or("shell: an opened face changed")?;
+                let b = (a + m) % n;
+                let rb = ribbon_at(w[b].0).unwrap();
+                // The end of the first ribbon's edge, the run, the start of the next one's.
+                let (Some(pa), Some(pb)) = (parts[ra][w[a].1 as usize], parts[rb][!w[b].1 as usize]) else {
+                    return Err("shell: a rim without a wall at its end".into());
+                };
+                let mut lp = vec![(pa, w[a].1)];
+                lp.extend((1..m).map(|j| w[(a + j) % n]));
+                lp.push((pb, w[b].1));
+                for j in (1..m).rev() {
+                    let (e, fw) = iw[(a + j) % n];
+                    lp.push((e + neg, !fw));
+                }
+                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp], tol: f.tol };
+                let mut polys_of = out.clone();
+                for &(e, src) in [(pa, w[a].0), (pb, w[b].0)].iter() {
+                    polys_of.edges[e].pcs = g.edges[src].pcs.clone();
+                }
+                let pr = wire_polys(&polys_of, &rim, dev);
+                if !wires_clear(&pr) || !(area(&pr[0]) > 0.0) {
+                    return Err("shell: the rim between two ribbons folds".into());
+                }
+                let ri = out.faces.len();
+                for &(e, _) in &rim.wires[0] {
+                    rim_of.push((e, ri));
+                }
+                out.faces.push(rim);
+            }
+        }
         let fpolys = wire_polys(g, f, dev);
         let outs: Vec<usize> = (0..fpolys.len()).filter(|&k| area(&fpolys[k]) > 0.0).collect();
         if outs.len() != 1 {
             return Err("shell: an opened face without a single outer wire".into());
         }
         let ko = outs[0];
+        if whole(ko) {
         let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol };
         let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {
@@ -1420,7 +1542,8 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             rim_of.push((e + neg, mi));
         }
         out.faces.push(main);
-        for k in (0..f.wires.len()).filter(|&k| k != ko) {
+        }
+        for k in (0..f.wires.len()).filter(|&k| k != ko && whole(k)) {
             let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol };
             let pr = wire_polys(&out, &ring, dev);
             if !wires_clear(&pr) || area(&pr[0]) <= 0.0 || area(&pr[1]) >= 0.0 || !poly_in(&pr[0], pr[1][0]) {
@@ -1452,6 +1575,20 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         e.pcs = pcs;
     }
+    // The cut edges keep their parameters on the faces beside them.
+    for ((rb, part), &top) in ribbons.iter().zip(&parts).zip(&tops) {
+        for (f, pc, pc2) in &g.edges[rb.e].pcs {
+            for &e in part.iter().flatten() {
+                let to = if *f == rb.k { Some(gmap[rb.k]) } else { rim_of.iter().find(|x| x.0 == e).map(|x| x.1) };
+                if let Some(to) = to {
+                    out.edges[e].pcs.push((to, pc.clone(), pc2.clone()));
+                }
+            }
+            if *f == rb.k {
+                out.edges[top + neg].pcs.push((gmap[rb.k], pc.clone(), pc2.clone()));
+            }
+        }
+    }
     out.shells = vec![(0..out.faces.len()).collect()];
     out.solids = vec![vec![0]];
     crate::gfillet::compact(&mut out);
@@ -1478,6 +1615,15 @@ fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize]
         None => "-".into(),
     };
     eprintln!("t {t} faces {} edges {} open {open:?}", g.faces.len(), g.edges.len());
+    for &o in open {
+        for w in &g.faces[o].wires {
+            eprintln!("  opened wire");
+            for &(e, _) in w {
+                let k = ef[e].iter().map(|u| u.0).find(|&f| f != o).unwrap_or(o);
+                eprintln!("    e{e} {:?} {} | f{k} {} rev {}", kinds[e], cn(&g.edges[e].curve), sn(&g.faces[k].surf), g.faces[k].rev);
+            }
+        }
+    }
     for (fi, f) in g.faces.iter().enumerate() {
         eprintln!("  f{fi} {} rev {} wires {:?}", sn(&f.surf), f.rev, f.wires.iter().map(|w| w.iter().map(|u| u.0).collect::<Vec<_>>()).collect::<Vec<_>>());
     }
