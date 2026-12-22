@@ -40,7 +40,7 @@ pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
     })
 }
 
-fn grad(s: &Surface, p: P3, h: f64) -> P3 {
+pub(crate) fn grad(s: &Surface, p: P3, h: f64) -> P3 {
     let mut g = [0.0; 3];
     for k in 0..3 {
         let (mut a, mut b) = (p, p);
@@ -98,7 +98,7 @@ fn solve3(m: [[f64; 3]; 3], b: P3) -> Option<P3> {
 }
 
 /// A constraint on a point: an offset surface (zero set of its signed distance) or a plane.
-enum Con<'a> {
+pub(crate) enum Con<'a> {
     Surf(&'a Surface),
     Plane(P3, P3),
     /// Distance from an axis (o, unit z) equal to r.
@@ -137,7 +137,7 @@ impl Con<'_> {
 /// Damped Gauss-Newton on the constraints from p0. Returns the point and the smallest
 /// eigenvalue of J^T J relative to its largest (rank: near zero when the solution is not
 /// isolated).
-fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
+pub(crate) fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
     let h = 1e-7 * scale;
     let mut p = p0;
     for _ in 0..100 {
@@ -169,8 +169,8 @@ fn solve_point(cons: &[Con], p0: P3, scale: f64) -> Option<(P3, f64)> {
             break;
         }
     }
-    let worst = cons.iter().map(|c| c.f(p).abs()).fold(0.0, f64::max);
-    if worst > 1e-9 * scale {
+    // Not a number is no solution either.
+    if !cons.iter().all(|c| c.f(p).abs() <= 1e-9 * scale) {
         return None;
     }
     // Conditioning: smallest over largest eigenvalue of J^T J (via the characteristic cubic).
@@ -601,6 +601,20 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if g.solids.len() != 1 || g.solids[0].len() != 1 || g.shells.len() != 1 {
         return Err("shell: one solid with one shell only".into());
     }
+    // An imported solid may carry vertices and edges no face uses.
+    let mut used = vec![false; g.verts.len()];
+    for &(e, _) in g.faces.iter().flat_map(|f| f.wires.iter().flatten()) {
+        used[g.edges[e].v0] = true;
+        used[g.edges[e].v1] = true;
+    }
+    let clean = if used.iter().all(|&u| u) {
+        None
+    } else {
+        let mut c = g.clone();
+        crate::gfillet::compact(&mut c);
+        Some(c)
+    };
+    let g = clean.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
     let h = 1e-7 * scale;
     let tol = (1e-9 * scale).max(1e-7);
@@ -1103,6 +1117,30 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             return Err("shell: side edges of a join are not in one wire".into());
         }
     }
+    for p in &joins.paths {
+        let mut done = false;
+        for w in ig.faces[p.f].wires.iter_mut() {
+            let n = w.len();
+            // The wire of a reversed face runs the other way round.
+            let at = (0..n).find_map(|k| {
+                let ((a, af), (b, bf)) = (w[k], w[(k + 1) % n]);
+                let (x, y) = ((a, af as usize), (b, !bf as usize));
+                if (x, y) == (p.i, p.o) { Some((k, true)) } else if (y, x) == (p.i, p.o) { Some((k, false)) } else { None }
+            });
+            let Some((k, fw)) = at else { continue };
+            let mut run: Vec<(usize, bool)> = p.cuts.iter().map(|&(c, f)| (cut_edges[c], f)).collect();
+            if !fw {
+                run.reverse();
+                run.iter_mut().for_each(|u| u.1 = !u.1);
+            }
+            w.splice(k + 1..k + 1, run);
+            done = true;
+            break;
+        }
+        if !done {
+            return Err("shell: side edges of a join are not in one wire".into());
+        }
+    }
     let mut cut_uses: Vec<Vec<bool>> = vec![Vec::new(); joins.cuts.len()];
     for j in &joins.pipes {
         let ed = &g.edges[j.e];
@@ -1156,6 +1194,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
                     let across = &joins.cuts[j.ends[0].chain[0].0];
                     let vh = uv(across.curve.at(0.5 * (across.t0 + across.t1)), [0.0, 0.0])[1];
                     let m = uv(c.at(0.5 * (re.t0 + re.t1)), [0.5 * (ed.t0 + ed.t1), vh]);
+                    if let Curve::Nurbs(_) = c {
+                        let start = uv(c.at(re.t0), [m[0], vh]);
+                        let pc = pcurve(c, re.t0, re.t1, &j.surf, 1e-9 * scale, Some(start)).0;
+                        let (a0, a1) = (pc.at(re.t0), pc.at(re.t1));
+                        let (uv0, uv1, w0, w1) = if fw { (a0, a1, re.v0, re.v1) } else { (a1, a0, re.v1, re.v0) };
+                        uses.push(crate::gbool::Use { e, fw, pc, pc2: None, v0: w0, v1: w1, uv0, uv1 });
+                        continue;
+                    }
                     let (a, b) = (uv(c.at(re.t0), [m[0], vh]), uv(c.at(re.t1), [m[0], vh]));
                     let dt = re.t1 - re.t0;
                     let d = [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
@@ -1259,6 +1305,15 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             }
             let re = &ig.edges[e];
             let hint = ring_src.iter().find(|x| x.0 == e).and_then(|&(_, src)| g.edges[src].pcs.iter().find(|x| x.0 == fi).map(|x| x.1.at(g.edges[src].t0)));
+            // A cut across a pipe lies next to the edge that ended at its corner.
+            let hint = hint.or_else(|| {
+                let c = cut_edges.iter().position(|&x| x == e)?;
+                let p = joins.paths.iter().find(|p| p.f == fi && p.cuts.iter().any(|x| x.0 == c))?;
+                [p.i, p.o].into_iter().find_map(|(x, k)| {
+                    let ed = &g.edges[x];
+                    ed.pcs.iter().find(|y| y.0 == fi && y.2.is_none()).map(|y| y.1.at(if k == 0 { ed.t0 } else { ed.t1 }))
+                })
+            });
             let (np, _) = pcurve(re.curve.as_ref().unwrap(), re.t0, re.t1, &ig.faces[fi].surf, 1e-9 * scale, hint);
             ig.edges[e].pcs.push((fi, np, None));
         }
@@ -1401,6 +1456,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     out.solids = vec![vec![0]];
     crate::gfillet::compact(&mut out);
     out.fix_tolerances();
+    crate::gshell_check::sound(&out, g)?;
     Ok(out)
 }
 
