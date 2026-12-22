@@ -3528,5 +3528,10 @@ above): the largest group of wrong results was six models whose import is invali
 surface that was itself fitted to an arc in equal pieces, the parameter curve was checked at regular
 fractions, exactly where the surface meets the arc. Between them it strays by 0.6 to 2.2e-6, above the
 tolerance written on the edge. The deviation is now also measured at irregular places (multiples of
-the golden ratio; off: BZK_NO_BETWEEN). All six imports are valid now. Regression: pending.
+the golden ratio; off: BZK_NO_BETWEEN). All six imports are valid now. Regression
+of the merged build m34 on the development set: booleans, splits and 12 holes against m28: nothing lost,
+9 more pass (2 oblique, 746 mid, 3815 both, 307 boss and pocket, ftc_10 fuse, intersect, split-mid),
+ftc_10 cut-turned-copy goes from refused to counted wrong (thin wedge, as logged for 746 and 2). Import,
+STEP and mesh against dev-m0: no status changed (3, 0 and 3 counted wrong, as before). Unit and
+integration tests pass.
 Tool: bench/tools/edgedev.cpp lists edges that stray from their parameter curves beyond their tolerance.
