@@ -874,6 +874,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             }
         }
     }
+    let shared = m.pos.len();
     let dbg = crate::budget::env_on!("BZK_DEBUG_TESS");
     for (fi, f) in b.faces.iter().enumerate() {
         crate::budget::check("tessellate")?;
@@ -1553,5 +1554,67 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             eprintln!("tess face {fi} tris<{} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", m.idx.len() / 3, std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
         }
     }
+    if output != Output::Labeled {
+        drop_opposite(&mut m, shared);
+    }
     Ok(m)
+}
+
+/// Where two faces meet almost flat, both may cut the same ear off a curved edge: one triangle
+/// twice, in opposite directions, on corners of edges only (those below `shared`). Such a pair
+/// encloses nothing and leaves its sides with four triangles; without it the mesh stays closed.
+fn drop_opposite(m: &mut Mesh, shared: usize) {
+    if crate::budget::env_on!("BZK_NO_DROP_EARS") {
+        return;
+    }
+    let n = m.idx.len() / 3;
+    // Rotated to start at the smallest corner, the rest ordered; true where that turns it over.
+    let mut ears: Vec<([u32; 3], bool, usize)> = Vec::new();
+    for t in 0..n {
+        let v = [m.idx[3 * t], m.idx[3 * t + 1], m.idx[3 * t + 2]];
+        if v.iter().all(|&i| (i as usize) < shared) {
+            let k = (0..3).min_by_key(|&k| v[k]).unwrap();
+            let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+            ears.push(([a, b.min(c), b.max(c)], b > c, t));
+        }
+    }
+    ears.sort_unstable();
+    let mut gone = vec![false; n];
+    let mut any = 0;
+    for w in ears.chunk_by(|x, y| x.0 == y.0) {
+        if w.len() == 2 && w[0].1 != w[1].1 {
+            gone[w[0].2] = true;
+            gone[w[1].2] = true;
+            any += 2;
+        }
+    }
+    if any == 0 || any == n {
+        return;
+    }
+    let mut keep = gone.iter().flat_map(|g| [!g; 3]);
+    m.idx.retain(|_| keep.next().unwrap());
+    let labelled = m.tri_uv.len() == n;
+    let mut keep = gone.iter().map(|g| !g);
+    m.tri_face.retain(|_| keep.next().unwrap());
+    if labelled {
+        let mut keep = gone.iter().map(|g| !g);
+        m.tri_uv.retain(|_| keep.next().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod ear_tests {
+    use super::*;
+
+    #[test]
+    fn opposite_ears_go_and_the_mesh_stays_closed() {
+        // A tetrahedron whose edge 0-1 has a point 4 in the middle, and the ear 0 4 1 on both sides.
+        let mut m = Mesh::default();
+        m.pos = vec![[0.0; 3]; 5];
+        m.idx = vec![0, 4, 1, 1, 4, 0, 0, 1, 2, 1, 0, 3, 0, 2, 3, 1, 3, 2];
+        m.tri_face = vec![0, 1, 0, 1, 2, 3];
+        drop_opposite(&mut m, 5);
+        assert_eq!(m.idx, vec![0, 1, 2, 1, 0, 3, 0, 2, 3, 1, 3, 2]);
+        assert_eq!(m.tri_face, vec![0, 1, 2, 3]);
+    }
 }

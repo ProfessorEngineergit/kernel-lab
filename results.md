@@ -4096,3 +4096,9 @@ is on one side, one for the volume that the partition check compares its drift w
   All new ones are volume misses against the reference taken from OCCT's import, which itself depends on the
   reference point there (see the table above); 130 split-oblique (check mesh not manifold) failed before. They stay counted as wrong; no reference was changed.
 
+### Display mesh: ears cut on both sides of an edge (2026-12-22, web)
+
+dev2 2562 had one mesh edge with four triangles: where two faces meet almost flat along a curved edge, both had cut
+the same ear off it, one triangle twice in opposite directions. `tess::drop_opposite` removes such pairs (they enclose
+nothing, every side loses one use in each direction). 2562 tessellate now passes, no other status changed on 204
+models; time unchanged when runs alternate. Off: BZK_NO_DROP_EARS.
