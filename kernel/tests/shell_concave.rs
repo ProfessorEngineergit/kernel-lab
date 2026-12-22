@@ -4,7 +4,7 @@
 use bzk::{
     gbool::{BoolOp, boolean},
     gbrep::{GBrep, GEdge, GFace, GVert},
-    geom::{Ax, Curve, P3, PCurve, Surface},
+    geom::{Ax, Curve, Nurbs, P3, PCurve, Surface, len, sub, unit},
     gfillet::blend,
     gmass::volume,
     gprim::{box_brep, cylinder_brep, from_poly, sphere_brep},
@@ -201,4 +201,69 @@ fn poles_move_with_their_faces() {
     // A hollow of radius 4 in the top, its pole below, grows to radius 5 under a top 1 lower.
     let g = op(&block([-10., -10., 0.], [10., 10., 20.]), &sphere_brep([0., 0., 20.], Z, X, 4.), BoolOp::Cut);
     check(&g, 0., 1., 18. * 18. * 19. - (250. / 3. * PI - PI * (25. - 1. / 3.)), 2 * 7 - 1);
+}
+
+/// Over |x| < 5 and 0 < z < 6 the solid between y = 0 and y = 8 + a (x^3 / 3 - 25 x).
+fn wavy(a: f64) -> GBrep {
+    let y = |x: f64| 8. + a * (x * x * x / 3. - 25. * x);
+    let dy = |x: f64| a * (x * x - 25.);
+    // The cubic as one Bezier piece over x.
+    let spline = |z: f64| {
+        let poles = [[-5., y(-5.), z], [-5. / 3., y(-5.) + dy(-5.) * 10. / 3., z], [5. / 3., y(5.) - dy(5.) * 10. / 3., z], [5., y(5.), z]];
+        Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &[0., 1.], &[4, 4])))
+    };
+    let p: Vec<P3> = [0., 6.].iter().flat_map(|&z| [[-5., 0., z], [5., 0., z], [5., y(5.), z], [-5., y(-5.), z]]).collect();
+    let line = |i: usize, j: usize, pcs| {
+        let w = sub(p[j], p[i]);
+        GEdge { curve: Some(Curve::Line { p: p[i], d: unit(w) }), t0: 0., t1: len(w), v0: i, v1: j, tol: 1e-7, pcs }
+    };
+    let wave = |i: usize, z: f64| {
+        let pc = PCurve::Line { o: [0., z], d: [1., 0.] };
+        GEdge { curve: Some(spline(z)), t0: 0., t1: 1., v0: i + 3, v1: i + 2, tol: 1e-7, pcs: vec![(5, pc, None)] }
+    };
+    let up = |u: f64| vec![(5, PCurve::Line { o: [u, 0.], d: [0., 1.] }, None)];
+    let mut edges = Vec::new();
+    for (i, z) in [(0, 0.), (4, 6.)] {
+        edges.extend([line(i, i + 1, vec![]), line(i + 1, i + 2, vec![]), wave(i, z), line(i, i + 3, vec![])]);
+    }
+    edges.extend([line(0, 4, vec![]), line(1, 5, vec![]), line(2, 6, up(1.)), line(3, 7, up(0.))]);
+    let flat = |i: usize, n: P3, w: [(usize, bool); 4]| GFace { surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w.to_vec()], tol: 1e-7 };
+    let faces = vec![
+        flat(0, [0., 0., -1.], [(3, true), (2, true), (1, false), (0, false)]),
+        flat(4, Z, [(4, true), (5, true), (6, false), (7, false)]),
+        flat(0, [0., -1., 0.], [(0, true), (9, true), (4, false), (8, false)]),
+        flat(1, X, [(1, true), (10, true), (5, false), (9, false)]),
+        flat(0, [-1., 0., 0.], [(3, false), (8, true), (7, true), (11, false)]),
+        GFace { surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(10, true), (6, false), (11, false), (2, true)]], tol: 1e-7 },
+    ];
+    let verts = p.iter().map(|&p| GVert { p, tol: 1e-7 }).collect();
+    GBrep { verts, edges, faces, shells: vec![(0..6).collect()], solids: vec![vec![0]] }
+}
+
+#[test]
+fn a_spline_wall_moves_along_its_normals() {
+    let a = 0.04;
+    let g = wavy(a);
+    assert!((volume(&g).unwrap() - 480.).abs() < 1e-8);
+    // The moved wall: from (x, y) one step against the upward normal.
+    let at = |x: f64| {
+        let d = a * (x * x - 25.);
+        let l = (1. + d * d).sqrt();
+        [x + d / l, 8. + a * (x * x * x / 3. - 25. * x) - 1. / l]
+    };
+    let reach = |x0: f64| {
+        let (mut lo, mut hi) = (-5., 5.);
+        for _ in 0..80 {
+            let m = 0.5 * (lo + hi);
+            if at(m)[0] < x0 { lo = m } else { hi = m }
+        }
+        lo
+    };
+    let (x0, x1) = (reach(-4.), reach(4.));
+    let n = 20000;
+    let point = |k: usize| at(x0 + (x1 - x0) * k as f64 / n as f64);
+    let area: f64 = (0..n).map(|k| (point(k + 1)[0] - point(k)[0]) * (0.5 * (point(k)[1] + point(k + 1)[1]) - 1.)).sum();
+    check(&g, 0., 1., area * 5., 2 * 6 - 1);
+    // Moved in by more than its smallest radius of curvature, the wall would fold.
+    assert!(shell(&wavy(0.12), &[0], 1.9).is_err());
 }

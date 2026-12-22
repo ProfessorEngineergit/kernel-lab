@@ -16,6 +16,7 @@ mod grim;
 pub mod gshell;
 mod gshell_clear;
 mod gshell_joins;
+mod gshell_profile;
 mod gseam;
 pub mod gsplit;
 pub mod gxsect;

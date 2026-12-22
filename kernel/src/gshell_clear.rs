@@ -53,7 +53,7 @@ struct Poly<'a> {
     arcs: Vec<(P2, P2, P2, f64)>,
 }
 
-fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2]) -> Poly<'a> {
+fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2], dev: f64) -> Poly<'a> {
     let n = pts.len();
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for q in pts {
@@ -76,7 +76,7 @@ fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2]) -> Poly<'a> {
         };
         // As many chords as wire_polys gives the edge; those of a line stand for themselves.
         let line = matches!(c, Curve::Line { .. });
-        let m = if line { 4 } else { 32 };
+        let m = crate::gshell::chords(&g.edges[e], c, dev);
         for k in start..if line { start } else { start + m } {
             let (a, b) = (pts[k], pts[(k + 1) % n]);
             let d = [b[0] - a[0], b[1] - a[1]];
@@ -215,7 +215,7 @@ fn rails(g: &GBrep, skip: &[usize]) -> Vec<Option<Rail>> {
     out
 }
 
-fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], skip: &[usize]) -> Vec<Side<'a>> {
+fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], skip: &[usize], dev: f64) -> Vec<Side<'a>> {
     let mut out = Vec::new();
     for (fi, f) in g.faces.iter().enumerate() {
         if skip.contains(&fi) {
@@ -239,7 +239,7 @@ fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], sk
             let m = 0.15 * dist(bx[0], bx[1]);
             widen(&mut bx, m);
         }
-        out.push(Side { f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p)).collect(), inner: std::cell::OnceCell::new(), bx, ebx });
+        out.push(Side { f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p, dev)).collect(), inner: std::cell::OnceCell::new(), bx, ebx });
     }
     out
 }
@@ -305,11 +305,11 @@ fn nearer(g: &GBrep, s: &Side, p: P3, d: f64) -> bool {
 
 /// Whether the inner side ig keeps the distance t from the outer one g; the faces `open` (and
 /// their images, of the same numbers) take no part. `margin` is what the models' own tolerances
-/// allow.
-pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], t: f64, margin: f64) -> bool {
+/// allow; `dev` is how far the polygons' chords stray from their edges.
+pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[Vec<Vec<P2>>], open: &[usize], t: f64, margin: f64, dev: f64) -> bool {
     let d = t - margin;
     let (ra, rb) = (rails(g, open), rails(ig, open));
-    let (a, b) = (sides(g, gp, &ra, open), sides(ig, ip, &rb, open));
+    let (a, b) = (sides(g, gp, &ra, open, dev), sides(ig, ip, &rb, open, dev));
     let one_way = |ga: &GBrep, a: &[Side], gb: &GBrep, b: &[Side], rb: &[Option<Rail>]| -> bool {
         for t in a {
             let plane = match &t.f.surf {

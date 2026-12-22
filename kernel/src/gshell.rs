@@ -35,6 +35,7 @@ pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
             let q = a.local(p);
             (q[0].hypot(q[1]) - rr).hypot(q[2]) - r
         }
+        Surface::Extrusion(c, d) if matches!(**c, Curve::Nurbs(_)) => crate::gshell_profile::distance(c, *d, p),
         _ => return None,
     })
 }
@@ -51,7 +52,8 @@ fn grad(s: &Surface, p: P3, h: f64) -> P3 {
 }
 
 /// The surface moved by `d` along the face's outward normal (n_out at the sample point p).
-fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64) -> R<Surface> {
+/// `span` is the face's range of the first parameter, `tol` what a fitted surface may be off by.
+fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (f64, f64), tol: f64) -> R<Surface> {
     let sigma = if dot(grad(s, p, h), n_out) >= 0.0 { 1.0 } else { -1.0 };
     let k = sigma * d;
     let pos = |r: f64| -> R<f64> {
@@ -67,6 +69,9 @@ fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64) -> R<Surface> {
         Surface::Cone(a, r, ang) => Surface::Cone(*a, r + k / ang.cos(), *ang),
         Surface::Sphere(a, r) => Surface::Sphere(*a, pos(r + k)?),
         Surface::Torus(a, rr, r) => Surface::Torus(*a, *rr, pos(r + k)?),
+        Surface::Extrusion(c, dir) if std::env::var_os("BZK_NO_SHELL_PROFILE").is_none() => {
+            Surface::Extrusion(Box::new(crate::gshell_profile::moved(c, *dir, k, span.0, span.1, tol)?), *dir)
+        }
         _ => return Err("shell: a face of this kind cannot be offset yet".into()),
     })
 }
@@ -300,9 +305,24 @@ fn bbox_diag(g: &GBrep) -> f64 {
     dist(lo, hi).max(1e-9)
 }
 
+/// Chords for an edge so that none strays from its curve by more than `dev` (32 at least where it
+/// bends; 4 on a line).
+pub(crate) fn chords(ed: &GEdge, c: &Curve, dev: f64) -> usize {
+    if matches!(c, Curve::Line { .. }) {
+        return 4;
+    }
+    let at = |k: usize| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 64.0);
+    let sag = match c {
+        Curve::Circle { r, .. } => r * (1.0 - ((ed.t1 - ed.t0) / 64.0).cos()),
+        _ if dev.is_finite() => (0..32).map(|k| dist(at(2 * k + 1), mul(add(at(2 * k), at(2 * k + 2)), 0.5))).fold(0.0, f64::max),
+        _ => 0.0,
+    };
+    32 * ((sag / dev).sqrt().ceil().clamp(1.0, 32.0) as usize)
+}
+
 /// Sampled parameter-space polygons of a face's wires (3D samples inverted on the surface,
 /// unwrapped along each wire).
-fn wire_polys(g: &GBrep, f: &GFace) -> Vec<Vec<P2>> {
+fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
     let mut polys = Vec::new();
     for w in &f.wires {
         let mut poly: Vec<P2> = Vec::new();
@@ -325,7 +345,7 @@ fn wire_polys(g: &GBrep, f: &GFace) -> Vec<Vec<P2>> {
                 // The wire may start at a pole, whose angle only the way from it tells.
                 hint = Some(f.surf.invert(c.at(0.5 * (ed.t0 + ed.t1)), None));
             }
-            let n = if matches!(c, Curve::Line { .. }) { 4 } else { 32 };
+            let n = chords(ed, c, dev);
             for k in 0..n {
                 let s = k as f64 / n as f64;
                 let t = if fw { ed.t0 + (ed.t1 - ed.t0) * s } else { ed.t1 + (ed.t0 - ed.t1) * s };
@@ -358,7 +378,7 @@ fn aligned(s: &Surface, mut polys: Vec<Vec<P2>>) -> Vec<Vec<P2>> {
 
 fn inside_face(g: &GBrep, fi: usize, p: P3) -> bool {
     let f = &g.faces[fi];
-    let polys = wire_polys(g, f);
+    let polys = wire_polys(g, f, f64::INFINITY);
     let q0 = f.surf.invert(p, polys.first().and_then(|w| w.first().copied()));
     let per = f.surf.uperiod();
     let mut inside = false;
@@ -389,21 +409,31 @@ fn segs_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
 
 /// No two sampled wire polygons of a face cross, and none crosses itself.
 fn wires_clear(polys: &[Vec<P2>]) -> bool {
-    let segs: Vec<(usize, usize, P2, P2)> = polys
+    // (lowest u, highest u, wire, chord, ends), swept in u.
+    let mut segs: Vec<(f64, f64, usize, usize, P2, P2)> = polys
         .iter()
         .enumerate()
-        .flat_map(|(wi, p)| (0..p.len()).map(move |k| (wi, k, p[k], p[(k + 1) % p.len()])))
+        .flat_map(|(wi, p)| {
+            (0..p.len()).map(move |k| {
+                let (a, b) = (p[k], p[(k + 1) % p.len()]);
+                (a[0].min(b[0]), a[0].max(b[0]), wi, k, a, b)
+            })
+        })
         .collect();
-    for i in 0..segs.len() {
-        for j in i + 1..segs.len() {
-            let (a, b) = (&segs[i], &segs[j]);
-            if a.0 == b.0 {
-                let n = polys[a.0].len();
-                if b.1 == a.1 + 1 || (a.1 == 0 && b.1 == n - 1) {
+    segs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, a) in segs.iter().enumerate() {
+        let (lo, hi) = (a.4[1].min(a.5[1]), a.4[1].max(a.5[1]));
+        for b in segs[i + 1..].iter().take_while(|b| b.0 <= a.1) {
+            if b.4[1].min(b.5[1]) > hi || b.4[1].max(b.5[1]) < lo {
+                continue;
+            }
+            if a.2 == b.2 {
+                let n = polys[a.2].len();
+                if a.3.abs_diff(b.3) == 1 || a.3.abs_diff(b.3) == n - 1 {
                     continue;
                 }
             }
-            if segs_cross(a.2, a.3, b.2, b.3) {
+            if segs_cross(a.4, a.5, b.4, b.5) {
                 return false;
             }
         }
@@ -481,6 +511,30 @@ fn moved_apex(g: &GBrep, faces: &[usize], edges: &[usize], surfs: &[Surface], p:
     Ok(Some(q))
 }
 
+/// The moved edge between an extruded wall and a plane across it: the moved profile itself, over
+/// the wall's own first parameter. None where it is another edge or runs against that parameter.
+fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol: f64, scale: f64) -> Option<(Curve, f64, f64, [PCurve; 2])> {
+    let i = s.iter().position(|s| matches!(s, Surface::Extrusion(..)))?;
+    let (Surface::Extrusion(c, dir), Surface::Plane(a)) = (s[i], s[1 - i]) else { return None };
+    let old = &ed.pcs.iter().find(|x| x.0 == f[i])?.1;
+    let (o0, o1) = (old.at(ed.t0), old.at(ed.t1));
+    if len(cross(cross(a.x, a.y), *dir)) > 1e-12 || !(o1[0] > o0[0]) {
+        return None;
+    }
+    let (p, q) = (s[i].invert(ends[0], Some(o0)), s[i].invert(ends[1], Some(o1)));
+    let lift = mul(*dir, p[1]);
+    let cv = c.mapped(&|x| add(x, lift), &|x| x);
+    if !(q[0] > p[0]) || dist(cv.at(p[0]), ends[0]) > tol || dist(cv.at(q[0]), ends[1]) > tol {
+        return None;
+    }
+    let (flat, off) = pcurve(&cv, p[0], q[0], s[1 - i], 1e-9 * scale, None);
+    if off > tol {
+        return None;
+    }
+    let wall = PCurve::Line { o: [0.0, p[1]], d: [1.0, 0.0] };
+    Some((cv, p[0], q[0], if i == 0 { [wall, flat] } else { [flat, wall] }))
+}
+
 /// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
 /// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
 /// its parameter curves on both surfaces.
@@ -489,8 +543,8 @@ fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 
     let c = ed.curve.as_ref().unwrap();
     let along = (ed.t1 - ed.t0).signum();
     let n = 32;
-    let mut hint = f.map(|f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(ed.t0)));
-    let mut xs: Vec<crate::gbool::XS> = Vec::with_capacity(n + 1);
+    // Points of the moved edge and the old edge's direction there.
+    let mut qs: Vec<(P3, P3)> = Vec::with_capacity(n + 1);
     for k in 0..=n {
         let (p, tan) = c.d1(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64);
         let tan = mul(unit(tan), along);
@@ -503,6 +557,22 @@ fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 
             let guess = madd(madd(p, na, 0.5 * d[0]), nb, 0.5 * d[1]);
             solve_point(&[Con::Surf(s[0]), Con::Surf(s[1]), Con::Plane(p, tan)], guess, scale).ok_or("shell: an edge of the offset does not solve")?.0
         };
+        qs.push((q, tan));
+    }
+    // Where the moved edge is shorter than the old one, the first and last points lie past its ends.
+    let near = 1e-3 * dist(ends[0], ends[1]);
+    let first = (1..n).find(|&k| dot(sub(qs[k].0, ends[0]), qs[k].1) > near).unwrap_or(n);
+    let last = (1..n).rev().find(|&k| dot(sub(ends[1], qs[k].0), qs[k].1) > near).unwrap_or(0);
+    if first > 1 {
+        qs[0].1 = qs[first].1;
+    }
+    if last + 1 < n {
+        qs[n].1 = qs[last].1;
+    }
+    let mut hint = f.map(|f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(ed.t0)));
+    let mut xs: Vec<crate::gbool::XS> = Vec::with_capacity(n + 1);
+    for k in (0..=n).filter(|&k| k == 0 || k == n || (first..=last).contains(&k)) {
+        let (q, tan) = qs[k];
         let ua = s[0].invert(q, hint[0]);
         let ub = s[1].invert(q, hint[1]);
         hint = [Some(ua), Some(ub)];
@@ -552,7 +622,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         let p = f.surf.at(uv[0], uv[1]);
         let n = n_out(f, p, Some(uv));
         sdist(&f.surf, p).ok_or("shell: a face of this kind cannot be offset yet")?;
-        let s = if is_open(fi) { f.surf.clone() } else { offset_surface(&f.surf, p, n, d_of(fi), h)? };
+        let span = match &f.surf {
+            Surface::Extrusion(..) => wire_polys(g, f, f64::INFINITY).iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(q[0]), m.1.max(q[0]))),
+            _ => (0.0, 0.0),
+        };
+        let s = if is_open(fi) { f.surf.clone() } else { offset_surface(&f.surf, p, n, d_of(fi), h, span, 1e-10 * scale)? };
         let q = madd(p, n, d_of(fi));
         if sdist(&s, q).unwrap().abs() > 1e-9 * scale {
             if std::env::var("BZK_DEBUG_SHELL").is_ok() {
@@ -879,6 +953,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 return Err("shell: a tangent edge of this kind".into());
             }
+            if let Some((cv, u0, u1, pcs)) = moved_profile(ed, [fa, fb], [&surfs[fa], &surfs[fb]], [qs[0], qs[ns]], tol, scale) {
+                fitted[e] = Some(pcs);
+                return Ok((cv, u0, u1));
+            }
             let (cv, t1, pcs) = moved_section(g, e, [fa, fb], [&surfs[fa], &surfs[fb]], [d_of(fa), d_of(fb)], [qs[0], qs[ns]], tol, scale)?;
             fitted[e] = Some(pcs);
             Ok((cv, 0.0, t1))
@@ -979,6 +1057,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         for (fi, pc, pc2) in &old.pcs {
             let start = pc.at(old.t0);
+            if let (Surface::Extrusion(_, dir), Curve::Line { d, .. }) = (&surfs[*fi], &c) {
+                if len(cross(*d, *dir)) < 1e-12 {
+                    let uv = surfs[*fi].invert(c.at(t0), Some(start));
+                    let k = dot(*d, *dir) / dot(*dir, *dir);
+                    pcs.push((*fi, PCurve::Line { o: [uv[0], uv[1] - k * t0], d: [0.0, k] }, None));
+                    continue;
+                }
+            }
             let (np, _) = pcurve(&c, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
             let np2 = pc2.as_ref().map(|p2| {
                 let a = p2.at(old.t0);
@@ -1181,8 +1267,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
     }
     // Faces of the offset keep their wires: no wires may meet, orientation as before.
-    let gp: Vec<Vec<Vec<P2>>> = g.faces.iter().map(|f| aligned(&f.surf, wire_polys(g, f))).collect();
-    let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| aligned(&f.surf, wire_polys(&ig, f))).collect();
+    // Walls close together, or a rim, must not seem to meet for the chords of their edges.
+    let dev = t / 20.0;
+    let gp: Vec<Vec<Vec<P2>>> = g.faces.iter().map(|f| aligned(&f.surf, wire_polys(g, f, dev))).collect();
+    let ip: Vec<Vec<Vec<P2>>> = ig.faces.iter().map(|f| aligned(&f.surf, wire_polys(&ig, f, dev))).collect();
     for (fi, after) in ip.iter().enumerate() {
         if !wires_clear(after) || !circles_clear(&ig, &ig.faces[fi], after, tol) {
             return Err("shell: wires of an offset face meet".into());
@@ -1209,7 +1297,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         return Err("shell: faces of the offset do not fit together".into());
     }
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
-    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin) {
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev) {
         return Err("shell: the offset comes too near to another wall".into());
     }
 
@@ -1258,14 +1346,14 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         }
         let rev_wire = |w: &Vec<(usize, bool)>| -> Vec<(usize, bool)> { w.iter().rev().map(|&(e, fw)| (e + neg, !fw)).collect() };
         // The outer wire: counter-clockwise in parameter space (not always stored first).
-        let fpolys = wire_polys(g, f);
+        let fpolys = wire_polys(g, f, dev);
         let outs: Vec<usize> = (0..fpolys.len()).filter(|&k| area(&fpolys[k]) > 0.0).collect();
         if outs.len() != 1 {
             return Err("shell: an opened face without a single outer wire".into());
         }
         let ko = outs[0];
         let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol };
-        let polys_main = wire_polys(&out, &main);
+        let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {
             eprintln!("rim: clear {} areas {:e} {:e}; open face wires {}", wires_clear(&polys_main), area(&polys_main[0]), area(&polys_main[1]), f.wires.len());
         }
@@ -1282,7 +1370,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         out.faces.push(main);
         for k in (0..f.wires.len()).filter(|&k| k != ko) {
             let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol };
-            let pr = wire_polys(&out, &ring);
+            let pr = wire_polys(&out, &ring, dev);
             if !wires_clear(&pr) || area(&pr[0]) <= 0.0 || area(&pr[1]) >= 0.0 || !poly_in(&pr[0], pr[1][0]) {
                 return Err("shell: a ring round a hole of an opened face is not a ring".into());
             }

@@ -52,3 +52,18 @@
   half-angle, thicker than t, so the clearance check holds).
 - 630 passes (two drilled holes with conical ends), volume as OCCT's.
 - Test: a cone, and a block with a hemispherical hollow. Opt-out: BZK_NO_SHELL_POLES.
+
+## Extruded spline walls (gshell_profile.rs, kept)
+- Such a wall moves as the offset of its profile, extruded again. The offset of a spline is fitted
+  over the old parameters (cubic pieces, halved until within 1e-10 of the part's size), so the
+  parameter curves stay lines. Refused: a profile that is slanted, closed, jumps in curvature, or
+  would fold (1 - curvature x t near zero).
+- The moved edge on a plane across the wall is the moved profile itself, not another fit.
+- 3904 (119 faces, a profile 262 long, walls of 0.0375) first refused with "rim is not a ring": the
+  32 chords of the profile strayed from it by more than the wall. Edges now take as many chords as
+  keep them within t/20, and the crossing check sweeps the chords in order instead of comparing
+  all pairs.
+- 3904 passes, 276 faces and volume as OCCT's. occt-wasm's mesher skips one of its faces; the
+  checker's native retry confirms the mesh.
+- Test: a cubic wall between flat ones, against the area by quadrature.
+  Opt-out: BZK_NO_SHELL_PROFILE.
