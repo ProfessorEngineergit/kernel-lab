@@ -1391,6 +1391,9 @@ pub(crate) struct Copl {
     pub face_pl: [Vec<Option<usize>>; 2],
     /// Contact planes of each edge (one, or two where it is the line where two of them meet).
     pub edge_pl: [Vec<Vec<usize>>; 2],
+    /// Edges that lie in a contact plane though no face at them does, clear of the other solid's
+    /// faces in that plane (edge, plane).
+    pub beside: [Vec<(usize, usize)>; 2],
     /// Points where the boundaries of the two solids meet in a contact plane: a crossing of two
     /// edges, a vertex of one solid on an edge of the other, or a vertex of each.
     pub cv: Vec<CVert>,
@@ -1613,6 +1616,40 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
             for &(e, _) in fc.wires.iter().flatten() {
                 if !cp.edge_pl[s][e].contains(&k) {
                     cp.edge_pl[s][e].push(k);
+                }
+            }
+        }
+    }
+    for s in 0..2 {
+        let g = solids[s];
+        for (k, &(o, n)) in cp.planes.clone().iter().enumerate() {
+            let other = solids[1 - s];
+            let clr = 2.0 * cdefl + 2.0 * margin;
+            // The other solid's faces in the plane: outlines and domains, made when needed.
+            let mut there: Option<Option<Vec<(usize, Vec<Vec<P3>>, FDom)>>> = None;
+            for (e, ed) in g.edges.iter().enumerate() {
+                let Some(c) = ed.curve.as_ref() else { continue };
+                let off = |q: P3| dot(sub(q, o), n).abs() > 10.0 * tau;
+                if cp.edge_pl[s][e].contains(&k) || [0.0, 0.31, 0.62, 1.0].iter().any(|x| off(c.at(ed.t0 + (ed.t1 - ed.t0) * x))) {
+                    continue;
+                }
+                let Some(pl) = edge_poly(ed, cdefl) else { continue };
+                if pl.iter().any(|q| off(*q)) {
+                    continue;
+                }
+                let there = there.get_or_insert_with(|| {
+                    (0..other.faces.len()).filter(|&f| cp.face_pl[1 - s][f] == Some(k)).map(|f| {
+                        let ps: Option<Vec<Vec<P3>>> = other.faces[f].wires.iter().flatten().map(|u| edge_poly(&other.edges[u.0], cdefl)).collect();
+                        Some((f, ps?, face_dom(other, f, ddefl, None)?))
+                    }).collect()
+                });
+                // Apart: the edge meets none of their outlines and starts outside them.
+                let apart = there.as_ref().is_some_and(|x| x.iter().all(|(f, ps, dom)| {
+                    dom.classify(&other.faces[*f].surf, pl[0], margin).map(|r| r.0) == Some(false)
+                        && ps.iter().all(|q| q.windows(2).all(|y| pl.windows(2).all(|x| seg_seg(x[0], x[1], y[0], y[1]) > clr)))
+                }));
+                if apart {
+                    cp.beside[s].push((e, k));
                 }
             }
         }
@@ -2211,7 +2248,7 @@ fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cd
     let ctol = 1e3 * tau;
     let (mut pos, mut neg) = (false, false);
     for &(e, _) in fc.wires.iter().flatten() {
-        if cp.edge_pl[o][e].contains(&k) {
+        if cp.edge_pl[o][e].contains(&k) || cp.beside[o].contains(&(e, k)) {
             continue;
         }
         // A degenerate edge (a corner where a patch closes to a point) is a vertex, an end of the
@@ -3733,6 +3770,11 @@ fn rebase_on() -> bool {
 fn edge_side_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_EDGE_SIDE").is_none())
+}
+
+fn free_ray_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FREE_RAY").is_none())
 }
 
 fn zero_side_on() -> bool {
@@ -5275,6 +5317,43 @@ fn ray_box(g: &GBrep, f: usize) -> (P3, P3) {
                 hi[k] = ns.pw.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[k] / q[3]));
             }
         }
+        // Every ruling leaves the face through its boundary at both ends, so the face lies in
+        // the convex hull of its edges.
+        Surface::Extrusion(..) if free_ray_on() => {
+            let mut b = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for &(e, _) in g.faces[f].wires.iter().flatten() {
+                let Some((l, h)) = edge_box(&g.edges[e]) else { return (lo, hi) };
+                for k in 0..3 {
+                    b.0[k] = b.0[k].min(l[k]);
+                    b.1[k] = b.1[k].max(h[k]);
+                }
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].max(b.0[k]);
+                hi[k] = hi[k].min(b.1[k]);
+            }
+        }
+        // The turned profile's poles bound its radius and its extent along the axis.
+        Surface::Revolution(c, o, z, ..) if free_ray_on() => {
+            if let Curve::Nurbs(n) = &**c {
+                if n.pw.iter().all(|q| q[3] > 0.0) {
+                    let z = unit(*z);
+                    let (mut r, mut h0, mut h1) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+                    for q in &n.pw {
+                        let v = sub([q[0] / q[3], q[1] / q[3], q[2] / q[3]], *o);
+                        let h = dot(v, z);
+                        r = r.max(len(sub(v, mul(z, h))));
+                        h0 = h0.min(h);
+                        h1 = h1.max(h);
+                    }
+                    for k in 0..3 {
+                        let w = r * (1.0 - z[k] * z[k]).max(0.0).sqrt();
+                        lo[k] = lo[k].max(o[k] + (h0 * z[k]).min(h1 * z[k]) - w);
+                        hi[k] = hi[k].min(o[k] + (h0 * z[k]).max(h1 * z[k]) + w);
+                    }
+                }
+            }
+        }
         _ => {}
     }
     (lo, hi)
@@ -5379,6 +5458,12 @@ impl<'a> RayClass<'a> {
     }
 
     pub(crate) fn inside_rays(&self, p: P3) -> Option<bool> {
+        self.inside_dirs(p, false).or_else(|| if free_ray_on() { self.inside_dirs(p, true) } else { None })
+    }
+
+    /// By the first of a few fixed directions whose ray settles it. `free`: also rays that meet
+    /// the boxes of faces with no closed form, cut with those as the edges are.
+    fn inside_dirs(&self, p: P3, free: bool) -> Option<bool> {
         let tau = 1e-9 * self.scale.max(1.0);
         let margin = 1e-5 * self.scale;
         // Fixed, irregular directions (reproducible).
@@ -5406,7 +5491,23 @@ impl<'a> RayClass<'a> {
                 }
                 let s = &face.surf;
                 // No closed form for this face: a direction whose ray misses its box may do.
-                let Some(c) = quadric(s, p) else { continue 'dir };
+                let Some(c) = quadric(s, p) else {
+                    if !free || !t1.is_finite() {
+                        continue 'dir;
+                    }
+                    let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
+                    let Some(dom) = dom.as_ref() else { continue 'dir };
+                    let line = Curve::Line { p, d };
+                    let Some(roots) = edge_roots(&line, t0, t1, s, tau, None, [0.0; 2]) else { continue 'dir };
+                    for t in roots.into_iter().chain(TOUCH_T.with(|x| x.borrow().clone()).into_iter().map(|t| -t)) {
+                        match dom.classify(s, line.at(t.abs()), margin) {
+                            Some((false, _)) => {}
+                            Some((true, _)) if t > 0.0 => count += 1,
+                            _ => continue 'dir,
+                        }
+                    }
+                    continue;
+                };
                 let fp = quadric(s, add(p, d))?;
                 let fm = quadric(s, sub(p, d))?;
                 let (qa, qb) = (0.5 * (fp + fm) - c, 0.5 * (fp - fm));

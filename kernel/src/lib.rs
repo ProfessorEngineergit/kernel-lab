@@ -24,6 +24,7 @@ pub mod gsplit;
 mod gsplit_zero;
 pub mod gxsect;
 pub mod gbrep;
+pub mod gcanon;
 pub mod gcheck;
 pub mod gplane;
 pub mod gprim;

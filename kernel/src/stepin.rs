@@ -1436,6 +1436,11 @@ fn read_shells(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
             let a = a.get(..4).ok_or("STEP: incomplete face")?;
             let surf = im.surface(&a[2])?;
             let same = a[3].flag().ok_or("STEP: face sense")?;
+            // A spline that is a plane, a cylinder and so on in truth is taken as such.
+            let (surf, same) = match crate::gcanon::elementary(&surf, 1e-8).filter(|_| std::env::var_os("BZK_NO_CANON").is_none()) {
+                Some((c, opposite)) => (c, same ^ opposite),
+                None => (surf, same),
+            };
             let mut wires = Vec::new();
             let mut vloops = Vec::new();
             for b in a[1].list().ok_or("STEP: bounds")? {
