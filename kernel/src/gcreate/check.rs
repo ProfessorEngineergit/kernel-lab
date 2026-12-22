@@ -362,7 +362,9 @@ fn no_fold(g: &GBrep, fi: usize) -> R<()> {
 
 /// Whether two triangles of the solid's mesh cross.
 fn crosses(g: &GBrep, defl: f64, ang: f64) -> R<bool> {
-    let m = crate::tess::tessellate(g, defl, ang)?;
+    // Short triangles: a wall of lines between skew edges is curved, though straight both ways.
+    let (lo, hi) = extent(g);
+    let m = crate::tess::tessellate_labeled(g, defl, ang, 40.0 * ang * dist(lo, hi) / 256.0, None)?;
     let nt = m.idx.len() / 3;
     let tri = |t: usize| [0, 1, 2].map(|k| m.pos[m.idx[3 * t + k] as usize]);
     let boxes: Vec<(P3, P3)> = (0..nt)
