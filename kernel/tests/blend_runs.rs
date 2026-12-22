@@ -162,8 +162,8 @@ fn a_ball_rolls_over_the_rim_of_a_hole() {
     };
     let taken = corner(r, true).0 * (30. - 2. * half) + quad(-half, half, 2000, section);
     assert!((before - mesh_volume(&f, 1e-4) - taken).abs() < 2e-3 * taken);
-    // A chamfer has no such rule.
-    assert!(blend(&g, &[e], r, false).is_err());
+    // A chamfer goes on to the hole's wall: less by the hole's part of the corner (blend_ends.rs).
+    assert!(volume(&blend(&g, &[e], r, false).unwrap()).is_some());
     // A hole that reaches the edge itself is refused.
     let g = boolean(&block([0.; 3], [30., 20., 10.]), &cylinder_brep([14., 1.52, -1.], Z, X, rh, 12.), BoolOp::Cut).unwrap();
     assert!(blend(&g, &[edge_at(&g, [3., 0., 10.])], r, true).is_err());

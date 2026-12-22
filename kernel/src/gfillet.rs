@@ -98,8 +98,10 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         return chain(false);
     }
     if chain_on() {
-        if let Ok(r) = chain(true) {
-            return Ok(r);
+        match chain(true) {
+            Ok(r) => return Ok(r),
+            Err(e) if std::env::var_os("BZK_DEBUG_BLEND").is_some() => eprintln!("runs first: {e}"),
+            Err(_) => {}
         }
     }
     match direct(g, edges, size, fillet, scale, tol) {
@@ -1152,6 +1154,9 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
             for k in 0..=n {
                 let p = m(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64));
                 if near(p) && depth(&q, p) > -margin {
+                    if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+                        eprintln!("face {f}: edge {e} at {p:?} in the part {:?}, depth {:e}, skipped {skip:?}", &q[..q.len().min(12)], depth(&q, p));
+                    }
                     return Err("blend: the blend reaches another edge of a face".into());
                 }
             }
