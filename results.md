@@ -3535,3 +3535,13 @@ ftc_10 cut-turned-copy goes from refused to counted wrong (thin wedge, as logged
 STEP and mesh against dev-m0: no status changed (3, 0 and 3 counted wrong, as before). Unit and
 integration tests pass.
 Tool: bench/tools/edgedev.cpp lists edges that stray from their parameter curves beyond their tolerance.
+
+### Checker: a missed volume is confirmed by the tight integration (all drivers)
+
+dev2 2562 counted 8 wrong bzk results by volume (0.3 to 0.9 % off) although both imports agree: tight
+volume 24895.53683 (OCCT) and 24895.53736 (bzk). One face, a surface of revolution with engraved
+letters, has 6530.99 (OCCT) and 6610.44 (bzk) area in occt-wasm's default integration and 6528.42 in both
+natively. The faces differ only in where the seam lies. So the default integration is off by up to
+1 % on a face with many holes, by chance of the seam. The checker now repeats a volume check that misses
+with the tight integration of the same result; reference and tolerance are unchanged, and a pass is
+never revoked. OCCT's own volume failures are run again under the same rule.

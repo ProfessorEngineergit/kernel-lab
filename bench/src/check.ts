@@ -82,6 +82,8 @@ export interface Verdict {
   solids?: number;
   valid?: boolean;
   volume?: number;
+  /** Tight integration, where the default one missed the expected volume. */
+  volumeTight?: number;
   area?: number;
   faces?: number;
   mesh?: Omit<MeshReport, 'triangles' | 'vertices'> & { triangles: number };
@@ -140,11 +142,17 @@ export class Checker {
         const tol = Math.max(e.volumeTol! * Math.abs(ref), 1e-7 * v.area);
         if (!(Math.abs(got - ref) <= tol)) reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
       } else if (e.volume !== undefined) {
-        const tol = (e.volumeTol ?? 1e-6) * Math.abs(e.volume);
-        if (!(Math.abs(v.volume - e.volume) <= tol)) reasons.push(`volume ${v.volume} != ${e.volume}`);
+        const want = e.volume, tol = (e.volumeTol ?? 1e-6) * Math.abs(want);
+        const fits = (x: number) => Math.abs(x - want) <= tol;
+        if (!fits(v.volume) && !fits((v.volumeTight = tightOfBrep(out.brep)))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) != ${want}`);
       }
-      if (e.volumeRange && !(v.volume >= e.volumeRange[0] && v.volume <= e.volumeRange[1])) {
-        reasons.push(`volume ${v.volume} outside [${e.volumeRange.join(', ')}]`);
+      // The default integration can be off by up to 1 % on a trimmed face with holes, depending on
+      // where the surface's seam lies (results.md 2026-12-22). A volume that misses is confirmed
+      // with the tight integration of the same result: same reference, same tolerance, every driver.
+      if (e.volumeRange) {
+        const [lo, hi] = e.volumeRange;
+        const fits = (x: number) => x >= lo && x <= hi;
+        if (!fits(v.volume) && !fits((v.volumeTight ??= tightOfBrep(out.brep)))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
       }
       if (e.area !== undefined) {
         const tol = (e.areaTol ?? 1e-6) * Math.abs(e.area);
