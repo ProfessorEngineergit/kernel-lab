@@ -2730,8 +2730,9 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     // quadratic its digits: the surface is cut in a frame moved to the face.
                     let wm = 0.5 * (bx[1] + bx[3]);
                     let shifted = if recenter_on() && wm.abs() > 4.0 * (bx[3] - bx[1]).abs() + 1e-3 * scale { shift_v(rs, wm) } else { None };
+                    let obox = if swap { boxes[0][fa] } else { boxes[1][fb] };
                     let rr = match &shifted {
-                        Some(rs2) => ruled_ssi(rs2, os, [bx[0], bx[1] - wm, bx[2], bx[3] - wm], tau, scale).map(|mut cs| {
+                        Some(rs2) => ruled_ssi(rs2, os, [bx[0], bx[1] - wm, bx[2], bx[3] - wm], Some(obox), tau, scale).map(|mut cs| {
                             for c in &mut cs {
                                 for x in &mut c.pts {
                                     x.1[1] += wm;
@@ -2739,7 +2740,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                             }
                             cs
                         }),
-                        None => ruled_ssi(rs, os, bx, tau, scale),
+                        None => ruled_ssi(rs, os, bx, Some(obox), tau, scale),
                     };
                     if crate::budget::debug_on() {
                         eprintln!("ruled pair {fa}/{fb}: cb {cb:?} bx {bx:?} rmin {rmin}: {:?}", rr.as_ref().map(|cs| cs.iter().map(|c| (c.closed, c.pts.len(), c.pts.first().map(|x| x.1), c.pts.last().map(|x| x.1))).collect::<Vec<_>>()));
@@ -4689,7 +4690,10 @@ fn asym_split() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_ASYM_SPLIT").is_none())
 }
 
-fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scale: f64) -> Option<Vec<Comp>> {
+fn ruled_ssi(ra: &Surface, rb: &Surface, bx: [f64; 4], other: Option<(P3, P3)>, tau: f64, scale: f64) -> Option<Vec<Comp>> {
+    if clear_on() && ruled_clear(ra, rb, bx, other, scale) {
+        return Some(Vec::new());
+    }
     ruled_ssi_in(ra, rb, bx, None, tau, scale)
 }
 
@@ -4759,20 +4763,54 @@ fn clear_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_RULED_CLEAR").is_none())
 }
 
-/// Whether a(u) w^2 + b(u) w + c(u) stays clear of zero over the ranges of u and w, for
-/// trigonometric polynomials of degree 2: the exact range over w at the middle of a piece of u, less
-/// what the coefficients change over the piece (first derivative there, second bounded throughout);
-/// pieces are halved. false: a zero, or not settled.
-fn ruled_clear(k: &[[f64; 5]; 3], u: (f64, f64), w: (f64, f64)) -> bool {
-    let (wm, h) = (0.5 * (w.0 + w.1), 0.5 * (w.1 - w.0));
-    if !(wm.is_finite() && h.is_finite()) {
+/// a, b and c of a(u) w^2 + b(u) w + c(u), rb's implicit form along the rulings of ra, each as a
+/// trigonometric polynomial of degree 2: k0 + k1 cos u + k2 sin u + k3 cos 2u + k4 sin 2u.
+fn ruling_quadric(ra: &Surface, rb: &Surface) -> [[f64; 5]; 3] {
+    let coef_direct = |u: f64| -> (f64, f64, f64) {
+        let (p, d) = ruling(ra, u).unwrap();
+        let c = quadric(rb, p).unwrap();
+        let fp = quadric(rb, add(p, d)).unwrap();
+        let fm = quadric(rb, sub(p, d)).unwrap();
+        (quadric2(rb, d).unwrap(), 0.5 * (fp - fm), c)
+    };
+    // The ruling's point and direction are linear in (1, cos u, sin u) and rb is a quadric, so
+    // a, b and c are trigonometric polynomials of degree 2 in u: their five coefficients each,
+    // exact from eight samples (a discrete Fourier transform aliases only degree 6 and up).
+    let mut k = [[0.0; 5]; 3];
+    for i in 0..8 {
+        let t = TAU * i as f64 / 8.0;
+        let (sn, cs) = t.sin_cos();
+        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+        let v = coef_direct(t);
+        for (j, x) in [v.0, v.1, v.2].into_iter().enumerate() {
+            k[j][0] += x / 8.0;
+            k[j][1] += x * cs / 4.0;
+            k[j][2] += x * sn / 4.0;
+            k[j][3] += x * c2 / 4.0;
+            k[j][4] += x * s2 / 4.0;
+        }
+    }
+    k
+}
+
+/// Whether ra over the box bx (u, then w along the rulings) has no point in common with the part of rb
+/// in the box `other`. Piece by piece of u: the ruling at its middle is clipped to the box, grown by
+/// how far the surface strays from that ruling over the piece; there a(u) w^2 + b(u) w + c(u) must
+/// stay clear of zero (its exact range over w at the middle, less what the coefficients change over the
+/// piece: first derivative there, second bounded throughout). Undecided pieces are halved. false: a
+/// common point, or not settled.
+fn ruled_clear(ra: &Surface, rb: &Surface, bx: [f64; 4], other: Option<(P3, P3)>, scale: f64) -> bool {
+    let (u, w) = ((bx[0], bx[2]), (bx[1], bx[3]));
+    if !bx.iter().all(|x| x.is_finite()) {
         return false;
     }
-    // About the middle of the range of w.
-    let q: [[f64; 5]; 3] = [k[0], std::array::from_fn(|j| 2.0 * k[0][j] * wm + k[1][j]), std::array::from_fn(|j| (k[0][j] * wm + k[1][j]) * wm + k[2][j])];
-    let pw = [h * h, h, 1.0];
-    let second: f64 = q.iter().zip(pw).map(|(q, p)| (q[1].hypot(q[2]) + 4.0 * q[3].hypot(q[4])) * p).sum();
-    let size: f64 = q.iter().zip(pw).map(|(q, p)| q.iter().map(|x| x.abs()).sum::<f64>() * p).sum();
+    let k = ruling_quadric(ra, rb);
+    let rho = match ra {
+        Surface::Cyl(_, r) => r.abs(),
+        Surface::Cone(_, r, al) => (r + w.0 * al.sin()).abs().max((r + w.1 * al.sin()).abs()),
+        _ => return false,
+    };
+    let other = other.filter(|b| clear_box_on() && b.0.iter().chain(&b.1).all(|x| x.is_finite()));
     let n0 = ((u.1 - u.0) / (TAU / 12.0)).ceil().max(1.0) as usize;
     let mut left = 96usize;
     let mut stack: Vec<(f64, f64)> = (0..n0).map(|i| (u.0 + (u.1 - u.0) * i as f64 / n0 as f64, u.0 + (u.1 - u.0) * (i + 1) as f64 / n0 as f64)).collect();
@@ -4783,6 +4821,32 @@ fn ruled_clear(k: &[[f64; 5]; 3], u: (f64, f64), w: (f64, f64)) -> bool {
         left -= 1;
         let (m, r) = (0.5 * (s + e), 0.5 * (e - s));
         let (sn, cs) = m.sin_cos();
+        let mut z = w;
+        if let Some((lo, hi)) = other {
+            let Some((p, d)) = ruling_sc(ra, sn, cs) else { return false };
+            let g = rho * r + 1e-3 * scale;
+            for c in 0..3 {
+                let (x, y) = (lo[c] - g - p[c], hi[c] + g - p[c]);
+                if d[c].abs() < 1e-9 {
+                    // Along the box's side: over the whole range of w within the growth.
+                    if x > 1e-3 * scale || y < -1e-3 * scale {
+                        z = (1.0, 0.0);
+                    }
+                    continue;
+                }
+                let (t0, t1) = (x / d[c], y / d[c]);
+                z = (z.0.max(t0.min(t1)), z.1.min(t0.max(t1)));
+            }
+            if z.0 > z.1 {
+                continue;
+            }
+        }
+        let (wm, h) = (0.5 * (z.0 + z.1), 0.5 * (z.1 - z.0));
+        // About the middle of the range of w.
+        let q: [[f64; 5]; 3] = [k[0], std::array::from_fn(|j| 2.0 * k[0][j] * wm + k[1][j]), std::array::from_fn(|j| (k[0][j] * wm + k[1][j]) * wm + k[2][j])];
+        let pw = [h * h, h, 1.0];
+        let second: f64 = q.iter().zip(pw).map(|(q, p)| (q[1].hypot(q[2]) + 4.0 * q[3].hypot(q[4])) * p).sum();
+        let size: f64 = q.iter().zip(pw).map(|(q, p)| q.iter().map(|x| x.abs()).sum::<f64>() * p).sum();
         let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
         let f = |q: &[f64; 5]| q[0] + q[1] * cs + q[2] * sn + q[3] * c2 + q[4] * s2;
         let d = |q: &[f64; 5]| (q[2] * cs - q[1] * sn + 2.0 * (q[4] * c2 - q[3] * s2)).abs();
@@ -4799,14 +4863,22 @@ fn ruled_clear(k: &[[f64; 5]; 3], u: (f64, f64), w: (f64, f64)) -> bool {
         if lo > slack || hi < -slack {
             continue;
         }
-        // A zero at the middle already.
-        if lo <= 0.0 && hi >= 0.0 {
+        // Zero at the middle already, well inside the box: they meet.
+        if other.is_none() && lo <= 0.0 && hi >= 0.0 {
+            return false;
+        }
+        if !(m > s && m < e) {
             return false;
         }
         stack.push((s, m));
         stack.push((m, e));
     }
     true
+}
+
+fn clear_box_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CLEAR_BOX").is_none())
 }
 
 /// The section of ruled ra with quadric rb over bx; with `urange` = Some((u0, u1)), only over that
@@ -4818,34 +4890,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         None => if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) },
     };
     let (w0, w1) = (bx[1], bx[3]);
-    // Roots of the ruling at u: (lower, upper) where the discriminant is positive.
-    let coef_direct = |u: f64| -> (f64, f64, f64) {
-        let (p, d) = ruling(ra, u).unwrap();
-        let c = quadric(rb, p).unwrap();
-        let fp = quadric(rb, add(p, d)).unwrap();
-        let fm = quadric(rb, sub(p, d)).unwrap();
-        (quadric2(rb, d).unwrap(), 0.5 * (fp - fm), c)
-    };
-    // The ruling's point and direction are linear in (1, cos u, sin u) and rb is a quadric, so
-    // a, b and c are trigonometric polynomials of degree 2 in u: their five coefficients each,
-    // exact from eight samples (a discrete Fourier transform aliases only degree 6 and up).
-    let fourier: [[f64; 5]; 3] = {
-        let mut k = [[0.0; 5]; 3];
-        for i in 0..8 {
-            let t = TAU * i as f64 / 8.0;
-            let (sn, cs) = t.sin_cos();
-            let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
-            let v = coef_direct(t);
-            for (j, x) in [v.0, v.1, v.2].into_iter().enumerate() {
-                k[j][0] += x / 8.0;
-                k[j][1] += x * cs / 4.0;
-                k[j][2] += x * sn / 4.0;
-                k[j][3] += x * c2 / 4.0;
-                k[j][4] += x * s2 / 4.0;
-            }
-        }
-        k
-    };
+    let fourier = ruling_quadric(ra, rb);
     let coef_sc = |sn: f64, cs: f64| -> (f64, f64, f64) {
         let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
         let e = |k: &[f64; 5]| k[0] + k[1] * cs + k[2] * sn + k[3] * c2 + k[4] * s2;
@@ -4886,16 +4931,14 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         let (sn, cs) = u.sin_cos();
         roots_sc(sn, cs)
     };
-    if urange.is_none() && clear_on() && ruled_clear(&fourier, (u0, u1), (w0, w1)) {
-        return Some(Vec::new());
-    }
     // The quadratic's leading coefficient must keep its sign (else a root passes infinity).
     let n = 512;
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();
     let mut a_sign = 0.0;
     let mut a_zeros: Vec<f64> = Vec::new();
+    let co: Vec<(f64, f64, f64)> = us.iter().map(|&u| coef(u)).collect();
     for (i, &u) in us.iter().enumerate() {
-        let a = coef(u).0;
+        let a = co[i].0;
         if !linear {
             if urange.is_some() && (i == 0 || i == n) {
                 continue;
@@ -4955,7 +4998,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         }
         return Some(join_comps(all, 1e-9 * scale.max(1.0)));
     }
-    let ds: Vec<f64> = us.iter().map(|&u| if linear { 1.0 } else { disc(u) }).collect();
+    let ds: Vec<f64> = co.iter().map(|&(a, b, c)| if linear { 1.0 } else { b * b - 4.0 * a * c }).collect();
     // Scale of the discriminant, for the touching test.
     let dscale = ds.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(1e-300);
     for i in 1..n {
@@ -5063,8 +5106,19 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     } else {
         0.01 * scale
     };
+    let half = match ra { Surface::Cone(.., al) => al.sin_cos(), _ => (0.0, 1.0) };
+    let ruling_at = |sn: f64, cs: f64| -> (P3, P3) {
+        match ra {
+            Surface::Cone(a, r, _) => {
+                let e = add(mul(a.x, cs), mul(a.y, sn));
+                (add(a.o, mul(e, *r)), add(mul(e, half.0), mul(a.z, half.1)))
+            }
+            _ => ruling_sc(ra, sn, cs).unwrap(),
+        }
+    };
     let point = |u: f64, w: f64| -> P3 {
-        let (p, d) = ruling(ra, u).unwrap();
+        let (sn, cs) = u.sin_cos();
+        let (p, d) = ruling_at(sn, cs);
         add(p, mul(d, w))
     };
     // Samples of one root branch over [s, e], refined until neighbours are hmax apart.
@@ -5099,7 +5153,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 None => return None,
             };
             let w = if upper { hi } else { lo };
-            let (p, d) = ruling_sc(ra, sn, cs).unwrap();
+            let (p, d) = ruling_at(sn, cs);
             Some(((u, w), add(p, mul(d, w))))
         };
         // Base samples: uniform, plus (exact_breaks) every u where either root crosses the
