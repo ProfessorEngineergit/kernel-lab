@@ -1613,7 +1613,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
     // Along a ribbon the inner side comes up to the outer one.
     let meet: Vec<P3> = ribbons.iter().flat_map(|r| r.ends.iter().map(|s| ig.verts[s.w].p)).collect();
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
-    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, 0, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet }) {
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, 0, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet, on: &|_| false }) {
         return Err("shell: the offset comes too near to another wall".into());
     }
 
@@ -1816,7 +1816,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
 }
 
 /// Prints the faces and the vertices with concave edges (debugging aid).
-fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
+pub(crate) fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
     let sn = |s: &Surface| match s {
         Surface::Plane(_) => "Plane".to_string(),
         Surface::Cyl(_, r) => format!("Cyl {r:.4}"),

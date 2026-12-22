@@ -356,6 +356,8 @@ fn nearer(g: &GBrep, s: &Side, p: P3, d: f64) -> bool {
 pub(crate) struct Meet<'a> {
     pub faces: std::ops::Range<usize>,
     pub at: &'a [P3],
+    /// Points beside such a ribbon, found clear of the walls that do not end in it.
+    pub on: &'a dyn Fn(P3) -> bool,
 }
 
 /// Whether the inner side ig keeps the distance t from the outer one g; the faces `open` (and
@@ -375,7 +377,7 @@ pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[V
             let far = |bx: &Bx| apart(&t.bx, bx, d) || beyond(&t.f.surf, bx, d);
             let near = |p: &P3| {
                 let p = *p;
-                if meet.at.iter().any(|&q| dist(p, q) < 1.5 * d) {
+                if meet.at.iter().any(|&q| dist(p, q) < 1.5 * d) || (meet.on)(p) {
                     return false;
                 }
                 if plane.is_some_and(|(o, n)| dot(sub(p, o), n).abs() >= d) || apart(&t.bx, &[p, p], d) || !nearer(ga, t, p, d) {
