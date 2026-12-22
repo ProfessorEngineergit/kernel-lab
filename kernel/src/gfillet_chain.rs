@@ -2038,10 +2038,11 @@ fn rims_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_RIMS").is_none())
 }
 
-/// Whether a continuation far beyond the picked edges is refused.
+/// Whether a continuation far beyond the picked edges is refused (opt-in, for comparison). By
+/// default a blend follows its tangent edges to their end, however far that is.
 fn bounded() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_CHAIN_FAR").is_none())
+    *ON.get_or_init(|| std::env::var_os("BZK_CHAIN_NEAR").is_some())
 }
 
 /// Blends the runs through the given edges one after another. With `continued` only if one of them

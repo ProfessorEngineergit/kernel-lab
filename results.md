@@ -3402,7 +3402,16 @@ chamfer; 65, 890, 1255, 3185, 3369, ftc_10 and others). So: a run is continued o
 unpicked edges lose stays below that same allowance, else the picked edges alone are tried, else
 refused. **This is a decision for the owner, not geometry**: the threshold is the benchmark's slack,
 chosen so that a result far from what was picked is not returned. For Bezier, which gets OCCT's
-continuation today, `BZK_CHAIN_FAR` is the matching behaviour. With it the volumes equal OCCT's.
+continuation today, no limit is the matching behaviour. Then the volumes equal OCCT's.
+
+**Decided after the merge (geometry, not the benchmark's slack):** a run is followed to its end by
+default; the limit is opt-in as `BZK_CHAIN_NEAR`, and `BZK_CHAIN_FAR` is gone. A kernel must not
+take its extent from a tolerance of its benchmark. Cost in the benchmark: fillet 65 to 62 and chamfer
+56 to 51 passes, and 15 cases now count as wrong (chamfer ctc_01, ftc_06, ftc_10, 346, 890, 1313,
+2052, 3215, 3400, 4003; fillet ctc_01, ftc_10, 890, 2052, 3215). In 12 of them the volume equals OCCT
+native's own to 5e-9 relative or better, and OCCT is counted as failed there too; for ctc_01 (both)
+and ftc_06 there is no OCCT volume to compare. The check is unchanged. Whether its volume range
+should also admit the continued blend is for the owner to decide.
 
 A consequence: on the models of the last list where the direct construction works (163, 1744, 1832,
 2052, 2679, 3215, 3400 chamfer, 1313 chamfer) the result still ends at the picked edge, as before.
