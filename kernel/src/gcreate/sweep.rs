@@ -73,56 +73,54 @@ fn pushed(base: &[Piece], sec: &[Piece], end: &[Piece], s0: &[f64], s1: &[f64], 
         }
         rails.push(Rail::Way(Piece::line(a, b)));
     }
-    let mut walls = Vec::new();
-    for j in 0..n {
-        let p = &base[j];
-        if let Curve::Line { d: t, .. } = &p.c {
-            walls.push(Some(plane(sec[j].a(), unit(cross(*t, d)), *t)));
-            continue;
-        }
-        // In parameters (the curve's own, the height over the curve along d): a cylinder where the
-        // arc lies across d.
-        let round = match &p.c {
-            Curve::Circle { ax, r } if len(cross(ax.z, d)) <= 1e-12 => Some((*ax, *r)),
-            _ => None,
-        };
-        let (surf, dir) = match round {
-            Some((ax, r)) => (Surface::Cyl(ax, r), ax.z),
-            None => (Surface::Extrusion(Box::new(p.c.clone()), d), d),
-        };
-        let up = dot(dir, d);
-        let height = |q: P3, u: f64| match round { Some((ax, _)) => dot(sub(q, ax.o), dir), None => dot(sub(q, p.c.at(u)), d) };
-        // The station's curve minus the base curve, in heights: of the same kind as the curve.
-        let along = |c: &Piece, s: f64| -> R<PCurve> {
-            if let (Some((o, a, b)), Some((o0, a0, b0))) = (conic_parts(&c.c), conic_parts(&p.c)) {
-                let (sn, cs) = s.sin_cos();
-                let (a1, b1) = if round.is_some() { ([0.0; 3], [0.0; 3]) } else { (madd(mul(a0, cs), b0, sn), madd(mul(b0, cs), a0, -sn)) };
-                let (h, x, y) = (dot(sub(o, o0), dir), dot(sub(a, a1), dir), dot(sub(b, b1), dir));
-                let small = 1e-12 * len(a);
-                return Ok(if x.abs().max(y.abs()) <= small { iso_v(s, 1.0, h) } else { PCurve::Trig { o: [s, h], d: [1.0, 0.0], x: [0.0, x], y: [0.0, y] } });
-            }
-            let (Some(q), Some(q0)) = (poles(&c.c), poles(&p.c)) else { return Err("sweep: this section".into()) };
-            let h: Vec<f64> = q.iter().zip(&q0).map(|(a, b)| dot(sub(*a, *b), dir)).collect();
-            if h.iter().all(|x| (x - h[0]).abs() <= 1e-12 * (1.0 + h[0].abs())) {
-                return Ok(iso_v(0.0, 1.0, h[0]));
-            }
-            Ok(PCurve::Spline { knots: vec![0.0, 1.0], poles: (0..4).map(|i| [i as f64 / 3.0, h[i]]).collect() })
-        };
-        let k = (j + 1) % n;
-        // Between the corners too, the way from one station to the next goes forward.
-        let (c0, c1) = (along(&sec[j], s0[j])?, along(&end[j], s1[j])?);
-        for i in 1..64 {
-            let x = p.t0 + (p.t1 - p.t0) * i as f64 / 64.0;
-            if !(up * (c1.at(x - s1[j])[1] - c0.at(x - s0[j])[1]) > 10.0 * TOL) {
-                return Err(SHARP.into());
-            }
-        }
-        walls.push(Some(Wall {
-            surf,
-            pcs: Some([c0, iso_u(p.t1, height(sec[k].a(), p.t1), up), c1, iso_u(p.t0, height(sec[j].a(), p.t0), up)]),
-        }));
-    }
+    let walls = (0..n).map(|j| push_wall(&base[j], (&sec[j], s0[j]), (&end[j], s1[j]), d).map(Some)).collect::<R<_>>()?;
     Ok((rails, walls))
+}
+
+/// The wall of a piece pushed along the unit vector d, between two sections of it, each with the
+/// shift of its parameter against the piece's.
+pub(crate) fn push_wall(p: &Piece, sec: (&Piece, f64), end: (&Piece, f64), d: P3) -> R<Wall> {
+    if let Curve::Line { d: t, .. } = &p.c {
+        return Ok(plane(sec.0.a(), unit(cross(*t, d)), *t));
+    }
+    // In parameters (the curve's own, the height over the curve along d): a cylinder where the
+    // arc lies across d.
+    let round = match &p.c {
+        Curve::Circle { ax, r } if len(cross(ax.z, d)) <= 1e-12 => Some((*ax, *r)),
+        _ => None,
+    };
+    let (surf, dir) = match round {
+        Some((ax, r)) => (Surface::Cyl(ax, r), ax.z),
+        None => (Surface::Extrusion(Box::new(p.c.clone()), d), d),
+    };
+    let up = dot(dir, d);
+    let height = |q: P3, u: f64| match round { Some((ax, _)) => dot(sub(q, ax.o), dir), None => dot(sub(q, p.c.at(u)), d) };
+    // The station's curve minus the base curve, in heights: of the same kind as the curve.
+    let along = |c: &Piece, s: f64| -> R<PCurve> {
+        if let (Some((o, a, b)), Some((o0, a0, b0))) = (conic_parts(&c.c), conic_parts(&p.c)) {
+            let (sn, cs) = s.sin_cos();
+            let (a1, b1) = if round.is_some() { ([0.0; 3], [0.0; 3]) } else { (madd(mul(a0, cs), b0, sn), madd(mul(b0, cs), a0, -sn)) };
+            let (h, x, y) = (dot(sub(o, o0), dir), dot(sub(a, a1), dir), dot(sub(b, b1), dir));
+            let small = 1e-12 * len(a);
+            return Ok(if x.abs().max(y.abs()) <= small { iso_v(s, 1.0, h) } else { PCurve::Trig { o: [s, h], d: [1.0, 0.0], x: [0.0, x], y: [0.0, y] } });
+        }
+        let (Some(q), Some(q0)) = (poles(&c.c), poles(&p.c)) else { return Err("sweep: this section".into()) };
+        let h: Vec<f64> = q.iter().zip(&q0).map(|(a, b)| dot(sub(*a, *b), dir)).collect();
+        if h.iter().all(|x| (x - h[0]).abs() <= 1e-12 * (1.0 + h[0].abs())) {
+            return Ok(iso_v(0.0, 1.0, h[0]));
+        }
+        Ok(PCurve::Spline { knots: vec![0.0, 1.0], poles: (0..4).map(|i| [i as f64 / 3.0, h[i]]).collect() })
+    };
+    // Between the corners too, the way from one station to the next goes forward.
+    let (c0, c1) = (along(sec.0, sec.1)?, along(end.0, end.1)?);
+    for i in 1..64 {
+        let x = p.t0 + (p.t1 - p.t0) * i as f64 / 64.0;
+        if !(up * (c1.at(x - end.1)[1] - c0.at(x - sec.1)[1]) > 10.0 * TOL) {
+            return Err(SHARP.into());
+        }
+    }
+    let pcs = [c0, iso_u(p.t1, height(sec.0.b(), p.t1), up), c1, iso_u(p.t0, height(sec.0.a(), p.t0), up)];
+    Ok(Wall { surf, pcs: Some(pcs) })
 }
 
 /// A piece of the path: its curve and what it does to a frame.

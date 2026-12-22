@@ -335,16 +335,17 @@ fn flux(g: &GBrep, fi: usize, o: P3) -> f64 {
 /// nowhere.
 fn no_fold(g: &GBrep, fi: usize) -> R<()> {
     let f = &g.faces[fi];
-    let Surface::Nurbs(_) = &f.surf else { return Ok(()) };
+    let Surface::Nurbs(ns) = &f.surf else { return Ok(()) };
     let (b, _) = domain(g, fi);
     let (us, vs) = grid(&f.surf, b);
-    let fine = |c: &[f64]| -> Vec<f64> {
-        let m = if c.len() > 5 { 3 } else { 8 };
+    let fine = |c: &[f64], deg: usize| -> Vec<f64> {
+        // Short spans of a fitted arc turn little; one long polynomial may swing.
+        let m = if c.len() > 5 { 3 } else { 8 * deg };
         let mut v: Vec<f64> = c.windows(2).flat_map(|w| (0..m).map(move |k| w[0] + (w[1] - w[0]) * k as f64 / m as f64)).collect();
         v.push(c[c.len() - 1]);
         v
     };
-    let (us, vs) = (fine(&us), fine(&vs));
+    let (us, vs) = (fine(&us, ns.ku.deg), fine(&vs, ns.kv.deg));
     let ns: Vec<Vec<P3>> = us.iter().map(|&u| vs.iter().map(|&v| f.surf.normal(u, v)).collect()).collect();
     let most = ns.iter().flatten().map(|n| len(*n)).fold(0.0, f64::max);
     for (i, r) in ns.iter().enumerate() {
