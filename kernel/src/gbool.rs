@@ -1681,6 +1681,10 @@ pub fn boolean_pair(a: &GBrep, b: &GBrep, ops: [BoolOp; 2]) -> R<(GBrep, GBrep)>
 }
 
 fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_volume: &mut Option<f64>) -> R<Vec<BooleanResult>> {
+    // A coordinate that is no number compares as far from everything.
+    if [a, b].iter().any(|g| g.verts.iter().any(|v| !v.p.iter().all(|x| x.is_finite()))) {
+        return Err("boolean: a vertex without finite coordinates".into());
+    }
     let _budget = crate::budget::guard();
     let mut tried = false;
     boolean_attempts(a, b, op, jitter, coarse_volume, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op, coarse_volume).ok_or(e) })

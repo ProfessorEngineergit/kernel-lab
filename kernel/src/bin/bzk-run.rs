@@ -339,23 +339,14 @@ fn split_g(g: &bzk::gbrep::GBrep, o: P3, n: P3) -> Result<Shape, Fail> {
         }
     }
     use bzk::gbool::{boolean, BoolOp};
-    // Room for the body: the box of a coarse mesh or, where that has none (chords of a coarse
-    // boundary that cross), of the faces' own boxes. Any box that holds the body will do.
+    // Room for the body: the box of a coarse mesh (finer where chords of a coarse boundary cross).
+    let coarse = |ang| bzk::tess::tessellate(g, 1e9, ang);
+    let m = coarse(1.0).or_else(|_| coarse(0.25)).or_else(|_| coarse(0.06)).map_err(Fail::Unsupported)?;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let mut put = |p: [f64; 3]| {
+    for p in &m.pos {
         for k in 0..3 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
-        }
-    };
-    match bzk::tess::tessellate(g, 1e9, 1.0) {
-        Ok(m) => m.pos.iter().for_each(|p| put(*p)),
-        Err(_) => {
-            for f in 0..g.faces.len() {
-                let (a, b) = bzk::tess::face_box(g, f);
-                put(a);
-                put(b);
-            }
         }
     }
     let d = dot(sub(hi, lo), sub(hi, lo)).sqrt() + 1e-6;
