@@ -1567,7 +1567,18 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, coarse_vo
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
         let r = boolean_ops(a, b, op, 1e-3, true, coarse_volume)
-            .or_else(|e| contact::retry(a, b, op).ok_or(e));
+            .or_else(|e| contact::retry(a, b, op).ok_or(e))
+            .or_else(|e| {
+                if !crate::gxsect::refused_at_edge() || std::env::var_os("BZK_NO_RESEAM").is_some() {
+                    return Err(e);
+                }
+                // Again with the seams of round parts elsewhere.
+                let (ta, tb) = (crate::gseam::turned(a, 0.7), crate::gseam::turned(b, 1.1));
+                if ta.is_none() && tb.is_none() {
+                    return Err(e);
+                }
+                boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true, coarse_volume).map_err(|_| e)
+            });
         EXACT_MODE.with(|m| m.set(false));
         if std::env::var_os("BZK_TIME").is_some() {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);

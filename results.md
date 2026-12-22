@@ -3185,3 +3185,11 @@ boss/pocket (plane tangent to a torus), five mid-plane splits.
   spline sampled right on the plane crosses it, it does not touch. Where an edge is half on the
   plane, a ten times wider tolerance is tried (BZK_NO_SPLIT_TOL). A ten times narrower one was tried
   and dropped: it left slivers (1002: mesh not closed).
+- Seams moved out of the way (kernel/src/gseam.rs, off: BZK_NO_RESEAM). Turning a full turn of
+  coaxial faces with all its edges about its own axis changes no point set and keeps every
+  parameter curve valid, so a section refused for an edge in a special position is tried once more
+  with the seams elsewhere. Two equal crossing cylinders (seam through the point where the two
+  ellipses cross) become exact: 0.5 to 0.6 ms. Test: kernel/tests/equal_pipes.rs, against 16 r^3 / 3.
+- Totals for the day, development boolean, split, cut12: 834 to 858 of 955 pass, 0 wrong; cases OCCT
+  native passes and bzk refuses: 91 to 66. Holdout (aggregates, the state before the split and seam
+  work): 5 refusals pass, no other change (7 wrong as before).

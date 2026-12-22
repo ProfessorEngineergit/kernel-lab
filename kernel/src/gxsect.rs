@@ -41,7 +41,19 @@ pub(crate) struct XArc {
     pub hint: (P2, P2),
 }
 
+thread_local! {
+    /// Whether the last refusal is of a kind that edges elsewhere may avoid.
+    static AT_EDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last section was refused for an edge in a special position (see gseam).
+pub(crate) fn refused_at_edge() -> bool {
+    AT_EDGE.with(|x| x.replace(false))
+}
+
 pub(crate) fn dbg<T>(why: &str) -> Option<T> {
+    let at_edge = ["an edge touches the other surface", "an edge ends on the other surface", "an edge lies on the other surface", "an edge crosses near the boundary of a face", "two crossings at one point"];
+    AT_EDGE.with(|x| x.set(at_edge.contains(&why)));
     if std::env::var_os("BZK_DEBUG").is_some() {
         eprintln!("exact section: {why}");
     }
