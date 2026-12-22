@@ -31,7 +31,7 @@ enum Of {
     Open(usize),
     /// Round a concave edge.
     Pipe(usize),
-    /// Round a corner of concave edges.
+    /// Round a corner of concave edges, or the tip of a cone that points into the solid.
     Ball(usize),
 }
 
@@ -56,6 +56,8 @@ enum Join {
     Side { e: usize, f: usize },
     /// The end of a pipe at a vertex: against the next pipe or the ball there.
     End { e: usize, v: usize },
+    /// The end of a cone's wall, against the ball round its tip v.
+    Tip { f: usize, v: usize },
     /// One wall with itself.
     Seam { e: usize },
 }
@@ -87,6 +89,8 @@ struct Hollow<'a> {
     at_open: Vec<bool>,
     /// The concave edges, with the box of those that do not go on past an opened face.
     concave: Vec<(usize, Option<Bx>)>,
+    /// The tips of kept cones that point into the solid: the vertex, the face, and its wall's end.
+    tips: Vec<(usize, usize, Ax, f64)>,
     /// The kept face last found too near.
     last: std::cell::Cell<usize>,
     /// Faces at each vertex.
@@ -190,7 +194,8 @@ impl Hollow<'_> {
             from = self.edge(e).1.at(t);
             let other = self.ef[e].iter().map(|u| u.0).find(|&x| x != f).unwrap_or(f);
             if self.kinds[e] == Kind::Convex {
-                if self.above(other, p) > self.near {
+                // (A round face that dips back into the solid is no longer there.)
+                if self.above(other, p) > self.near || self.is_open(other) && self.above(other, foot) < -self.near {
                     return false;
                 }
                 found |= self.is_open(other);
@@ -268,6 +273,9 @@ impl Hollow<'_> {
                 self.last.set(f);
                 return least - self.t;
             }
+        }
+        for &(v, ..) in &self.tips {
+            least = least.min(dist(self.g.verts[v].p, p));
         }
         for (e, bx) in &self.concave {
             if bx.is_some_and(|b| away(&b, p) >= least) {
@@ -420,6 +428,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
             let (gap, from) = widest(at).filter(|x| x.0 > 0.2).ok_or("shell: a round wall without a seam")?;
             cut[k] = Some((from + 0.5 * gap, false));
         }
+        ends.extend(h.tips.iter().filter(|x| x.1 == f).map(|x| Surface::Plane(x.2)));
         let sg = if dot(grad(&surf, madd(p, n, -t), 1e-7 * h.scale), n) > 0.0 { 1.0 } else { -1.0 };
         out.push(Wall { of: Of::Face(f), surf, out: sg, bx, ends, cut });
     }
@@ -496,6 +505,12 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
         let z = Ax::new(p, x, None).x;
         out.push(Wall { of: Of::Ball(v), surf: Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends, cut: [Some((PI, false)), None] });
     }
+    for &(v, _, ax, _) in h.tips.iter().filter(|x| !corner[x.0]) {
+        let p = g.verts[v].p;
+        let x = unit(sub(ax.o, p));
+        let z = Ax::new(p, x, None).x;
+        out.push(Wall { of: Of::Ball(v), surf: Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends: vec![Surface::Plane(ax)], cut: [Some((PI, false)), None] });
+    }
     Ok(out)
 }
 
@@ -503,8 +518,9 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
 /// the curve's own frame).
 fn beside(h: &Hollow, e: usize, f: usize) -> Option<Curve> {
     let (ed, c) = h.edge(e);
+    // (Not at its ends: a cone has no normal at its tip.)
     let at = |k: usize| {
-        let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 4.0);
+        let p = c.at(ed.t0 + (ed.t1 - ed.t0) * (0.05 + 0.225 * k as f64));
         (p, n_out(&h.g.faces[f], p, None))
     };
     match c {
@@ -637,6 +653,11 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
             Kind::Convex => {}
         }
     }
+    for &(v, f, ax, r) in &h.tips {
+        if let (Some(a), Some(b)) = (of(Of::Face(f)), of(Of::Ball(v))) {
+            add_to(Curve::Circle { ax, r }, [a, b], Join::Tip { f, v });
+        }
+    }
     for (i, j) in general {
         let (a, b) = (&ws[i], &ws[j]);
         // Walls that go over smoothly into each other meet along that joint.
@@ -674,6 +695,7 @@ impl Hollow<'_> {
             Join::Cross => there(&ws[x.w[0]]) && there(&ws[x.w[1]]),
             Join::Side { e, f } => self.on_edge(e, p).1 && there(&ws[x.w[0]]) && (matches!(ws[x.w[1]].of, Of::Pipe(_)) || there(&ws[x.w[1]])) && self.foot_in(f, p) | self.beyond(f, p),
             Join::End { .. } => self.inside(self.foot(&ws[x.w[0]], p), p),
+            Join::Tip { f, .. } => self.foot_in(f, p) && self.inside(self.foot(&ws[x.w[0]], p), p),
             Join::Seam { .. } => there(&ws[x.w[0]]),
         };
         // (The line of a cone's wall goes on past its apex, off the wall.)
@@ -682,6 +704,22 @@ impl Hollow<'_> {
         }
         let gap = self.gap(p);
         (gap >= -slack).then_some(gap)
+    }
+    /// Both walls go on from the point p of their crossing into the hollow's faces: where a third
+    /// wall runs along the same curve, only two of them do. (l: the length of the part.)
+    fn sides_there(&self, ws: &[Wall], x: &Cand, p: P3, l: f64, slack: f64) -> bool {
+        (0..2).all(|k| {
+            let Some(d) = self.inward(ws, x, k, p) else { return true };
+            if !(len(d) > 1e-3) || l < 0.03 * self.t {
+                return true;
+            }
+            let w = &ws[x.w[k]];
+            [0.03, 0.01].iter().any(|s| {
+                let q = madd(p, unit(d), s * self.t);
+                let q = madd(q, unit(grad(&w.surf, q, 1e-7 * self.scale)), -sdist(&w.surf, q).unwrap());
+                self.owns(w, q) && (matches!(w.of, Of::Open(_)) || self.inside(self.foot(w, q), q)) && self.gap(q) >= -slack
+            })
+        })
     }
     /// From a point p of the curve into the hollow's face on wall w[k] (none along a seam).
     fn inward(&self, ws: &[Wall], x: &Cand, k: usize, p: P3) -> Option<P3> {
@@ -704,6 +742,12 @@ impl Hollow<'_> {
                 let (ed, c) = self.edge(e);
                 side(k, if ed.v0 == v { unit(c.d1(ed.t0).1) } else { mul(unit(c.d1(ed.t1).1), -1.0) })
             }
+            // Away from the tip along the cone, and round the tip.
+            Join::Tip { v, .. } => {
+                let (tip, Curve::Circle { ax, .. }) = (self.g.verts[v].p, &x.c) else { return None };
+                let (down, rad) = (unit(sub(ax.o, tip)), unit(sub(p, tip)));
+                side(k, unit(sub(mul(rad, dot(rad, down)), down)))
+            }
             Join::Seam { .. } => return None,
         })
     }
@@ -715,6 +759,9 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &[Cand]) -> R<(Vec<Part>, Vec<P3>)> {
     let merge = 4.0 * h.near;
     let mut places: Vec<P3> = Vec::new();
     let mut out: Vec<Part> = Vec::new();
+    // Where each curve is cut, and whether it goes clean through what cuts it (else by which wall).
+    let mut all: Vec<(usize, Vec<(f64, Option<usize>)>)> = Vec::new();
+    let mut clean: Vec<P3> = Vec::new();
     for (ci, x) in cs.iter().enumerate() {
         let speed = match &x.c {
             Curve::Line { .. } => 1.0,
@@ -779,12 +826,42 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &[Cand]) -> R<(Vec<Part>, Vec<P3>)> {
         // Where the curve touches a wall that goes on smoothly from one of its own, it does so at
         // the end of that one, which is known better than the touch.
         let joint = at.clone();
+        let mut at: Vec<(f64, Option<usize>)> = at.into_iter().map(|t| (t, None)).collect();
         at.extend(grazed.into_iter().filter(|&(k, r)| {
             !joint.iter().any(|&j| {
                 let j = if x.closed { j + TAU * ((r - j) / TAU).round() } else { j };
                 (0..=4).all(|i| sdist(&ws[k].surf, x.c.at(j + (r - j) * i as f64 / 4.0)).unwrap().abs() <= 10.0 * h.near)
             })
-        }).map(|x| x.1));
+        }).map(|(k, r)| {
+            let d = 1e-3 * h.t / speed;
+            let (p, q) = (x.c.at(r - d), x.c.at(r + d));
+            let through = (sdist(&ws[k].surf, q).unwrap() - sdist(&ws[k].surf, p).unwrap()).abs() > 0.1 * dist(p, q);
+            (r, (!through).then_some(k))
+        }));
+        clean.extend(at.iter().filter(|x| x.1.is_none()).map(|&(t, _)| x.c.at(t)));
+        all.push((ci, at));
+    }
+    for (ci, mut at) in all {
+        let x = &cs[ci];
+        let speed = match &x.c {
+            Curve::Circle { r, .. } => *r,
+            Curve::Ellipse { b, .. } => *b,
+            _ => 1.0,
+        };
+        // A slanting cut is not known well. One through the same point known better takes its place.
+        for (r, k) in at.iter_mut() {
+            let Some(k) = *k else { continue };
+            let p = x.c.at(*r);
+            let better = clean.iter().filter(|q| dist(p, **q) < 0.05 * h.t).filter_map(|&q| {
+                let t = x.c.project(q, Some(*r));
+                let along = (0..=4).all(|i| sdist(&ws[k].surf, x.c.at(*r + (t - *r) * i as f64 / 4.0)).unwrap().abs() <= 2.0 * h.near);
+                (along && dist(x.c.at(t), q) <= h.near).then_some((dist(p, q), t))
+            });
+            if let Some((_, t)) = better.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                *r = t;
+            }
+        }
+        let mut at: Vec<f64> = at.into_iter().map(|x| x.0).collect();
         at.sort_by(|a, b| a.total_cmp(b));
         let mut cuts: Vec<f64> = Vec::new();
         for t in at {
@@ -815,12 +892,23 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &[Cand]) -> R<(Vec<Part>, Vec<P3>)> {
             }
             let q = [0.5, 0.29, 0.77].map(|k| h.kept(ws, x, x.c.at(a + (b - a) * k), slack));
             let [Some(g0), Some(g1), Some(g2)] = q else {
-                if q != [None; 3] && debug() {
+                if (q != [None; 3] || matches!(x.join, Join::Seam { .. })) && debug() {
                     eprintln!("part of {:?} {:?} {:?} kept {q:?}: {:?} .. {:?}", ws[x.w[0]].of, ws[x.w[1]].of, x.join, x.c.at(a), x.c.at(b));
+                    for k in [0.5, 0.29, 0.77] {
+                        let p = x.c.at(a + (b - a) * k);
+                        let there = x.w.map(|w| (h.owns(&ws[w], p), h.inside(h.foot(&ws[w], p), p)));
+                        eprintln!("    {p:?} gap {} by f{} there {there:?}", h.gap_from(p, -slack), h.last.get());
+                    }
                 }
                 continue;
             };
+            if matches!(x.join, Join::Cross | Join::Side { .. }) && !h.sides_there(ws, x, x.c.at(0.5 * (a + b)), (b - a) * speed, slack) {
+                continue;
+            }
             if !x.closed && (a == x.s.0 || b == x.s.1) && !x.pcs.as_ref().is_some_and(|p| p.1) {
+                if debug() {
+                    eprintln!("runs away: {:?} {:?} {:?}: {:?} .. {:?}", ws[x.w[0]].of, ws[x.w[1]].of, x.join, x.c.at(a), x.c.at(b));
+                }
                 return Err("shell: a wall runs away".into());
             }
             let mut place = |p: P3| {
@@ -992,7 +1080,22 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
         let (f, i) = (ef[e][0].0, |f: usize| g.faces[f].wires.iter().flatten().position(|u| u.0 == e));
         (e, i(f).filter(|_| !ends).map(|i| sides[f].ebx[i]))
     }).collect();
-    let h = Hollow { at_open, concave, last: Default::default(), g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
+    // A cone whose solid lies outside it: round its tip the hollow keeps t from the tip alone.
+    let mut tips = Vec::new();
+    for (f, face) in g.faces.iter().enumerate().filter(|x| !open.contains(&x.0)) {
+        let Surface::Cone(ax, r, ang) = &face.surf else { continue };
+        let Some(v) = face.wires.iter().flatten().find(|u| g.edges[u.0].curve.is_none()).map(|u| g.edges[u.0].v0) else { continue };
+        let o = madd(ax.o, ax.z, -r / ang.tan());
+        let edge = face.wires.iter().flatten().find_map(|u| g.edges[u.0].curve.as_ref().map(|c| c.at(0.5 * (g.edges[u.0].t0 + g.edges[u.0].t1))));
+        let Some(q) = edge.filter(|_| dist(o, g.verts[v].p) <= near) else { continue };
+        let up = mul(ax.z, dot(sub(q, o), ax.z).signum());
+        let n = n_out(face, q, None);
+        let down = dot(n, up);
+        if down > 0.0 {
+            tips.push((v, f, Ax { o: madd(o, up, -t * down), ..*ax }, t * (1.0 - down * down).max(0.0).sqrt()));
+        }
+    }
+    let h = Hollow { tips, at_open, concave, last: Default::default(), g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
     let mut ws = walls(&h)?;
     let cs = candidates(&h, &ws)?;
     let (ps, places) = parts(&h, &mut ws, &cs)?;
