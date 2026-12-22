@@ -211,8 +211,13 @@ fn min_eig_ratio(a: [[f64; 3]; 3]) -> f64 {
 
 /// Outward unit normal of face f at the surface point nearest p.
 pub(crate) fn n_out(f: &GFace, p: P3, hint: Option<P2>) -> P3 {
-    let uv = f.surf.invert(p, hint);
-    let n = unit(f.surf.normal(uv[0], uv[1]));
+    let n = if let Surface::Sphere(a, _) = &f.surf {
+        // Also at the poles, where the parameters give no normal.
+        mul(unit(sub(p, a.o)), dot(cross(a.x, a.y), a.z).signum())
+    } else {
+        let uv = f.surf.invert(p, hint);
+        unit(f.surf.normal(uv[0], uv[1]))
+    };
     if f.rev {
         mul(n, -1.0)
     } else {
@@ -304,7 +309,22 @@ fn wire_polys(g: &GBrep, f: &GFace) -> Vec<Vec<P2>> {
         let mut hint: Option<P2> = None;
         for &(e, fw) in w {
             let ed = &g.edges[e];
-            let Some(c) = &ed.curve else { continue };
+            let Some(c) = &ed.curve else {
+                // A pole: a point in space, a line in the parameters.
+                let Some((_, pc, _)) = ed.pcs.first() else { continue };
+                let at = |k: usize| pc.at(if fw { ed.t0 + (ed.t1 - ed.t0) * k as f64 / 4.0 } else { ed.t1 + (ed.t0 - ed.t1) * k as f64 / 4.0 });
+                let m = match (f.surf.uperiod(), hint) {
+                    (Some(t), Some(h)) => t * ((h[0] - at(0)[0]) / t).round(),
+                    _ => 0.0,
+                };
+                poly.extend((0..4).map(|k| [at(k)[0] + m, at(k)[1]]));
+                hint = Some([at(4)[0] + m, at(4)[1]]);
+                continue;
+            };
+            if hint.is_none() && matches!(f.surf, Surface::Cone(..) | Surface::Sphere(..)) && g.edges.iter().any(|x| x.curve.is_none()) {
+                // The wire may start at a pole, whose angle only the way from it tells.
+                hint = Some(f.surf.invert(c.at(0.5 * (ed.t0 + ed.t1)), None));
+            }
             let n = if matches!(c, Curve::Line { .. }) { 4 } else { 32 };
             for k in 0..n {
                 let s = k as f64 / n as f64;
@@ -442,6 +462,25 @@ fn area(p: &[P2]) -> f64 {
     0.5 * a
 }
 
+/// The vertex at p when it is the apex of the cone all its faces lie on: the moved cone's apex.
+fn moved_apex(g: &GBrep, faces: &[usize], edges: &[usize], surfs: &[Surface], p: P3, tol: f64) -> R<Option<P3>> {
+    let apex = |s: &Surface| match s {
+        Surface::Cone(a, r, ang) => Some(madd(a.o, a.z, -r / ang.tan())),
+        _ => None,
+    };
+    if !edges.iter().any(|&e| g.edges[e].curve.is_none()) || !matches!(g.faces[faces[0]].surf, Surface::Cone(..)) {
+        return Ok(None);
+    }
+    let q = apex(&surfs[faces[0]]).unwrap();
+    for &f in faces {
+        let (Some(a), Some(b)) = (apex(&g.faces[f].surf), apex(&surfs[f])) else { return Err("shell: another face at a cone's apex".into()) };
+        if dist(a, p) > tol || dist(b, q) > tol {
+            return Err("shell: cones of different apex meet".into());
+        }
+    }
+    Ok(Some(q))
+}
+
 /// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
 /// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
 /// its parameter curves on both surfaces.
@@ -524,10 +563,19 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         surfs.push(s);
     }
 
+    let poles_ok = std::env::var_os("BZK_NO_SHELL_POLES").is_none();
     // Edge kinds.
     let mut kinds = vec![Kind::Convex; g.edges.len()];
     for (e, ed) in g.edges.iter().enumerate() {
         let uses = &ef[e];
+        if ed.curve.is_none() && uses.len() == 1 && poles_ok {
+            // A pole moves with its vertex.
+            if !matches!(g.faces[uses[0].0].surf, Surface::Cone(..) | Surface::Sphere(..)) || is_open(uses[0].0) {
+                return Err("shell: a degenerate edge".into());
+            }
+            kinds[e] = Kind::Seam;
+            continue;
+        }
         if uses.len() != 2 {
             return Err("shell: an edge not shared by two faces".into());
         }
@@ -609,6 +657,10 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             nv.push(joins.pts[v].unwrap_or(p));
             continue;
         }
+        if let Some(q) = moved_apex(g, &vfaces[v], &vedges[v], &surfs, p, tol)? {
+            nv.push(q);
+            continue;
+        }
         let mut cons: Vec<Con> = vfaces[v].iter().map(|&f| Con::Surf(&surfs[f])).collect();
         for &e in &vedges[v] {
             if kinds[e] != Kind::Tangent && kinds[e] != Kind::Seam {
@@ -619,7 +671,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             let n = n_out(&g.faces[f], p, None);
             let q = madd(p, n, d_of(f));
             let ed = &g.edges[e];
-            let c = ed.curve.as_ref().unwrap();
+            let Some(c) = ed.curve.as_ref() else { continue };
             let tv = if ed.v0 == v { ed.t0 } else { ed.t1 };
             let tan = unit(c.d1(tv).1);
             match c {
@@ -642,7 +694,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         // across from the old vertex is taken.
         if let &[e] = vedges[v].as_slice() {
             let ed = &g.edges[e];
-            if ed.v0 == ed.v1 && !matches!(kinds[e], Kind::Tangent | Kind::Seam) {
+            if ed.v0 == ed.v1 && ed.curve.is_some() && !matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 cons.push(Con::Plane(p, unit(ed.curve.as_ref().unwrap().d1(ed.t0).1)));
             }
         }
@@ -788,7 +840,17 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         if concave.contains(&e) {
             continue;
         }
-        let c = ed.curve.as_ref().unwrap();
+        let Some(c) = ed.curve.as_ref() else {
+            // A pole's parameters: the same angles, at the moved vertex.
+            let f = ef[e][0].0;
+            let ne = &mut ig.edges[e];
+            (ne.v0, ne.v1) = (endv[e][0], endv[e][1]);
+            let v1 = surfs[f].invert(vpos(endv[e][0]), None)[1];
+            for (_, pc, _) in ne.pcs.iter_mut() {
+                *pc = pc.shifted(0.0, v1 - pc.at(ed.t0)[1]);
+            }
+            continue;
+        };
         let (fa, fb) = (ef[e][0].0, ef[e][1].0);
         let ns = 6;
         let mut qs: Vec<P3> = Vec::new();
@@ -899,6 +961,9 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             continue;
         }
         let old = g.edges[e].clone();
+        if old.curve.is_none() {
+            continue;
+        }
         let c = ig.edges[e].curve.clone().unwrap();
         let (t0, t1) = (ig.edges[e].t0, ig.edges[e].t1);
         let mut pcs = Vec::new();
@@ -1132,7 +1197,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     // Every edge of the offset lies between two faces that use it in opposite directions.
     let mut dirs = vec![(0, 0); ig.edges.len()];
     for f in &ig.faces {
-        for &(e, fw) in f.wires.iter().flatten() {
+        for &(e, fw) in f.wires.iter().flatten().filter(|u| ig.edges[u.0].curve.is_some()) {
             if fw ^ f.rev {
                 dirs[e].0 += 1;
             } else {
@@ -1282,7 +1347,7 @@ fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize]
             continue;
         }
         eprintln!("  v{v} {:.4?}", gv.p);
-        for e in es {
+        for e in es.into_iter().filter(|&e| g.edges[e].curve.is_some()) {
             let ed = &g.edges[e];
             let (tv, sg) = if ed.v0 == v { (ed.t0, 1.0) } else { (ed.t1, -1.0) };
             let c = ed.curve.as_ref().unwrap();

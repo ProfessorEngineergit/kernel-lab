@@ -69,7 +69,11 @@ fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2]) -> Poly<'a> {
     let mut arcs = Vec::new();
     let mut start = 0;
     for &(e, _) in w {
-        let Some(c) = &g.edges[e].curve else { continue };
+        let Some(c) = &g.edges[e].curve else {
+            // A pole, straight in the parameters.
+            start += if g.edges[e].pcs.is_empty() { 0 } else { 4 };
+            continue;
+        };
         // As many chords as wire_polys gives the edge; those of a line stand for themselves.
         let line = matches!(c, Curve::Line { .. });
         let m = if line { 4 } else { 32 };
@@ -219,7 +223,7 @@ fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], sk
         }
         let ebx: Vec<Bx> = f.wires.iter().flatten().map(|&(e, _)| rails[e].as_ref().map_or(EMPTY, |r| r.bx)).collect();
         let mut bx = EMPTY;
-        for b in &ebx {
+        for b in ebx.iter().filter(|b| b[0][0] <= b[1][0]) {
             grow(&mut bx, b[0]);
             grow(&mut bx, b[1]);
         }

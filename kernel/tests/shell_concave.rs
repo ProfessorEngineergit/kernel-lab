@@ -3,11 +3,11 @@
 
 use bzk::{
     gbool::{BoolOp, boolean},
-    gbrep::GBrep,
-    geom::{Curve, P3, Surface},
+    gbrep::{GBrep, GEdge, GFace, GVert},
+    geom::{Ax, Curve, P3, PCurve, Surface},
     gfillet::blend,
     gmass::volume,
-    gprim::{box_brep, cylinder_brep, from_poly},
+    gprim::{box_brep, cylinder_brep, from_poly, sphere_brep},
     gshell::shell,
     poly::{Face, Solid},
 };
@@ -165,4 +165,40 @@ fn a_bore_opening_into_a_wider_one_keeps_their_common_edge() {
     let v = 8000. - bores(3., 2., 20., 10.) - inner;
     assert!((left - v).abs() < 1e-6 * v, "{left} != {v}");
     assert_eq!(r.faces.len(), 2 * 8 - 1);
+}
+
+/// A cone on z = 0 of radius 6 and height 8.
+fn cone() -> GBrep {
+    let ax = Ax::new([0.; 3], Z, Some(X));
+    // Semi-angle with tangent 3/4, narrowing upward: slant length 10.
+    let ang = -(0.75f64).atan();
+    let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+    let edge = |curve, t1, v0, v1, pcs| GEdge { curve, t0: 0., t1, v0, v1, tol: 1e-7, pcs };
+    let tau = 2. * PI;
+    GBrep {
+        verts: vec![GVert { p: [6., 0., 0.], tol: 1e-7 }, GVert { p: [0., 0., 8.], tol: 1e-7 }],
+        edges: vec![
+            edge(Some(Curve::Circle { ax, r: 6. }), tau, 0, 0, vec![(0, line([0., 0.], [1., 0.]), None)]),
+            edge(Some(Curve::Line { p: [6., 0., 0.], d: [-0.6, 0., 0.8] }), 10., 0, 1, vec![(0, line([tau, 0.], [0., 1.]), Some(line([0., 0.], [0., 1.])))]),
+            edge(None, tau, 1, 1, vec![(0, line([0., 10.], [1., 0.]), None)]),
+        ],
+        faces: vec![
+            GFace { surf: Surface::Cone(ax, 6., ang), rev: false, wires: vec![vec![(0, true), (1, true), (2, false), (1, false)]], tol: 1e-7 },
+            GFace { surf: Surface::Plane(ax), rev: true, wires: vec![vec![(0, true)]], tol: 1e-7 },
+        ],
+        shells: vec![vec![0, 1]],
+        solids: vec![vec![0]],
+    }
+}
+
+#[test]
+fn poles_move_with_their_faces() {
+    let g = cone();
+    assert!((volume(&g).unwrap() - 96. * PI).abs() < 1e-9);
+    // Moved in by 1 the cone is one of radius 6 - 1 / cos and the same slope.
+    let r = 6. - 1.25;
+    check(&g, 0., 1., PI * r * r * r / 0.75 / 3., 3);
+    // A hollow of radius 4 in the top, its pole below, grows to radius 5 under a top 1 lower.
+    let g = op(&block([-10., -10., 0.], [10., 10., 20.]), &sphere_brep([0., 0., 20.], Z, X, 4.), BoolOp::Cut);
+    check(&g, 0., 1., 18. * 18. * 19. - (250. / 3. * PI - PI * (25. - 1. / 3.)), 2 * 7 - 1);
 }

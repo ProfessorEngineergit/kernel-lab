@@ -44,3 +44,11 @@
 - The parameter polygons of a face's wires could lie whole periods apart, so a hole in a cylinder
   was not compared with the boundary round it. They are moved together before the checks.
 - Test: two bores that meet, against the volume by quadrature. Opt-out: BZK_NO_SHELL_SECTION.
+
+## Apexes and poles (kept)
+- A degenerate edge (cone apex, sphere pole) has one use and no curve; it moves with its vertex. A
+  cone's apex moves to the moved cone's apex: a hollow's conical tip stays sharp, as OCCT builds it
+  (a ball of radius t would touch it only at one distance; the wall there is t / sin of the
+  half-angle, thicker than t, so the clearance check holds).
+- 630 passes (two drilled holes with conical ends), volume as OCCT's.
+- Test: a cone, and a block with a hemispherical hollow. Opt-out: BZK_NO_SHELL_POLES.
