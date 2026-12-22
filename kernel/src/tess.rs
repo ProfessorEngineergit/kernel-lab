@@ -381,6 +381,11 @@ fn max_rows() -> f64 {
     *G.get_or_init(|| std::env::var("BZK_MAX_ROWS").ok().and_then(|x| x.parse().ok()).unwrap_or(16.0))
 }
 
+fn taper_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TAPER").is_none())
+}
+
 fn row_aspect() -> f64 {
     static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var("BZK_ROW_ASPECT").ok().and_then(|x| x.parse().ok()).unwrap_or(8.0))
@@ -899,11 +904,12 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             let rows = |rr: f64| (row_aspect() * rr * du).max((bb[3] - bb[1]) / max_rows());
             match surf {
                 Surface::Cyl(_, r) if du.is_finite() => sv * (su * du / (sv * rows(*r))).min(1.0),
-                // Only a cone band whose radius changes little: near the apex the u lines converge,
-                // and long rows there fold over each other (ctc_01, a flat cone down to its apex).
+                // Not down to the apex: there the u lines converge, and long rows fold over each
+                // other (ctc_01, a flat cone down to its apex). A band that only tapers is fine
+                // where the arc step is small: every triangle then spans a small angle.
                 Surface::Cone(_, r, al) if du.is_finite() => {
                     let (r0, r1) = (r + bb[1] * al.sin(), r + bb[3] * al.sin());
-                    if r0 * r1 > 0.0 && r0.abs().min(r1.abs()) >= 0.5 * r0.abs().max(r1.abs()) {
+                    if r0 * r1 > 0.0 && r0.abs().min(r1.abs()) >= (if du <= 0.35 && taper_on() { 1e-3 } else { 0.5 }) * r0.abs().max(r1.abs()) {
                         sv * (su * du / (sv * rows(r0.abs().max(r1.abs())))).min(1.0)
                     } else {
                         sv

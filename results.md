@@ -3545,3 +3545,19 @@ natively. The faces differ only in where the seam lies. So the default integrati
 1 % on a face with many holes, by chance of the seam. The checker now repeats a volume check that misses
 with the tight integration of the same result; reference and tolerance are unchanged, and a pass is
 never revoked. OCCT's own volume failures are run again under the same rule.
+
+### Display mesh of a tapering cone (2026-12-22, web)
+
+dev2 3955, a cone from radius 0.08 to 12.7: the parameter plane was left unscaled for cones that taper by
+more than 2x, the triangulation then joined points across a wide angle, and the centroid
+refinement stopped after ten rounds with chords up to 0.72 off the surface at a requested 0.00125. The
+mesh was closed and manifold, so the benchmark did not notice; its volume got worse with a finer
+deflection (132735 at 0.005, 132463 at 0.00125, exact 132794). Rows are now scaled for any cone band clear of
+its apex when the arc step is at most 0.35 (off: BZK_NO_TAPER): 655 to 32 ms, 656408 to 55348 triangles,
+volume 132788.9. Regression running. To do: a refinement that runs out of rounds must not pass silently.
+
+Strict mesh volumes on dev2 that miss OCCT's import as reference: largest distance of an edge from its faces,
+OCCT's import against bzk's: 3955 2.6e-2 against below 2e-6; 3102 2.7e-3 against below 2e-6; 4146 (face 68)
+7.7e-4 against 4.1e-6. 900: the tight integration gives 32363 and 32367 for the two imports, both default
+integrations 32549.24 and the mesh tends to 32549, so there the tight value is wrong for both. All stay counted
+as wrong; the check is unchanged.
