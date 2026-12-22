@@ -97,3 +97,19 @@ Development set of 98 cases (dev2). At the start: 36 pass, 3 wrong, 59 refused; 
   the hollow has another topology than the part (a ring wall that joins its neighbour, a hole that
   breaks through a side). No fault of the check. It takes trimming the moved faces against each
   other, that is a boolean of the inner side with itself. OCCT solves none of them.
+
+## Vertices that come apart (gshell_split.rs, kept)
+- Four or more moved walls in general have no common point. With convex edges only, the hollow's
+  corners there are the points of three walls that lie behind all others; they must cut the walls'
+  polygon into n - 2 triangles, and each pair of corners with two walls in common gets a new edge.
+- Closed forms in kernel/tests/shell_split.rs (pyramids of four and five sides). No case of the
+  development sets passes through it: 543 and 4018 get past the vertex and then stop because a
+  feature is thinner than the wall eats (an arc 0.9 long, a gap of 1.0 between walls of 0.56).
+- Not built: with concave or smooth edges at the vertex (2416, 3220).
+- Opt-out: BZK_NO_SHELL_SPLIT.
+- Tried on the way, kept, but without a new pass: where a vertex with a seam or smooth edge does not
+  solve to 1e-9 it is looked for along that edge within the edges' tolerances; a vertex that only
+  divides an edge between two faces may lie anywhere on the moved edge.
+- "An edge of the offset turns" (1800, 1930, 2717, 4018, 4146; first set 307, 525, 2777, 3008): looked at
+  one by one, each is an edge shorter than what the wall takes off it. Refusing is right; it takes
+  the same trimming as "wires meet".

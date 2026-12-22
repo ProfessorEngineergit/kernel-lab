@@ -99,7 +99,7 @@ pub(crate) struct Path {
 pub(crate) type EdgeEnd = (usize, usize);
 
 /// Per vertex the corners of the faces there: (face, edge end arriving, edge end leaving).
-fn corners(g: &GBrep) -> Vec<Vec<(usize, EdgeEnd, EdgeEnd)>> {
+pub(crate) fn corners(g: &GBrep) -> Vec<Vec<(usize, EdgeEnd, EdgeEnd)>> {
     let mut out = vec![Vec::new(); g.verts.len()];
     for (fi, f) in g.faces.iter().enumerate() {
         for w in &f.wires {
@@ -117,12 +117,12 @@ fn corners(g: &GBrep) -> Vec<Vec<(usize, EdgeEnd, EdgeEnd)>> {
 
 /// The faces round a vertex, tangent neighbours in one class, and the edge ends between the
 /// classes: sep[i] lies between class i and class i + 1.
-struct Round {
-    cls: Vec<Vec<usize>>,
-    sep: Vec<EdgeEnd>,
+pub(crate) struct Round {
+    pub cls: Vec<Vec<usize>>,
+    pub sep: Vec<EdgeEnd>,
 }
 
-fn round(corners: &[(usize, EdgeEnd, EdgeEnd)], kinds: &[Kind]) -> R<Round> {
+pub(crate) fn round(corners: &[(usize, EdgeEnd, EdgeEnd)], kinds: &[Kind]) -> R<Round> {
     let mut cyc: Vec<(usize, EdgeEnd)> = Vec::new();
     let mut cur = 0;
     loop {

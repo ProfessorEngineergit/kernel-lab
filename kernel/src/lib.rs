@@ -23,6 +23,7 @@ mod gshell_free;
 mod gshell_joins;
 mod gshell_profile;
 mod gshell_ribbon;
+mod gshell_split;
 mod gseam;
 pub mod gsplit;
 mod gsplit_zero;
