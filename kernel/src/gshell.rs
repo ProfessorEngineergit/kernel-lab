@@ -513,7 +513,7 @@ fn moved_apex(g: &GBrep, faces: &[usize], edges: &[usize], surfs: &[Surface], p:
 
 /// The moved edge between an extruded wall and a plane across it: the moved profile itself, over
 /// the wall's own first parameter. None where it is another edge or runs against that parameter.
-fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol: f64, scale: f64) -> Option<(Curve, f64, f64, [PCurve; 2])> {
+fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol: f64) -> Option<(Curve, f64, f64, [PCurve; 2])> {
     let i = s.iter().position(|s| matches!(s, Surface::Extrusion(..)))?;
     let (Surface::Extrusion(c, dir), Surface::Plane(a)) = (s[i], s[1 - i]) else { return None };
     let old = &ed.pcs.iter().find(|x| x.0 == f[i])?.1;
@@ -527,10 +527,7 @@ fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol
     if !(q[0] > p[0]) || dist(cv.at(p[0]), ends[0]) > tol || dist(cv.at(q[0]), ends[1]) > tol {
         return None;
     }
-    let (flat, off) = pcurve(&cv, p[0], q[0], s[1 - i], 1e-9 * scale, None);
-    if off > tol {
-        return None;
-    }
+    let flat = crate::gshell_profile::in_plane(&cv, p[0], q[0], a)?;
     let wall = PCurve::Line { o: [0.0, p[1]], d: [1.0, 0.0] };
     Some((cv, p[0], q[0], if i == 0 { [wall, flat] } else { [flat, wall] }))
 }
@@ -953,7 +950,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 return Err("shell: a tangent edge of this kind".into());
             }
-            if let Some((cv, u0, u1, pcs)) = moved_profile(ed, [fa, fb], [&surfs[fa], &surfs[fb]], [qs[0], qs[ns]], tol, scale) {
+            if let Some((cv, u0, u1, pcs)) = moved_profile(ed, [fa, fb], [&surfs[fa], &surfs[fb]], [qs[0], qs[ns]], tol) {
                 fitted[e] = Some(pcs);
                 return Ok((cv, u0, u1));
             }

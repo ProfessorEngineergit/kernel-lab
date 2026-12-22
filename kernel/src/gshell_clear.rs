@@ -25,6 +25,7 @@ fn apart(a: &Bx, b: &Bx, d: f64) -> bool {
 /// A face with its parameter polygons, boxes of it and of each of its edges, and (made when first
 /// asked for) points inside it.
 struct Side<'a> {
+    id: usize,
     f: &'a GFace,
     polys: Vec<Poly<'a>>,
     inner: std::cell::OnceCell<Vec<P3>>,
@@ -131,8 +132,7 @@ fn inside(polys: &[Poly], uper: Option<f64>, vper: Option<f64>, q: P2) -> (bool,
                 // The arc strays from its chord along the second difference, by an eighth of it.
                 sure &= !poly.arcs.iter().any(|&(a, d, c2, inv)| {
                     let w = [u - a[0], v - a[1]];
-                    let (s, r) = (cross2(w, c2) * inv, cross2(d, w) * inv);
-                    r.abs() <= 0.25 && (-0.1..=1.1).contains(&s)
+                    (cross2(d, w) * inv).abs() <= 0.25 && (-0.1..=1.1).contains(&(cross2(w, c2) * inv))
                 });
             }
         }
@@ -170,7 +170,8 @@ fn holds(g: &GBrep, f: &GFace, polys: &[Poly], uper: Option<f64>, vper: Option<f
 /// Distance from q to an edge and the parameter there.
 fn nearest(ed: &GEdge, c: &Curve, q: P3) -> (f64, f64) {
     let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
-    let n = if matches!(c, Curve::Line { .. }) { 1 } else { 16 };
+    // On a line or circle the foot or an end is nearest; elsewhere samples find the branch.
+    let n = if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) { 1 } else { 16 };
     let mut b = (f64::INFINITY, lo);
     for k in 0..=n {
         let t = lo + (hi - lo) * k as f64 / n as f64;
@@ -179,7 +180,7 @@ fn nearest(ed: &GEdge, c: &Curve, q: P3) -> (f64, f64) {
             b = (x, t);
         }
     }
-    let t = c.project(q, Some(b.1)).clamp(lo, hi);
+    let t = c.project(q, Some(if n == 1 { 0.5 * (lo + hi) } else { b.1 })).clamp(lo, hi);
     let x = dist(c.at(t), q);
     if x < b.0 { (x, t) } else { b }
 }
@@ -239,7 +240,7 @@ fn sides<'a>(g: &'a GBrep, polys: &'a [Vec<Vec<P2>>], rails: &[Option<Rail>], sk
             let m = 0.15 * dist(bx[0], bx[1]);
             widen(&mut bx, m);
         }
-        out.push(Side { f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p, dev)).collect(), inner: std::cell::OnceCell::new(), bx, ebx });
+        out.push(Side { id: fi, f, polys: polys[fi].iter().zip(&f.wires).map(|(p, w)| poly(g, w, p, dev)).collect(), inner: std::cell::OnceCell::new(), bx, ebx });
     }
     out
 }
@@ -331,8 +332,11 @@ pub(crate) fn keeps_distance(g: &GBrep, gp: &[Vec<Vec<P2>>], ig: &GBrep, ip: &[V
                 return false;
             }
             for s in b {
-                // Two flat faces come nearest at a boundary point of one of them.
-                if plane.is_some() && matches!(s.f.surf, Surface::Plane(_)) || far(&s.bx) {
+                // Two flat faces come nearest at a boundary point of one of them. A moved plane,
+                // cylinder or sphere is everywhere at the distance t from the face it was; other
+                // surfaces may curl back to within t of themselves.
+                let own = s.id == t.id && matches!(s.f.surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Sphere(..));
+                if own || plane.is_some() && matches!(s.f.surf, Surface::Plane(_)) || far(&s.bx) {
                     continue;
                 }
                 if s.inner.get_or_init(|| grid(gb, s.f, &s.polys)).iter().any(near) {

@@ -67,3 +67,21 @@
   checker's native retry confirms the mesh.
 - Test: a cubic wall between flat ones, against the area by quadrature.
   Opt-out: BZK_NO_SHELL_PROFILE.
+- The moved profile's curve on the plane across it is copied cubic by cubic. A resampled one was off
+  by 6e-6 on a profile of 570 pieces, and the edge then fell back to a second fit.
+- A wall that draws in to a neck between its own two arms: at t = 0.98 of half the neck the volume
+  is the one by quadrature (1e-7), at 1.001 and above it is refused by the clearance check, further
+  on by the crossing wires.
+
+## Cost, and what the clearance check may skip
+- Instructions per shell (callgrind, m0 -> now): 0123 1.68M -> 3.28M, 1171 0.70M -> 0.77M,
+  1313 8.5M -> 14.6M, 1533 1.67M -> 2.70M, 3369 40.3M -> 36.1M, 0890 104M -> 65M, 2920 188M -> 156M.
+  Small parts with large arcs pay up to 1.95 times for the check and the finer chords; large parts
+  gain from the swept crossing check.
+- A moved plane, cylinder or sphere is not asked against the very face it came from: it is at t
+  everywhere. Cones, tori and extrusions are, since they can come back to within t of themselves.
+- Left: grid points near an arc ask every edge of the face; a box per edge would cut that.
+
+## State
+- Shell category, development set (109 with the constructed ones): 49 pass, 0 fail, 60 unsupported.
+  Before: 36. None lost. OCCT native solves none of the 60 (it passes 32 of the 109).

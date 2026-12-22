@@ -267,3 +267,67 @@ fn a_spline_wall_moves_along_its_normals() {
     // Moved in by more than its smallest radius of curvature, the wall would fold.
     assert!(shell(&wavy(0.12), &[0], 1.9).is_err());
 }
+
+/// A bulb over the base line y = 0, 40 wide, 30 high in z; its one spline wall draws in to a neck
+/// between base and head.
+fn bulb() -> GBrep {
+    let spline = |z: f64| {
+        let poles = [[-20., 0.], [-20., 15.], [5., 30.], [-20., 50.], [0., 75.], [20., 50.], [-5., 30.], [20., 15.], [20., 0.]].map(|[x, y]| [x, y, z]);
+        Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &[0., 1., 2., 3., 4., 5., 6.], &[4, 1, 1, 1, 1, 1, 4])))
+    };
+    let p: [P3; 4] = [[-20., 0., 0.], [20., 0., 0.], [-20., 0., 30.], [20., 0., 30.]];
+    let line = |i: usize, j: usize, pcs| {
+        let w = sub(p[j], p[i]);
+        GEdge { curve: Some(Curve::Line { p: p[i], d: unit(w) }), t0: 0., t1: len(w), v0: i, v1: j, tol: 1e-7, pcs }
+    };
+    let wave = |i: usize, z: f64| {
+        let pc = PCurve::Line { o: [0., z], d: [1., 0.] };
+        GEdge { curve: Some(spline(z)), t0: 0., t1: 6., v0: i, v1: i + 1, tol: 1e-7, pcs: vec![(3, pc, None)] }
+    };
+    let up = |u: f64| vec![(3, PCurve::Line { o: [u, 0.], d: [0., 1.] }, None)];
+    let edges = vec![line(0, 1, vec![]), wave(0, 0.), line(2, 3, vec![]), wave(2, 30.), line(0, 2, up(0.)), line(1, 3, up(6.))];
+    let flat = |i: usize, n: P3, w: Vec<(usize, bool)>| GFace { surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w], tol: 1e-7 };
+    let faces = vec![
+        flat(0, [0., 0., -1.], vec![(1, true), (0, false)]),
+        flat(2, Z, vec![(2, true), (3, false)]),
+        flat(0, [0., -1., 0.], vec![(0, true), (5, true), (2, false), (4, false)]),
+        GFace { surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(1, true), (5, true), (3, false), (4, false)]], tol: 1e-7 },
+    ];
+    let verts = p.iter().map(|&p| GVert { p, tol: 1e-7 }).collect();
+    GBrep { verts, edges, faces, shells: vec![(0..4).collect()], solids: vec![vec![0]] }
+}
+
+#[test]
+fn a_spline_wall_that_meets_itself_in_a_neck_is_refused() {
+    let g = bulb();
+    let wall = g.edges[1].curve.as_ref().unwrap();
+    // Half the neck: the wall's least |x| below its head (which is widest at the parameter 2).
+    let neck = (0..=20000).map(|k| -wall.at(k as f64 * 1e-4)[0]).fold(f64::INFINITY, f64::min);
+    let v = volume(&g).unwrap();
+    let t = 0.98 * neck;
+    // The section left: the moved wall's, above y = t, by the trapezoid rule.
+    let n = 200000;
+    let at = |k: usize| {
+        let (p, d) = wall.d1(6. * k as f64 / n as f64);
+        let l = len(d);
+        [p[0] + t * d[1] / l, p[1] - t * d[0] / l]
+    };
+    let mut area = 0.;
+    let mut p = at(0);
+    for k in 1..=n {
+        let q = at(k);
+        let (lo, hi) = (p[1].min(q[1]).max(t), p[1].max(q[1]).max(t));
+        if hi > lo {
+            let x = p[0] + (0.5 * (lo + hi) - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+            area -= x * (hi - lo) * (q[1] - p[1]).signum();
+        }
+        p = q;
+    }
+    let open = volume(&shell(&g, &[0], t).unwrap()).unwrap();
+    let want = v - area * (30. - t);
+    assert!((open - want).abs() < 1e-7 * v, "{open} != {want}");
+    for t in [1.001, 1.02, 1.1, 1.5] {
+        let e = shell(&g, &[0], t * neck).err();
+        assert!(e.is_some_and(|e| !e.contains("folds")), "{t}");
+    }
+}

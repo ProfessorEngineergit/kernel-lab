@@ -102,3 +102,30 @@ pub(crate) fn moved(c: &Curve, dir: P3, d: f64, t0: f64, t1: f64, tol: f64) -> R
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
     Ok(Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))))
 }
+
+/// The parameter curve on the plane `a` of a moved profile lying in it, over [t0, t1]: piece by
+/// piece the same cubic.
+pub(crate) fn in_plane(c: &Curve, t0: f64, t1: f64, a: &Ax) -> Option<PCurve> {
+    let Curve::Nurbs(n) = c else { return None };
+    if n.kn.deg != 3 || n.rational {
+        return None;
+    }
+    let eps = 1e-9 * (t1 - t0);
+    let mut knots = vec![t0];
+    knots.extend(n.kn.distinct().0.into_iter().filter(|&t| t > t0 + eps && t < t1 - eps));
+    knots.push(t1);
+    let flat = |p: P3| {
+        let q = a.local(p);
+        [q[0], q[1]]
+    };
+    let mut poles = Vec::with_capacity(3 * knots.len() - 2);
+    for w in knots.windows(2) {
+        let h = (w[1] - w[0]) / 3.0;
+        let ((p, dp), (q, dq)) = (c.d1(w[0]), c.d1(w[1]));
+        if poles.is_empty() {
+            poles.push(flat(p));
+        }
+        poles.extend([flat(madd(p, dp, h)), flat(madd(q, dq, -h)), flat(q)]);
+    }
+    Some(PCurve::Spline { knots, poles })
+}
