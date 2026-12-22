@@ -69,6 +69,7 @@ impl Ctx {
                 if more[e].e != x || more[e].v[1 - end] != v {
                     // The other way round.
                     more = more.iter().rev().map(|s| self.seg(s.e, s.v[1], s.picked)).collect::<R<_>>()?;
+                    self.give_legs(&mut more)?;
                 }
                 if end == 1 {
                     run.last_mut().unwrap().mitre[1] = true;
@@ -221,7 +222,7 @@ impl Ctx {
         let vb = self.vert(pb, 0.0);
         self.trim(x, v, par[1 - k], vb)?;
         let f = a.f[o];
-        let hint = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: vec![], corners: vec![], ..*self }; near_period(&old.faces[f].surf, old.faces[f].surf.invert(pa, None), c.uv_on(x, f, par[1 - k])) };
+        let hint = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: vec![], corners: vec![], legs: None, opened: vec![], ..*self }; near_period(&old.faces[f].surf, old.faces[f].surf.invert(pa, None), c.uv_on(x, f, par[1 - k])) };
         let (cc, u0, u1, dev, pc) = self.cut(b, surfs[1 - k], &old.faces[f].surf, (b.phi(b.coords(pa).1), pa), (o as f64, pb), hint)?;
         if dev > 50.0 * self.tol {
             return Err("blend: an edge at an end lies off its face".into());

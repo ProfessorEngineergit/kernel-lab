@@ -24,6 +24,7 @@ use tight::{Crease, Fit};
 
 mod meet;
 mod over;
+mod round;
 mod tight;
 
 type R<T> = Result<T, String>;
@@ -77,8 +78,10 @@ struct Seg {
     path: Path,
     len: f64,
     /// In the section (the edge at the origin): directions into the two faces, the contact points'
-    /// distance from the edge, the ball's centre (fillet), half the angle between the faces.
+    /// distances from the edge (a chamfer's legs) and the larger of them, the ball's centre (fillet),
+    /// half the angle between the faces.
     d: [P2; 2],
+    legs: [f64; 2],
     t: f64,
     c: P2,
     half: f64,
@@ -159,11 +162,11 @@ impl Seg {
         }
     }
     fn contact(&self, i: usize) -> P2 {
-        [self.d[i][0] * self.t, self.d[i][1] * self.t]
+        [self.d[i][0] * self.legs[i], self.d[i][1] * self.legs[i]]
     }
     /// Offset of a section point across contact line i: negative towards the edge.
     fn across(&self, i: usize, q: P2) -> f64 {
-        d2(q, self.d[i]) - self.t
+        d2(q, self.d[i]) - self.legs[i]
     }
     /// Signed distance to the blend surface in the section, positive in the removed corner.
     fn beyond(&self, q: P2) -> f64 {
@@ -358,7 +361,7 @@ impl Seg {
         if self.fillet {
             self.size * self.size * (1.0 / self.half.tan() - (0.5 * PI - self.half))
         } else {
-            0.5 * self.size * self.size * (2.0 * self.half).sin()
+            0.5 * self.legs[0] * self.legs[1] * (2.0 * self.half).sin()
         }
     }
 }
@@ -377,6 +380,10 @@ struct Ctx {
     fresh: Vec<usize>,
     /// Vertices where three runs end.
     corners: Vec<meet::Corner>,
+    /// A chamfer with two legs.
+    legs: Option<Legs>,
+    /// Whole circles that were divided: their arcs.
+    opened: Vec<[usize; 3]>,
 }
 
 fn uses_of(g: &GBrep, e: usize) -> Vec<(usize, usize, usize, bool)> {
@@ -533,7 +540,7 @@ impl Ctx {
             _ => return Err("blend: a run over an edge that is neither straight nor circular".into()),
         };
         let oblique = !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, part: false, rim: None, mitre: [false; 2] };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, part: false, rim: None, mitre: [false; 2] };
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
         for i in 0..2 {
@@ -563,9 +570,13 @@ impl Ctx {
         }
         s.half = 0.5 * d2(s.d[0], s.d[1]).clamp(-1.0, 1.0).acos();
         s.t = if s.fillet { s.size / s.half.tan() } else { s.size };
+        s.legs = [s.t; 2];
         let b = [s.d[0][0] + s.d[1][0], s.d[0][1] + s.d[1][1]];
         let l = b[0].hypot(b[1]);
         s.c = [b[0] / l * s.size / s.half.sin(), b[1] / l * s.size / s.half.sin()];
+        if oblique && self.legs.is_some() {
+            return Err("blend: a chamfer with two legs round a corner that is no arc".into());
+        }
         if oblique {
             let h = self.host(&s)?;
             if (0..=8).any(|k| !h.holds(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0), 10.0 * self.tol.max(ed.tol))) {
@@ -719,8 +730,38 @@ impl Ctx {
             .ok_or("blend: no edge between the faces of a run".into())
     }
 
+    /// Sets the legs of a chamfer along a run: the first leg stays on the side of the run where the
+    /// picked edges' faces lie.
+    fn give_legs(&self, run: &mut [Seg]) -> R<()> {
+        let Some(l) = &self.legs else { return Ok(()) };
+        let mut side = None;
+        for s in run.iter() {
+            for &(_, f) in l.on.iter().filter(|x| x.0 == s.e) {
+                let i = s.f.iter().position(|&x| x == f).ok_or("blend: the first leg's face is not beside the edge")?;
+                if side.is_some_and(|x| x != i) {
+                    return Err("blend: the first leg changes sides along a run".into());
+                }
+                side = Some(i);
+            }
+        }
+        let i = side.ok_or("blend: no face for the first leg")?;
+        for s in run.iter_mut() {
+            s.legs[i] = l.first;
+            s.legs[1 - i] = l.second(2.0 * s.half)?;
+            s.t = s.legs[0].max(s.legs[1]);
+            s.size = s.t;
+        }
+        Ok(())
+    }
+
     /// The run through edge e0, in order, and whether it closes.
     fn run(&self, e0: usize, picks: &[usize]) -> R<(Vec<Seg>, bool)> {
+        let (mut run, closed) = self.track(e0, picks)?;
+        self.give_legs(&mut run)?;
+        Ok((run, closed))
+    }
+
+    fn track(&self, e0: usize, picks: &[usize]) -> R<(Vec<Seg>, bool)> {
         let g = &self.g;
         let live = live_edges(g);
         if !live[e0] {
@@ -862,7 +903,7 @@ impl Ctx {
             // Inside the strip: between the edge's line and the contact line, not running off it.
             let keep = |p: P3| {
                 let (_, q) = s.coords(p);
-                s.across(i, q) > -s.t + tol
+                s.across(i, q) > -s.legs[i] + tol
             };
             let h = |p: P3| s.across(i, s.coords(p).1);
             match first_crossing(ed, u, s.t, &h, &keep)? {
@@ -1409,11 +1450,16 @@ impl Ctx {
                         None => self.vert(p[i], 1.5 * gap),
                     },
                 };
-                if s.f[i] == q.f[i] {
-                    continue;
-                }
-                // The smooth edge between the two faces is cut back to the contact.
-                let x = Self::side_edge(&old, &live, v, s.f[i], q.f[i])?;
+                // The smooth edge between the two faces is cut back to the contact; so is a face's seam.
+                let x = if s.f[i] == q.f[i] {
+                    let seam = |&x: &usize| uses_of(&old, x).iter().filter(|u| u.0 == s.f[i]).count() == 2;
+                    match at_vertex(&old, &live, v).into_iter().find(seam) {
+                        Some(x) => x,
+                        None => continue,
+                    }
+                } else {
+                    Self::side_edge(&old, &live, v, s.f[i], q.f[i])?
+                };
                 let ed = &old.edges[x];
                 let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
                 let t = c.project(p[i], Some(if ed.v0 == v { ed.t0 } else { ed.t1 }));
@@ -1548,7 +1594,7 @@ impl Ctx {
                 let mut dev = 0.0;
                 if !matches!(sf, Surface::Plane(_)) {
                     let t = if s.fwd { old.edges[s.e].t0 } else { old.edges[s.e].t1 };
-                    let h = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], ..*self }; c.uv_on(s.e, s.f[i], t) };
+                    let h = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self }; c.uv_on(s.e, s.f[i], t) };
                     let (pc, d) = pcurve(&c, t0, t1, sf, 1e-9 * self.scale, Some(h));
                     dev = d;
                     pcs.push((s.f[i], pc, None));
@@ -1578,8 +1624,10 @@ impl Ctx {
             let mut k = 0;
             while k < n {
                 let f = run[(first + k) % n].f[i];
-                let mut j = k;
-                while j < n && run[(first + j) % n].f[i] == f {
+                let mut j = k + 1;
+                // Each by itself where they go all the way round a curved face: no single region there.
+                let round = closed && !matches!(old.faces[f].surf, Surface::Plane(_)) && run.iter().all(|s| s.f[i] == f);
+                while !round && j < n && run[(first + j) % n].f[i] == f {
                     j += 1;
                 }
                 let (mut poly, mut back): (Vec<P3>, Vec<P3>) = (Vec::new(), Vec::new());
@@ -1633,6 +1681,13 @@ impl Ctx {
         }
         crate::gfillet::check_regions(&old, &regions, self.tol)?;
         self.clear_corner(run, &old, &live)?;
+        if closed && overs.is_empty() && fits.iter().all(|f| *f == Fit::Free) {
+            let joints: Vec<usize> = caps.iter().map(|c| c[1].as_ref().unwrap().cuts[0].0).collect();
+            if let Some(f) = self.whole_circle(run, &surfs, &lines, &joints)? {
+                self.made.push(f);
+                return Ok(());
+            }
+        }
         let mut faces: Vec<usize> = Vec::new();
         // The blend faces: contact line 0 against its use in the face, round over the cuts.
         for (k, s) in run.iter().enumerate() {
@@ -1978,7 +2033,7 @@ impl Ctx {
                     }
                 }
             }
-            let c = Ctx { g: back, touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], ..*self };
+            let c = Ctx { g: back, touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self };
             probe.e = s.e;
             let ex = [c.exit(&probe, end, 0), c.exit(&probe, end, 1)];
             if dbg_on() {
@@ -2101,7 +2156,7 @@ impl Ctx {
                 self.g.faces[p.f].surf.invert(p.from.1, None)
             } else {
                 let u = corner(p.from.2, p.from.1)?;
-                let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], ..*self };
+                let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self };
                 c.uv_on(p.from.2, p.f, par(p.from.2, u, p.from.1))
             };
             let (c, t0, t1, dev, pb) = self.cut(s, surf, &old.faces[p.f].surf, (p.from.0, p.from.1), (p.to.0, p.to.1), hint)?;
@@ -2265,7 +2320,7 @@ impl Ctx {
                 continue;
             }
             // Its parameters go on from the old edge's.
-            let at = { let k = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], ..*self }; k.uv_on(b, x, tv) };
+            let at = { let k = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self }; k.uv_on(b, x, tv) };
             let sf = &old.faces[x].surf;
             let (t0, t1) = (tv.min(tq), tv.max(tq));
             let start = if out < 0.0 { let r = sf.invert(c.at(tq), Some(at)); near_period(sf, r, at) } else { at };
@@ -2421,13 +2476,65 @@ fn bounded() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_CHAIN_NEAR").is_some())
 }
 
+/// Blends of whole circles as runs.
+pub(crate) fn rounds_on() -> bool {
+    round::on()
+}
+
+/// What a blend is made with.
+pub(crate) struct Shape {
+    /// The ball's radius, or a chamfer's leg on both faces.
+    pub(crate) size: f64,
+    pub(crate) fillet: bool,
+    pub(crate) legs: Option<Legs>,
+}
+
+/// A chamfer's legs on the given faces of its edges and on the other ones.
+#[derive(Clone)]
+pub(crate) struct Legs {
+    pub(crate) first: f64,
+    pub(crate) second: Second,
+    /// Edges with the face the first leg lies on.
+    pub(crate) on: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Second {
+    Leg(f64),
+    /// The angle between the chamfer and the first face.
+    Angle(f64),
+}
+
+impl Legs {
+    /// The second leg, the faces meeting at an angle `open` in the solid.
+    fn second(&self, open: f64) -> R<f64> {
+        match self.second {
+            Second::Leg(l) => Ok(l),
+            Second::Angle(a) => {
+                // The triangle of the edge and the two contacts.
+                let b = PI - open - a;
+                if !(a > 1e-6 && b > 1e-6) {
+                    return Err("blend: the chamfer's angle does not reach the second face".into());
+                }
+                Ok(self.first * a.sin() / b.sin())
+            }
+        }
+    }
+}
+
 /// Blends the runs through the given edges one after another. With `continued` only if one of them
 /// goes on beyond the picked edges; runs that meet at a sharp vertex are then left to the direct
 /// construction first, which ends at the picked edges (see `meet::first`).
-pub(crate) fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: f64, continued: bool) -> R<GBrep> {
-    let mut c = Ctx { g: g.clone(), fillet, size, scale, tol, made: Vec::new(), touched: Vec::new(), fresh: Vec::new(), corners: Vec::new() };
+pub(crate) fn blend(g: &GBrep, edges: &[usize], shape: &Shape, scale: f64, tol: f64, continued: bool) -> R<GBrep> {
+    let (size, fillet) = (shape.size, shape.fillet);
+    let mut c = Ctx { g: g.clone(), fillet, size, scale, tol, made: Vec::new(), touched: Vec::new(), fresh: Vec::new(), corners: Vec::new(), legs: shape.legs.clone(), opened: Vec::new() };
     let mut runs: Vec<(Vec<Seg>, bool)> = Vec::new();
     let (mut extra, mut allow) = (0.0, 0.0);
+    let mut picks = edges.to_vec();
+    if !continued && round::on() {
+        c.open_circles(&mut picks)?;
+    }
+    let edges = &picks[..];
     let joined = !continued || meet::first();
     // All edges the runs go over: at a sharp vertex two runs join, three meet in a corner.
     let mut blended: Vec<usize> = Vec::new();

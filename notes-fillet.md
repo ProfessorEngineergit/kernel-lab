@@ -113,3 +113,31 @@ continuously into the smaller sizes, where both agree.
 
 Full runs of both sets after this step (quick build), against the start: first set 1 new pass, second
 set 10; none lost; new "wrong" 6 and 7, all discussed above.
+
+## Chamfers with two legs, or a leg and an angle
+
+What existed: `gfillet::blend` takes one size for both faces; the adapter cuts a convex polyhedron with
+a plane for unequal legs on one straight edge (results.md, 2026-12-14). `reference/kernel.ts` asks for
+`chamfer(solid, edges, distance, other?)` on any edges.
+
+New: `gfillet::chamfer(g, edges, first, other)`, each edge with one of its faces, on which `first` lies;
+`other` is `Other::Leg` or `Other::Angle` (between chamfer and first face, from each segment's own
+angle between the faces). The run code already kept the section general: the contact at one common distance
+became one distance per side. Runs, mitres and ends follow; the first leg stays on the same side of the run. Refused:
+legs that would change sides within a run, elliptical edges.
+
+Against closed forms, 1e-6 relative: round a plate with rounded corners at five pairs of legs (0.3/0.6
+to 2/6; the outline drawn in at every depth), leaning sides with an angle, a mitre with legs 2 and 3.
+
+## Whole circles
+
+A rim that is one closed circle went through `grim.rs` only, which takes a straight extrusion and refuses
+if any other face of the solid is a cone, a sphere or slanted. Now (switch `BZK_NO_BLEND_ROUND`) such a
+circle is divided into three arcs, a run that closes, and the result put together to one face with a
+seam. `grim.rs` still goes first. Several rims at once work too. Hole, boss and both hole ends on a
+block that also carries a ball: Pappus and an integral over the depth to 1e-6 at 0.3 to 2.6.
+
+One slip on the way, found by `blend_runs`: each segment on a curved face was checked as a strip of its
+own, and strips that touch count as overlapping. Only strips that go all the way round are checked so.
+
+Full runs of both sets: as before this step in every case.

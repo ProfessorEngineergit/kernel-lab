@@ -79,21 +79,18 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
     if let &[edge] = edges {
         if matches!(g.edges[edge].curve, Some(Curve::Circle { .. })) {
-            return crate::grim::blend(g, edge, size, fillet);
+            // A plain hole or boss; else, or over an arc, as a run.
+            let r = crate::grim::blend(g, edge, size, fillet);
+            if r.is_ok() || !crate::gfillet_chain::rounds_on() {
+                return r;
+            }
         }
     }
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &g.verts {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v.p[k]);
-            hi[k] = hi[k].max(v.p[k]);
-        }
-    }
-    let scale = dist(lo, hi).max(1e-9);
-    let tol = (1e-9 * scale).max(1e-7);
+    let (scale, tol) = sizes(g);
     // Runs that go on over tangent edges first (gfillet_chain.rs). Single edges with three edges at
     // each end, corners and mitres are built directly; other ends by the walk of the runs.
-    let chain = |continued| crate::gfillet_chain::blend(g, edges, size, fillet, scale, tol, continued);
+    let shape = crate::gfillet_chain::Shape { size, fillet, legs: None };
+    let chain = |continued| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, continued);
     if chain_first() {
         return chain(false);
     }
@@ -108,6 +105,48 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         Err(e) if chain_on() => chain(false).map_err(|c| if std::env::var_os("BZK_DEBUG_BLEND").is_some() { format!("{c} ({e})") } else { c }),
         r => r,
     }
+}
+
+/// The model's size and the tolerance that goes with it.
+fn sizes(g: &GBrep) -> (f64, f64) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &g.verts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v.p[k]);
+            hi[k] = hi[k].max(v.p[k]);
+        }
+    }
+    let scale = dist(lo, hi).max(1e-9);
+    (scale, (1e-9 * scale).max(1e-7))
+}
+
+/// How far a chamfer goes on the second face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Other {
+    /// The distance from the edge.
+    Leg(f64),
+    /// The angle between the chamfer and the first face, in radians.
+    Angle(f64),
+}
+
+/// Chamfers edges with two legs. Each edge comes with one of its two faces: there the chamfer starts at
+/// distance `first` from the edge. Runs over tangent edges are followed as in `blend`, with the
+/// first leg on the same side.
+pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) -> R<GBrep> {
+    let _budget = crate::budget::guard();
+    let second = match other {
+        Other::Leg(l) if !(l > 0.0 && l.is_finite()) => return Err("blend: a chamfer's leg must be positive".into()),
+        Other::Leg(l) => crate::gfillet_chain::Second::Leg(l),
+        Other::Angle(a) => crate::gfillet_chain::Second::Angle(a),
+    };
+    if !(first > 0.0 && first.is_finite()) {
+        return Err("blend: a chamfer's leg must be positive".into());
+    }
+    let (scale, tol) = sizes(g);
+    let picks: Vec<usize> = edges.iter().map(|x| x.0).collect();
+    let legs = crate::gfillet_chain::Legs { first, second, on: edges.to_vec() };
+    let shape = crate::gfillet_chain::Shape { size: first, fillet: false, legs: Some(legs) };
+    crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false)
 }
 
 fn chain_on() -> bool {
