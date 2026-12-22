@@ -203,14 +203,25 @@ pub(crate) fn meet(sa: &Surface, sb: &Surface, tau: f64) -> Meets {
 }
 
 /// Parameters in [a, b] where f vanishes, its touches of zero (within tau) included; none where
-/// it vanishes everywhere.
-pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64) -> Vec<f64> {
+/// it vanishes everywhere. f changes by at most `speed` per unit of its parameter.
+pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64, speed: f64) -> Vec<f64> {
     // A closed curve often starts at a zero (a seam): sampled from elsewhere.
     let closed = (b - a - TAU).abs() < 1e-12;
     let start = a;
     let (a, b) = if closed { (a + 0.0371, b + 0.0371) } else { (a, b) };
     let at = |k: usize| a + (b - a) * k as f64 / n as f64;
-    let v: Vec<f64> = (0..=n).map(|k| f(at(k))).collect();
+    let reach = 1.001 * speed * (b - a) / n as f64;
+    // Where a sample is farther from zero than its neighbours are from it, they need no look.
+    let mut v = vec![0.0; n + 1];
+    for k in (0..=n).step_by(9) {
+        let (lo, hi) = (k, (k + 8).min(n));
+        let m = (lo + hi) / 2;
+        let x = f(at(m));
+        let far = x.abs() > reach * (hi - m).max(m - lo) as f64 + tau;
+        for i in lo..=hi {
+            v[i] = if far || i == m { x } else { f(at(i)) };
+        }
+    }
     let mut out = Vec::new();
     // Zero all along: no crossing.
     if v.iter().all(|x| x.abs() < tau) {
@@ -246,7 +257,7 @@ pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64) 
             _ => (v[k - 1], v[k + 1]),
         };
         let s = v[k].signum();
-        if v[k] == 0.0 || p * s <= 0.0 || q * s <= 0.0 || v[k].abs() > p.abs() || v[k].abs() > q.abs() {
+        if v[k] == 0.0 || v[k].abs() > reach + tau || p * s <= 0.0 || q * s <= 0.0 || v[k].abs() > p.abs() || v[k].abs() > q.abs() {
             continue;
         }
         let h = (b - a) / n as f64;
@@ -281,6 +292,8 @@ pub(crate) struct Traced {
     pub end: f64,
     pub pcs: [PCurve; 2],
     pub closed: bool,
+    /// How far it strays from them.
+    pub dev: f64,
 }
 
 /// The surface's parameters over the part of space in the box: ranges, and whether each goes
@@ -306,8 +319,9 @@ fn range(s: &Surface, bx: &[P3; 2]) -> [(f64, f64, bool); 2] {
 
 /// The common curves of two elementary surfaces within a box, where they have no closed form: the
 /// zero lines of the distance from b in a's parameters, followed from cell to cell of a grid. None
-/// where they nearly touch or the lines do not come out clear.
-pub(crate) fn trace(a: &Surface, b: &Surface, bx: &[P3; 2], tol: f64, scale: f64) -> Option<Vec<Traced>> {
+/// where they nearly touch or the lines do not come out clear. Stretches all of whose points are
+/// `dead` (no use, nor anything within the given distance of them) are left out.
+pub(crate) fn trace(a: &Surface, b: &Surface, bx: &[P3; 2], tol: f64, scale: f64, dead: &dyn Fn(P3, f64) -> bool) -> Option<Vec<Traced>> {
     use crate::gshell::sdist;
     let [(u0, u1, ur), (v0, v1, vr)] = range(a, bx);
     if !(u1 - u0 > tol && v1 - v0 > tol) {
@@ -336,10 +350,26 @@ pub(crate) fn trace(a: &Surface, b: &Surface, bx: &[P3; 2], tol: f64, scale: f64
     let uv = |i: usize, j: usize| [u0 + (u1 - u0) * i as f64 / nu as f64, v0 + (v1 - v0) * j as f64 / nv as f64];
     let mut val = vec![0.0; (nu + 1) * (nv + 1)];
     let at = |i: usize, j: usize| i * (nv + 1) + j;
+    // Whole blocks of the grid lie farther from b than they are wide.
+    let (du, dv) = (1.001 * ru * (u1 - u0) / nu as f64, 1.001 * rv * (v1 - v0) / nv as f64);
+    for bi in (0..=nu).step_by(9) {
+        for bj in (0..=nv).step_by(9) {
+            let (ei, ej) = ((bi + 8).min(nu), (bj + 8).min(nv));
+            let (mi, mj) = ((bi + ei) / 2, (bj + ej) / 2);
+            let q = uv(mi, mj);
+            let x = f(q[0], q[1]);
+            let far = x.abs() > (ei - mi).max(mi - bi) as f64 * du + (ej - mj).max(mj - bj) as f64 * dv + tol;
+            for i in bi..=ei {
+                for j in bj..=ej {
+                    val[at(i, j)] = if far { x } else { let q = uv(i, j); f(q[0], q[1]) };
+                }
+            }
+        }
+    }
     for i in 0..=nu {
         for j in 0..=nv {
             let (x, y) = (if ur { i % nu } else { i }, if vr { j % nv } else { j });
-            val[at(i, j)] = if (x, y) != (i, j) { val[at(x, y)] } else { let q = uv(i, j); f(q[0], q[1]) };
+            val[at(i, j)] = val[at(x, y)];
         }
     }
     let up = |i: usize, j: usize| val[at(i, j)] > 0.0;
@@ -435,20 +465,59 @@ pub(crate) fn trace(a: &Surface, b: &Surface, bx: &[P3; 2], tol: f64, scale: f64
             continue;
         }
         let n = xs.len();
-        for k in 0..n {
-            let w = cross(unit(a.normal(xs[k].ua[0], xs[k].ua[1])), unit(b.normal(xs[k].ub[0], xs[k].ub[1])));
-            // Nearly touching: their line of contact is the smooth joints' to tell.
-            if !(len(w) > 1e-3) {
+        let step = |k: usize| {
+            let q = |i: usize| dist(xs[i].p, xs[k].p);
+            q(k.saturating_sub(1)).max(q((k + 1).min(n - 1)))
+        };
+        let off: Vec<bool> = (0..n).map(|k| dead(xs[k].p, step(k))).collect();
+        let mut runs: Vec<(Vec<crate::gbool::XS>, bool)> = Vec::new();
+        if !off.contains(&true) {
+            runs.push((xs, closed));
+        } else {
+            let mut flags = off;
+            if closed {
+                // From a dead point round to it again.
+                let k = flags.iter().position(|&x| x).unwrap();
+                let turn = |x: &crate::gbool::XS| {
+                    let (z, o) = (&xs[n - 1], &xs[0]);
+                    let on = |a: P2, b: P2, c: P2| [a[0] + b[0] - c[0], a[1] + b[1] - c[1]];
+                    crate::gbool::XS { ua: on(x.ua, z.ua, o.ua), ub: on(x.ub, z.ub, o.ub), ..*x }
+                };
+                let tail: Vec<_> = xs[1..=k].iter().map(turn).collect();
+                xs = xs[k..].iter().copied().chain(tail).collect();
+                flags = flags[k..].iter().copied().chain(flags[1..=k].iter().copied()).collect();
+            }
+            let mut k = 0;
+            while k < xs.len() {
+                if flags[k] {
+                    k += 1;
+                    continue;
+                }
+                let e = (k..xs.len()).find(|&e| flags[e]).unwrap_or(xs.len());
+                runs.push((xs[k.saturating_sub(1)..(e + 1).min(xs.len())].to_vec(), false));
+                k = e;
+            }
+        }
+        for (mut xs, closed) in runs {
+            if xs.len() < 2 {
+                continue;
+            }
+            let n = xs.len();
+            for k in 0..n {
+                let w = cross(unit(a.normal(xs[k].ua[0], xs[k].ua[1])), unit(b.normal(xs[k].ub[0], xs[k].ub[1])));
+                // Nearly touching: their line of contact is the smooth joints' to tell.
+                if !(len(w) > 1e-3) {
+                    return None;
+                }
+                let way = sub(xs[(k + 1).min(n - 1)].p, xs[k.saturating_sub(1)].p);
+                xs[k].d = mul(unit(w), if dot(w, way) < 0.0 { -1.0 } else { 1.0 });
+            }
+            let x = crate::gbool::build_edge(a, b, xs, 1e-7_f64.max(1e-10 * scale).min(tol), scale).ok()?;
+            if x.dev > 4.0 * tol {
                 return None;
             }
-            let way = sub(xs[(k + 1).min(n - 1)].p, xs[k.saturating_sub(1)].p);
-            xs[k].d = mul(unit(w), if dot(w, way) < 0.0 { -1.0 } else { 1.0 });
+            out.push(Traced { c: x.curve, end: x.t1, pcs: [x.pa, x.pb], closed, dev: x.dev });
         }
-        let x = crate::gbool::build_edge(a, b, xs, 1e-7_f64.max(1e-10 * scale).min(tol), scale).ok()?;
-        if x.dev > 4.0 * tol {
-            return None;
-        }
-        out.push(Traced { c: x.curve, end: x.t1, pcs: [x.pa, x.pb], closed });
     }
     Some(out)
 }

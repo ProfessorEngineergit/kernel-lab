@@ -33,7 +33,7 @@ pub(crate) struct Side<'a> {
     /// Points all over a free-form face, and how far from the nearest of them it goes.
     net: std::cell::OnceCell<(Vec<(P2, P3)>, f64)>,
     pub bx: Bx,
-    ebx: Vec<Bx>,
+    pub ebx: Vec<Bx>,
 }
 
 /// Points along an edge and their box.

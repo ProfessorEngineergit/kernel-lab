@@ -66,8 +66,9 @@ struct Cand {
     join: Join,
     s: (f64, f64),
     closed: bool,
-    /// A traced curve's parameter curves on both walls, and whether it comes back to its start.
-    pcs: Option<([PCurve; 2], bool)>,
+    /// A traced curve's parameter curves on both walls, whether it comes back to its start, and how
+    /// far it strays from them.
+    pcs: Option<([PCurve; 2], bool, f64)>,
 }
 
 struct Hollow<'a> {
@@ -82,8 +83,19 @@ struct Hollow<'a> {
     sides: Vec<Side<'a>>,
     /// Sign that turns each face's distance outward.
     sg: Vec<f64>,
+    /// Whether each face has an edge to an opened one.
+    at_open: Vec<bool>,
+    /// The concave edges, with the box of those that do not go on past an opened face.
+    concave: Vec<(usize, Option<Bx>)>,
+    /// The kept face last found too near.
+    last: std::cell::Cell<usize>,
     /// Faces at each vertex.
     vf: Vec<Vec<usize>>,
+}
+
+/// How far p is from a box at least.
+fn away(b: &Bx, p: P3) -> f64 {
+    len([0, 1, 2].map(|k| (b[0][k] - p[k]).max(p[k] - b[1][k]).max(0.0)))
 }
 
 fn debug() -> bool {
@@ -132,19 +144,21 @@ impl Hollow<'_> {
         let s = &self.g.faces[f].surf;
         unit(cross(normal(s, s.invert(p, None)), tan))
     }
-    /// The nearest of the face's edges to p (seams left out), and all as near.
-    fn border(&self, f: usize, p: P3) -> (f64, Vec<(usize, f64)>) {
+    /// The nearest of the face's edges to p (seams left out), and all as near, where one is nearer
+    /// than `most`.
+    fn border(&self, f: usize, p: P3, most: f64) -> (f64, Vec<(usize, f64)>) {
         let mut all: Vec<(f64, usize, f64)> = Vec::new();
-        for &(e, _) in self.g.faces[f].wires.iter().flatten() {
-            if self.kinds[e] == Kind::Seam {
+        let mut best = most;
+        for (&(e, _), bx) in self.g.faces[f].wires.iter().flatten().zip(&self.sides[f].ebx) {
+            if self.kinds[e] == Kind::Seam || away(bx, p) > best + self.near {
                 continue;
             }
             let (ed, c) = self.edge(e);
             let (d, t) = nearest(ed, c, p);
+            best = best.min(d);
             all.push((d, e, t));
         }
-        let d = all.iter().map(|x| x.0).fold(f64::INFINITY, f64::min);
-        (d, all.into_iter().filter(|x| x.0 <= d + self.near).map(|x| (x.1, x.2)).collect())
+        (best, all.into_iter().filter(|x| x.0 <= best + self.near).map(|x| (x.1, x.2)).collect())
     }
     /// The foot of p on face f's surface lies in the face.
     fn foot_in(&self, f: usize, p: P3) -> bool {
@@ -154,15 +168,16 @@ impl Hollow<'_> {
             return true;
         }
         let q = s.at(uv[0], uv[1]);
-        self.g.faces[f].wires.iter().flatten().any(|&(e, _)| {
+        self.g.faces[f].wires.iter().flatten().zip(&self.sides[f].ebx).any(|(&(e, _), bx)| {
             let ed = &self.g.edges[e];
-            ed.curve.as_ref().is_some_and(|c| nearest(ed, c, q).0 <= self.near + ed.tol)
+            let tol = self.near + ed.tol;
+            away(bx, q) <= tol && ed.curve.as_ref().is_some_and(|c| nearest(ed, c, q).0 <= tol)
         })
     }
     /// The foot of p lies beyond an edge at which the face counts as going on: that to an opened
     /// face, on the inner side of which p lies.
     fn beyond(&self, f: usize, p: P3) -> bool {
-        let (_, at) = self.border(f, p);
+        let (_, at) = self.border(f, p, f64::INFINITY);
         let s = &self.g.faces[f].surf;
         let uv = s.invert(p, None);
         let foot = s.at(uv[0], uv[1]);
@@ -229,21 +244,64 @@ impl Hollow<'_> {
     }
     /// How much nearer than t the nearest kept face is to p (below zero then, else none).
     fn gap(&self, p: P3) -> f64 {
+        self.gap_from(p, f64::NEG_INFINITY)
+    }
+    /// The gap at p is below x.
+    fn short(&self, p: P3, x: f64) -> bool {
+        self.gap_from(p, x) < x
+    }
+    /// The gap, or any value below `stop` where it is less.
+    fn gap_from(&self, p: P3, stop: f64) -> f64 {
         let mut least = self.t;
-        for f in (0..self.g.faces.len()).filter(|&f| !self.is_open(f)) {
-            let d = sdist(&self.g.faces[f].surf, p).unwrap().abs();
-            if d >= least || apart(&self.sides[f].bx, &[p, p], 4.0 * self.t) {
+        // Points come in rows: what was too near to the last one is asked first.
+        let last = self.last.get();
+        for f in std::iter::once(last).chain((0..self.g.faces.len()).filter(|&f| f != last)).filter(|&f| !self.is_open(f)) {
+            if apart(&self.sides[f].bx, &[p, p], 4.0 * self.t) {
                 continue;
             }
-            least = if self.foot_in(f, p) || self.above(f, p) <= 0.0 && self.beyond(f, p) { d } else { least.min(self.border(f, p).0) };
+            let d = sdist(&self.g.faces[f].surf, p).unwrap().abs();
+            if d >= least {
+                continue;
+            }
+            least = if self.foot_in(f, p) || self.at_open[f] && self.above(f, p) <= 0.0 && self.beyond(f, p) { d } else { self.border(f, p, least).0 };
+            if least - self.t < stop {
+                self.last.set(f);
+                return least - self.t;
+            }
         }
-        for e in (0..self.g.edges.len()).filter(|&e| self.kinds[e] == Kind::Concave) {
-            let (q, there) = self.on_edge(e, p);
+        for (e, bx) in &self.concave {
+            if bx.is_some_and(|b| away(&b, p) >= least) {
+                continue;
+            }
+            let (q, there) = self.on_edge(*e, p);
             if there {
                 least = least.min(dist(q, p));
             }
         }
         least - self.t
+    }
+    /// Where round a closed concave edge its pipe is parted: where it was, or else where most of
+    /// the pipe is clear, so that no other wall cuts the seam.
+    fn turn(&self, e: usize) -> f64 {
+        let (ed, c) = self.edge(e);
+        let clear = |t: f64| {
+            let p = c.at(t);
+            let n = [0, 1].map(|k| n_out(&self.g.faces[self.ef[e][k.min(self.ef[e].len() - 1)].0], p, None));
+            let to = |k: usize| madd(p, unit(add(mul(n[0], (4 - k) as f64), mul(n[1], k as f64))), -self.t);
+            (0..=4).filter(|&k| !self.short(to(k), -4.0 * self.near)).count()
+        };
+        let mut best = (clear(ed.t0), ed.t0);
+        for k in 1..16 {
+            let t = ed.t0 + TAU * k as f64 / 16.0;
+            if best.0 == 5 {
+                break;
+            }
+            let n = clear(t);
+            if n > best.0 {
+                best = (n, t);
+            }
+        }
+        best.1
     }
     /// The way from the foot q of a wall to its point p does not leave the solid through an opened
     /// face.
@@ -255,7 +313,7 @@ impl Hollow<'_> {
             }
             // A kept face that rises from the opened one has the solid behind it.
             if a > -self.near {
-                let (d, at) = self.border(o, q);
+                let (d, at) = self.border(o, q, f64::INFINITY);
                 let behind = |e: usize| self.ef[e].iter().all(|u| u.0 == o || self.above(u.0, p) <= self.near);
                 if d <= self.near && at.iter().any(|x| self.kinds[x.0] == Kind::Concave && behind(x.0)) {
                     return true;
@@ -302,8 +360,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
     let grown = |b: &Bx, d: f64| [sub(b[0], [d; 3]), add(b[1], [d; 3])];
     let mut out = Vec::new();
     for (f, face) in g.faces.iter().enumerate() {
-        let at_open = face.wires.iter().flatten().any(|u| h.ef[u.0].iter().any(|x| h.is_open(x.0)));
-        let bx = grown(&h.sides[f].bx, if at_open { 4.0 * t } else { 1.01 * t });
+        let bx = grown(&h.sides[f].bx, if h.at_open[f] { 4.0 * t } else { 1.01 * t });
         if h.is_open(f) {
             if !matches!(face.surf, Surface::Plane(_)) {
                 return Err("shell: walls meet beside a curved opening".into());
@@ -399,7 +456,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
             }
             Curve::Circle { ax, r } => {
                 let s = Surface::Torus(*ax, *r, t);
-                let u0 = if closed { ed.t0 } else { tm + PI };
+                let u0 = if closed { h.turn(e) } else { tm + PI };
                 let v = s.invert(madd(p, unit(mid), t), None)[1];
                 (s, [Some((u0, closed)), Some((v + PI, false))])
             }
@@ -413,7 +470,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
                 corner[v] = true;
             }
         } else {
-            let (p, d) = c.d1(ed.t0);
+            let (p, d) = c.d1(h.turn(e));
             ends.push(Surface::Plane(Ax::new(p, unit(d), None)));
         }
         out.push(Wall { of: Of::Pipe(e), surf, out: -1.0, bx, ends, cut });
@@ -470,6 +527,11 @@ fn beside(h: &Hollow, e: usize, f: usize) -> Option<Curve> {
     }
 }
 
+/// What two boxes have in common.
+fn both(a: &Bx, b: &Bx) -> (P3, P3) {
+    ([0, 1, 2].map(|c| a[0][c].max(b[0][c])), [0, 1, 2].map(|c| a[1][c].min(b[1][c])))
+}
+
 /// All curves that may hold edges of the hollow.
 fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
     let g = h.g;
@@ -508,6 +570,13 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
             if apart(&a.bx, &b.bx, 0.0) || matches!((a.of, b.of), (Of::Open(_), Of::Open(_))) {
                 continue;
             }
+            // A surface farther from the middle of their common box than its corners has no point
+            // in it.
+            let (lo, hi) = both(&a.bx, &b.bx);
+            let (mid, half) = (mul(add(lo, hi), 0.5), 0.5 * dist(lo, hi) + h.near);
+            if [a, b].iter().any(|w| sdist(&w.surf, mid).unwrap().abs() > half) {
+                continue;
+            }
             match meet(&a.surf, &b.surf, h.near) {
                 Meets::Curves(cs) => cs.into_iter().for_each(|c| add_to(c, [i, j], Join::Cross)),
                 Meets::Open => general.push((i, j)),
@@ -544,7 +613,7 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
                     Curve::Circle { ax: Ax::new(p, unit(d), None), r: h.t }
                 };
                 if ed.v0 == ed.v1 {
-                    add_to(ring(ed.t0), [b, b], Join::Seam { e });
+                    add_to(ring(h.turn(e)), [b, b], Join::Seam { e });
                     continue;
                 }
                 for (v, t) in [(ed.v0, ed.t0), (ed.v1, ed.t1)] {
@@ -574,14 +643,15 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
         if out.iter().any(|x| x.join != Join::Cross && (x.w == [i, j] || x.w == [j, i])) {
             continue;
         }
-        let bx = [0, 1].map(|k| [0, 1, 2].map(|c| if k == 0 { a.bx[0][c].max(b.bx[0][c]) } else { a.bx[1][c].min(b.bx[1][c]) }));
-        let Some(ts) = trace(&a.surf, &b.surf, &bx, h.near, h.scale) else {
+        let (lo, hi) = both(&a.bx, &b.bx);
+        let bx = [lo, hi];
+        let Some(ts) = trace(&a.surf, &b.surf, &bx, h.near, h.scale, &|p, d| h.short(p, -d - 10.0 * h.near)) else {
             if debug() {
                 eprintln!("no clear section: {:?} {:?}", a.of, b.of);
             }
             continue;
         };
-        out.extend(ts.into_iter().map(|t| Cand { c: t.c, w: [i, j], join: Join::Cross, s: (0.0, t.end), closed: false, pcs: Some((t.pcs, t.closed)) }));
+        out.extend(ts.into_iter().map(|t| Cand { c: t.c, w: [i, j], join: Join::Cross, s: (0.0, t.end), closed: false, pcs: Some((t.pcs, t.closed, t.dev)) }));
     }
     Ok(out)
 }
@@ -652,11 +722,30 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &[Cand]) -> R<(Vec<Part>, Vec<P3>)> {
             Curve::Ellipse { b, .. } => *b,
             Curve::Nurbs(_) => 1.0,
         };
+        // Nowhere far enough from the kept faces: the gap changes by no more than the way gone.
+        let l = (x.s.1 - x.s.0) * if let Curve::Ellipse { a, .. } = &x.c { *a } else { speed };
+        let m = (l / (0.5 * h.t)).ceil().clamp(16.0, 256.0);
+        if (0..m as usize).all(|k| h.short(x.c.at(x.s.0 + (x.s.1 - x.s.0) * (k as f64 + 0.5) / m), -0.5 * l / m - slack)) {
+            continue;
+        }
         let n = if x.pcs.is_some() { 160 } else { 48 };
         let mut at: Vec<f64> = Vec::new();
         // Crossings with other walls, and the walls.
         let mut grazed: Vec<(usize, f64)> = Vec::new();
-        let on = |s: &Surface, at: &mut Vec<f64>| at.extend(zeros(&|t| sdist(s, x.c.at(t)).unwrap(), x.s.0, x.s.1, n, h.near));
+        let fast = match &x.c {
+            Curve::Line { .. } => 1.0,
+            Curve::Circle { r, .. } => *r,
+            Curve::Ellipse { a, .. } => *a,
+            Curve::Nurbs(c) if !c.rational => {
+                let (k, p) = (&c.kn.k, c.kn.deg);
+                (1..c.pw.len()).map(|i| {
+                    let (a, b) = (c.pw[i - 1], c.pw[i]);
+                    p as f64 * dist([a[0], a[1], a[2]], [b[0], b[1], b[2]]) / (k[i + p] - k[i]).max(1e-300)
+                }).fold(0.0, f64::max)
+            }
+            _ => f64::INFINITY,
+        };
+        let on = |s: &Surface, at: &mut Vec<f64>| at.extend(zeros(&|t| sdist(s, x.c.at(t)).unwrap(), x.s.0, x.s.1, n, h.near, fast));
         // The curve's box, against those of the walls that may cut it.
         let mut bx: Bx = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
         for k in 0..=32 {
@@ -896,7 +985,14 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
             Ok(if dot(grad(&f.surf, p, 1e-7 * scale), n_out(f, p, None)) > 0.0 { 1.0 } else { -1.0 })
         })
         .collect::<R<Vec<f64>>>()?;
-    let h = Hollow { g, ef: &ef, kinds: &kinds, open, t, scale, near, sides: sides(g, &gp, &ra, &[], dev), sg, vf };
+    let at_open = g.faces.iter().map(|f| f.wires.iter().flatten().any(|u| ef[u.0].iter().any(|x| open.contains(&x.0)))).collect();
+    let sides = sides(g, &gp, &ra, &[], dev);
+    let concave = (0..g.edges.len()).filter(|&e| kinds[e] == Kind::Concave).map(|e| {
+        let ends = [g.edges[e].v0, g.edges[e].v1].iter().any(|&v| vf[v].iter().any(|f| open.contains(f)));
+        let (f, i) = (ef[e][0].0, |f: usize| g.faces[f].wires.iter().flatten().position(|u| u.0 == e));
+        (e, i(f).filter(|_| !ends).map(|i| sides[f].ebx[i]))
+    }).collect();
+    let h = Hollow { at_open, concave, last: Default::default(), g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
     let mut ws = walls(&h)?;
     let cs = candidates(&h, &ws)?;
     let (ps, places) = parts(&h, &mut ws, &cs)?;
@@ -960,7 +1056,7 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
             }
         };
         // Lines and circles of an imported solid lie on its faces within its tolerance only.
-        let mut off: f64 = 0.0;
+        let mut off = x.pcs.as_ref().map_or(0.0, |p| p.2);
         for k in 0..=16 {
             let q = x.c.at(p.s.0 + (p.s.1 - p.s.0) * k as f64 / 16.0);
             off = x.w.iter().map(|&w| sdist(&ws[w].surf, q).unwrap().abs()).fold(off, f64::max);
@@ -1001,7 +1097,7 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
                 None => m[k],
             });
             let pc = match &x.pcs {
-                Some((pcs, _)) => pcs[k].clone(),
+                Some((pcs, ..)) => pcs[k].clone(),
                 None => {
                     let start = w.surf.invert(x.c.at(p.s.0), Some(near));
                     pcurve(&x.c, p.s.0, p.s.1, &w.surf, 1e-9 * scale, Some(start)).0
