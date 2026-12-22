@@ -1108,6 +1108,7 @@ fn face_dom_m<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>, measure:
     }
     let period = match &face.surf {
         Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..) => Some(TAU),
+        s @ (Surface::Extrusion(..) | Surface::Revolution(..) | Surface::Nurbs(_)) if free_period_on() => s.uperiod(),
         _ => None,
     };
     // Boxes of runs of 32 segments, so tests skip most of a long boundary.
@@ -1211,6 +1212,14 @@ impl<'a> FDom<'a> {
             }
         }
         let mut uv = s.invert(p, None);
+        // A point of a spline surface continued beyond its borders: its nearest point is on a
+        // border, away from it. An inner nearest point away from it is a failed inversion.
+        if margin > 0.0 && matches!(s, Surface::Nurbs(_)) && foot_on() && dist(s.at(uv[0], uv[1]), p) > margin {
+            let d = s.domain();
+            let (eu, ev) = (1e-9 * (d.0[1] - d.0[0]), 1e-9 * (d.1[1] - d.1[0]));
+            let border = uv[0] <= d.0[0] + eu || uv[0] >= d.0[1] - eu || uv[1] <= d.1[0] + ev || uv[1] >= d.1[1] - ev;
+            return if border { Some((false, uv)) } else { None };
+        }
         // A torus is periodic in v as well: v into the turn that starts at the boundary's
         // lowest v (a point below it is outside either way).
         if matches!(s, Surface::Torus(..)) && torus_v_fix() {
@@ -3036,8 +3045,8 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 // Whole turns so the middle sample's parameters are those of the faces' ranges.
                 let mid = v[v.len() / 2];
                 let (ca, cb) = (da.classify(sa, mid.0, 0.0)?.1, db.classify(sb, mid.0, 0.0)?.1);
-                let turns = |x: f64, y: f64| TAU * ((y - x) / TAU).round();
-                let (ka, kb) = (if da.period.is_some() { turns(mid.1[0], ca[0]) } else { 0.0 }, if db.period.is_some() { turns(mid.2[0], cb[0]) } else { 0.0 });
+                let turns = |x: f64, y: f64, per: Option<f64>| per.map_or(0.0, |w| w * ((y - x) / w).round());
+                let (ka, kb) = (turns(mid.1[0], ca[0], da.period), turns(mid.2[0], cb[0], db.period));
                 for x in &mut v {
                     x.1[0] += ka;
                     x.2[0] += kb;
@@ -3097,6 +3106,17 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     let (ta, tb) = if se < sm { (se, 2.0 * sm - se) } else { (2.0 * sm - se, se) };
                     if piece_in(&|t| at(t).map(|x| x.0), ta, tb).or_else(|| dbg("a branch end near a face boundary"))? {
                         if std::env::var_os("BZK_DEBUG").is_some() {
+                            let q = at(se)?.0;
+                            for (s, f) in [(0usize, fa), (1, fb)] {
+                                for &(e, _) in solids[s].faces[f].wires.iter().flatten() {
+                                    let ed = &solids[s].edges[e];
+                                    if let Some(c) = &ed.curve {
+                                        let (d, t) = (0..=4000).map(|k| ed.t0 + (ed.t1 - ed.t0) * k as f64 / 4000.0).map(|t| (dist(c.at(t), q), t)).fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+                                        eprintln!("  end to side {s} face {f} edge {e}: {d:e} at t {t} of {}..{} tol {:e} {:?}", ed.t0, ed.t1, ed.tol, std::mem::discriminant(c));
+                                    }
+                                }
+                            }
+                            eprintln!("  end params {:?}", at(se).map(|x| (x.1, x.2)));
                             eprintln!("open end: pair {fa}/{fb} {sa:?} {sb:?} end {:?} first crossing {:?} span {span}", at(se)?.0, evs[k].p);
                         }
                         return dbg("an open branch ends inside both faces");
@@ -3540,6 +3560,16 @@ fn face_hull(sf: &Surface, dm: &FDom, cdefl: f64, scale: f64) -> Option<crate::g
 fn round_touch_on() -> bool {
     static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *C.get_or_init(|| std::env::var_os("BZK_NO_ROUND_TOUCH").is_none())
+}
+
+fn free_period_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_FREE_PERIOD").is_none())
+}
+
+fn foot_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("BZK_NO_FOOT").is_none())
 }
 
 fn other_rulings_on() -> bool {
