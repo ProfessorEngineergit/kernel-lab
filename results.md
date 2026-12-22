@@ -3243,3 +3243,15 @@ mesh check with their own results: two faces meet in a wedge thinner than the ch
 their triangles coincide. The checks are unchanged.
 
 Speed: 0.3 to 1.3 s for these freeform cases under load, not yet optimised.
+
+Torus sections, the interval cover (m27, m28): the first version took 0.8 times the least of 96
+samples as its clear distance, which is no bound where a touch lies between two samples. Now cells of
+v are halved until Taylor bounds settle it, and the distance uses the exact first derivative along u
+with a bound on the second only (the 9 x 9 coefficients of h give both). 1640 to 6466 meridians per
+pair become 183 to 253; 746 cut-shifted 600 to 670 ms -> 363 ms, cut-turned 660 to 700 -> 452 ms (same
+machine load, results valid). Learned: a bound from global sums costs far more in steps than a sharper
+one costs per step.
+
+Second development set: corpus/fetch.py --dev2, 100 more ABC models (every 25th, offset 5), no file in
+common with the first set or the holdout. Reason: the last holdout run (m25, 843 cases) gained 5 cases
+over m7 while the development set gained 29, so the first set no longer shows what unseen models need.

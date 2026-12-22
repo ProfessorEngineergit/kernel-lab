@@ -80,8 +80,11 @@ fn harmonics(v: f64) -> [(f64, f64); 4] {
 
 impl Trig {
     fn eval(&self, v: f64) -> f64 {
+        self.with(&harmonics(v))
+    }
+    /// The value where the harmonics are `h`.
+    fn with(&self, h: &[(f64, f64); 4]) -> f64 {
         let c = &self.0;
-        let h = harmonics(v);
         let mut s = c[0];
         for k in 1..=4 {
             s += c[2 * k - 1] * h[k - 1].0 + c[2 * k] * h[k - 1].1;
@@ -374,20 +377,61 @@ impl<'a> Fam<'a> {
         self.at_q(u, false)
     }
 
-    /// How far from u, either way, no meridian can touch the other surface (h = dh/dv = 0): there
-    /// |h| <= lu d and |dh/dv| <= luv d at the same v on this meridian, a distance d away.
-    fn clear_of_turns(&self, u: f64, rt: &Rates) -> Option<f64> {
-        let (h, _, _) = self.trig(u)?;
-        let dh = h.deriv();
-        let n = 96;
-        let mut c = f64::INFINITY;
-        for i in 0..n {
-            let v = TAU * i as f64 / n as f64;
-            let x = ((h.eval(v).abs() - rt.eps).max(0.0) / rt.lu.max(1e-300)).max(dh.eval(v).abs() / rt.luv.max(1e-300));
-            c = c.min(x);
+    /// How far from u, either way, no meridian can touch the other surface (h = dh/dv = 0). At
+    /// distance d, at the same v, |h| is at least |h(u)| - |h_u(u)| d - muu d^2/2, and |h_v| at
+    /// least |h_v(u)| - |h_uv(u)| d - muuv d^2/2: one of them stays above zero up to the larger of
+    /// the two roots. The least such d over v, from below: cells of v halved until Taylor bounds
+    /// are within a fifth of the least value met. 0 within `least`.
+    fn clear_of_turns(&self, u: f64, rt: &Rates, least: f64) -> Option<f64> {
+        let (h, g) = rt.meridian(u);
+        let (hv, gv) = (h.deriv(), g.deriv());
+        let hvv = hv.deriv();
+        // Bounds along v on the second and third derivative of h and on the second of h_u.
+        let (mut m2, mut m3, mut n2) = (0.0, 0.0, 0.0);
+        for k in 1..=4 {
+            let (a, b, kf) = (h.0[2 * k - 1].hypot(h.0[2 * k]), g.0[2 * k - 1].hypot(g.0[2 * k]), k as f64);
+            m2 += kf * kf * a;
+            m3 += kf * kf * kf * a;
+            n2 += kf * kf * b;
         }
-        // The minimum may lie between the samples.
-        Some(0.8 * c)
+        // The least d > 0 with a - b d - m d^2/2 = 0.
+        let root = |a: f64, b: f64, m: f64| if a <= 0.0 { 0.0 } else { 2.0 * a / (b + (b * b + 2.0 * m * a).sqrt()).max(1e-300) };
+        // The value at the centre of a cell of half width w, and a bound over the cell.
+        let bounds = |x: [f64; 5], w: f64| -> (f64, f64) {
+            let [a, b, c, e, f] = x.map(f64::abs);
+            let at = root(a - rt.eps, e, rt.muu).max(root(b, f, rt.muuv));
+            let lo = root(a - rt.eps - b * w - 0.5 * m2 * w * w, e + f * w + 0.5 * n2 * w * w, rt.muu)
+                .max(root(b - c * w - 0.5 * m3 * w * w, f + n2 * w, rt.muuv));
+            (at, lo)
+        };
+        let s = [h.samples(), hv.samples(), hvv.samples(), g.samples(), gv.samples()];
+        let mut up = f64::INFINITY;
+        let mut cells: Vec<(f64, f64, f64)> = Vec::with_capacity(32);
+        for i in 0..16 {
+            let w = PI / 16.0;
+            let (x, lo) = bounds([s[0][i], s[1][i], s[2][i], s[3][i], s[4][i]], w);
+            up = up.min(x);
+            cells.push((TAU * i as f64 / 16.0, w, lo));
+        }
+        // The least bound of the cells already settled.
+        let mut low = f64::INFINITY;
+        while let Some((v, w, lo)) = cells.pop() {
+            if up <= least {
+                return Some(0.0);
+            }
+            if lo >= 0.8 * up {
+                low = low.min(lo);
+                continue;
+            }
+            let w = 0.5 * w;
+            for v in [v - w, v + w] {
+                let q = harmonics(v);
+                let (x, lo) = bounds([h.with(&q), hv.with(&q), hvv.with(&q), g.with(&q), gv.with(&q)], w);
+                up = up.min(x);
+                cells.push((v, w, lo));
+            }
+        }
+        Some(low)
     }
 
     /// The roots on the meridian at u; with `want_q`, also how near it comes to touching.
@@ -620,14 +664,49 @@ fn clear_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TORUS_CLEAR").is_none())
 }
 
-/// Bounds over the whole torus on |dh/du|, |dh/dv| and |d2h/dudv| of h(u, v) = poly_eq(rb, P(u, v)),
-/// and the rounding error of h.
-#[derive(Clone, Copy)]
+/// Bounds over the whole torus on |h_u|, |h_v|, |h_uu| and |h_uuv| of h(u, v) = poly_eq(rb, P(u, v)),
+/// the rounding error of h, and its coefficients: h = sum over j, k = -4..=4 of c e^(i(ju + kv)),
+/// kept as c[k][j + 4] for k >= 0 (the others are their conjugates).
+#[derive(Clone)]
 struct Rates {
     lu: f64,
     lv: f64,
-    luv: f64,
+    muu: f64,
+    muuv: f64,
     eps: f64,
+    c: [[(f64, f64); 9]; 5],
+}
+
+impl Rates {
+    /// h(u, .) and h_u(u, .).
+    fn meridian(&self, u: f64) -> (Trig, Trig) {
+        let e = harmonics(u);
+        let (mut h, mut g) = ([0.0; 9], [0.0; 9]);
+        for k in 0..5 {
+            let (mut re, mut im, mut dre, mut dim) = (self.c[k][4].0, self.c[k][4].1, 0.0, 0.0);
+            for j in 1..=4 {
+                let ((cs, sn), jf) = (e[j - 1], j as f64);
+                // c_j e^(iju) and c_-j e^(-iju); their u derivatives are ij and -ij times them.
+                let (p, q) = (self.c[k][4 + j], self.c[k][4 - j]);
+                let (pr, pi) = (p.0 * cs - p.1 * sn, p.0 * sn + p.1 * cs);
+                let (qr, qi) = (q.0 * cs + q.1 * sn, q.1 * cs - q.0 * sn);
+                re += pr + qr;
+                im += pi + qi;
+                dre += jf * (qi - pi);
+                dim += jf * (pr - qr);
+            }
+            if k == 0 {
+                h[0] = re;
+                g[0] = dre;
+            } else {
+                h[2 * k - 1] = 2.0 * re;
+                h[2 * k] = -2.0 * im;
+                g[2 * k - 1] = 2.0 * dre;
+                g[2 * k] = -2.0 * dim;
+            }
+        }
+        (Trig(h), Trig(g))
+    }
 }
 
 /// h is a trigonometric polynomial of degree at most 4 in u and in v, exact from 16 x 16 samples;
@@ -668,7 +747,8 @@ fn torus_rates(ax: &Ax, rr: f64, r: f64, rb: &Surface) -> Option<Rates> {
             row[a][k] = (re / n as f64, im / n as f64);
         }
     }
-    let (mut lu, mut lv, mut luv, mut cmax) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut lu, mut lv, mut muu, mut muuv, mut cmax) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut co = [[(0.0f64, 0.0f64); 9]; 5];
     for j in 0..9 {
         let jj = j as i64 - 4;
         for k in 0..9 {
@@ -682,14 +762,18 @@ fn torus_rates(ax: &Ax, rr: f64, r: f64, rb: &Surface) -> Option<Rates> {
             let m = (re / n as f64).hypot(im / n as f64);
             lu += (jj as f64).abs() * m;
             lv += kk.abs() * m;
-            luv += (jj as f64 * kk).abs() * m;
+            muu += (jj * jj) as f64 * m;
+            muuv += (jj * jj) as f64 * kk.abs() * m;
+            if k >= 4 {
+                co[k - 4][j] = (re / n as f64, im / n as f64);
+            }
             cmax = cmax.max(m);
         }
     }
     // Rounding of the samples and of the coefficients: a margin.
     let gmax = g.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
     let eps = 1e-9 * gmax.max(cmax);
-    Some(Rates { lu, lv, luv, eps })
+    Some(Rates { lu, lv, muu, muuv, eps, c: co })
 }
 
 /// True when rb's polynomial equation keeps one sign over the torus's parameter box
@@ -776,8 +860,10 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
     if let (true, Some(rt)) = (turn_cover_on(), &rates) {
         let mut fine: Vec<At> = Vec::with_capacity(grid.len() + 64);
         let mut todo: Vec<(At, f64, u32)> = Vec::new();
+        // Smaller distances do not matter: below the last halving's length.
+        let least = (u1 - u0) / 128.0 / 8192.0;
         for (i, g) in grid.into_iter().enumerate() {
-            let c = f.clear_of_turns(g.u, rt)?;
+            let c = f.clear_of_turns(g.u, rt, least)?;
             if i == 0 {
                 fine.push(g);
                 todo.push((fine[0].clone(), c, 0));
@@ -794,13 +880,16 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
                     continue;
                 }
                 let m = f.at_q(0.5 * (a.u + b.u), true)?;
-                let cm = f.clear_of_turns(m.u, rt)?;
+                let cm = f.clear_of_turns(m.u, rt, least)?;
                 stack.push((b, cb, d + 1));
                 stack.push((m, cm, d + 1));
             }
             todo.push((a, ca, 0));
         }
         grid = fine;
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("torus cover: {} meridians", grid.len());
+        }
         if grid.iter().any(|a| a.q < 1e-9 && a.vs.is_empty()) {
             return dbg("a meridian touches the other surface");
         }
@@ -1143,6 +1232,22 @@ mod tests {
         let z = unit(z);
         let x = if z[0].abs() < 0.9 { unit(cross([1.0, 0.0, 0.0], z)) } else { unit(cross([0.0, 1.0, 0.0], z)) };
         Ax { o, x, y: cross(z, x), z }
+    }
+
+    #[test]
+    fn meridian_from_coefficients() {
+        let ta = Surface::Torus(ax([1.0, 2.0, 3.0], [0.0, 0.6, 0.8]), 5.0, 1.0);
+        let rb = Surface::Torus(ax([4.0, 3.0, 2.0], [0.8, 0.0, 0.6]), 3.0, 1.5);
+        let Surface::Torus(a, rr, r) = &ta else { unreachable!() };
+        let rt = torus_rates(a, *rr, *r, &rb).unwrap();
+        let f = |u: f64, v: f64| poly_eq(&rb, ta.at(u, v)).unwrap();
+        for i in 0..40 {
+            let (u, v) = (0.7 * i as f64, 1.3 * i as f64);
+            let (h, g) = rt.meridian(u);
+            assert!((h.eval(v) - f(u, v)).abs() < rt.eps, "{} {}", h.eval(v), f(u, v));
+            let d = (f(u + 1e-5, v) - f(u - 1e-5, v)) / 2e-5;
+            assert!((g.eval(v) - d).abs() < 1e-6 * rt.lu, "{} {}", g.eval(v), d);
+        }
     }
 
     #[test]
