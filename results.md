@@ -3193,3 +3193,17 @@ boss/pocket (plane tangent to a torus), five mid-plane splits.
 - Totals for the day, development boolean, split, cut12: 834 to 858 of 955 pass, 0 wrong; cases OCCT
   native passes and bzk refuses: 91 to 66. Holdout (aggregates, the state before the split and seam
   work): 5 refusals pass, no other change (7 wrong as before).
+
+## STEP refusals looked at again (2026-12-22, web): no change to the kernel
+
+The largest block of missing cases is six STEP files (25 of the 66 above, plus import, mesh, export).
+- 2326, 2710, 4058: edges up to 5e-3 (2326) and 1e-2 off their surfaces. OCCT disagrees with itself on
+  2326 (split volumes 2699.07 and 2699.80 against 2698.93), so any repair would be a guess at the
+  volume. They stay refused.
+- 785 (a thread, one face winding about 20 times): with BZK_MULTI_TURN and BZK_SPAN_GRID it imports,
+  BRepCheck valid, and boss, pocket pass. Step and mesh fail on volume, but the reference looks
+  wrong: bzk's display mesh converges to 421.20 (420.39, 420.95, 421.15, 421.19 at deflections 1e-2,
+  2e-3, 5e-4, 2e-4), OCCT's tight integral gives 420.17 for bzk's faces and 421.10 for its own
+  import, its default integral 423.05. bzk's parameter curves lie within 1e-7 of the edges, OCCT's
+  within 5.3e-4. Both switches stay off; accepting threads needs faces cut per turn and an owner
+  decision on the reference volume.
