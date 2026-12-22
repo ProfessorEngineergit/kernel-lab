@@ -141,3 +141,26 @@ One slip on the way, found by `blend_runs`: each segment on a curved face was ch
 own, and strips that touch count as overlapping. Only strips that go all the way round are checked so.
 
 Full runs of both sets: as before this step in every case.
+
+## Fillets that end on an elliptical edge
+
+`gfillet_chain/oblique.rs`, switch `BZK_NO_BLEND_OBLIQUE_END`. The rolling ball between a plane and an oblique
+cylinder is known in closed form at any angle, also beyond the edge's end. For each point across the arc
+the angle is found at which it meets the face the edge ends at (a plane or a cylinder); the surface is fitted
+over the whole range, the two contact lines stop at their own angles. Only vertices with three edges, only
+fillets.
+
+- 4292 fillet passes. Against OCCT -1.9e-9 at its size, up to -1.3e-7 at 2.6 times (OCCT's result is invalid
+  there, and at 0.3 its volume does not go with the square of the size).
+- 1584 fillet: outside the range, which covers only the picked edge. OCCT's result is invalid and 1.9e-6
+  away, so it was checked apart: the four picks alone add up to the whole; the run with the new end takes 7.5613, section
+  times length integrated along its edge gives 7.5587, OCCT 7.476; from 0.5 to 3 times the size it goes with
+  the square to 4 digits. A straight pick of the same part: bzk 16.046, section times length 16.036, OCCT 15.67.
+- Test: quarter of a cylinder, or a block with a quarter hole, under a leaning plane, ending at two
+  upright walls: the volume no ball reaches, integrated over the plan view, 0.6 to 2.2. The difference
+  goes down with the mesh.
+
+Also: "another part of the solid is near a rounded corner" took one box round a whole elliptical
+segment; now a box for every sixteenth.
+
+Full runs of both sets: 4292 fillet to pass, 1584 fillet from refused to outside the range; else as before.

@@ -22,6 +22,10 @@ pub(crate) struct Sweep {
     /// Contact lines on the two faces and the parameter range they share with the surface's u.
     pub lines: [Curve; 2],
     pub t: [f64; 2],
+    /// The part of either line in use: less than `t` where the blend ends at a wall (`cut`).
+    pub lt: [[f64; 2]; 2],
+    /// Where the blend ends at a wall: the curve there, from the first contact to the second.
+    pub cut: [Option<(Curve, f64, f64)>; 2],
     pub surf: Surface,
     pub rev: bool,
     /// Contacts at the start and the end; the ball's centre there.
@@ -151,8 +155,9 @@ impl Host {
     }
 
     /// The rolling ball along the edge from pa to pb.
-    pub(crate) fn fillet(&self, pa: P3, pb: P3, tan: P3, size: f64, tol: f64) -> R<Sweep> {
-        let (turn, t) = self.range(pa, pb, tan)?;
+    /// `walls`: a face the blend runs up to at either end, as a function that is zero on it.
+    pub(crate) fn fillet(&self, pa: P3, pb: P3, tan: P3, size: f64, tol: f64, walls: [Option<&dyn Fn(P3) -> f64>; 2]) -> R<Sweep> {
+        let (turn, own) = self.range(pa, pb, tan)?;
         let q = self.r - self.side * size;
         if q < 1e-3 * self.r {
             return Err("blend: the ball does not fit into a rounded corner".into());
@@ -177,6 +182,55 @@ impl Host {
             let w = 0.5 * len(s);
             (madd(c(t), s, 0.5 * size / (w * w)), w)
         };
+        // The point at x (0 to 1) across the arc from the first face's contact to the second's.
+        let on_arc = |t: f64, x: f64| {
+            let e = add(mul(fr.x, self.side * t.cos()), mul(fr.y, self.side * t.sin()));
+            let (u, v) = if self.plane == 0 { (self.n, e) } else { (e, self.n) };
+            let w = unit(sub(v, mul(u, dot(u, v))));
+            let (sa, ca) = (x * dot(v, w).atan2(dot(u, v))).sin_cos();
+            madd(madd(c(t), u, size * ca), w, size * sa)
+        };
+        let (mut t, mut lt) = (own, [own; 2]);
+        let mut cut = [None, None];
+        for (k, wall) in walls.iter().enumerate() {
+            let Some(wall) = wall else { continue };
+            // Where the arcs' points at x meet the wall, by Newton from a neighbour.
+            let meet = |x: f64, near: f64| {
+                let f = |t: f64| wall(on_arc(t, x));
+                let mut t = near;
+                for _ in 0..50 {
+                    let h = 1e-6;
+                    let dt = f(t) * 2.0 * h / (f(t + h) - f(t - h));
+                    if !dt.is_finite() || dt.abs() > 0.5 || (t - own[k]).abs() > 0.5 * (own[1] - own[0]).min(1.0) {
+                        return f64::NAN;
+                    }
+                    t -= dt;
+                    if dt.abs() < 1e-14 {
+                        break;
+                    }
+                }
+                if f(t).abs() < 1e-12 * (1.0 + self.r + size) { t } else { f64::NAN }
+            };
+            const M: usize = 32;
+            let mut row = vec![meet(0.0, own[k])];
+            for j in 1..=M {
+                row.push(meet(j as f64 / M as f64, row[j - 1]));
+            }
+            if row.iter().any(|x| x.is_nan()) {
+                return Err("blend: a blend with a changing section does not reach the end's wall".into());
+            }
+            let (lo, hi) = row.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| (a.0.min(x), a.1.max(x)));
+            // The surface goes on a little past the outermost point.
+            let more = 0.05 * (hi - lo);
+            t[k] = if k == 0 { lo - more } else { hi + more };
+            for i in 0..2 {
+                lt[i][k] = row[i * M];
+            }
+            cut[k] = Some(through(&|x: f64| on_arc(meet(x, row[((x * M as f64).round().max(0.0) as usize).min(M)]), x), tol)?);
+        }
+        if (0..2).any(|i| lt[i][1] - lt[i][0] < 1e-3 * (own[1] - own[0])) {
+            return Err("blend: the ends of a blend meet".into());
+        }
         if (0..=32).any(|k| m(t[0] + (t[1] - t[0]) * k as f64 / 32.0).1 < 0.2) {
             return Err("blend: the faces at a rounded corner nearly fold back".into());
         }
@@ -194,8 +248,8 @@ impl Host {
         let tm = 0.5 * (t[0] + t[1]);
         let rev = dot(surf.normal(tm, 0.5), sub(surf.at(tm, 0.5), c(tm))) < 0.0;
         let lines = if self.plane == 0 { on } else { let [x, y] = on; [y, x] };
-        let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
-        Ok(Sweep { ends, lines, t, surf, rev, mid: t.map(|t| Some(c(t))) })
+        let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
+        Ok(Sweep { ends, lines, t, lt, cut, surf, rev, mid: own.map(|t| Some(c(t))) })
     }
 
     /// The two chamfer points at a point p of the guide with tangent d (unit): the plane's, then the
@@ -265,7 +319,7 @@ impl Host {
         let tm = 0.5 * (t[0] + t[1]);
         let rev = dot(surf.normal(tm, 0.5), sub(guide(tm).0, surf.at(tm, 0.5))) < 0.0;
         let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
-        Ok(Sweep { ends, lines, t, surf, rev, mid: [None; 2] })
+        Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], surf, rev, mid: [None; 2] })
     }
 
     /// The edge from pa to pb as an ellipse by the angle: point and derivative; the angles.
@@ -356,7 +410,7 @@ pub(crate) fn roll(at: &dyn Fn(f64) -> [P3; 3], rim: Curve, side: usize, t: [f64
     let other = Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)));
     let lines = if side == 0 { [rim, other] } else { [other, rim] };
     let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
-    Ok(Sweep { ends, lines, t, surf, rev, mid: t.map(|t| Some(at(t)[1])) })
+    Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], surf, rev, mid: t.map(|t| Some(at(t)[1])) })
 }
 
 /// A curve through the points f(x), x in [0, 1].
