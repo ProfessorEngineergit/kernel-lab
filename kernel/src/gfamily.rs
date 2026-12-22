@@ -374,6 +374,22 @@ impl<'a> Fam<'a> {
         self.at_q(u, false)
     }
 
+    /// How far from u, either way, no meridian can touch the other surface (h = dh/dv = 0): there
+    /// |h| <= lu d and |dh/dv| <= luv d at the same v on this meridian, a distance d away.
+    fn clear_of_turns(&self, u: f64, rt: &Rates) -> Option<f64> {
+        let (h, _, _) = self.trig(u)?;
+        let dh = h.deriv();
+        let n = 96;
+        let mut c = f64::INFINITY;
+        for i in 0..n {
+            let v = TAU * i as f64 / n as f64;
+            let x = ((h.eval(v).abs() - rt.eps).max(0.0) / rt.lu.max(1e-300)).max(dh.eval(v).abs() / rt.luv.max(1e-300));
+            c = c.min(x);
+        }
+        // The minimum may lie between the samples.
+        Some(0.8 * c)
+    }
+
     /// The roots on the meridian at u; with `want_q`, also how near it comes to touching.
     fn at_q(&mut self, u: f64, want_q: bool) -> Option<At> {
         self.evals += 1;
@@ -506,20 +522,35 @@ impl<'a> Fam<'a> {
         self.step(&a1, b, depth + 1)
     }
 
-    /// Two roots meet (or appear) between a0 and a1, a hair apart in u.
+    /// Pairs of roots meet (or appear) between a0 and a1, a hair apart in u: one pair, or
+    /// several at once where torus and surface share a plane of symmetry.
     fn turn(&mut self, a0: &At, a1: &At) -> Option<()> {
         let (m0, m1) = (a0.vs.len(), a1.vs.len());
-        let (more, fewer, merging) = if m0 == m1 + 2 { (a0, a1, true) } else if m1 == m0 + 2 { (a1, a0, false) } else { return dbg("a meridian count changing by more than two") };
+        if m0.abs_diff(m1) % 2 != 0 || m0 == m1 || (m0.abs_diff(m1) > 2 && !many_turns_on()) {
+            return dbg("a meridian count changing by more than two");
+        }
+        let (more, fewer, merging) = if m0 > m1 { (a0, a1, true) } else { (a1, a0, false) };
         let m = more.vs.len();
-        // The pair that meets: the closest neighbours, well apart from every other gap.
+        let np = (m - fewer.vs.len()) / 2;
+        // The pairs that meet: the closest neighbours, well apart from every other gap.
         let mut gaps: Vec<(f64, usize)> = (0..m).map(|j| (cdist(more.vs[j], more.vs[(j + 1) % m]), j)).collect();
         gaps.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let j = gaps[0].1;
-        if gaps[0].0 > 1e-3 || (m > 2 && gaps[1].0 < 100.0 * gaps[0].0) {
+        if gaps[np - 1].0 > 1e-3 || (m > 2 && gaps[np].0 < 100.0 * gaps[np - 1].0) {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("family turn: u {} {:?} -> u {} {:?}", a0.u, a0.vs, a1.u, a1.vs);
+            }
             return dbg("a turning point between close branches");
         }
-        let k = (j + 1) % m;
-        let rest: Vec<usize> = (0..m).filter(|&i| i != j && i != k).collect();
+        let pairs: Vec<(usize, usize)> = gaps[..np].iter().map(|g| (g.1, (g.1 + 1) % m)).collect();
+        let mut paired = vec![false; m];
+        for &(j, k) in &pairs {
+            if paired[j] || paired[k] {
+                return dbg("more than two branches meeting at a turning point");
+            }
+            paired[j] = true;
+            paired[k] = true;
+        }
+        let rest: Vec<usize> = (0..m).filter(|&i| !paired[i]).collect();
         let rv: Vec<f64> = rest.iter().map(|&i| more.vs[i]).collect();
         let (s, mv) = if rv.is_empty() { (0, 0.0) } else { Self::rotation(&rv, &fewer.vs) };
         if mv > 1e-4 {
@@ -527,16 +558,21 @@ impl<'a> Fam<'a> {
         }
         let um = 0.5 * (a0.u + a1.u);
         // Midway the short way round (with two roots both ways are neighbours).
-        let d = (more.vs[k] - more.vs[j] + PI).rem_euclid(TAU) - PI;
-        let vm = (more.vs[j] + 0.5 * d).rem_euclid(TAU);
+        let mid = |j: usize, k: usize| {
+            let d = (more.vs[k] - more.vs[j] + PI).rem_euclid(TAU) - PI;
+            (more.vs[j] + 0.5 * d).rem_euclid(TAU)
+        };
         let nf = fewer.vs.len();
         if merging {
             // Active tracks are in a0's order (= more).
-            let (tj, tk) = (self.active[j], self.active[k]);
-            self.tracks[tj].pts.push((um, vm));
-            self.tracks[tk].pts.push((um, vm));
-            self.tracks[tj].link[1] = Some((tk, 1));
-            self.tracks[tk].link[1] = Some((tj, 1));
+            for &(j, k) in &pairs {
+                let vm = mid(j, k);
+                let (tj, tk) = (self.active[j], self.active[k]);
+                self.tracks[tj].pts.push((um, vm));
+                self.tracks[tk].pts.push((um, vm));
+                self.tracks[tj].link[1] = Some((tk, 1));
+                self.tracks[tk].link[1] = Some((tj, 1));
+            }
             let mut next = vec![0; nf];
             for (i, &r) in rest.iter().enumerate() {
                 let t = self.active[r];
@@ -546,7 +582,7 @@ impl<'a> Fam<'a> {
             }
             self.active = next;
         } else {
-            // Active tracks are in a0's order (= fewer); the new pair starts at the turn.
+            // Active tracks are in a0's order (= fewer); each new pair starts at the turn.
             let mut next = vec![usize::MAX; m];
             for (i, &r) in rest.iter().enumerate() {
                 let q = (i + s) % nf;
@@ -554,16 +590,29 @@ impl<'a> Fam<'a> {
                 self.tracks[t].pts.push((a1.u, more.vs[r]));
                 next[r] = t;
             }
-            let tj = self.tracks.len();
-            let tk = tj + 1;
-            self.tracks.push(Track { pts: vec![(um, vm), (a1.u, more.vs[j])], link: [Some((tk, 0)), None] });
-            self.tracks.push(Track { pts: vec![(um, vm), (a1.u, more.vs[k])], link: [Some((tj, 0)), None] });
-            next[j] = tj;
-            next[k] = tk;
+            for &(j, k) in &pairs {
+                let vm = mid(j, k);
+                let tj = self.tracks.len();
+                let tk = tj + 1;
+                self.tracks.push(Track { pts: vec![(um, vm), (a1.u, more.vs[j])], link: [Some((tk, 0)), None] });
+                self.tracks.push(Track { pts: vec![(um, vm), (a1.u, more.vs[k])], link: [Some((tj, 0)), None] });
+                next[j] = tj;
+                next[k] = tk;
+            }
             self.active = next;
         }
         Some(())
     }
+}
+
+fn turn_cover_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_TURN_COVER").is_none())
+}
+
+fn many_turns_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_MANY_TURNS").is_none())
 }
 
 fn clear_on() -> bool {
@@ -571,13 +620,19 @@ fn clear_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TORUS_CLEAR").is_none())
 }
 
-/// True when rb's polynomial equation keeps one sign over the torus's parameter box
-/// [u0, u1] x [v0, v1]: then the face does not meet rb. h(u, v) = poly_eq(rb, P(u, v)) is a
-/// trigonometric polynomial of degree at most 4 in u and in v, exact from 16 x 16 samples; its
-/// coefficients bound |dh/du| and |dh/dv|, and a grid whose every value exceeds what h can change
-/// within its cell (same sign everywhere) holds no zero. Grids of 8 to 128 cells a side; false
-/// as soon as two values differ in sign or the finest grid does not settle it.
-fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, u0: f64, u1: f64, v0: f64, v1: f64) -> bool {
+/// Bounds over the whole torus on |dh/du|, |dh/dv| and |d2h/dudv| of h(u, v) = poly_eq(rb, P(u, v)),
+/// and the rounding error of h.
+#[derive(Clone, Copy)]
+struct Rates {
+    lu: f64,
+    lv: f64,
+    luv: f64,
+    eps: f64,
+}
+
+/// h is a trigonometric polynomial of degree at most 4 in u and in v, exact from 16 x 16 samples;
+/// its coefficients bound its derivatives.
+fn torus_rates(ax: &Ax, rr: f64, r: f64, rb: &Surface) -> Option<Rates> {
     // cos and sin of 2 pi m / 16.
     let tw: [(f64, f64); 16] = std::array::from_fn(|m| {
         let a = TAU * m as f64 / 16.0;
@@ -593,7 +648,7 @@ fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, u0: f64, u1: f64, v0: f64
         for b in 0..n {
             match poly_eq(rb, pt(e, tw[b].0, tw[b].1)) {
                 Some(x) => g[a][b] = x,
-                None => return false,
+                None => return None,
             }
         }
     }
@@ -613,7 +668,7 @@ fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, u0: f64, u1: f64, v0: f64
             row[a][k] = (re / n as f64, im / n as f64);
         }
     }
-    let (mut lu, mut lv, mut cmax) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut lu, mut lv, mut luv, mut cmax) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for j in 0..9 {
         let jj = j as i64 - 4;
         for k in 0..9 {
@@ -627,12 +682,26 @@ fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, u0: f64, u1: f64, v0: f64
             let m = (re / n as f64).hypot(im / n as f64);
             lu += (jj as f64).abs() * m;
             lv += kk.abs() * m;
+            luv += (jj as f64 * kk).abs() * m;
             cmax = cmax.max(m);
         }
     }
     // Rounding of the samples and of the coefficients: a margin.
     let gmax = g.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
     let eps = 1e-9 * gmax.max(cmax);
+    Some(Rates { lu, lv, luv, eps })
+}
+
+/// True when rb's polynomial equation keeps one sign over the torus's parameter box
+/// [u0, u1] x [v0, v1]: then the face does not meet rb. h(u, v) = poly_eq(rb, P(u, v)) is a
+/// trigonometric polynomial of degree at most 4 in u and in v, exact from 16 x 16 samples; its
+/// coefficients bound |dh/du| and |dh/dv|, and a grid whose every value exceeds what h can change
+/// within its cell (same sign everywhere) holds no zero. Grids of 8 to 128 cells a side; false
+/// as soon as two values differ in sign or the finest grid does not settle it.
+fn torus_clear(ax: &Ax, rr: f64, r: f64, rb: &Surface, rates: &Rates, u0: f64, u1: f64, v0: f64, v1: f64) -> bool {
+    let pt = |e: P3, cv: f64, sv: f64| -> P3 { add(add(ax.o, mul(e, rr + r * cv)), mul(ax.z, r * sv)) };
+    let eu = |c: f64, s: f64| add(mul(ax.x, c), mul(ax.y, s));
+    let Rates { lu, lv, eps, .. } = *rates;
     let mut m = 8usize;
     let mut es: Vec<P3> = Vec::new();
     let mut vs: Vec<(f64, f64)> = Vec::new();
@@ -685,8 +754,11 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
     let (u0, u1) = if full { (bx[0], bx[0] + TAU) } else { (bx[0], bx[2]) };
     let (w0, w1) = (bx[1], bx[3]);
     let vfull = w1 - w0 >= TAU - 1e-9;
-    if clear_on() && torus_clear(ax, *rr, *r, rb, u0, u1, w0, if vfull { w0 + TAU } else { w1 }) {
-        return Some(Vec::new());
+    let rates = torus_rates(ax, *rr, *r, rb);
+    if let (true, Some(rt)) = (clear_on(), &rates) {
+        if torus_clear(ax, *rr, *r, rb, rt, u0, u1, w0, if vfull { w0 + TAU } else { w1 }) {
+            return Some(Vec::new());
+        }
     }
     let mut f = Fam { ta, rb, ax: *ax, rr: *rr, r: *r, hmax: 0.01 * scale, tracks: Vec::new(), active: Vec::new(), evals: 0 };
     let n = 128;
@@ -699,6 +771,41 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
     if grid.iter().any(|a| a.q < 1e-9) {
         return dbg("a meridian touches the other surface");
     }
+    // Every interval short enough to hold no turning point its ends do not show: halved until the
+    // clear distances of its two ends cover it, down to 1/1024 of a step (around a real turn).
+    if let (true, Some(rt)) = (turn_cover_on(), &rates) {
+        let mut fine: Vec<At> = Vec::with_capacity(grid.len() + 64);
+        let mut todo: Vec<(At, f64, u32)> = Vec::new();
+        for (i, g) in grid.into_iter().enumerate() {
+            let c = f.clear_of_turns(g.u, rt)?;
+            if i == 0 {
+                fine.push(g);
+                todo.push((fine[0].clone(), c, 0));
+                continue;
+            }
+            // `todo` holds the last settled meridian; refine towards g with a stack.
+            let (mut a, mut ca) = { let (a, ca, _) = todo.pop().unwrap(); (a, ca) };
+            let mut stack = vec![(g, c, 0u32)];
+            while let Some((b, cb, d)) = stack.pop() {
+                if ca + cb >= b.u - a.u || d >= 10 {
+                    fine.push(b.clone());
+                    a = b;
+                    ca = cb;
+                    continue;
+                }
+                let m = f.at_q(0.5 * (a.u + b.u), true)?;
+                let cm = f.clear_of_turns(m.u, rt)?;
+                stack.push((b, cb, d + 1));
+                stack.push((m, cm, d + 1));
+            }
+            todo.push((a, ca, 0));
+        }
+        grid = fine;
+        if grid.iter().any(|a| a.q < 1e-9 && a.vs.is_empty()) {
+            return dbg("a meridian touches the other surface");
+        }
+    }
+    let n = grid.len() - 1;
     let e_grid = f.evals;
     // Small local minima of the touching measure where the count stays: refined; a hidden pair
     // of turning points becomes a sample, a near touch is refused.
