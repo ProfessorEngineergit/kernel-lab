@@ -214,3 +214,11 @@ with a slight turn), 1486 (a side edge with one face), 900, 2605 (the strip meet
 3374 (a wall of radius 1.5 under a blend of 1.8), 3406 (a hole's edge exactly on the contact line), 3815, 3820,
 4106 chamfer (imported edges off their faces), 4292 and 1584 chamfer (no chamfer ends on an ellipse yet),
 1042, 2928, 3691, 3911, 4058 (STEP import).
+
+## Final runs
+
+Release build, fillet and chamfer complete on both development sets, against the runs at the start: first set
+113 passes kept, 2820 chamfer new; second set 69 kept, 11 new (602, 1225, 1978, 2717 fillet and
+chamfer, 4292 and 4386 fillet, 3444 chamfer). No pass lost. From refused to outside the volume range: 6 on
+the first set, 8 on the second, all discussed above. `cargo test --release`: all pass. Not run: the holdout, WebAssembly, any
+timing.
