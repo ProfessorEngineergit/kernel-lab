@@ -102,8 +102,6 @@ struct Hollow<'a> {
     /// Per edge with a rib its surface, and the sign that turns its distance out of the hollow.
     ribs: Vec<Option<(Surface, f64)>>,
     ribbed: bool,
-    /// Rounds smaller than t between an opened face and others: they have no wall.
-    gone: Vec<bool>,
     /// The kept face last found too near.
     last: std::cell::Cell<usize>,
     /// Faces at each vertex.
@@ -214,14 +212,6 @@ impl Hollow<'_> {
                 found |= self.is_open(other);
                 let c = dot(n_out(&self.g.faces[f], from, None), n_out(&self.g.faces[other], from, None));
                 far += 1.5 * self.t * c.max(0.0) / (1.0 - c * c).max(1e-6).sqrt();
-            } else if self.gone[other] && self.kinds[e] == Kind::Tangent && self.g.faces[other].wires.iter().flatten().any(|&(x, _)| self.open_side(x, p)) {
-                // A round between this face and the opening, no longer there on the opening's side
-                // of its rib: this face goes on instead, straight to the opening.
-                if self.open.iter().any(|&o| self.above(o, p) > self.near && self.g.faces[other].wires.iter().flatten().any(|u| self.ribs[u.0].is_some() && self.ef[u.0].iter().any(|x| x.0 == o))) {
-                    return false;
-                }
-                found = true;
-                far += 1.5 * self.t;
             } else {
                 // Past a corner the pipe of a concave edge goes on instead, or the face beyond a
                 // smooth one.
@@ -1269,7 +1259,7 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
             Ok(if dot(grad(&f.surf, p, 1e-7 * scale), n_out(f, p, None)) > 0.0 { 1.0 } else { -1.0 })
         })
         .collect::<R<Vec<f64>>>()?;
-    let mut at_open: Vec<bool> = g.faces.iter().map(|f| f.wires.iter().flatten().any(|u| ef[u.0].iter().any(|x| open.contains(&x.0)))).collect();
+    let at_open: Vec<bool> = g.faces.iter().map(|f| f.wires.iter().flatten().any(|u| ef[u.0].iter().any(|x| open.contains(&x.0)))).collect();
     let sides = sides(g, &gp, &ra, &[], dev);
     let concave = (0..g.edges.len()).filter(|&e| kinds[e] == Kind::Concave).map(|e| {
         let ends = [g.edges[e].v0, g.edges[e].v1].iter().any(|&v| vf[v].iter().any(|f| open.contains(f)));
@@ -1299,23 +1289,6 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
         ribs[e] = Some((s, -way.signum()));
     }
     let ribbed = ribs.iter().any(|r| r.is_some());
-    let gone: Vec<bool> = g.faces.iter().enumerate().map(|(f, face)| {
-        ribbed && !open.contains(&f) && face.wires.iter().flatten().any(|u| ribs[u.0].is_some()) && {
-            let ed = &g.edges[face.wires[0][0].0];
-            ed.curve.as_ref().is_some_and(|c| {
-                let uv = face.surf.invert(c.at(0.5 * (ed.t0 + ed.t1)), None);
-                let p = face.surf.at(uv[0], uv[1]);
-                offset_surface(&face.surf, p, n_out(face, p, Some(uv)), -t, 1e-7 * scale, ([0.0; 2], [0.0; 2]), 1e-10 * scale).is_err()
-            })
-        }
-    }).collect();
-    for (e, _) in kinds.iter().enumerate().filter(|x| *x.1 == Kind::Tangent) {
-        for k in 0..2 {
-            if gone[ef[e][1 - k].0] {
-                at_open[ef[e][k].0] = true;
-            }
-        }
-    }
     // A cone whose solid lies outside it: round its tip the hollow keeps t from the tip alone.
     let mut tips = Vec::new();
     for (f, face) in g.faces.iter().enumerate().filter(|x| !open.contains(&x.0)) {
@@ -1331,7 +1304,7 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
             tips.push((v, f, Ax { o: madd(o, up, -t * down), ..*ax }, t * (1.0 - down * down).max(0.0).sqrt()));
         }
     }
-    let h = Hollow { ribs, ribbed, gone, tips, at_open, concave, last: Default::default(), g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
+    let h = Hollow { ribs, ribbed, tips, at_open, concave, last: Default::default(), g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
     let mut ws = walls(&h)?;
     let cs = candidates(&h, &ws)?;
     let (ps, places) = parts(&h, &mut ws, &cs)?;
@@ -1369,17 +1342,10 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
         map[fi] = out.faces.len();
         out.faces.push(f.clone());
     }
-    let opened: Vec<Vec<(usize, PCurve, Option<PCurve>)>> = out
-        .edges
-        .iter_mut()
-        .map(|e| {
-            let (kept, gone) = std::mem::take(&mut e.pcs).into_iter().partition(|x| map[x.0] != usize::MAX);
-            e.pcs = kept;
-            e.pcs.iter_mut().for_each(|x| x.0 = map[x.0]);
-            gone
-        })
-        .collect();
-    drop(opened);
+    for e in out.edges.iter_mut() {
+        e.pcs.retain(|x| map[x.0] != usize::MAX);
+        e.pcs.iter_mut().for_each(|x| x.0 = map[x.0]);
+    }
     let nv = out.verts.len();
     let nf = out.faces.len();
     out.verts.extend(places.iter().map(|&p| GVert { p, tol }));
