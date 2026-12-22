@@ -498,6 +498,11 @@ fn edge_tight_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_EDGE_TIGHT").is_none())
 }
 
+/// Faces whose stretches of a tangent ruling are apart do not touch (BZK_NO_TANGENT_SPAN).
+fn tangent_span_on() -> bool {
+    std::env::var_os("BZK_NO_TANGENT_SPAN").is_none()
+}
+
 fn tangent_edge_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_TANGENT_EDGE").is_some())
@@ -2505,6 +2510,31 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     }
                     if miss(doms[0][fa].as_ref().unwrap()) || miss(doms[1][fb].as_ref().unwrap()) {
                         continue;
+                    }
+                    // What a face holds of the line ends on its boundary, so lies between the
+                    // first and the last place its boundary comes near the line. Two such
+                    // stretches apart: no contact.
+                    if tangent_span_on() {
+                        let span = |dm: &FDom| {
+                            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                            for x in dm.pts.iter().flat_map(|w| w.windows(2)) {
+                                if seg_line_dist(x[0], x[1], lp, ax.z) <= band {
+                                    for q in x {
+                                        let t = dot(sub(*q, lp), ax.z);
+                                        lo = lo.min(t - band);
+                                        hi = hi.max(t + band);
+                                    }
+                                }
+                            }
+                            (lo, hi)
+                        };
+                        let (a, b) = (span(doms[0][fa].as_ref().unwrap()), span(doms[1][fb].as_ref().unwrap()));
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("tangent spans {a:?} {b:?}");
+                        }
+                        if a.1 < b.0 || b.1 < a.0 {
+                            continue;
+                        }
                     }
                     // Undecided at the coarse boundary: again on a fine one (a boundary near the
                     // line, as where a plane of one solid touches a fillet of the other next to
