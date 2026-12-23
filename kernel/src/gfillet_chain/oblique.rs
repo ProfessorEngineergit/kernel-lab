@@ -15,7 +15,10 @@ impl Ctx {
         let bad = || "blend: a run ends in a rounded corner".to_string();
         let g = &self.g;
         let at: Vec<usize> = at_vertex(g, &live_edges(g), s.v[end]).into_iter().filter(|&x| x != s.e).collect();
-        if !self.fillet || at.len() != 2 {
+        if dbg_on() {
+            self.show(s.v[end], &s.f);
+        }
+        if !(self.fillet || s.bent) || at.len() != 2 {
             return Err(bad());
         }
         let x = |i: usize| at.iter().copied().find(|&x| uses_of(g, x).iter().any(|u| u.0 == s.f[i])).ok_or_else(bad);
