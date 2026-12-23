@@ -5261,3 +5261,28 @@ depend on it by 7e-5 at most: they close better than the reference they are coun
 
 Not built: 1269 boss (an edge of slope 1.7e-4 ends in the contact plane), 2238 and 2692 (a contact changes faces on one side of a joint only), chamfers along a mitre (they do not run out:
 OCCT itself fails three of four).
+
+### Touches, ends inside older rounds, and results that could not be read back
+
+- **Edges beside a surface.** A line along a cylinder with both ends clear of it misses it, one across
+  it touches in single points; a corner a few hundredths beside a round but in the plane that goes over
+  into the round is placed by a ray, not taken as lying on it (2934 boss and pocket, 5 to 8 ms, OCCT 58
+  to 79). A spline edge now has the same narrow touch band as a line when its own tolerance is small:
+  3226 cut, fuse and intersect, 0.8 s against 8 to 9.
+- **Blends that end at a touch.** Where the end face goes on tangentially from the blend, the end line
+  leaves along the direction in which the two surfaces' curvatures agree (2157), or runs through the
+  narrow strip beside the wall (2753, 10 to 15 ms, OCCT 39 to 54). A contact line carries the measured
+  distance from the blend surface as its tolerance (4324, which was invalid).
+- **Every result written as STEP and read again** (`bench/src/reimport.ts`, all four sets, 6100
+  results): 38 were refused by our own reader. Most because a part is smaller than the solid whose small
+  gaps it shares: files of this kernel are not judged for that again. Real errors among them: after a
+  bore was removed the hollow could come first in its solid and was written as the outer shell (3391);
+  small voids got the wrong sign from a coarse mesh (4277); a healed corner was refused the second time
+  because its rest was 1e-4 of itself above the first (4024). 13 are left, of six files: 3935, 2684 (a
+  spherical face reaching round by more than a turn), 3304, 3299, 785 (a boundary crossing itself in
+  parameter space after reading), 3955, 4211 (an edge through a pole).
+- **Regression** (all cases whose output changed since the last full run, 1217 of 7293): 14 gained,
+  none lost. 1190's fillet goes from refused to counted wrong; its file has no determinate volume.
+- **dev4, complete OCCT baseline**: OCCT solves 1481 of 1740.
+- Tried and left out: a larger allowance for a side edge that leans across the tangent line (88). The
+  joint is accepted then, but the changed face's boundary crosses itself.

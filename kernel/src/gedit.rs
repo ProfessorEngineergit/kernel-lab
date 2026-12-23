@@ -1115,9 +1115,11 @@ fn same(a: &Surface, b: &Surface) -> bool {
     format!("{a:?}") == format!("{b:?}")
 }
 
-/// Every hollow of a solid lies inside its outer shell and outside the other hollows.
-fn hollows(h: &GBrep, sz: &Size) -> R<()> {
-    for solid in h.solids.iter().filter(|s| s.len() > 1) {
+/// Every hollow of a solid lies inside its outer shell and outside the other hollows. Returns the
+/// place of the outer shell in each solid.
+fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
+    let mut outer = vec![0; h.solids.len()];
+    for (si, solid) in h.solids.iter().enumerate().filter(|s| s.1.len() > 1) {
         let part = |s: usize| {
             let mut one = h.clone();
             one.faces = h.shells[s].iter().map(|&f| h.faces[f].clone()).collect();
@@ -1134,6 +1136,7 @@ fn hollows(h: &GBrep, sz: &Size) -> R<()> {
         if vol.iter().filter(|v| **v > 0.0).count() != 1 {
             return no("a hollow would turn");
         }
+        outer[si] = vol.iter().position(|v| *v > 0.0).unwrap();
         for (i, a) in parts.iter().enumerate() {
             let rays = crate::gxsect::RayClass::new(a, sz.scale).ok_or("face edit: a hollow cannot be checked")?;
             for b in parts.iter().enumerate().filter(|x| x.0 != i && vol[x.0] < 0.0).map(|x| x.1) {
@@ -1144,7 +1147,7 @@ fn hollows(h: &GBrep, sz: &Size) -> R<()> {
             }
         }
     }
-    Ok(())
+    Ok(outer)
 }
 
 /// Takes the faces away and closes the gap with the faces around it.
@@ -1178,7 +1181,11 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         g = h;
     }
     if apart(&mut g) {
-        hollows(&g, &sz)?;
+        // The outer shell of a solid comes first.
+        for (si, k) in hollows(&g, &sz)?.into_iter().enumerate().filter(|x| x.1 > 0) {
+            let (a, b) = (g.solids[si][0], g.solids[si][k]);
+            g.shells.swap(a, b);
+        }
     }
     Ok(g)
 }

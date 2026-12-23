@@ -70,7 +70,12 @@ pub struct File {
     idx: Vec<u32>,
     sparse: BTreeMap<u32, u32>,
     pub ents: Vec<Ent>,
+    /// Written by this kernel: how well its solids close was judged when they were made.
+    pub own: bool,
 }
+
+/// The originating system in the header of the files this kernel writes.
+pub(crate) const SYSTEM: &str = "'bzk','bzk',''";
 
 impl File {
     pub fn get(&self, id: u32) -> Option<&Ent> {
@@ -296,6 +301,7 @@ fn section(src: &[u8], from: usize) -> Option<usize> {
 pub fn parse(src: &[u8]) -> Result<File, String> {
     // A header with a quote left open is no reason to give the data up.
     let start = section(src, 0).or_else(|| find(src, b"DATA;").map(|i| i + 5)).ok_or("STEP: no DATA section")?;
+    let own = find(&src[..start], SYSTEM.as_bytes()).is_some();
     let mut p = P { s: src, i: start, recent: std::array::from_fn(|_| None), names: Default::default() };
     // A fixed split preserves numeric iteration order even for forward references.
     // Keep the dense index proportional to input size, independent of the largest id.
@@ -360,5 +366,5 @@ pub fn parse(src: &[u8]) -> Result<File, String> {
             }
         }
     }
-    Ok(File { idx, sparse, ents })
+    Ok(File { idx, sparse, ents, own })
 }

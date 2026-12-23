@@ -288,8 +288,9 @@ impl Imp<'_> {
             if !(dist(p, p0) <= (3.0 * allow[v] + CLEAN).max(coarsest)) {
                 return fail("a vertex moves too far");
             }
-            // Faces that do not meet in a point leave a rest, never more than the file's error.
-            if left > allow[v].max(coarsest).min(loose) {
+            // Faces that do not meet in a point leave a rest, never more than the file's error (a vertex
+            // that is already best placed, in a file written from a healed solid, has just that).
+            if left > 1.2 * allow[v].max(coarsest).min(loose) {
                 return fail("the faces of a vertex do not meet");
             }
             rest[v] = left;

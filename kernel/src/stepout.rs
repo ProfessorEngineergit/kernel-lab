@@ -156,7 +156,7 @@ pub fn export_parts(b: &GBrep, parts: &[StepPart]) -> Result<String, String> {
 
 fn write_file(b: &GBrep, parts: &[StepPart]) -> String {
     let mut w = W { s: String::with_capacity(256 * (b.edges.len() + b.faces.len() + b.verts.len()) + 4096), n: 0 };
-    w.s.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('bzk'),'2;1');\nFILE_NAME('','',(''),(''),'bzk','bzk','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n");
+    w.s.push_str(&format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('bzk'),'2;1');\nFILE_NAME('','',(''),(''),{});\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n", crate::step::SYSTEM));
     let ac = w.ent("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
     w.ent(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{ac})"));
     let pc = w.ent(&format!("PRODUCT_CONTEXT('',#{ac},'mechanical')"));

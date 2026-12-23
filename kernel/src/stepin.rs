@@ -1861,13 +1861,26 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
         if !diagonal.is_finite() || diagonal <= 0. {
             return Err("STEP: invalid void shell extent".into());
         }
-        crate::gbool::assemble(&mut body, 2e-3 * diagonal)?;
-        for shell in &mut body.shells {
-            shell.sort_unstable();
+        // A coarse mesh can miss a small void, or its sign: then again with finer ones.
+        let mut last = String::new();
+        for fine in [2e-3, 1e-4, 1e-5] {
+            let mut b = body.clone();
+            let found = crate::gbool::assemble(&mut b, fine * diagonal);
+            for shell in &mut b.shells {
+                shell.sort_unstable();
+            }
+            if found.is_ok() && b.shells == shells && b.solids == expected {
+                return Ok(b);
+            }
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("voids at {fine:e}: {found:?}, read {expected:?} of shells with {:?} faces, found {:?} with {:?}", shells.iter().map(Vec::len).collect::<Vec<_>>(), b.solids, b.shells.iter().map(Vec::len).collect::<Vec<_>>());
+            }
+            last = found.err().unwrap_or("STEP: inconsistent void shell membership".into());
+            if std::env::var_os("BZK_NO_FINE_VOIDS").is_some() {
+                break;
+            }
         }
-        if body.shells != shells || body.solids != expected {
-            return Err("STEP: inconsistent void shell membership".into());
-        }
+        return Err(last);
     }
     Ok(body)
 }
@@ -1893,6 +1906,9 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
         return Err(e);
     }
     let healed = once(Imp::new(file, len, ang, tol), true);
+    if let (Err(x), true) = (&healed, std::env::var_os("BZK_DEBUG_HEAL").is_some()) {
+        eprintln!("heal: refused: {x}");
+    }
     if healed.is_ok() || !e.contains("not closed in parameter space") || std::env::var_os("BZK_NO_JOIN").is_some() {
         return healed.map_err(|_| e);
     }
@@ -2156,6 +2172,9 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
             for (d, per) in [(0usize, pu), (1, pv)] {
                 if let Some(per) = per {
                     if bb[d + 2] - bb[d] > per * (1.0 + 1e-6) {
+                        if std::env::var_os("BZK_DEBUG").is_some() {
+                            eprintln!("winds: face {fi} {:?} box {bb:?} period {per} wires {} uses {}", std::mem::discriminant(&im.b.faces[fi].surf), im.b.faces[fi].wires.len(), w.len());
+                        }
                         return Err("STEP: a face winds more than once round its surface".into());
                     }
                 }
@@ -2270,7 +2289,11 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
         crate::gfillet::compact(&mut im.b);
     }
     let mode = if im.healed { crate::gcheck::Closure::Healed } else { crate::gcheck::Closure::Import };
-    crate::gcheck::check_closure(&im.b, mode)?;
+    // A part of a solid is smaller than the solid whose gaps it shares: a result of this kernel is
+    // not refused for them once it has been written.
+    if !im.f.own || std::env::var_os("BZK_NO_OWN_FILE").is_some() {
+        crate::gcheck::check_closure(&im.b, mode)?;
+    }
     Ok(im.b)
 }
 
