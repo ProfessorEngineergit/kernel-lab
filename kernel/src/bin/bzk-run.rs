@@ -161,7 +161,16 @@ fn cfaces(s: &Shape, out: &mut Vec<CFace>) -> Result<(), String> {
 
 fn output(s: &Shape) -> Result<Out, String> {
     match s {
-        Shape::Poly(p) => Ok(Out::P(assemble(&p.faces)?)),
+        Shape::Poly(p) => {
+            let b = assemble(&p.faces)?;
+            // Parts that touch along a line: each gets its own copy of the edge.
+            if b.shares_edges() {
+                if let Some(g) = as_g(s).map_err(|(Fail::Unsupported(e) | Fail::Error(e))| e)? {
+                    return Ok(Out::G(g));
+                }
+            }
+            Ok(Out::P(b))
+        }
         Shape::G(g) => Ok(Out::G(g.clone())),
         _ => {
             let mut f = Vec::new();

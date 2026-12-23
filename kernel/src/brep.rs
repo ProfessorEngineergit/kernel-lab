@@ -265,6 +265,16 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
 }
 
 impl Brep {
+    /// Whether more than two faces meet in some edge.
+    pub fn shares_edges(&self) -> bool {
+        let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
+        let edges = self.faces.iter().flat_map(|f| &f.2).flat_map(|l| (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()])));
+        for (a, b) in edges {
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+        uses.values().any(|&n| n > 2)
+    }
+
     /// Back to face lists, one solid per shell (void shells are not handled yet).
     pub fn solids(&self) -> Vec<Solid> {
         self.shells

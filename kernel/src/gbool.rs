@@ -1796,6 +1796,20 @@ fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> Option<Vec<BooleanRe
     r.ok()
 }
 
+/// Whether two edges of a solid lie in one place: parts of it touch there.
+fn doubled_edges(g: &GBrep) -> bool {
+    let mut m: Vec<(P3, usize)> = g.edges.iter().enumerate().filter_map(|(i, e)| e.curve.as_ref().map(|c| (c.at(0.5 * (e.t0 + e.t1)), i))).collect();
+    m.sort_unstable_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+    let near = |p: P3, q: P3, tol: f64| dist(p, q) <= tol;
+    (0..m.len()).any(|i| {
+        m[i + 1..].iter().take_while(|y| y.0[0] - m[i].0[0] <= 1e-7).any(|y| {
+            let (d, e) = (&g.edges[m[i].1], &g.edges[y.1]);
+            let [p, q, r, s] = [d.v0, d.v1, e.v0, e.v1].map(|v| g.verts[v].p);
+            near(m[i].0, y.0, 1e-7) && ((near(p, r, 1e-7) && near(q, s, 1e-7)) || (near(p, s, 1e-7) && near(q, r, 1e-7)))
+        })
+    })
+}
+
 fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_tried: &mut bool) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     if let Some(results) = aligned::overlap(a, b, op) {
@@ -1805,6 +1819,20 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         if let Some(result) = contact::separate_fuse(a, b) {
             return Ok(vec![result]);
         }
+    }
+    let with_contact = || {
+        let t0 = std::time::Instant::now();
+        EXACT_MODE.with(|m| m.set(true));
+        let r = overlay::boolean(a, b, op, boolean_scale(a, b));
+        EXACT_MODE.with(|m| m.set(false));
+        if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
+            eprintln!("boolean overlay: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
+        }
+        r
+    };
+    // Only that one knows of solids that touch themselves along an edge.
+    if doubled_edges(a) || doubled_edges(b) {
+        return with_contact();
     }
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if !crate::budget::env_on!("BZK_NOEXACT") {
@@ -1840,14 +1868,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         }
     }
     // Then with contact as the ordinary case.
-    let t0 = std::time::Instant::now();
-    EXACT_MODE.with(|m| m.set(true));
-    let r = overlay::boolean(a, b, op, boolean_scale(a, b));
-    EXACT_MODE.with(|m| m.set(false));
-    if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
-        eprintln!("boolean overlay: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
-    }
-    if let Ok(r) = r {
+    if let Ok(r) = with_contact() {
         return Ok(r);
     }
     if !*freeform_tried && free_first() {
@@ -3240,8 +3261,9 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut j = cands[0].1;
             // On a plane every edge end at the vertex is at the same place, within its tolerance
-            // (elsewhere the vertex can have several places, a period apart).
-            let same = if plane.is_some() && plane_near_on() { (4.0 * out.verts[v].tol).powi(2) } else { 0.0 };
+            // (elsewhere the vertex can have several places, a period apart: the same place but
+            // for rounding, more of it where surfaces touch).
+            let same = if plane.is_some() && plane_near_on() { (4.0 * out.verts[v].tol).powi(2) } else { 1e-14 };
             let near: Vec<usize> = cands.iter().filter(|c| c.0 <= (4.0 * cands[0].0 + 1e-24).max(same)).map(|c| c.1).collect();
             if near.len() > 1 {
                 // Clockwise angle from the way back along the current use to each candidate.
@@ -3254,7 +3276,9 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                     let q = use_at(out, &uses[k], plane, 0.001);
                     let d = [q[0] - uses[k].uv0[0], q[1] - uses[k].uv0[1]];
                     let cw = (-(back[0] * d[1] - back[1] * d[0])).atan2(back[0] * d[0] + back[1] * d[1]);
-                    let cw = if cw <= 0.0 { cw + std::f64::consts::TAU } else { cw };
+                    // Back along the same edge's other copy (the face touched there by others): last.
+                    let twin = uses[k].v1 == uses[cur].v0 && d2(use_at(out, &uses[k], plane, 0.5), use_at(out, &uses[cur], plane, 0.5)) < 1e-14;
+                    let cw = if twin { std::f64::consts::TAU } else if cw <= 0.0 { cw + std::f64::consts::TAU } else { cw };
                     if cw < best.0 {
                         best = (cw, k);
                     }

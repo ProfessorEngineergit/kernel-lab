@@ -1432,6 +1432,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         }
     }
     let mut kept: Vec<Kept> = Vec::new();
+    let mut whole: Vec<Kept> = Vec::new();
     for s in 0..2 {
         let g = o.g[s];
         let turn = if s == 1 && op == BoolOp::Cut { -1.0 } else { 1.0 };
@@ -1496,9 +1497,58 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                 // Both sides kept: the face goes on across it.
                 if two.len() == 1 {
                     kept.append(&mut two);
+                } else {
+                    whole.append(&mut two);
                 }
             }
         }
+    }
+    // Unless other faces end there or go on across it as well, touching it along the edge: then
+    // it is parted too, where the edge parts it (its ends are joined by other edges).
+    loop {
+        let n = whole.len();
+        let mut uses: FxMap<usize, usize> = FxMap::default();
+        for k in kept.iter().chain(&whole) {
+            *uses.entry(k.id).or_default() += 1;
+        }
+        whole.retain(|k| uses[&k.id] > 2);
+        let parts: Vec<bool> = whole
+            .iter()
+            .map(|k| {
+                let mut links: Vec<(usize, usize)> = kept.iter().chain(&whole).filter(|x| (x.s, x.f) == (k.s, k.f) && x.id != k.id).map(|x| curve_of(x.id)).map(|c| (c.3, c.4)).collect();
+                let (_, _, _, v0, v1) = curve_of(k.id);
+                let mut seen = vec![v0];
+                let mut at = 0;
+                while at < seen.len() && !seen.contains(&v1) {
+                    let v = seen[at];
+                    at += 1;
+                    links.retain(|&(a, b)| {
+                        if a != v && b != v {
+                            return true;
+                        }
+                        let w = if a == v { b } else { a };
+                        if !seen.contains(&w) {
+                            seen.push(w);
+                        }
+                        false
+                    });
+                }
+                seen.contains(&v1)
+            })
+            .collect();
+        let mut k = 0;
+        whole.retain(|_| {
+            k += 1;
+            parts[k - 1]
+        });
+        if whole.len() == n {
+            break;
+        }
+    }
+    if !whole.is_empty() {
+        kept.append(&mut whole);
+        // Face by face.
+        kept.sort_by_key(|k| (k.s, k.f));
     }
     if kept.is_empty() {
         return Err("boolean: empty result".into());
