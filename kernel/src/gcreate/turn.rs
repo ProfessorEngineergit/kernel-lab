@@ -26,6 +26,10 @@ impl Axis {
     fn foot(&self, h: f64) -> P3 { madd(self.o, self.z, h) }
 }
 
+/// A line that rises or widens by no more than this (well below the accuracy of a vertex) is turned
+/// into a plane or a cylinder, not into a cone that is hardly one.
+const FLAT: f64 = 2e-8;
+
 /// The circle of the corner p, from p on.
 pub(crate) fn rail(p: P3, ax: &Axis, ang: f64) -> Rail {
     let (h, r) = ax.split(p);
@@ -53,7 +57,7 @@ pub(crate) fn wall(p: &Piece, ax: &Axis, ang: f64) -> R<Option<Wall>> {
     // The four curves in (angle, own parameter v = v0 + dv t).
     let iso = |v0: f64, dv: f64| [iso_u(0.0, v0, dv), iso_v(0.0, 1.0, v0 + dv * p.t1), iso_u(ang, v0, dv), iso_v(0.0, 1.0, v0 + dv * p.t0)];
     if let Curve::Line { d, .. } = &p.c {
-        if (hb - ha).abs() <= 1e-9 {
+        if (hb - ha).abs() <= FLAT {
             // Flat: out is the piece's direction times the turn's.
             let n = dot(cross(unit(sub(b, a)), cross(ax.z, rm)), ax.z);
             if !(n.abs() > 1e-9 * len(rm)) {
@@ -63,7 +67,7 @@ pub(crate) fn wall(p: &Piece, ax: &Axis, ang: f64) -> R<Option<Wall>> {
         }
         if dot(ra, side).abs().max(dot(rb, side).abs()) <= 1e-9 {
             let (r0, r1) = (dot(ra, e), dot(rb, e));
-            if (r1 - r0).abs() <= 1e-9 {
+            if (r1 - r0).abs() <= FLAT {
                 let s = Surface::Cyl(Ax { o: ax.foot(0.0), ..rad }, 0.5 * (r0 + r1));
                 return Ok(Some(Wall { surf: s, pcs: Some(iso(ha, dot(*d, ax.z))) }));
             }

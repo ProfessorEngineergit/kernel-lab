@@ -22,6 +22,7 @@ use crate::geom::*;
 use std::f64::consts::{PI, TAU};
 use tight::{Crease, Fit};
 
+mod body;
 mod free;
 mod meet;
 mod oblique;
@@ -897,7 +898,7 @@ struct Exit {
     s: f64,
 }
 
-fn kind_c(c: &Curve) -> &'static str {
+pub(crate) fn kind_c(c: &Curve) -> &'static str {
     match c {
         Curve::Line { .. } => "line",
         Curve::Circle { .. } => "circle",
@@ -2963,6 +2964,7 @@ fn bounded() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_CHAIN_NEAR").is_some())
 }
 
+pub(crate) use body::pieces;
 pub(crate) use free::{Level, carried, traced};
 pub(crate) use vary::blend_linear;
 

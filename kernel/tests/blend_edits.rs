@@ -141,3 +141,49 @@ fn a_round_against_a_wall_goes() {
     closed(&h);
     assert!((volume(&h).unwrap() - was).abs() < 1e-8);
 }
+
+/// The edges whose middles are nearest to the points.
+fn nearest(g: &GBrep, at: &[P3]) -> Vec<usize> {
+    let far = |e: usize, p: P3| g.edges[e].curve.as_ref().map_or(f64::INFINITY, |c| {
+        let q = c.at(0.5 * (g.edges[e].t0 + g.edges[e].t1));
+        (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>()
+    });
+    at.iter().map(|&p| (0..g.edges.len()).min_by(|&a, &b| far(a, p).total_cmp(&far(b, p))).unwrap()).collect()
+}
+
+/// A bore through the strip that a round or chamfer takes: before it or after it, the same solid.
+fn bored_first_or_last(g: &GBrep, bore: &GBrep, whole: P3, left: P3, size: f64) {
+    for fillet in [true, false] {
+        let last = boolean(&blend(g, &nearest(g, &[whole]), size, fillet).unwrap(), bore, BoolOp::Cut).unwrap();
+        let first = boolean(g, bore, BoolOp::Cut).unwrap();
+        let first = blend(&first, &nearest(&first, &[left]), size, fillet).unwrap();
+        closed(&first);
+        let (a, b) = (volume(&first).unwrap(), volume(&last).unwrap());
+        assert!((a - b).abs() < 1e-6 * b, "{a} {b}, round {fillet}");
+    }
+}
+
+#[test]
+fn a_bore_in_a_rim_of_lines_and_arcs() {
+    use bzk::gcreate::{Profile, Seg2, extrude};
+    let rim = vec![
+        Seg2::Line { a: [-8., -10.], b: [8., -10.] },
+        Seg2::Arc { a: [8., -10.], m: [18., 0.], b: [8., 10.] },
+        Seg2::Line { a: [8., 10.], b: [-8., 10.] },
+        Seg2::Arc { a: [-8., 10.], m: [-18., 0.], b: [-8., -10.] },
+    ];
+    let g = extrude(&Profile { o: [0.; 3], n: Z, x: X, loops: vec![rim] }, 8.).unwrap();
+    bored_first_or_last(&g, &cylinder_brep([0., -7., -1.], Z, X, 0.8, 10.), [0., -10., 8.], [0., -10., 8.], 4.);
+}
+
+#[test]
+fn a_bore_beside_an_edge_between_a_flat_and_a_round_face() {
+    let g = boolean(&cylinder_brep([0.; 3], Z, X, 5., 20.), &box_brep([-6., 0., -1.], X, Y, Z, [12., 6., 22.]), BoolOp::Cut).unwrap();
+    bored_first_or_last(&g, &cylinder_brep([4., 1., 10.], [0., -1., 0.], X, 0.3, 10.), [5., 0., 10.], [5., 0., 10.], 1.);
+}
+
+#[test]
+fn a_bore_beside_an_edge_that_ends_at_a_wall() {
+    let g = boolean(&box_brep([0.; 3], X, Y, Z, [20., 10., 5.]), &box_brep([12., 0., 5.], X, Y, Z, [8., 10., 10.]), BoolOp::Fuse).unwrap();
+    bored_first_or_last(&g, &cylinder_brep([6., 1.5, -1.], Z, X, 0.3, 8.), [6., 0., 5.], [6., 0., 5.], 2.);
+}

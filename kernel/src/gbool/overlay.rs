@@ -1279,11 +1279,13 @@ impl<'a> Overlay<'a> {
     /// Where a side of a face (surface `sf`, going in the direction w from p across the tangent t, outward
     /// normal nf there) lies against what of solid o is at p. h: a length small against every radius.
     fn side_of(&self, o: usize, at: Side, p: P3, t: P3, sf: &Surface, w: P3, nf: P3, h: f64) -> R<Loc> {
-        let r = self.side_at(o, at, p, t, sf, w, nf, h)?;
-        if self.side_at(o, at, p, t, sf, w, nf, 0.25 * h)? != r {
-            return Err("overlay: faces too flat to each other".into());
+        let r = self.side_at(o, at, p, t, sf, w, nf, h);
+        let near = self.side_at(o, at, p, t, sf, w, nf, 0.25 * h);
+        if r.is_err() || r != near {
+            note(|| format!("side of {sf:?} at {p:?} going {w:?} against {at:?} {:?} of solid {o}: {r:?}, {near:?} (h {h:e})", match at { Side::Face(f) => vec![&self.g[o].faces[f].surf], Side::Edge(e, _) => self.ef[o][e].iter().map(|x| &self.g[o].faces[x.0].surf).collect() }));
+            return r.and(near).and(Err("overlay: faces too flat to each other".into()));
         }
-        Ok(r)
+        r
     }
 
     fn side_at(&self, o: usize, at: Side, p: P3, t: P3, sf: &Surface, w: P3, nf: P3, h: f64) -> R<Loc> {
@@ -1392,7 +1394,7 @@ impl<'a> Overlay<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Side {
     Face(usize),
     /// An edge, and the first piece in that place.

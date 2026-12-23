@@ -333,6 +333,12 @@ impl Free {
         Ok(end)
     }
 
+    /// The blend in the middle of the edge: its contacts and the round's centre.
+    pub(super) fn middle(&self) -> ([P3; 2], P3) {
+        let b = self.grid[self.grid.len() / 2].1;
+        (b.p, b.m)
+    }
+
     fn radius(&self, x: f64) -> f64 {
         self.taper.map_or(self.size, |[r, k]| r + k * (x - self.own[0]))
     }

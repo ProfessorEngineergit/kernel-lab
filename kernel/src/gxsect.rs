@@ -230,6 +230,13 @@ fn ssi(sa: &Surface, sb: &Surface, tau: f64) -> Ssi {
                     .collect(),
             )
         }
+        // A plane through the axis: the tube's own circle on either side.
+        (Plane(p), Torus(a, big, r)) | (Torus(a, big, r), Plane(p))
+            if *big > *r * (1.0 + 1e-9) && dot(p.z, a.z).abs() * (big + r) < tau && dot(sub(a.o, p.o), p.z).abs() < tau && !crate::budget::env_on!("BZK_NO_MERIDIAN_CIRCLES") =>
+        {
+            let e = unit(cross(p.z, a.z));
+            Ssi::Curves([1.0, -1.0].iter().map(|s| circle(madd(a.o, e, s * big), p.z, Some(mul(e, *s)), *r)).collect())
+        }
         (Plane(p), Cone(a, _, _)) | (Cone(a, _, _), Plane(p)) | (Plane(p), Torus(a, _, _)) | (Torus(a, _, _), Plane(p)) => {
             let c = dot(p.z, a.z);
             if c.abs() < 1.0 - 1e-12 {
@@ -6961,6 +6968,14 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         Ssi::Curves(c) => return Ok(Meet::Curves(c)),
         Ssi::Unsupported(w) => w,
     };
+    let touch = match (sa, sb) {
+        (Plane(p), Torus(a, rr, r)) => at_equator(p, &da.d, (a, *rr, *r), &db.d, eps),
+        (Torus(a, rr, r), Plane(p)) => at_equator(p, &db.d, (a, *rr, *r), &da.d, eps),
+        _ => false,
+    };
+    if touch && !crate::budget::env_on!("BZK_NO_EQUATOR") {
+        return Ok(Meet::Curves(Vec::new()));
+    }
     let line = |p: P3, d: P3| Ok(Meet::Curves(vec![Curve::Line { p, d }]));
     match (why, sa, sb) {
         ("plane tangent to a cylinder", Plane(p), Cyl(a, _)) | ("plane tangent to a cylinder", Cyl(a, _), Plane(p)) => return line(sub(a.o, mul(p.z, dot(sub(a.o, p.o), p.z))), a.z),
@@ -7066,7 +7081,38 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
             return Ok(Meet::Branches(cs));
         }
     }
+    note_pair(|| format!("no section of {sa:?} within {ba:?} and {sb:?} within {bb:?}"));
     Err(format!("overlay: {why}"))
+}
+
+/// Whether a plane along a torus' axis touches it at an equator and the two faces have nothing else
+/// in common: at the outer one that is all there is; from the point at the inner one two branches
+/// go out to either side, which do not matter where the faces lie on different sides.
+fn at_equator(p: &Ax, dp: &FDom, (a, rr, r): (&Ax, f64, f64), dt: &FDom, eps: f64) -> bool {
+    if rr <= r || dot(p.z, a.z).abs() * (rr + r) > 0.1 * eps {
+        return false;
+    }
+    let h = dot(sub(p.o, a.o), p.z);
+    if (h.abs() - (rr + r)).abs() <= 0.5 * eps {
+        return true;
+    }
+    if (h.abs() - (rr - r)).abs() > 0.5 * eps {
+        return false;
+    }
+    let out = mul(p.z, h.signum());
+    let e = unit(cross(a.z, out));
+    // Along e from the point: the plane's face, and the turn of the torus' face about the axis.
+    let ends = |x: &mut dyn Iterator<Item = f64>| x.fold((f64::INFINITY, f64::NEG_INFINITY), |b, x| (b.0.min(x), b.1.max(x)));
+    let flat = ends(&mut dp.polys.iter().flatten().map(|q| dot(sub(add(p.o, add(mul(p.x, q[0]), mul(p.y, q[1]))), a.o), e)));
+    let turn = ends(&mut dt.polys.iter().flatten().map(|q| q[0]));
+    let ut = dot(out, a.y).atan2(dot(out, a.x));
+    let slack = eps / (rr - r);
+    let mid = 0.5 * (turn.0 + turn.1) - ut;
+    let mid = mid - TAU * (mid / TAU).round();
+    let half = 0.5 * (turn.1 - turn.0);
+    let after = mid - half >= -slack && mid + half <= std::f64::consts::PI + slack;
+    let before = mid + half <= slack && mid - half >= -std::f64::consts::PI - slack;
+    (after && flat.1 <= eps) || (before && flat.0 >= -eps)
 }
 
 /// The circles in which a torus meets a surface of revolution about its axis: where the outlines of

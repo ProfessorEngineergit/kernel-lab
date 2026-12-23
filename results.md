@@ -5286,3 +5286,36 @@ OCCT itself fails three of four).
 - **dev4, complete OCCT baseline**: OCCT solves 1481 of 1740.
 - Tried and left out: a larger allowance for a side edge that leans across the tangent line (88). The
   joint is accepted then, but the changed face's boundary crosses itself.
+
+### Random modelling histories, and what they showed
+
+`bench/tools/fuzz/history_fuzz.py <runner> <histories> <seed> [steps]` models like a person does: a sketch extruded or
+revolved, then up to ten steps of bosses, pockets, holes, patterns, shells, blends, face moves and removals, each picked on the solid
+as it is then. Every step runs in bzk and in OCCT; validity comes from BRepCheck, volumes are compared.
+The corpus has one operation on somebody else's part. The histories have the tenth operation on our own.
+
+- Seeds 23 and 24 (50 histories each, written after the fixes for the earlier ones): 34 steps refused that OCCT makes, no invalid
+  result, 7 volumes that differ. Geometric mean of the time factor over native OCCT 11.8 and 10.6.
+- **Blends that turn an edge round are refused.** A round wider than its face gave a side edge running backwards.
+- **Runs of rounds go together** (`gedit::collapse`): each round becomes the edge of its two side faces, each corner ball one vertex. A block loses
+  all twelve rounds and eight balls in one step.
+- **A push that uses up rounds** (`without_rounds`): their radius is no larger than the way; they go first, the rest moves.
+- **Edges in pieces** beside a gap are joined before a face is taken out.
+- **Boundaries that touch in a corner**: the vertex gets the tolerance both need, except where the two edges never part.
+
+**Blends as a body of their own** (`gfillet_cut`, off: BZK_NO_BLEND_CUT). Where the blend's strip meets a hole, a notch or an edge beyond its end, no local
+rebuilding of faces knows what is left. What the blend takes away is a solid, though: the section between the edge and the two contacts, moved along
+straight edges and turned along arcs. It is cut off (put on at a concave edge) with the ordinary boolean.
+
+- Found on the way: the old version of this only ever worked for chamfers and full circles. The bar for a straight edge was made with the function for
+  drafted walls, which refuses a section with a round side. No case showed it, each looked like one more refusal.
+- Now for whole runs of lines and arcs, closed or open, for straight edges along cylinders, and with ends at walls (all behind the wall's surface is trimmed
+  off). The pieces are glued at their common faces, not fused: fusing them failed at the tangent joints.
+- Needed in the overlay: a plane through a torus' axis cuts it in two circles; a plane along the axis at R + r touches it in one point, at R - r in one
+  point if the faces lie on different sides. A line turned about an axis that rises by less than 2e-8 gives a plane, not a cone of 89.99999997 degrees.
+- 20 of 44 blends refused in the histories work now, in 3 to 200 ms. OCCT fails at five of them. At eleven the volumes agree to 1e-7 or better. Where they differ:
+  13.7.8 rounds the rim of a thin shell through to the hollow. Round, then bore and intersect with the shell gives 829.1031 (OCCT itself), we 829.1031,
+  OCCT in one step 826.198: its solid overlaps itself, which BRepCheck does not look for. In 2.36.4 and 22.38.8 OCCT rolls the ball over the edge
+  where the face ends; we take the wedge off. Both are solids, ours is a little smaller (3.8 of 47810).
+- All four sets: dev2 900 chamfer and dev4 869 fillet and chamfer go from refused to right, nothing lost.
+

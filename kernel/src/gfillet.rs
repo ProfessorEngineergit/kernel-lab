@@ -109,6 +109,15 @@ pub(crate) fn inner_edge(g: &GBrep, e: usize) -> Option<bool> {
     Some(dot(cross(na, mul(unit(t), s)), nb) > 1e-9)
 }
 
+/// Whether the faces beside an edge go over into each other in its middle.
+pub(crate) fn smooth_edge(g: &GBrep, e: usize) -> bool {
+    let Some((p, _)) = mark(g, e) else { return false };
+    let us = edge_uses(g, e);
+    let [a, b] = us[..] else { return false };
+    let n = |f: usize| crate::gfillet_chain::out_n(g, f, p);
+    matches!((n(a.0), n(b.0)), (Some(x), Some(y)) if dot(x, y) > 1.0 - 1e-12)
+}
+
 /// Blends of concave edges: those of what lies outside of the solid, where they are convex.
 fn blend_inner(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     crate::gfillet_cut::in_way(None);
