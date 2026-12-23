@@ -11,7 +11,7 @@
 mod aligned;
 mod contact;
 mod overlay;
-pub(crate) use overlay::{near_curve, split_touching_edges};
+pub(crate) use overlay::{assemble_touching, near_curve, split_touching_edges};
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;

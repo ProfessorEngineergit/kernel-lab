@@ -1695,11 +1695,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         }
         i = j;
     }
-    // Parts may touch in vertices and along edges.
-    FREE_PTS.with(|f| *f.borrow_mut() = out.verts.iter().map(|v| v.p).collect());
-    let r = assemble(&mut out, 1e-3 * scale);
-    FREE_PTS.with(|f| f.borrow_mut().clear());
-    r?;
+    assemble_touching(&mut out, 1e-3 * scale)?;
     out.fix_tolerances();
     if from.len() != out.faces.len() {
         return Err("boolean: missing face origin".into());
@@ -1802,6 +1798,14 @@ fn pairs_round_edge(t: P3, us: &[(P3, P3)]) -> R<Vec<(usize, usize)>> {
         return Err("overlay: faces round an edge do not alternate".into());
     }
     Ok(pairs)
+}
+
+/// Sorts faces into shells and solids whose parts may touch in vertices and along edges.
+pub(crate) fn assemble_touching(out: &mut GBrep, defl: f64) -> R<()> {
+    FREE_PTS.with(|f| *f.borrow_mut() = out.verts.iter().map(|v| v.p).collect());
+    let r = assemble(out, defl);
+    FREE_PTS.with(|f| f.borrow_mut().clear());
+    r
 }
 
 /// Gives each pair of faces round an edge that more than two use its own copy of the edge.

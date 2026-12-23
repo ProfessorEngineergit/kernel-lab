@@ -484,11 +484,16 @@ impl CBrep {
         }
     }
 
-    /// Whether more than two faces meet in some edge.
+    /// Whether more than two faces of one shell meet in some edge.
     pub fn shares_edges(&self) -> bool {
-        let mut uses = vec![0; self.groups.len()];
-        self.faces.iter().flat_map(|f| f.1.iter().flatten()).for_each(|x| uses[x.0] += 1);
-        uses.iter().any(|&n| n > 2)
+        let mut uses = vec![(0, usize::MAX); self.groups.len()];
+        self.shells.iter().enumerate().any(|(i, sh)| {
+            sh.iter().flat_map(|&f| self.faces[f].1.iter().flatten()).any(|x| {
+                let u = &mut uses[x.0];
+                *u = if u.1 == i { (u.0 + 1, i) } else { (1, i) };
+                u.0 > 2
+            })
+        })
     }
 
     /// The same solid as a general B-rep, its shells sorted into solids and voids there.
@@ -585,7 +590,7 @@ impl CBrep {
         let second = g.second_fans();
         g.split_fans(second);
         let (lo, hi) = crate::gprim::bbox(&g);
-        crate::gbool::assemble(&mut g, 1e-3 * len(sub(hi, lo)))?;
+        crate::gbool::assemble_touching(&mut g, 1e-3 * len(sub(hi, lo)))?;
         Ok(g)
     }
 
