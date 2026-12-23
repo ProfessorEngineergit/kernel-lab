@@ -14,6 +14,11 @@ pub(super) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_HEAL").is_none())
 }
 
+fn tenth_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_HEAL_TENTH").is_none())
+}
+
 fn debug() -> bool {
     std::env::var_os("BZK_DEBUG_HEAL").is_some()
 }
@@ -305,7 +310,7 @@ impl Imp<'_> {
             let (fa, fb) = (pr.faces[0], pr.faces[1]);
             let reach = 3.0 * pr.err.max(allow[ed.v0]).max(allow[ed.v1]) + CLEAN;
             let (Some(ha), Some(hb)) = (self.foot_curve(e, fa), self.foot_curve(e, fb)) else { return fail("no start on a face") };
-            match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach) {
+            match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach, pr.err) {
                 Ok((c, t0, t1)) => {
                     let x = &mut self.b.edges[e];
                     (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, 1e-7);
@@ -392,7 +397,7 @@ fn nearest(c: &Curve, p: P3, t: f64, span: f64) -> f64 {
 
 /// The common curve of two faces beside c over [t0, t1], from p0 to p1: the points of both faces
 /// (or nearest to both) in the planes across c, as a C1 cubic spline on c's parameter.
-fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], p0: P3, p1: P3, rest: [f64; 2], reach: f64) -> Result<(Curve, f64, f64), String> {
+fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], p0: P3, p1: P3, rest: [f64; 2], reach: f64, err: f64) -> Result<(Curve, f64, f64), String> {
     let span = t1 - t0;
     let loose = rest.map(|x| x > CLOSE);
     let smooth = without_kinks(c, t0, t1);
@@ -515,7 +520,10 @@ fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], 
     if debug() {
         eprintln!("heal: curve moves {far:e} of {reach:e}, {} pieces, still off {off:e}", out.len() - 1);
     }
-    if !(off <= CLOSE + 1.5 * rest[0].max(rest[1])) {
+    // Or by a tenth of the file's own error: that much is gained, and whether the shell is closed
+    // well enough with it is measured in the end.
+    let part = if tenth_on() { 0.1 * err } else { 0.0 };
+    if !(off <= (CLOSE + 1.5 * rest[0].max(rest[1])).max(part)) {
         return Err(format!("the faces do not meet along the curve ({off:e})"));
     }
     let slid = b0.abs().max(b1.abs());

@@ -55,10 +55,40 @@ fn searched(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
     if again.1 < 0.5 * first.1 { again } else { first }
 }
 
+fn coarse_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_COARSE_PC").is_none())
+}
+
+/// A fit given up as too far from the projection, judged against the file's own error: an edge
+/// that lies off its face by h may run past the surface's end by as much, and its projection
+/// then has a corner there that no smooth piece follows. An error of a hundredth of h changes
+/// nothing; the edge's distance is measured on the parameter curve itself.
+fn coarse(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, fit: (PCurve, f64)) -> (PCurve, f64) {
+    if fit.1.is_finite() || !coarse_on() {
+        return fit;
+    }
+    let PCurve::Spline { knots, .. } = &fit.0 else { return fit };
+    let (mut err, mut dev) = (0f64, 0f64);
+    for w in knots.windows(2) {
+        for k in 0..4 {
+            let t = w[0] + (w[1] - w[0]) * k as f64 / 4.0;
+            let p = c.at(t);
+            let (q, e) = s.fit_at(p, fit.0.at(t), tol);
+            err = err.max(e);
+            dev = dev.max(dist(q, p));
+        }
+    }
+    let q = fit.0.at(t1);
+    dev = dev.max(dist(c.at(t1), s.at(q[0], q[1])));
+    // Past a hundredth of a unit the curve is not this face's edge.
+    if err <= 1e-2 * dev && dev <= 1e-2 { (fit.0, dev) } else { fit }
+}
+
 /// The projection of an edge; a long one (a helix of many turns) that needs more pieces than one
 /// fit may have is fitted in several parts, each starting where the last one ended.
 fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
-    let whole = pcurve(c, t0, t1, s, tol, hint);
+    let whole = coarse(c, t0, t1, s, tol, pcurve(c, t0, t1, s, tol, hint));
     let Curve::Nurbs(nb) = c else { return whole };
     let full = |pc: &PCurve| matches!(pc, PCurve::Spline { knots, .. } if knots.len() > 2000);
     if whole.1.is_finite() || !full(&whole.0) || !search_on() {

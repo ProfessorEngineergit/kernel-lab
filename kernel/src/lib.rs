@@ -44,6 +44,8 @@ pub mod geom2;
 pub mod lathe;
 pub mod poly;
 pub mod prism;
+mod convert;
+pub mod iges;
 pub mod step;
 pub mod stepin;
 pub mod stepout;

@@ -12,6 +12,12 @@ mod units;
 mod closed;
 mod extend;
 mod heal;
+mod igesgeom;
+mod igesin;
+mod open;
+mod sew;
+mod offset;
+mod turned;
 mod turns;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -37,7 +43,33 @@ struct Imp<'a> {
     tol: f64,
     /// Edges were recomputed from the faces.
     healed: bool,
+    /// Edges that end beside each other on a face are joined there.
+    joined: bool,
+    /// The file's own seam on the face at hand: across which parameter, and where.
+    seam: Option<(usize, f64)>,
+    /// Points the curve or surface being read must reach: an unbounded conic is cut to them.
+    near: Vec<P3>,
+    /// Edges of polygons, by their ends.
+    sides: FxMap<(usize, usize), usize>,
+    /// Vertices of polygons, by their place.
+    corners: FxMap<[u64; 3], usize>,
 }
+
+use crate::convert::Spacing;
+
+/// The spline entities by how they give their knots.
+const SPLINE_CURVES: [(&str, Option<Spacing>); 4] = [
+    ("B_SPLINE_CURVE_WITH_KNOTS", None),
+    ("QUASI_UNIFORM_CURVE", Some(Spacing::Clamped)),
+    ("UNIFORM_CURVE", Some(Spacing::Uniform)),
+    ("BEZIER_CURVE", Some(Spacing::Bezier)),
+];
+const SPLINE_SURFACES: [(&str, Option<Spacing>); 4] = [
+    ("B_SPLINE_SURFACE_WITH_KNOTS", None),
+    ("QUASI_UNIFORM_SURFACE", Some(Spacing::Clamped)),
+    ("UNIFORM_SURFACE", Some(Spacing::Uniform)),
+    ("BEZIER_SURFACE", Some(Spacing::Bezier)),
+];
 
 fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
     e.part(n).ok_or_else(|| format!("STEP: {} is not {}", e.name(), n))
@@ -46,9 +78,10 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 impl<'a> Imp<'a> {
     fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
         Self {
-            f, len, ang, tol, healed: false, b: GBrep::default(),
+            f, len, ang, tol, healed: false, joined: false, seam: None, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
             pcs: FxMap::default(), vuv: FxMap::default(),
+            near: Vec::new(), sides: FxMap::default(), corners: FxMap::default(),
         }
     }
     fn ent(&self, r: &Val) -> R<&'a Ent> {
@@ -120,29 +153,37 @@ impl<'a> Imp<'a> {
         Ok(Ax::new(o, z, x))
     }
     fn nurbs_curve(&self, e: &Ent) -> R<Curve> {
-        let (deg, poles, mults, knots) = if let Some(a) = e.part("B_SPLINE_CURVE_WITH_KNOTS").filter(|a| a.len() >= 9) {
-            (&a[1], &a[2], &a[6], &a[7])
-        } else {
+        let own = SPLINE_CURVES.iter().find_map(|(n, k)| e.part(n).map(|a| (a, *k))).ok_or("STEP: spline curve without knots")?;
+        let (all, kind) = own;
+        // A record of its own carries everything, a complex one its parts.
+        let (deg, poles, rest) = if all.len() >= 6 { (&all[1], &all[2], &all[6..]) } else {
             let b = args(e, "B_SPLINE_CURVE")?.get(..4).ok_or("STEP: incomplete spline curve")?;
-            let k = args(e, "B_SPLINE_CURVE_WITH_KNOTS")?.get(..2).ok_or("STEP: incomplete curve knots")?;
-            (&b[0], &b[1], &k[0], &k[1])
+            (&b[0], &b[1], all)
         };
         let points = poles.list().ok_or("STEP: poles")?;
-        let axis = spline::Axis::read(deg, mults, knots, points.len())?;
+        let axis = match kind {
+            None => {
+                let [mults, knots, ..] = rest else { return Err("STEP: incomplete curve knots".into()) };
+                spline::Axis::read(deg, mults, knots, points.len())?
+            }
+            Some(k) => spline::Axis::spaced(deg, k, points.len())?,
+        };
         let w = match e.part("RATIONAL_B_SPLINE_CURVE") {
             Some([weights]) => Some(spline::weights(weights, points.len())?),
             Some(_) => return Err("STEP: missing curve weights".into()),
             None => None,
         };
         let poles = points.iter().map(|p| self.point(p)).collect::<R<Vec<_>>>()?;
-        Ok(Curve::Nurbs(Box::new(Nurbs::new(axis.degree, &poles, w.as_deref(), &axis.knots, &axis.mults))))
+        let mut n = Nurbs::new(axis.degree, &poles, w.as_deref(), &axis.knots, &axis.mults);
+        if axis.runs_on() {
+            let (kn, pw) = crate::convert::clamp(&n.kn, n.pw.iter().map(|q| vec![*q]).collect());
+            n = Nurbs { kn, pw: pw.concat(), rational: n.rational, periodic: false, spans: SpanCache::default() };
+        }
+        Ok(Curve::Nurbs(Box::new(n)))
     }
     fn curve(&self, r: &Val) -> R<Curve> {
         let (curve, forward) = self.oriented_curve(r)?;
-        if !forward {
-            return Err("STEP: reversed swept surface basis unsupported".into());
-        }
-        Ok(curve)
+        Ok(if forward { curve } else { crate::convert::reversed(&curve) })
     }
     // EDGE_CURVE sense is relative to the outermost wrapper. Each
     // reversed trim flips its direction relative to the analytic basis.
@@ -197,44 +238,72 @@ impl<'a> Imp<'a> {
                     Curve::Ellipse { ax: Ax { o: ax.o, z: ax.z, x: ax.y, y: mul(ax.x, -1.0) }, a: s2, b: s1 }
                 }
             }
-            "B_SPLINE_CURVE_WITH_KNOTS" => self.nurbs_curve(e)?,
-            _ if e.has("B_SPLINE_CURVE_WITH_KNOTS") => self.nurbs_curve(e)?,
+            "POLYLINE" => {
+                let points = a.get(1).and_then(Val::list).ok_or("STEP: polyline points")?;
+                let points = points.iter().map(|p| self.point(p)).collect::<R<Vec<_>>>()?;
+                crate::convert::polyline(&points).ok_or("STEP: polyline without length")?
+            }
+            "PARABOLA" if a.len() >= 3 => {
+                let (ax, f) = (self.ax2(&a[1])?, self.radius(&a[2], false)?);
+                let (t0, t1) = self.reach(&|p| crate::convert::parabola_at(&ax, f, p))?;
+                crate::convert::parabola(&ax, f, t0, t1)
+            }
+            "HYPERBOLA" if a.len() >= 4 => {
+                let (ax, sa, sb) = (self.ax2(&a[1])?, self.radius(&a[2], false)?, self.radius(&a[3], false)?);
+                let (t0, t1) = self.reach(&|p| crate::convert::hyperbola_at(&ax, sb, p))?;
+                crate::convert::hyperbola(&ax, sa, sb, t0, t1)
+            }
+            _ if SPLINE_CURVES.iter().any(|x| e.has(x.0)) => self.nurbs_curve(e)?,
             n => return Err(format!("STEP: curve {n} unsupported")),
         })
     }
-    fn surface(&self, r: &Val) -> R<Surface> {
+    /// The stretch of an unbounded conic that the points at hand (an edge's ends, a face's
+    /// corners) need, and as much again on both sides.
+    fn reach(&self, at: &dyn Fn(P3) -> f64) -> R<(f64, f64)> {
+        let ts: Vec<f64> = self.near.iter().map(|&p| at(p)).collect();
+        let (lo, hi) = (ts.iter().copied().fold(f64::INFINITY, f64::min), ts.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        if !(lo.is_finite() && hi.is_finite()) || !(hi > lo) {
+            return Err("STEP: unbounded conic without ends".into());
+        }
+        Ok((lo - 0.25 * (hi - lo), hi + 0.25 * (hi - lo)))
+    }
+    /// The surface, and whether its normal is the file's.
+    fn surface(&self, r: &Val) -> R<(Surface, bool)> {
         let mut e = self.ent(r)?;
+        let mut same = true;
         let mut offsets = Vec::new();
         let mut seen = crate::fxhash::FxSet::default();
-        while e.name() == "OFFSET_SURFACE" {
+        while matches!(e.name(), "OFFSET_SURFACE" | "RECTANGULAR_TRIMMED_SURFACE") {
             let a = e.args().get(..4).ok_or("STEP: incomplete offset surface")?;
             let id = a[1].r().ok_or("STEP: offset basis reference")?;
             if !seen.insert(id) {
                 return Err("STEP: cyclic offset surface".into());
             }
-            offsets.push(Self::num(&a[2])? * self.len);
+            if e.name() == "OFFSET_SURFACE" {
+                offsets.push(Self::num(&a[2])? * self.len * if same { 1.0 } else { -1.0 });
+            } else if let [_, _, _, _, _, _, u, v, ..] = e.args() {
+                // The face's own edges bound it; a trim that runs one parameter back turns the
+                // normal over.
+                same ^= u.flag().ok_or("STEP: trimmed surface sense")? != v.flag().ok_or("STEP: trimmed surface sense")?;
+            } else {
+                return Err("STEP: incomplete trimmed surface".into());
+            }
             e = self.ent(&a[1])?;
         }
         let mut base = self.surface_record(e)?;
         // Apply each displacement from the innermost surface outwards.
         for distance in offsets.into_iter().rev() {
             let d = if std::env::var_os("BZK_OFFSET_NEG").is_some() { -distance } else { distance };
-            base = match base {
-                Surface::Plane(ax) => Surface::Plane(Ax { o: add(ax.o, mul(ax.z, d)), ..ax }),
-                Surface::Cyl(ax, r) if r + d > 0.0 => Surface::Cyl(ax, r + d),
-                Surface::Sphere(ax, r) if r + d > 0.0 => Surface::Sphere(ax, r + d),
-                Surface::Extrusion(c, v) => Surface::Extrusion(Box::new(offset_curve(&c, v, d)?), v),
-                _ => return Err("STEP: offset of this surface unsupported".into()),
-            };
+            base = offset::surface(base, d)?;
         }
-        Ok(base)
+        Ok((base, same))
     }
     fn surface_record(&self, e: &Ent) -> R<Surface> {
         let a = e.args();
         let required = match e.name() {
             "PLANE" => 2,
             "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE" | "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => 3,
-            "CONICAL_SURFACE" | "TOROIDAL_SURFACE" => 4,
+            "CONICAL_SURFACE" | "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" => 4,
             _ => 0,
         };
         if a.len() < required {
@@ -251,44 +320,33 @@ impl<'a> Imp<'a> {
                 Surface::Cone(self.ax2(&a[1])?, self.radius(&a[2], true)?, ang)
             }
             "SPHERICAL_SURFACE" => Surface::Sphere(self.ax2(&a[1])?, self.radius(&a[2], false)?),
-            "TOROIDAL_SURFACE" => Surface::Torus(self.ax2(&a[1])?, self.radius(&a[2], false)?, self.radius(&a[3], false)?),
+            "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" => {
+                let (ax, rr, r) = (self.ax2(&a[1])?, self.radius(&a[2], false)?, self.radius(&a[3], false)?);
+                torus(ax, rr, r)
+            }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
                 let mut c = self.curve(&a[1])?;
-                // A B-spline base the file marks closed, whose ends meet with one tangent (as bzk
-                // writes the offset of a full circle or ellipse): periodic, as the surface is.
-                if let (Curve::Nurbs(nb), true) = (&mut c, periodic_in()) {
-                    let ce = self.ent(&a[1])?;
-                    let closed = ce.part("B_SPLINE_CURVE_WITH_KNOTS").filter(|x| x.len() >= 9).map(|x| x[4].clone()).or_else(|| ce.part("B_SPLINE_CURVE").map(|b| b[3].clone()));
-                    if closed.is_some_and(|v| matches!(&v, Val::Enum(x) if &**x == "T")) {
-                        let (t0, t1) = nb.kn.domain();
-                        let ((p0, d0), (p1, d1)) = (nb.d1(t0), nb.d1(t1));
-                        let size = (0..8).map(|k| dist(nb.d1(t0).0, nb.d1(t0 + (t1 - t0) * k as f64 / 8.0).0)).fold(0.0, f64::max).max(1e-9);
-                        if dist(p0, p1) < 1e-9 * size && dist(d0, d1) < 1e-7 * len(d0).max(1e-300) {
-                            nb.periodic = true;
-                        }
-                    }
-                }
+                close_basis(&mut c);
                 Surface::Extrusion(Box::new(c), self.vector_dir(&a[2])?)
             }
             "SURFACE_OF_REVOLUTION" => {
-                let c = self.curve(&a[1])?;
+                let mut c = self.curve(&a[1])?;
+                close_basis(&mut c);
                 let ax = self.ent(&a[2])?;
                 let aa = args(ax, "AXIS1_PLACEMENT")?.get(..3).ok_or("STEP: incomplete axis")?;
                 let o = self.point(&aa[1])?;
                 let d = self.axis_or_z(&aa[2])?;
                 Surface::Revolution(Box::new(c), o, d)
             }
-            _ if e.has("B_SPLINE_SURFACE_WITH_KNOTS") => self.nurbs_surface(e)?,
+            _ if SPLINE_SURFACES.iter().any(|x| e.has(x.0)) => self.nurbs_surface(e)?,
             n => return Err(format!("STEP: surface {n} unsupported")),
         })
     }
     fn nurbs_surface(&self, e: &Ent) -> R<Surface> {
-        let (ud, vd, poles, um, vm, uk, vk) = if let Some(a) = e.part("B_SPLINE_SURFACE_WITH_KNOTS").filter(|a| a.len() >= 13) {
-            (&a[1], &a[2], &a[3], &a[8], &a[9], &a[10], &a[11])
-        } else {
+        let (all, kind) = SPLINE_SURFACES.iter().find_map(|(n, k)| e.part(n).map(|a| (a, *k))).ok_or("STEP: spline surface without knots")?;
+        let (ud, vd, poles, rest) = if all.len() >= 8 { (&all[1], &all[2], &all[3], &all[8..]) } else {
             let b = args(e, "B_SPLINE_SURFACE")?.get(..3).ok_or("STEP: incomplete spline surface")?;
-            let k = args(e, "B_SPLINE_SURFACE_WITH_KNOTS")?.get(..4).ok_or("STEP: incomplete surface knots")?;
-            (&b[0], &b[1], &b[2], &k[0], &k[1], &k[2], &k[3])
+            (&b[0], &b[1], &b[2], all)
         };
         let rows = poles.list().ok_or("STEP: poles")?;
         let nu = rows.len();
@@ -296,8 +354,15 @@ impl<'a> Imp<'a> {
         if !rows.iter().all(|row| row.list().is_some_and(|r| r.len() == nv)) {
             return Err("STEP: inconsistent B-spline surface".into());
         }
-        let ku = spline::Axis::read(ud, um, uk, nu)?.expanded();
-        let kv = spline::Axis::read(vd, vm, vk, nv)?.expanded();
+        let (ku, kv) = match kind {
+            None => {
+                let [um, vm, uk, vk, ..] = rest else { return Err("STEP: incomplete surface knots".into()) };
+                (spline::Axis::read(ud, um, uk, nu)?, spline::Axis::read(vd, vm, vk, nv)?)
+            }
+            Some(k) => (spline::Axis::spaced(ud, k, nu)?, spline::Axis::spaced(vd, k, nv)?),
+        };
+        let runs_on = [ku.runs_on(), kv.runs_on()];
+        let (mut ku, mut kv) = (ku.expanded(), kv.expanded());
         let wrows = match e.part("RATIONAL_B_SPLINE_SURFACE") {
             Some([w]) => Some(w.list().filter(|r| r.len() == nu).ok_or("STEP: invalid weight grid")?),
             Some(_) => return Err("STEP: missing surface weights".into()),
@@ -316,6 +381,16 @@ impl<'a> Imp<'a> {
                 }
                 pw.push([p[0] * w, p[1] * w, p[2] * w, w]);
             }
+        }
+        if runs_on[0] {
+            let (k, rows) = crate::convert::clamp(&ku, pw.chunks(nv).map(<[_]>::to_vec).collect());
+            (ku, pw) = (k, rows.concat());
+        }
+        if runs_on[1] {
+            let nu = ku.n();
+            let (k, cols) = crate::convert::clamp(&kv, (0..nv).map(|j| (0..nu).map(|i| pw[i * nv + j]).collect()).collect());
+            kv = k;
+            pw = (0..nu).flat_map(|i| cols.iter().map(move |c| c[i])).collect();
         }
         Ok(Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, rational, 1e-7))))
     }
@@ -341,9 +416,16 @@ impl<'a> Imp<'a> {
         let a = args(e, "EDGE_CURVE")?.get(..5).ok_or("STEP: incomplete edge curve")?;
         let va = self.vertex(&a[1])?;
         let vb = self.vertex(&a[2])?;
-        let (mut c, forward) = self.oriented_curve(&a[3])?;
+        self.near = vec![self.b.verts[va].p, self.b.verts[vb].p];
+        let (c, forward) = self.oriented_curve(&a[3])?;
         let same = a[4].flag().ok_or("STEP: edge sense")? == forward;
         let (v0, v1) = if same { (va, vb) } else { (vb, va) };
+        let ei = self.edge_between(c, v0, v1, id)?;
+        self.edges.insert(id, (ei, same));
+        Ok((ei, same))
+    }
+    /// A new edge on the curve from vertex v0 to vertex v1, in the curve's direction.
+    fn edge_between(&mut self, mut c: Curve, v0: usize, v1: usize, id: u32) -> R<usize> {
         let (p0, p1) = (self.b.verts[v0].p, self.b.verts[v1].p);
         let closed = v0 == v1;
         let (t0, t1) = match &c {
@@ -404,17 +486,68 @@ impl<'a> Imp<'a> {
         if let (Curve::Nurbs(n), true) = (&c, std::env::var_os("BZK_DEBUG").is_some()) {
             eprintln!("spline edge {} #{id} closed {closed} t {t0} {t1} domain {:?} vertices {v0} {v1} off {:e} {:e} gap {:e}", self.b.edges.len(), n.kn.domain(), dist(c.at(t0), p0), dist(c.at(t1), p1), dist(c.at(n.kn.domain().0), c.at(n.kn.domain().1)));
         }
+        let (mut t0, mut t1) = (t0, t1);
         if let Curve::Nurbs(n) = &mut c {
-            // Over the end of a closed curve: it goes round, as the edge does.
-            if t1 > n.kn.domain().1 {
+            // Over the end of a closed curve: it goes round, as the edge does. Only one form of
+            // such a spline can be written; any other starts anew where the edge does.
+            let (a, b) = n.kn.domain();
+            if t1 > b {
                 n.periodic = true;
+                if !crate::gbrep::periodic_form(n) && open::on() {
+                    let from = t0 - (b - a) * ((t0 - a) / (b - a)).floor();
+                    if let Some(k) = open::curve_from(&c, from) {
+                        c = k;
+                        (t0, t1) = (from, (from + t1 - t0).min(from + b - a));
+                    }
+                }
             }
         }
         let gap = dist(c.at(t0), p0).max(dist(c.at(t1), p1));
         self.b.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
-        let ei = self.b.edges.len() - 1;
-        self.edges.insert(id, (ei, same));
-        Ok((ei, same))
+        Ok(self.b.edges.len() - 1)
+    }
+    /// Straight edges around a polygon, shared with the other polygons that have the same corners.
+    fn polygon(&mut self, points: &[Val]) -> R<Vec<(usize, bool)>> {
+        let mut vs: Vec<usize> = Vec::with_capacity(points.len());
+        for r in points {
+            let p = self.point(r)?;
+            // Zero has two signs.
+            let v = *self.corners.entry(p.map(|x| (x + 0.0).to_bits())).or_insert_with(|| {
+                self.b.verts.push(GVert { p, tol: 1e-7 });
+                self.b.verts.len() - 1
+            });
+            if vs.last() != Some(&v) {
+                vs.push(v);
+            }
+        }
+        if vs.len() > 1 && vs.first() == vs.last() {
+            vs.pop();
+        }
+        if vs.len() < 3 {
+            return Err("STEP: polygon with less than three corners".into());
+        }
+        Ok((0..vs.len()).map(|i| {
+            let (a, b) = (vs[i], vs[(i + 1) % vs.len()]);
+            let e = *self.sides.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let (v0, v1) = (a.min(b), a.max(b));
+                let (p, q) = (self.b.verts[v0].p, self.b.verts[v1].p);
+                self.b.edges.push(GEdge { curve: Some(Curve::Line { p, d: unit(sub(q, p)) }), t0: 0.0, t1: dist(p, q), v0, v1, tol: 1e-7, pcs: Vec::new() });
+                self.b.edges.len() - 1
+            });
+            (e, a < b)
+        }).collect())
+    }
+    /// The plane of a polygonal face given without one: across the area vector of its loops.
+    fn polygon_plane(&self, wires: &[Vec<(usize, bool)>]) -> R<Surface> {
+        let at = |&(e, fw): &(usize, bool)| self.b.verts[if fw { self.b.edges[e].v0 } else { self.b.edges[e].v1 }].p;
+        let w = wires.iter().max_by_key(|w| w.len()).ok_or("STEP: bounds")?;
+        let ps: Vec<P3> = w.iter().map(at).collect();
+        let n = (0..ps.len()).fold([0.0; 3], |n, i| add(n, cross(sub(ps[i], ps[0]), sub(ps[(i + 1) % ps.len()], ps[0]))));
+        if !(len(n) > 0.0) {
+            return Err("STEP: polygon without area".into());
+        }
+        let c = mul(ps.iter().fold([0.0; 3], |a, &b| add(a, b)), 1.0 / ps.len() as f64);
+        Ok(Surface::Plane(Ax::new(c, unit(n), None)))
     }
     /// Edge uses of a face bound, oriented as STEP gives them (relative to the face normal).
     fn bound(&mut self, r: &Val) -> R<Result<Vec<(usize, bool)>, usize>> {
@@ -425,14 +558,31 @@ impl<'a> Imp<'a> {
         if let Some(vl) = l.part("VERTEX_LOOP") {
             return Ok(Err(self.vertex(vl.get(1).ok_or("STEP: missing loop vertex")?)?));
         }
+        if let Some(p) = l.part("POLY_LOOP") {
+            let mut uses = self.polygon(p.get(1).and_then(Val::list).ok_or("STEP: loop points")?)?;
+            if !ori {
+                uses.reverse();
+                uses.iter_mut().for_each(|u| u.1 = !u.1);
+            }
+            return Ok(Ok(uses));
+        }
         let la = args(l, "EDGE_LOOP")?;
         let mut uses = Vec::new();
         let edges = la.get(1).and_then(Val::list).filter(|v| !v.is_empty()).ok_or("STEP: loop edges")?;
         for oe in edges {
-            let o = self.ent(oe)?;
-            let oa = args(o, "ORIENTED_EDGE")?.get(..5).ok_or("STEP: incomplete oriented edge")?;
-            let (ei, same) = self.edge(&oa[3])?;
-            let fl = oa[4].flag().ok_or("STEP: edge orientation")?;
+            // An oriented edge may point at another one, or a loop at an edge itself.
+            let (mut id, mut fl) = (oe, true);
+            let mut depth = 0;
+            while let Some(oa) = self.ent(id)?.part("ORIENTED_EDGE") {
+                let oa = oa.get(..5).ok_or("STEP: incomplete oriented edge")?;
+                fl = fl == oa[4].flag().ok_or("STEP: edge orientation")?;
+                id = &oa[3];
+                depth += 1;
+                if depth > 8 {
+                    return Err("STEP: cyclic oriented edge".into());
+                }
+            }
+            let (ei, same) = self.edge(id)?;
             uses.push((ei, fl == same));
         }
         if !ori {
@@ -445,114 +595,20 @@ impl<'a> Imp<'a> {
     }
 }
 
+fn torus(ax: Ax, rr: f64, r: f64) -> Surface {
+    if rr > r {
+        return Surface::Torus(ax, rr, r);
+    }
+    // The tube reaches over the axis: turned from its circle, whose two parts on either side of
+    // the axis are the apple and the lemon.
+    let c = Curve::Circle { ax: Ax { o: madd(ax.o, ax.x, rr), z: mul(ax.y, -1.0), x: ax.x, y: ax.z }, r };
+    Surface::Revolution(Box::new(c), ax.o, ax.z)
+}
+
 /// Start and end of an edge use in a face's parameter space (base parameter curve).
 fn ends(pc: &PCurve, e: &GEdge, fw: bool) -> (P2, P2) {
     let (a, b) = (pc.at(e.t0), pc.at(e.t1));
     if fw { (a, b) } else { (b, a) }
-}
-
-/// The curve c moved by d along unit(c' x v) at every parameter (the section of an extrusion
-/// along v offset by d): lines and circles in a plane across v exactly, others as a C1 cubic
-/// B-spline on the same parameter within 1e-9 of the curve's size.
-fn offset_curve(c: &Curve, v: P3, d: f64) -> R<Curve> {
-    let n_at = |t: f64| -> P3 {
-        let (_, dc) = c.d1(t);
-        unit(cross(dc, v))
-    };
-    match c {
-        Curve::Line { p, d: dl } => {
-            let n = unit(cross(*dl, v));
-            return Ok(Curve::Line { p: add(*p, mul(n, d)), d: *dl });
-        }
-        Curve::Circle { ax, r } if len(cross(ax.z, v)) < 1e-12 => {
-            // In a plane across v: the normal is radial (outward when the circle turns about v).
-            let s = dot(n_at(0.0), sub(c.at(0.0), ax.o)).signum();
-            let r2 = r + s * d;
-            if !(r2 > 0.0) {
-                return Err("STEP: offset circle vanishes".into());
-            }
-            return Ok(Curve::Circle { ax: *ax, r: r2 });
-        }
-        _ => {}
-    }
-    let (t0, t1) = match c {
-        Curve::Nurbs(nb) => nb.kn.domain(),
-        Curve::Ellipse { .. } | Curve::Circle { .. } => (0.0, std::f64::consts::TAU),
-        _ => return Err("STEP: offset of this curve unsupported".into()),
-    };
-    let f = |t: f64| add(c.at(t), mul(n_at(t), d));
-    let df = |t: f64| {
-        let h = 1e-6 * (t1 - t0);
-        let (_, dc) = c.d1(t);
-        let dn = mul(sub(n_at(t + h), n_at(t - h)), 1.0 / (2.0 * h));
-        add(dc, mul(dn, d))
-    };
-    let size = {
-        let ps: Vec<P3> = (0..=16).map(|k| f(t0 + (t1 - t0) * k as f64 / 16.0)).collect();
-        let mut s: f64 = 0.0;
-        for w in ps.windows(2) {
-            s += dist(w[0], w[1]);
-        }
-        s.max(d.abs())
-    };
-    let tol = 1e-9 * size.max(1e-6);
-    if std::env::var_os("BZK_DEBUG_OFFSET").is_some() {
-        eprintln!("offset curve: t {t0}..{t1} d {d} size {size}");
-        for k in 0..=8 {
-            let t = t0 + (t1 - t0) * k as f64 / 8.0;
-            eprintln!("  t {t}: c {:?} dc {:?} f {:?}", c.at(t), c.d1(t).1, f(t));
-        }
-    }
-    // Hermite pieces, split until three interior points lie within tol.
-    let herm = |a: f64, b: f64, s: f64| -> P3 {
-        let h = b - a;
-        let (p0, p1, d0, d1) = (f(a), f(b), df(a), df(b));
-        let (s2, s3) = (s * s, s * s * s);
-        let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
-        add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
-    };
-    let mut ks: Vec<f64> = vec![t0, t1];
-    if let Curve::Nurbs(nb) = c {
-        let mut k: Vec<f64> = nb.kn.k.iter().copied().filter(|x| *x > t0 && *x < t1).collect();
-        k.dedup();
-        ks = std::iter::once(t0).chain(k).chain(std::iter::once(t1)).collect();
-    }
-    let mut out: Vec<f64> = vec![t0];
-    for w in ks.windows(2) {
-        let mut stack = vec![(w[0], w[1], 0u32)];
-        let mut seg: Vec<f64> = Vec::new();
-        while let Some((a, b, dp)) = stack.pop() {
-            let bad = [0.25, 0.5, 0.75].iter().any(|&s| dist(herm(a, b, s), f(a + (b - a) * s)) > tol);
-            if bad && dp < 24 {
-                let m = 0.5 * (a + b);
-                stack.push((m, b, dp + 1));
-                stack.push((a, m, dp + 1));
-            } else {
-                if bad {
-                    return Err("STEP: offset curve does not converge".into());
-                }
-                seg.push(b);
-            }
-        }
-        out.extend(seg);
-    }
-    // C1 cubic with double interior knots: poles B0, then per piece B1, B2, then the end.
-    let m = out.len() - 1;
-    let mut poles: Vec<P3> = vec![f(out[0])];
-    for k in 0..m {
-        let (a, b) = (out[k], out[k + 1]);
-        let h = b - a;
-        poles.push(add(f(a), mul(df(a), h / 3.0)));
-        poles.push(sub(f(b), mul(df(b), h / 3.0)));
-    }
-    poles.push(f(out[m]));
-    let mut mults = vec![4usize];
-    mults.extend(std::iter::repeat(2).take(m - 1));
-    mults.push(4);
-    let mut nb = Nurbs::new(3, &poles, None, &out, &mults);
-    // A closed base curve (a full circle or ellipse) gives a closed offset: periodic like it.
-    nb.periodic = c.period().is_some_and(|p| (p - (t1 - t0)).abs() < 1e-12 * p);
-    Ok(Curve::Nurbs(Box::new(nb)))
 }
 
 /// Re-seaming a closed B-spline surface that a face spans across its end: exact, the surface only
@@ -595,6 +651,33 @@ fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
     }
 }
 
+/// The direction in which a surface is a closed spline, with that spline's domain.
+fn closed_spline(s: &Surface) -> [Option<(f64, f64)>; 2] {
+    let of = |c: &Curve| match c {
+        // The cubic form OCCT takes as periodic reaches any parameter.
+        Curve::Nurbs(n) if n.periodic && open::on() && !crate::gbrep::periodic_form(n) => Some(n.kn.domain()),
+        _ => None,
+    };
+    match s {
+        Surface::Nurbs(ns) => [ns.uclosed.then(|| ns.ku.domain()), ns.vclosed.then(|| ns.kv.domain())],
+        Surface::Extrusion(c, _) => [of(c), None],
+        Surface::Revolution(c, ..) => [None, of(c)],
+        _ => [None, None],
+    }
+}
+
+/// A spline swept or turned into a surface whose ends meet closes the surface: periodic like it.
+fn close_basis(c: &mut Curve) {
+    let Curve::Nurbs(nb) = c else { return };
+    let (t0, t1) = nb.kn.domain();
+    let ((p0, d0), (p1, d1)) = (nb.d1(t0), nb.d1(t1));
+    let size = (0..8).map(|k| dist(p0, nb.d1(t0 + (t1 - t0) * k as f64 / 8.0).0)).fold(0.0, f64::max).max(1e-9);
+    let smooth = dist(d0, d1) < 1e-7 * len(d0).max(1e-300);
+    if (smooth && periodic_in() && dist(p0, p1) < 1e-9 * size) || (open::on() && dist(p0, p1) <= 1e-7_f64.min(1e-3 * size)) {
+        nb.periodic = true;
+    }
+}
+
 fn periodic_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_PERIODIC_IN").is_none())
@@ -610,6 +693,11 @@ fn around(c: &Curve, p: P3) -> f64 {
     }
     let other = c.project(p, Some(if t <= a { b } else { a }));
     if dist(c.at(other), p) < dist(c.at(t), p) { other } else { t }
+}
+
+fn held_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_HELD_SEAM").is_none())
 }
 
 /// Edges over the end of a closed B-spline curve.
@@ -656,6 +744,14 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
             let ax = *ax;
             Some(bc.mapped(&|p| add(o, rotv(sub(p, o), ax, c)), &|v| rotv(v, ax, c)))
         }
+        (Surface::Revolution(bc, o, ax), 1) => {
+            let z = unit(*ax);
+            let p = sub(bc.at(c), *o);
+            let h = dot(p, z);
+            let x = sub(p, mul(z, h));
+            let r = len(x);
+            (r > 1e-7).then(|| Curve::Circle { ax: Ax { o: add(*o, mul(z, h)), z, x: unit(x), y: cross(z, unit(x)) }, r })
+        }
         (Surface::Extrusion(bc, d), 0) => Some(Curve::Line { p: bc.at(c), d: *d }),
         (Surface::Nurbs(n), _) => {
             // The boundary row of poles at the domain's start; knots that go on beyond the domain
@@ -691,7 +787,7 @@ impl<'a> Imp<'a> {
                 Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
-            if let (true, true, Some(c)) = (self.healed, r.1.is_finite(), &ed.curve) {
+            if let (true, true, Some(c)) = (self.healed || self.joined, r.1.is_finite(), &ed.curve) {
                 r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
             }
             let us = tq.elapsed().as_secs_f64() * 1e6;
@@ -784,14 +880,26 @@ impl<'a> Imp<'a> {
                 continue;
             }
             // The gap within the curves' own distance from the face, and small against both
-            // edges (their length from 9 samples): a fit gone astray is not snapped.
+            // edges (their length from 9 samples), in the joined reading each edge's distance against its own: a fit gone astray is not snapped.
             let elen = |e: usize| -> f64 {
                 let ed = &self.b.edges[e];
                 let Some(c) = ed.curve.as_ref() else { return 0.0 };
                 (0..8).map(|k| dist(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0), c.at(ed.t0 + (ed.t1 - ed.t0) * (k + 1) as f64 / 8.0))).sum()
             };
-            let lmin = elen(ei).min(elen(ej));
-            if !(g <= 2.0 * (di + dj)) || !di.is_finite() || !dj.is_finite() || !(g <= 1e-2 * lmin) || !(di.max(dj) <= 1e-2 * lmin) {
+            let (li, lj) = (elen(ei), elen(ej));
+            let lmin = li.min(lj);
+            // How far the two ends miss the vertex they share: the file's own error, which the
+            // vertex's tolerance covers.
+            let miss = |(e, fw): (usize, bool), end: bool| -> f64 {
+                let ed = &self.b.edges[e];
+                let (t, v) = if fw == end { (ed.t1, ed.v1) } else { (ed.t0, ed.v0) };
+                ed.curve.as_ref().map_or(0.0, |c| dist(c.at(t), self.b.verts[v].p))
+            };
+            let (own, part) = if self.joined { (miss(w[i], true) + miss(w[j], false), 0.25) } else { (0.0, 1e-2) };
+            if !(g <= 2.0 * (di + dj + own)) || !di.is_finite() || !dj.is_finite() || !(g <= part * lmin) || !(if self.joined { di <= part * li && dj <= part * lj } else { di.max(dj) <= part * lmin }) {
+                if self.joined && std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("not joined: face {f} e{ei} e{ej} gap {g:e} off {di:e} {dj:e} ends {own:e} shorter edge {lmin:e}");
+                }
                 return false;
             }
             if w.iter().filter(|x| x.0 == ei).count() > 1 || w.iter().filter(|x| x.0 == ej).count() > 1 {
@@ -808,6 +916,7 @@ impl<'a> Imp<'a> {
         if !any {
             return false;
         }
+        let mut snapped = Vec::new();
         for i in 0..n {
             if corr[i] == [[0.0; 2]; 2] {
                 continue;
@@ -817,8 +926,26 @@ impl<'a> Imp<'a> {
             let (c0, c1) = if fw { (corr[i][0], corr[i][1]) } else { (corr[i][1], corr[i][0]) };
             let (pc, dev) = self.base_pc(e, f).clone();
             let npc = add_linear(&pc, t0, t1, c0, c1);
-            self.pcs.insert((e, f), (npc, dev + moved[i]));
+            let mut dev = dev + moved[i];
+            if self.joined {
+                // Where the surface runs unevenly a shift at the end is a large one elsewhere.
+                let Some(c) = self.b.edges[e].curve.as_ref() else { return false };
+                let own = dev - moved[i];
+                dev = (0..=32).map(|k| {
+                    let t = t0 + (t1 - t0) * k as f64 / 32.0;
+                    let q = npc.at(t);
+                    dist(c.at(t), surf.at(q[0], q[1]))
+                }).fold(0.0, f64::max);
+                if !(dev <= 4.0 * moved[i] + own.max(self.b.edges[e].tol)) {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("not joined: face {f} e{e} moved {:e} is off {dev:e}", moved[i]);
+                    }
+                    return false;
+                }
+            }
+            snapped.push(((e, f), (npc, dev)));
         }
+        self.pcs.extend(snapped);
         true
     }
 
@@ -903,6 +1030,15 @@ impl<'a> Imp<'a> {
                 let alt = build(self, plan(-d1.signum() * pu));
                 if self.wire_area(f, &alt) > 0.0 {
                     out = alt;
+                }
+            }
+            if single && js.len() == 1 && open::on() && self.wire_area(f, &out) < 0.0 && !self.folded(f, &out) {
+                // The face is the rest of the surface: from this pole the other way round, to the
+                // pole at the other end.
+                let (before, close) = plan(0.0);
+                let up = se[order[0]].0[1] > se[order[n / 2]].0[1];
+                if self.pole(f, 0, se[order[0]].0[1], !up, &[]).is_some() {
+                    out = build(self, (before, (close.0, close.1 - close.1.signum() * pu)));
                 }
             }
             *w = out;
@@ -1010,9 +1146,14 @@ impl<'a> Imp<'a> {
     /// (all faces', and `local`) is updated. Returns the new edge.
     fn split_edge(&mut self, e: usize, t: f64, local: &mut Vec<Vec<(usize, bool)>>) -> usize {
         let ed = self.b.edges[e].clone();
-        let p = ed.curve.as_ref().unwrap().at(t);
-        self.b.verts.push(GVert { p, tol: 1e-7 });
-        let vn = self.b.verts.len() - 1;
+        // At a pole both parts stay in the one vertex, each on its stretch of the pole's line.
+        let vn = match &ed.curve {
+            Some(c) => {
+                self.b.verts.push(GVert { p: c.at(t), tol: 1e-7 });
+                self.b.verts.len() - 1
+            }
+            None => ed.v0,
+        };
         self.b.edges.push(GEdge { curve: ed.curve.clone(), t0: t, t1: ed.t1, v0: vn, v1: ed.v1, tol: ed.tol, pcs: Vec::new() });
         let e2 = self.b.edges.len() - 1;
         let x = &mut self.b.edges[e];
@@ -1043,7 +1184,12 @@ impl<'a> Imp<'a> {
         for w in local.iter_mut() {
             rep(w);
         }
-        self.pcs.retain(|q, _| q.0 != e);
+        if ed.curve.is_none() {
+            let known: Vec<((usize, usize), (PCurve, f64))> = self.pcs.iter().filter(|x| x.0.0 == e).map(|(k, v)| ((e2, k.1), v.clone())).collect();
+            self.pcs.extend(known);
+        } else {
+            self.pcs.retain(|q, _| q.0 != e);
+        }
         e2
     }
 
@@ -1174,13 +1320,25 @@ impl<'a> Imp<'a> {
         }
         self.split_edge(e, t, wires);
         let vn = self.b.edges[e].v1;
-        let w = &wires[wi];
-        (0..w.len())
-            .find(|&j| {
-                let (x, xf) = w[j];
-                (if xf { self.b.edges[x].v0 } else { self.b.edges[x].v1 }) == vn
-            })
-            .ok_or_else(|| "seam: split lost".to_string())
+        let w = wires[wi].clone();
+        let starts: Vec<usize> = (0..w.len()).filter(|&j| {
+            let (x, xf) = w[j];
+            (if xf { self.b.edges[x].v0 } else { self.b.edges[x].v1 }) == vn
+        }).collect();
+        let off = |me: &mut Self, j: usize| {
+            let (x, xf) = w[j];
+            let pc = me.base_pc(x, f).0.clone();
+            red(ends(&pc, &me.b.edges[x], xf).0[dir] - c).abs()
+        };
+        match starts.as_slice() {
+            [] => Err("seam: split lost".to_string()),
+            [j] => Ok(*j),
+            // At a pole several uses start in the vertex.
+            _ => {
+                let far: Vec<(f64, usize)> = starts.iter().map(|&j| (off(self, j), j)).collect();
+                Ok(far.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0, |x| x.1))
+            }
+        }
     }
 
     /// Check the original loop before the new seam connects it to the
@@ -1202,6 +1360,57 @@ impl<'a> Imp<'a> {
                 dist(curve.at(t), surf.at(u, v)) > tol
             })
         })
+    }
+
+    /// Where the file cuts a face on a periodic surface open: its seam along a parameter line.
+    fn own_seam(&mut self, f: usize, wires: &[Vec<(usize, bool)>]) -> Option<(usize, f64)> {
+        let per = [self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod()];
+        let mut found = None;
+        for w in wires {
+            for &(e, fw) in w {
+                if !fw || !w.contains(&(e, false)) || self.b.edges[e].curve.is_none() {
+                    continue;
+                }
+                let pc = self.base_pc(e, f).0.clone();
+                let (t0, t1) = (self.b.edges[e].t0, self.b.edges[e].t1);
+                let q = [0.0, 0.5, 1.0].map(|x| pc.at(t0 + (t1 - t0) * x));
+                let dir = (0..2).find(|&d| per[d].is_some_and(|p| q.iter().all(|a| (a[d] - q[1][d]).abs() < 1e-9 * p)))?;
+                let off = |c: f64| { let x = c - q[1][dir]; (x - per_shift(x, per[dir])).abs() };
+                if found.is_some_and(|(d, c)| d != dir || off(c) > 1e-9 * per[dir].unwrap_or(0.0)) {
+                    return None;
+                }
+                found = Some((dir, q[1][dir]));
+            }
+        }
+        found
+    }
+
+    /// Seams for the loops winding round the surface: a band's, or a cap's to its pole.
+    fn seamed(&mut self, f: usize, wires: &mut Vec<Vec<(usize, bool)>>, vloops: &[usize]) -> R<()> {
+        let wind: Vec<[i64; 2]> = wires.iter().map(|w| self.chain(f, w).1).collect();
+        for dir in 0..2 {
+            let n = wind.iter().filter(|w| w[dir] != 0).count();
+            if n == 0 {
+                continue;
+            }
+            if wind.iter().any(|w| w[dir].abs() > 1 || (w[0] != 0 && w[1] != 0)) {
+                return Err("STEP: loop winds around twice".into());
+            }
+            if n > 2 {
+                return Err("STEP: more than two loops around".into());
+            }
+            let pole = if n == 1 {
+                let k = wind.iter().position(|w| w[dir] != 0).unwrap_or(0);
+                let (e, fw) = wires[k][0];
+                let pc = self.base_pc(e, f).0.clone();
+                let from = ends(&pc, &self.b.edges[e], fw).0[1 - dir];
+                self.pole(f, dir, from, (wind[k][dir] > 0) == (dir == 0), vloops)
+            } else {
+                None
+            };
+            return self.seam_face(f, wires, &wind, dir, pole);
+        }
+        Ok(())
     }
 
     /// Joins two loops winding once around the surface (in direction `dir`) with a seam, or
@@ -1241,6 +1450,9 @@ impl<'a> Imp<'a> {
         // from vertices where an edge may leave tangentially along the seam.
         let mut blocked: Vec<(f64, f64)> = forbidden.iter().map(|&(lo, hi)| (lo, hi)).collect();
         let mut ring_u: Option<f64> = None;
+        // A loop of one closed edge whose vertex other edges use: that vertex cannot move, and a
+        // seam from anywhere else would cut the edge in two.
+        let mut held: Vec<f64> = Vec::new();
         for wi in [Some(ia), if band { back_loop } else { None }].into_iter().flatten() {
             let w = wires[wi].clone();
             let ring = w.len() == 1 && {
@@ -1252,10 +1464,29 @@ impl<'a> Imp<'a> {
                 let u = ends(&pc, &self.b.edges[e], fw).0[dir];
                 if ring {
                     ring_u.get_or_insert(u);
+                } else if w.len() == 1 && held_on() {
+                    held.push(u);
                 } else {
                     blocked.push((u, u));
                 }
             }
+        }
+        // The seam from such a vertex, where no hole and no corner of the other loop is near.
+        // First of all the file's own seam, where all loops round the surface have a vertex on it.
+        let own = self.seam.filter(|s| s.0 == dir && held_on() && free(s.1)).map(|s| s.1).filter(|&c| {
+            [Some(ia), if band { back_loop } else { None }].into_iter().flatten().all(|wi| {
+                wires[wi].clone().into_iter().any(|(e, fw)| {
+                    let pc = self.base_pc(e, f).0.clone();
+                    red(ends(&pc, &self.b.edges[e], fw).0[dir] - c).abs() < 1e-9 * per
+                })
+            })
+        });
+        let at_held = own.or_else(|| held.iter().copied().find(|&u| {
+            blocked.iter().all(|&(lo, hi)| red(u - 0.5 * (lo + hi)).abs() > 0.5 * (hi - lo) + 1e-3 * per)
+                && held.iter().all(|&w| red(u - w).abs() < 1e-9 || red(u - w).abs() > 1e-3 * per)
+        }));
+        if at_held.is_none() {
+            blocked.extend(held.iter().map(|&u| (u, u)));
         }
         // An old seam still references both end vertices until compaction.
         // Reuse aligned ends without moving either vertex or splitting a rim.
@@ -1294,13 +1525,16 @@ impl<'a> Imp<'a> {
                 return Err("seam: a hole crosses the end of a closed B-spline surface".into());
             }
             c
+        } else if let Some(u) = at_held {
+            u
         } else if blocked.is_empty() {
             ring_u.unwrap_or(0.0)
         } else {
             let mut iv: Vec<(f64, f64)> = blocked.iter().map(|&(lo, hi)| (lo.rem_euclid(per), lo.rem_euclid(per) + (hi - lo))).collect();
             iv.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut best = (f64::NEG_INFINITY, 0.0);
-            let mut reach = iv[0].1;
+            // What the ranges that run over the end of the turn cover at its start.
+            let mut reach = iv.iter().map(|x| x.1 - per).fold(iv[0].1, f64::max);
             for k in 0..iv.len() {
                 reach = reach.max(iv[k].1);
                 let next = if k + 1 < iv.len() { iv[k + 1].0 } else { iv[0].0 + per };
@@ -1419,6 +1653,11 @@ pub fn import(src: &[u8]) -> R<GBrep> {
     read(src, None).map(fans_apart)
 }
 
+/// IGES: B-rep solids, and loose surfaces sewn into solids; refused where they do not close.
+pub fn import_iges(src: &[u8]) -> R<GBrep> {
+    igesin::import(src).map(fans_apart)
+}
+
 /// Parts of a solid that touch in a point get a vertex each there: every vertex is a manifold one
 /// for the operations.
 fn fans_apart(mut g: GBrep) -> GBrep {
@@ -1466,7 +1705,7 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     for (id, e) in file.numbered() {
         contexts.observe(&file, e)?;
         let shell = match e.name() {
-            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => e.args().get(1).ok_or("STEP: missing shell")?,
+            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
             "MAPPED_ITEM" | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                 assembly = true;
                 continue;
@@ -1475,7 +1714,7 @@ fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
                 assembly = true;
                 continue;
             }
-            "FACETED_BREP" | "CSG_SOLID" | "EXTRUDED_AREA_SOLID" | "REVOLVED_AREA_SOLID" => {
+            "CSG_SOLID" | "EXTRUDED_AREA_SOLID" | "REVOLVED_AREA_SOLID" => {
                 return Err(format!("STEP: solid {} unsupported", e.name()));
             }
             _ if e.has("SOLID_MODEL") || e.has("FACETED_BREP") || e.has("BREP_WITH_VOIDS") => {
@@ -1540,32 +1779,50 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
     Ok(body)
 }
 
-/// The solids as the file has them; where that cannot be read, with its poor edges recomputed.
+/// Faces in reading order, each with the vertices that bound it without an edge.
+type Faces = Vec<(usize, Vec<usize>)>;
+
 fn read_shells(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
-    let again = Imp::new(im.f, im.len, im.ang, im.tol);
-    let first = read_shells_once(im, shells_in, false);
-    match first {
-        Err(e) if heal::on() => read_shells_once(again, shells_in, true).map_err(|_| e),
-        r => r,
-    }
+    read_with(im, &|im| load_shells(im, shells_in))
 }
 
-fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool) -> R<GBrep> {
+/// The solids as the file has them; where that cannot be read, with its poor edges recomputed;
+/// where the faces do not determine them, with edges that miss each other on a face joined there.
+fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
+    let (file, len, ang, tol) = (im.f, im.len, im.ang, im.tol);
+    let once = |mut im: Imp<'_>, heal: bool| {
+        let faces = load(&mut im)?;
+        finish(im, faces, heal)
+    };
+    let first = once(im, false);
+    let Err(e) = first else { return first };
+    if !heal::on() {
+        return Err(e);
+    }
+    let healed = once(Imp::new(file, len, ang, tol), true);
+    if healed.is_ok() || !e.contains("not closed in parameter space") || std::env::var_os("BZK_NO_JOIN").is_some() {
+        return healed.map_err(|_| e);
+    }
+    let mut im = Imp::new(file, len, ang, tol);
+    im.joined = true;
+    once(im, false).map_err(|x| {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("joined: {x}");
+        }
+        e
+    })
+}
+
+fn load_shells(im: &mut Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<Faces> {
     let file = im.f;
-    let mut all_faces: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut all_faces: Faces = Vec::new();
     for sh in shells_in {
         let mut face_ids = Vec::new();
         for &(fid, ori) in sh {
             let fe = file.get(fid).ok_or("STEP: face missing")?;
-            let a = fe.part("ADVANCED_FACE").or_else(|| fe.part("FACE_SURFACE")).ok_or_else(|| format!("STEP: face {} unsupported", fe.name()))?;
-            let a = a.get(..4).ok_or("STEP: incomplete face")?;
-            let surf = im.surface(&a[2])?;
-            let same = a[3].flag().ok_or("STEP: face sense")?;
-            // A spline that is a plane, a cylinder and so on in truth is taken as such.
-            let (surf, same) = match crate::gcanon::elementary(&surf, 1e-8).filter(|_| std::env::var_os("BZK_NO_CANON").is_none()) {
-                Some((c, opposite)) => (c, same ^ opposite),
-                None => (surf, same),
-            };
+            let flat = fe.part("FACE").filter(|_| !fe.has("FACE_SURFACE"));
+            let a = fe.part("ADVANCED_FACE").or_else(|| fe.part("FACE_SURFACE")).or(flat).ok_or_else(|| format!("STEP: face {} unsupported", fe.name()))?;
+            let a = a.get(..if flat.is_some() { 2 } else { 4 }).ok_or("STEP: incomplete face")?;
             let mut wires = Vec::new();
             let mut vloops = Vec::new();
             for b in a[1].list().ok_or("STEP: bounds")? {
@@ -1574,6 +1831,26 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
                     Err(v) => vloops.push(v),
                 }
             }
+            let (surf, same) = if flat.is_some() { (im.polygon_plane(&wires)?, true) } else {
+                im.near.clear();
+                for &(e, _) in wires.iter().flatten() {
+                    let ed = &im.b.edges[e];
+                    if let Some(c) = &ed.curve {
+                        im.near.extend((0..=4).map(|i| c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 4.0)));
+                    }
+                }
+                let (surf, forward) = im.surface(&a[2])?;
+                let same = a[3].flag().ok_or("STEP: face sense")? == forward;
+                match im.turned_circle(&surf, &a[2], &a[1]) {
+                    Some((ball, opposite)) => (ball, same ^ opposite),
+                    None => (surf, same),
+                }
+            };
+            // A spline that is a plane, a cylinder and so on in truth is taken as such.
+            let (surf, same) = match crate::gcanon::elementary(&surf, 1e-8).filter(|_| std::env::var_os("BZK_NO_CANON").is_none()) {
+                Some((c, opposite)) => (c, same ^ opposite),
+                None => (surf, same),
+            };
             // Orientation relative to the surface normal.
             let rev = !same ^ !ori;
             if !same {
@@ -1597,6 +1874,12 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
         im.b.solids.push(vec![si]);
         all_faces.extend(face_ids);
     }
+    Ok(all_faces)
+}
+
+/// Faces with their edges in space: seams and poles, parameter curves, tolerances, and the check
+/// that they close.
+fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
     if all_faces.len() == 1 && all_faces[0].1.is_empty() {
         if let Some(full) = closed::rebuild(&im.b) {
             return Ok(full);
@@ -1647,15 +1930,20 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
     for (fi, vloops) in all_faces {
         {
             let mut wires = std::mem::take(&mut im.b.faces[fi].wires);
-            if wires.is_empty() {
-                return Err("STEP: face without edge loops unsupported".into());
-            }
             let periodic = im.b.faces[fi].surf.uperiod().is_some() || im.b.faces[fi].surf.vperiod().is_some();
+            let given = !wires.is_empty();
+            im.seam = None;
             if periodic {
+                im.seam = im.own_seam(fi, &wires);
                 wires = drop_seams(wires);
-                if wires.is_empty() {
-                    return Err("STEP: face bounded by its seam only".into());
+            }
+            if wires.is_empty() {
+                if !(periodic && open::on()) {
+                    return Err(if given { "STEP: face bounded by its seam only" } else { "STEP: face without edge loops unsupported" }.into());
                 }
+                wires = vec![im.whole(fi, &vloops)?];
+                im.b.faces[fi].wires = wires;
+                continue;
             }
             if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) {
                 im.fix_singular(fi, &mut wires);
@@ -1664,38 +1952,29 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
                 im.fix_spline_poles(fi, &mut wires);
             }
             if periodic {
-                let wind: Vec<[i64; 2]> = wires.iter().map(|w| im.chain(fi, w).1).collect();
-                for dir in 0..2 {
-                    let n = wind.iter().filter(|w| w[dir] != 0).count();
-                    if n == 0 {
-                        continue;
+                for wire in &wires {
+                    if im.chain(fi, wire).1 != [0, 0] && im.detached_loop(fi, wire) {
+                        return Err("STEP: a winding boundary is detached from its surface".into());
                     }
-                    if wind.iter().any(|w| w[dir].abs() > 1 || (w[0] != 0 && w[1] != 0)) {
-                        return Err("STEP: loop winds around twice".into());
-                    }
-                    let surf = &im.b.faces[fi].surf;
-                    let pole = if n == 1 {
-                        let sgn = wind.iter().find(|w| w[dir] != 0).unwrap()[dir];
-                        match (surf, dir) {
-                            (Surface::Sphere(..), 0) => Some((if sgn > 0 { PI / 2.0 } else { -PI / 2.0 }, vloops.first().copied())),
-                            (Surface::Cone(_, r, a), 0) => Some((-r / a.sin(), vloops.first().copied())),
-                            (Surface::Nurbs(ns), _) => im.spline_pole(ns, dir, sgn, vloops.first().copied()),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    if n > 2 {
-                        return Err("STEP: more than two loops around".into());
-                    }
-                    for (wire, winding) in wires.iter().zip(&wind) {
-                        if winding[dir] != 0 && im.detached_loop(fi, wire) {
-                            return Err("STEP: a winding boundary is detached from its surface".into());
-                        }
-                    }
-                    im.seam_face(fi, &mut wires, &wind, dir, pole)?;
-                    break;
                 }
+                let seamed = im.seamed(fi, &mut wires, &vloops);
+                let rest = seamed.is_ok() && im.inside_out(fi, &wires) && !im.folded_any(fi, &wires);
+                if open::on() && (seamed.is_err() || rest) {
+                    match (im.cut_open(fi, wires.clone(), &vloops), seamed) {
+                        (Ok(regions), _) => {
+                            im.take_regions(fi, regions)?;
+                            continue;
+                        }
+                        (Err(_), Err(e)) => return Err(e),
+                        // An open surface has no rest: the sense is wrong, see below.
+                        (Err(_), Ok(())) => {}
+                    }
+                } else {
+                    seamed?;
+                }
+            }
+            if open::on() {
+                im.set_sense(fi, &mut wires);
             }
             im.b.faces[fi].wires = wires;
         }
@@ -1717,7 +1996,7 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
         let mut chained = Vec::new();
         for w in &wires {
             let (mut sh, mut wind, mut gap) = im.chain(fi, w);
-            if gap > 1e-4 && snap_on() && im.snap_wire(fi, w) {
+            if gap > 1e-4 && (im.joined || snap_on()) && im.snap_wire(fi, w) {
                 (sh, wind, gap) = im.chain(fi, w);
             }
             if wind != [0, 0] && !(w.iter().any(|u| w.iter().filter(|x| x.0 == u.0).count() == 2)) {
@@ -1841,94 +2120,11 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
         ed.tol = ed.tol.max(dev * 1.5);
         ed.pcs.push((fi, p1, p2));
     }
-    // On a closed B-spline surface every parameter curve must lie in the surface's domain (it is
-    // not periodic beyond it in OCCT): the face's curves move by whole periods into it.
+    // On a closed B-spline surface, or one swept or turned from a closed spline, every parameter
+    // curve must lie in the surface's domain (it is not periodic beyond it in OCCT): the face's
+    // curves move by whole periods into it.
     for fi in 0..im.b.faces.len() {
-        let Surface::Nurbs(ns) = &im.b.faces[fi].surf else { continue };
-        let mut doms = [ns.ku.domain(), ns.kv.domain()];
-        let closed = [ns.uclosed, ns.vclosed];
-        if !closed[0] && !closed[1] {
-            continue;
-        }
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for ed in &im.b.edges {
-            for (f, p1, p2) in &ed.pcs {
-                if *f != fi {
-                    continue;
-                }
-                for pc in std::iter::once(p1).chain(p2.iter()) {
-                    for i in 0..=16 {
-                        let q = pc.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 16.0);
-                        for d in 0..2 {
-                            lo[d] = lo[d].min(q[d]);
-                            hi[d] = hi[d].max(q[d]);
-                        }
-                    }
-                }
-            }
-        }
-        let mut sh = [0.0; 2];
-        for d in 0..2 {
-            let (a, b) = doms[d];
-            let per = b - a;
-            let eps = 1e-9 * per.max(1e-300);
-            if closed[d] {
-                sh[d] = per * ((a - eps - lo[d]) / per).ceil();
-            }
-            let force = std::env::var_os("BZK_FORCE_RESEAM").is_some();
-            if closed[d] && (force || lo[d] + sh[d] < a - eps || hi[d] + sh[d] > b + eps) && hi[d] - lo[d] < per * (1.0 - 1e-6) && reseam_on() {
-                // The face spans the domain's end but not a whole period: the surface starts anew
-                // in the middle of the face's free gap.
-                let c0 = 0.5 * (hi[d] - per + lo[d]);
-                let c = c0 - per * ((c0 - a) / per).floor();
-                let ns = match &im.b.faces[fi].surf { Surface::Nurbs(ns) => ns, _ => unreachable!() };
-                if let Some(nn) = ns.reseamed(d, c) {
-                    let check = (0..=8).all(|i| {
-                        (0..=8).all(|jj| {
-                            let t = [a + per * i as f64 / 8.0, 0.0];
-                            let (od, other) = (1 - d, ns_dom(ns, 1 - d));
-                            let o = other.0 + (other.1 - other.0) * jj as f64 / 8.0;
-                            let tt = t[0] + if t[0] < c { per } else { 0.0 };
-                            let (p0, p1) = if d == 0 {
-                                (ns.d1(t[0], o).0, nn.d1(tt, o).0)
-                            } else {
-                                (ns.d1(o, t[0]).0, nn.d1(o, tt).0)
-                            };
-                            let _ = od;
-                            dist(p0, p1) <= 1e-9 * (1.0 + crate::geom::len(p0))
-                        })
-                    });
-                    if check {
-                        doms[d] = (c, c + per);
-                        sh[d] = per * ((c - eps - lo[d]) / per).ceil();
-                        im.b.faces[fi].surf = Surface::Nurbs(Box::new(nn));
-                        if lo[d] + sh[d] >= c - eps && hi[d] + sh[d] <= c + per + eps {
-                            continue;
-                        }
-                    }
-                }
-            }
-            let (a, b) = doms[d];
-            if lo[d] + sh[d] < a - eps || hi[d] + sh[d] > b + eps {
-                if std::env::var_os("BZK_DEBUG_SEAM").is_some() {
-                    eprintln!("seam face {fi} dir {d}: dom {a}..{b} closed {} lo {} hi {} sh {}", closed[d], lo[d], hi[d], sh[d]);
-                }
-                return Err("STEP: a face crosses the end of a closed B-spline surface".into());
-            }
-        }
-        if sh != [0.0, 0.0] {
-            for ed in &mut im.b.edges {
-                for (f, p1, p2) in &mut ed.pcs {
-                    if *f == fi {
-                        *p1 = p1.shifted(sh[0], sh[1]);
-                        if let Some(p) = p2.as_mut() {
-                            *p = p.shifted(sh[0], sh[1]);
-                        }
-                    }
-                }
-            }
-        }
+        im.into_domain(fi)?;
     }
     // Edges on planes have no stored parameter curve (the projection is used): their
     // tolerance covers the distance to the plane.
@@ -1978,6 +2174,85 @@ fn read_shells_once(mut im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], heal: bool)
     }
     crate::gcheck::check_closure(&im.b, crate::gcheck::Closure::Import)?;
     Ok(im.b)
+}
+
+impl Imp<'_> {
+    /// Moves the parameter curves of a face on a closed spline into the spline's domain; where the
+    /// face lies across its end, the spline starts anew in the middle of the face's free gap.
+    fn into_domain(&mut self, fi: usize) -> R<()> {
+        let closed = closed_spline(&self.b.faces[fi].surf);
+        if closed == [None, None] {
+            return Ok(());
+        }
+        let edges: crate::fxhash::FxSet<usize> = self.b.faces[fi].wires.iter().flatten().map(|u| u.0).collect();
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let mut twice = false;
+        for &e in &edges {
+            let ed = &self.b.edges[e];
+            for (_, p1, p2) in ed.pcs.iter().filter(|p| p.0 == fi) {
+                twice |= p2.is_some();
+                for pc in std::iter::once(p1).chain(p2.iter()) {
+                    for i in 0..=16 {
+                        let q = pc.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 16.0);
+                        for d in 0..2 {
+                            lo[d] = lo[d].min(q[d]);
+                            hi[d] = hi[d].max(q[d]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut sh = [0.0; 2];
+        for d in 0..2 {
+            let Some((mut a, mut b)) = closed[d] else {
+                // Across it, an edge that leaves the surface by more than rounding is a poor one.
+                if let Surface::Nurbs(ns) = &self.b.faces[fi].surf {
+                    let (a, b) = ns_dom(ns, d);
+                    let eps = 1e-6 * (b - a);
+                    if lo[d] < a - eps || hi[d] > b + eps {
+                        return Err("STEP: an edge leaves its spline surface".into());
+                    }
+                }
+                continue;
+            };
+            let per = b - a;
+            let eps = 1e-9 * per.max(1e-300);
+            sh[d] = per * ((a - eps - lo[d]) / per).ceil();
+            let out = |a: f64, b: f64, sh: f64| lo[d] + sh < a - eps || hi[d] + sh > b + eps;
+            if out(a, b, sh[d]) && hi[d] - lo[d] < per * (1.0 - 1e-6) && reseam_on() {
+                let c0 = 0.5 * (hi[d] - per + lo[d]);
+                let c = c0 - per * ((c0 - a) / per).floor();
+                if let Some(s) = open::started_at(&self.b.faces[fi].surf, d, c) {
+                    (a, b) = (c, c + per);
+                    sh[d] = per * ((c - eps - lo[d]) / per).ceil();
+                    self.b.faces[fi].surf = s;
+                }
+            }
+            if out(a, b, sh[d]) {
+                if std::env::var_os("BZK_DEBUG_SEAM").is_some() {
+                    eprintln!("seam face {fi} dir {d}: dom {a}..{b} lo {} hi {} sh {}", lo[d], hi[d], sh[d]);
+                }
+                return Err("STEP: a face crosses the end of a closed B-spline surface".into());
+            }
+        }
+        if sh != [0.0, 0.0] {
+            for &e in &edges {
+                for (_, p1, p2) in self.b.edges[e].pcs.iter_mut().filter(|p| p.0 == fi) {
+                    *p1 = p1.shifted(sh[0], sh[1]);
+                    if let Some(p) = p2.as_mut() {
+                        *p = p.shifted(sh[0], sh[1]);
+                    }
+                }
+            }
+        }
+        // A face within the spline's domain has no use for its going on beyond it.
+        if let (false, Surface::Extrusion(c, _) | Surface::Revolution(c, ..)) = (twice, &mut self.b.faces[fi].surf) {
+            if let Curve::Nurbs(n) = &mut **c {
+                n.periodic = false;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A seam the file already has (an edge used forwards and backwards in one loop of a face on a

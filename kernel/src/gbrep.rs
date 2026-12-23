@@ -262,6 +262,18 @@ fn w_ax(s: &mut String, a: &Ax) {
     let _ = write!(s, "{:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e} {:e}", a.o[0], a.o[1], a.o[2], a.z[0], a.z[1], a.z[2], a.x[0], a.x[1], a.x[2], a.y[0], a.y[1], a.y[2]);
 }
 
+/// A closed cubic with clamped ends and double inner knots: OCCT's periodic form of it exists.
+pub(crate) fn periodic_form(n: &Nurbs) -> bool {
+    n.periodic && n.kn.deg == 3 && !n.rational && {
+        let (_, ms) = n.kn.distinct();
+        ms.len() >= 2 && ms[0] == 4 && ms[ms.len() - 1] == 4 && ms[1..ms.len() - 1].iter().all(|&m| m == 2) && {
+            let (a, b) = n.kn.domain();
+            let (d0, d1) = (n.d1(a).1, n.d1(b).1);
+            dist(d0, d1) < 1e-6 * len(d0).max(1e-300)
+        }
+    }
+}
+
 pub fn write_curve(s: &mut String, c: &Curve) {
     match c {
         Curve::Line { p, d } => {
@@ -277,11 +289,7 @@ pub fn write_curve(s: &mut String, c: &Curve) {
             w_ax(s, ax);
             let _ = writeln!(s, " {:e} {:e}", a, b);
         }
-        Curve::Nurbs(n) if n.periodic && n.kn.deg == 3 && !n.rational && {
-            let (_, ms) = n.kn.distinct();
-            ms.len() >= 2 && ms[0] == 4 && ms[ms.len() - 1] == 4 && ms[1..ms.len() - 1].iter().all(|&m| m == 2)
-        } =>
-        {
+        Curve::Nurbs(n) if periodic_form(n) => {
             // A closed C1 cubic (clamped ends, double inner knots) as OCCT's periodic form: every
             // knot double, the poles without the shared end point.
             let (ks, _) = n.kn.distinct();
