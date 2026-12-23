@@ -11,15 +11,18 @@ development set (99 fresh ABC models).
   STEP repair, IGES (`iges.rs`). 239 unit tests pass (before the last import change, whose output is byte-identical on three files).
 - | native, against native OCCT 7.6 | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean |
   |---|---|---|---|---|---|
-  | dev (2013) | 1659/1670 | 258/343 | 25 | 71 | 19.3x |
-  | dev2 (1809) | 1513/1527 | 210/282 | 13 | 73 | 15.5x |
+  | dev (2013) | 1696/1714 | 221/299 | 25 | 71 | 19.0x |
+  | dev2 (1809) | 1554/1571 | 169/238 | 13 | 73 | 15.3x |
   | dev3 (1731) | 1401/1432 | 216/299 | 46 | 68 | 20.8x |
   | holdout (1700) | 1368/1421 | 179/279 | 38 | 115 | 20.0x |
   Tables by category at the end of results.md. Below 10x: drafts and concave blends (5x to 9x). Totals are lowest for import (3x to 7x) and drafts.
 - Third development set dev3: 93 fresh models, 1731 cases (`BENCH_SET=dev3`, fetched with `python3 corpus/fetch.py --dev3`).
 - Checks repaired for all kernels (results.md): blends judged over their whole run, mesh complaints confirmed at finer meshes, missed volumes
   measured a second time along the edges (`bench/tools/edgevol`, `bench/results/edge-refs.json`).
-- Next: finish judging the OCCT baselines again, warm WebAssembly over the corpus, clean timings; then import refusals of shells that do not close,
+- Acceptance test for the drop-in: Bezier's own suite with bzk in place of OCCT (1912 tests, results.md "What Bezier asks of its kernel").
+  The adapter (58 of 65 methods on 2026-12-14) is not in the public Bezier repository; it is needed here, or a new one is written.
+- OCCT's results for dev and dev2 are judged again (n4 runs), the holdout's are still running, its row above has the old ones.
+- Next: warm WebAssembly over the corpus, clean timings; then import refusals of shells that do not close,
   drafts and concave blends, wrong results 2710 and dev2 3955 (12 holes), dev3 578 and 1244 (mesh).
 - Moving, drafting and removing faces works on any solid (`gedit.rs`, `gextend.rs`): 424 of the 429 cases native OCCT
   solves on dev and dev2, 181 of its 220 failures; holdout 161 of 164 and 71 of 103. 16x to 18x geo. mean.

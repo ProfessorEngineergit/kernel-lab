@@ -1,0 +1,4 @@
+// agg.cjs ours occt: only totals per category, no case names
+const fs=require("fs");const rd=f=>new Map(fs.readFileSync(f,"utf8").trim().split("\n").map(JSON.parse).map(r=>[r.id,r]));const a=rd(process.argv[2]),o=rd(process.argv[3]);const C={};
+for(const [id,r] of a){const q=o.get(id);for(const k of [r.category,"ALL"]){const c=C[k]??={n:0,occt:0,kept:0,fail:0,bey:0,wrong:0,ref:0,l:[],t:0,q:0};c.n++;if(q?.pass){c.occt++;if(r.pass)c.kept++}else if(q){c.fail++;if(r.pass)c.bey++}if(!r.pass)r.unsupported?c.ref++:c.wrong++;if(r.pass&&q?.pass&&r.ms&&q.ms){c.l.push(Math.log(q.ms/r.ms));c.t+=r.ms;c.q+=q.ms}}}
+for(const [k,c] of Object.entries(C).sort((x,y)=>(x[0]=="ALL")-(y[0]=="ALL")))console.log("| "+[k,c.n,`${c.kept}/${c.occt}`,`${c.bey}/${c.fail}`,c.wrong,c.ref,Math.exp(c.l.reduce((s,x)=>s+x,0)/c.l.length).toFixed(1)+"x",(c.q/c.t).toFixed(1)+"x"].join(" | ")+" |");

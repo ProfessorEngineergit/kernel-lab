@@ -1,0 +1,40 @@
+diff --git a/packages/kernel/src/occt-kernel.ts b/packages/kernel/src/occt-kernel.ts
+index bb8486e..925f317 100644
+--- a/packages/kernel/src/occt-kernel.ts
++++ b/packages/kernel/src/occt-kernel.ts
+@@ -929,7 +929,34 @@ export async function createOcctKernel(
+   } = {},
+ ): Promise<GeometryKernel> {
+   const occt = await loadOcct(options);
+-  return new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
++  const made = new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
++  return process.env.KERNEL_REC ? recorded(made) : made;
++}
++
++/** Local measurement only: one line per call (method, whether it succeeded, time, short arguments). */
++function recorded(k: any): any {
++  const { appendFileSync } = (process as any).getBuiltinModule('node:fs');
++  const file = `${process.env.KERNEL_REC}/${process.pid}.jsonl`;
++  const brief = (x: any): any => {
++    try {
++      const t = JSON.stringify(x, (_, v) => (ArrayBuffer.isView(v) ? `bytes${(v as any).length}` : v));
++      return t === undefined ? null : t.length > 1500 ? `${t.slice(0, 1500)}...` : t;
++    } catch { return '?'; }
++  };
++  return new Proxy(k, {
++    get(t, m) {
++      const f = t[m];
++      if (typeof f !== 'function') return f;
++      return (...a: any[]) => {
++        const t0 = performance.now();
++        const r = f.apply(t, a);
++        return r instanceof Promise ? r.then((v: any) => {
++          appendFileSync(file, `${JSON.stringify({ m, ok: v?.ok ?? true, ms: performance.now() - t0, a: a.map(brief), e: v?.ok === false ? brief(v.error) : undefined })}\n`);
++          return v;
++        }) : r;
++      };
++    },
++  });
+ }
+ 
+ export type { OcctLoadOptions } from './wasm.js';

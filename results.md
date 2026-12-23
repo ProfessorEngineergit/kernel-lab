@@ -5053,3 +5053,75 @@ again. dev3 is judged alike for both.
 - Not fixed, by the numbers: ctc_02 is open by 1.3e-5 of its box (limit 6e-6), its arcs lie 7.4e-4 off their faces; 2076 by 9.8e-5, the common
   curve of two of its faces has a corner. Limits stay as they are. Native OCCT gets no solid from ctc_02 either.
 - Confirming meshes of the checker may take a minute at most (2710 cut-12 took many). Without an answer the complaint stands.
+
+### 2026-12-23: OCCT's results judged again with the repaired checks
+
+Same bzk runs as above (build m7), native OCCT 7.6 judged with today's checks. OCCT gains 44 cases on each set, mostly blends and splits.
+
+**dev**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 111 | 108/108 | 2/3 | 0 | 1 | 18.1x | 7.7x |
+| step | 105 | 100/104 | 1/1 | 4 | 0 | 26.6x | 16.1x |
+| mesh | 105 | 99/105 | 0/0 | 6 | 0 | 15.5x | 11.5x |
+| fillet | 79 | 66/66 | 10/13 | 0 | 3 | 22.4x | 9.6x |
+| chamfer | 74 | 61/61 | 8/13 | 0 | 5 | 23.3x | 6.8x |
+| fillet-in | 50 | 45/45 | 3/5 | 0 | 2 | 6.8x | 6.1x |
+| chamfer-in | 50 | 43/43 | 4/7 | 1 | 2 | 7.2x | 8.5x |
+| offset | 249 | 141/141 | 97/108 | 0 | 11 | 40.6x | 15.3x |
+| remove | 52 | 52/52 | 0/0 | 0 | 0 | 42.0x | 38.5x |
+| draft | 50 | 30/30 | 17/20 | 0 | 3 | 7.0x | 2.6x |
+| split | 214 | 197/203 | 6/11 | 8 | 3 | 13.2x | 9.7x |
+| cut12 | 107 | 102/103 | 3/4 | 2 | 0 | 21.0x | 25.2x |
+| boolean | 634 | 582/583 | 44/51 | 4 | 4 | 19.5x | 19.8x |
+| shell | 109 | 46/46 | 26/63 | 0 | 37 | 14.4x | 4.5x |
+| extrude | 9 | 9/9 | 0/0 | 0 | 0 | 11.9x | 7.5x |
+| revolve | 6 | 6/6 | 0/0 | 0 | 0 | 24.3x | 6.4x |
+| loft | 3 | 3/3 | 0/0 | 0 | 0 | 39.1x | 8.0x |
+| sweep | 2 | 2/2 | 0/0 | 0 | 0 | 17.3x | 4.7x |
+| transform | 3 | 3/3 | 0/0 | 0 | 0 | 11.1x | 10.6x |
+| rebuild | 1 | 1/1 | 0/0 | 0 | 0 | 92.6x | 92.6x |
+| ALL | 2013 | 1696/1714 | 221/299 | 25 | 71 | 19.0x | 15.8x |
+
+**dev2**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 99 | 99/99 | 0/0 | 0 | 0 | 17.5x | 6.1x |
+| step | 99 | 96/97 | 2/2 | 1 | 0 | 24.3x | 9.7x |
+| mesh | 99 | 94/99 | 0/0 | 5 | 0 | 12.0x | 6.4x |
+| fillet | 66 | 51/53 | 7/13 | 1 | 7 | 15.5x | 6.8x |
+| chamfer | 66 | 46/48 | 8/18 | 1 | 11 | 15.1x | 6.1x |
+| fillet-in | 47 | 44/45 | 2/2 | 0 | 1 | 5.8x | 4.2x |
+| chamfer-in | 47 | 44/45 | 2/2 | 0 | 1 | 6.3x | 4.0x |
+| offset | 219 | 143/143 | 62/76 | 0 | 14 | 39.3x | 58.8x |
+| remove | 44 | 41/42 | 1/2 | 0 | 2 | 25.6x | 25.1x |
+| draft | 40 | 26/26 | 14/14 | 0 | 0 | 8.1x | 6.3x |
+| split | 198 | 188/189 | 7/9 | 2 | 1 | 11.2x | 8.3x |
+| cut12 | 99 | 92/92 | 5/7 | 1 | 1 | 17.3x | 17.9x |
+| boolean | 588 | 549/551 | 35/37 | 2 | 2 | 14.3x | 17.9x |
+| shell | 98 | 41/42 | 24/56 | 0 | 33 | 13.7x | 40.8x |
+| ALL | 1809 | 1554/1571 | 169/238 | 13 | 73 | 15.3x | 15.8x |
+
+Tables: `node bench/src/totals.cjs ours.jsonl occt.jsonl` (totals only, no case names, also for the holdout).
+
+### 2026-12-23: smaller steps
+
+- Display: a boundary that runs past a corner and back beside itself can cross in the parameter plane by less than the edges are exact. No
+  triangulation has both sides; such a spike is mirrored at its axis, in the parameter plane only, if nothing moves by more than the deflection
+  (`tess::unfold`). dev3 1244 was refused, now 2688 triangles, closed, no crossings. Tried first: turning spikes before sampling the edges more
+  densely (changed 2765, which only needs denser edges), so the order is denser edges, then spikes.
+- The fallback for crossing boundaries used the labelled mesh (218000 triangles for 1244); now the plain mesh with denser edges. 1602 119 -> 32 ms.
+  All other display meshes of the development sets are byte-identical.
+- Import: offset splines evaluate each line once instead of three times (1244 335 -> 280 ms), the search for common points stops when its steps no
+  longer shrink (dev2 3691 235 -> 170 ms). Status unchanged on 311 models, volumes equal to 1e-12.
+
+### 2026-12-23: what Bezier asks of its kernel
+
+Bezier's own suite (public main 784182a, OCCT) passes here: 1912 tests in 78 s. All tests get the kernel from one function, so a kernel put in its
+place is measured by them directly: this is the acceptance test for the drop-in. `bench/bezier/record-calls.patch` writes down every call
+(`KERNEL_REC=<dir>`). packages/kernel, packages/core and apps/studio: 1002 tests, 7318 calls, 59 methods. Most used: dispose 1344, bounds 699,
+measureFaces 673, extrude 596, describeFaces 557, partition 438, tessellate 427, extractEdges 273, solidFaceGroups 260, massProperties 233,
+revolve 192, cut 127, fuse 62, importStep 55, fillet 39, chamfer 20, resizeCylinder 18, moveParts 15. Of OCCT's time cuts take 62 s, meshes 7.7 s,
+mass properties 6.4 s, intersections 4.5 s.
