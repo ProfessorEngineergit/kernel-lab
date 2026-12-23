@@ -392,3 +392,29 @@ convex method and turns the result back, so runs, corners and ends have one impl
 **What a run is.** A blend goes on over every edge that continues it smoothly between faces that continue its two faces,
 and ends where another sharp edge joins. The benchmark now holds both kernels to this definition.
 
+
+## Free-form neighbours: walk the edge, do not intersect surfaces (2026-12-23)
+Three operations needed a curve or surface that has no closed form beside free-form faces. They share one
+pattern: the old edge says which place is meant, a small Newton system says exactly where it is, an
+adaptive cubic fit writes it down, and the deviation is measured between the fit's own points.
+- **Blends along any smooth edge** (`gfillet_chain/free.rs`): in the plane across the edge at x, the centre of the
+  ball that touches both faces. The contacts and the arc between them are the sections of the blend; spans are halved
+  only where the fit misses. A radius r(x) tilts the sections by the centre's own motion. Elementary
+  faces keep their exact planes, cylinders and tori.
+- **Moved faces beside splines** (`gedit.rs`): the new edge is the point on both surfaces in planes across the
+  old one, each found from its neighbour's.
+- **Shells by their walls** (`gshell_hollow.rs`): the hollow of a solid is the set of points at least t from every kept face.
+  Each kept face, concave edge and concave corner gives a wall (moved face, pipe, ball); walls meet in curves, and a
+  piece of a curve is an edge of the hollow exactly where no other kept face is nearer than t. Nothing depends on the
+  solid's arrangement of edges, so faces may vanish or be cut in two. A free-form wall keeps the face it
+  came from: distances are asked of that face, never of the fitted offset. Used where moving the faces
+  one by one fails, being slower.
+
+## Reading files as they are (2026-12-23)
+STEP files disagree with themselves: edges lie up to 1e-2 off their faces. The order of attempts is
+(1) as written, (2) edges recomputed as the faces' common curve where the faces do meet, (3) ends of parameter curves
+joined where only the wire in the parameter plane misses. The closure test at the end is the same for
+all three and is never widened. Volumes of such files are a matter of reading; `bench/tools/edgevol` tells
+a reading that follows the edges from one that follows OCCT's parameter curves.
+IGES (`iges.rs`, `stepin/iges*.rs`) goes the same way after sewing: free edges of trimmed surfaces are paired
+by their course in space, the rest is the STEP reader's own machinery.
