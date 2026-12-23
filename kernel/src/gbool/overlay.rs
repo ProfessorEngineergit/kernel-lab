@@ -367,7 +367,20 @@ impl<'a> Overlay<'a> {
                 return Err("overlay: a face that is not elementary".into());
             }
         }
-        let tol = g.iter().flat_map(|g| g.verts.iter().map(|v| v.tol).chain(g.edges.iter().map(|e| e.tol))).fold(0.0, f64::max);
+        let ebox = g.map(|g| g.edges.iter().map(box_of_edge).collect::<Vec<_>>());
+        let fbox = g.map(|g| (0..g.faces.len()).map(|f| box_of_face(g, f)).collect::<Vec<_>>());
+        // The accuracy of what can meet the other solid: how far an edge elsewhere lies off its
+        // faces does not matter (BZK_NO_LOCAL_TOL: of everything).
+        let all = |s: usize| g[s].verts.iter().map(|v| v.tol).chain(g[s].edges.iter().map(|e| e.tol)).fold(0.0, f64::max);
+        let near = |s: usize| {
+            let m = 1e-3 * scale;
+            g[s].edges.iter().enumerate().fold(0.0f64, |t, (e, ed)| {
+                let hit = ebox[s][e].as_ref().is_none_or(|x| fbox[1 - s].iter().any(|y| meets(x, y, m)));
+                if hit { t.max(ed.tol).max(g[s].verts[ed.v0].tol).max(g[s].verts[ed.v1].tol) } else { t }
+            })
+        };
+        let tol = if crate::budget::env_on!("BZK_NO_LOCAL_TOL") { all(0).max(all(1)) } else { near(0).max(near(1)) };
+        note(|| format!("accuracy {:e} (of everything {:e}), size {scale:e}", tol, all(0).max(all(1))));
         let eps = (2e-7f64).max(1e-9 * scale).max(1.5 * tol);
         if eps > 1e-6 * scale {
             return Err("overlay: the solids are not precise enough".into());
@@ -388,8 +401,8 @@ impl<'a> Overlay<'a> {
             v: Vec::new(),
             grid: FxMap::default(),
             own: [Vec::new(), Vec::new()],
-            ebox: g.map(|g| g.edges.iter().map(box_of_edge).collect()),
-            fbox: g.map(|g| (0..g.faces.len()).map(|f| box_of_face(g, f)).collect()),
+            ebox,
+            fbox,
             ef,
             cuts: g.map(|g| vec![Vec::new(); g.edges.len()]),
             inner: g.map(|g| vec![Vec::new(); g.faces.len()]),

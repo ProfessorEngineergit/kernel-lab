@@ -865,10 +865,29 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
         }
         roots = kept;
     }
+    // Two crossings with nothing but rounding between them: a touch.
+    let slope = |t: f64| {
+        let h = 1e-6 * (t1 - t0).abs();
+        (g(t + h) - g(t - h)) / (2.0 * h)
+    };
+    roots.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if !param && touch_face_on() && !crate::budget::env_on!("BZK_NO_TOUCH_PAIR") {
+        let mut i = 0;
+        while i + 1 < roots.len() {
+            let (a, b) = (roots[i], roots[i + 1]);
+            let shallow = |t: f64| slope(t).abs() < 1e-4 * len(c.d1(t).1);
+            if shallow(a) && shallow(b) && (1..8).all(|k| g(a + (b - a) * k as f64 / 8.0).abs() < 10.0 * tau) {
+                TOUCH_T.with(|x| x.borrow_mut().push(0.5 * (a + b)));
+                roots.drain(i..i + 2);
+            } else {
+                i += 1;
+            }
+        }
+    }
     // A crossing where the edge is nearly tangent to the surface is refused too.
     for &t in &roots {
         let h = 1e-6 * (t1 - t0).abs();
-        let slope = (g(t + h) - g(t - h)) / (2.0 * h);
+        let slope = slope(t);
         let speed = len(c.d1(t).1);
         if slope.abs() < 1e-4 * speed {
             if crate::budget::debug_on() {
