@@ -2786,6 +2786,7 @@ impl Ctx {
             // Samples of each use, in order: (use id, whether its edge is new).
             let mut polys: Vec<Vec<P2>> = Vec::new();
             let mut fresh: Vec<bool> = Vec::new();
+            let mut e_of: Vec<usize> = Vec::new();
             let mut ends: Vec<(usize, usize)> = Vec::new();
             for w in &fc.wires {
                 for (k, &(e, fw)) in w.iter().enumerate() {
@@ -2809,6 +2810,7 @@ impl Ctx {
                         }
                     }).collect());
                     fresh.push(self.fresh.contains(&e));
+                    e_of.push(e);
                 }
             }
             // Boundaries that go round an axis come in pairs. One alone: a cut has gone round the wrong
@@ -2839,7 +2841,8 @@ impl Ctx {
             };
             // Only where the boxes meet, of the uses and then of their chords.
             let boxed = |p: &[P2]| p.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]);
-            let apart = |a: &[f64; 4], b: &[f64; 4]| a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3];
+            let sl = self.tol;
+            let apart = |a: &[f64; 4], b: &[f64; 4]| a[0] > b[2] + sl || b[0] > a[2] + sl || a[1] > b[3] + sl || b[1] > a[3] + sl;
             let boxes: Vec<[f64; 4]> = polys.iter().map(|p| boxed(p)).collect();
             for i in 0..polys.len() {
                 for j in 0..polys.len() {
@@ -2852,12 +2855,24 @@ impl Ctx {
                             continue;
                         }
                         for b in polys[j].windows(2) {
-                            if b[0][0].min(b[1][0]) > ba[2] || b[0][0].max(b[1][0]) < ba[0] || b[0][1].min(b[1][1]) > ba[3] || b[0][1].max(b[1][1]) < ba[1] {
+                            if b[0][0].min(b[1][0]) > ba[2] + sl || b[0][0].max(b[1][0]) < ba[0] - sl || b[0][1].min(b[1][1]) > ba[3] + sl || b[0][1].max(b[1][1]) < ba[1] - sl {
                                 continue;
                             }
                             let (o, r, q, w) = (a[0], s2(a[1], a[0]), b[0], s2(b[1], b[0]));
                             let k = cr2(r, w);
-                            if k == 0.0 {
+                            let (lr, lw) = (r[0].hypot(r[1]), w[0].hypot(w[1]));
+                            if k.abs() <= 1e-9 * lr * lw {
+                                // One along the other: nothing is left of the face between them.
+                                let along = |x: P2| (x[0] * r[0] + x[1] * r[1]) / (lr * lr);
+                                let (x, y) = (along(s2(q, o)), along(s2(b[1], o)));
+                                let (lo, hi) = (x.min(y).max(0.0), x.max(y).min(1.0));
+                                if hi > lo && e_of[i] != e_of[j] {
+                                    let on = |t: f64| (at3(m2(o, r, t)), at3(m2(q, w, if y == x { 0.0 } else { (t - x) / (y - x) })));
+                                    let ((a0, b0), (a1, b1)) = (on(lo), on(hi));
+                                    if dist(a0, a1) > 200.0 * self.tol && dist(a0, b0).max(dist(a1, b1)) <= self.tol {
+                                        return Err("blend: a changed face's boundary runs along itself".into());
+                                    }
+                                }
                                 continue;
                             }
                             let (t, u) = (cr2(s2(q, o), w) / k, cr2(s2(q, o), r) / k);

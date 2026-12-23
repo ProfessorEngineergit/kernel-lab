@@ -253,6 +253,9 @@ const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
 enum Body {
     /// Of a full circle.
     Ring(GBrep),
+    /// Of a full circle, reaching its axis (the round bottom of a hole, the round end of a pin):
+    /// all of it up to the axis, and what is put back of that.
+    Tip(GBrep, GBrep),
     /// Of a run of edges that go on smoothly, straight ones and arcs, and the edges it goes over.
     Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2] },
 }
@@ -362,6 +365,9 @@ impl Body {
                 let run = crate::gfillet_chain::pieces(g, e, inner, size, fillet)?;
                 let far = 1.001 * run.reach.max(size);
                 clear(g, &run.faces, &run.edges, inner, &|q| (run.off)(q) < far && run.stops.iter().flatten().all(|s| s.before(q) > 1e-6 * size))?;
+                if let (true, Some(ring)) = (run.closed, whole_ring(&run.pieces)) {
+                    return ring;
+                }
                 Ok(Body::Run { pieces: run.pieces, closed: run.closed, reach: run.reach, edges: run.edges, stops: run.stops })
             }
         }
@@ -402,7 +408,7 @@ impl Body {
         let l = if fillet { size / half.tan() } else { size };
         let (qa, qb) = (madd(p, da, l), madd(p, db, l));
         let out = unit(sub(p, ax.o));
-        if [qa, qb].iter().any(|q| dot(sub(*q, ax.o), out) <= 1e-6 * r) {
+        if [qa, qb].iter().any(|q| dot(sub(*q, ax.o), out) < -1e-9 * r) {
             return Err("the ring reaches its axis".into());
         }
         let far = 1.001 * l.max(size);
@@ -413,10 +419,11 @@ impl Body {
         })?;
         // The section's frame: the axis is y.
         let (o, x, y) = (ax.o, out, ax.z);
-        let flat = |q: P3| [dot(sub(q, o), x), dot(sub(q, o), y)];
+        // A contact on the axis itself (the round bottom of a hole) is there exactly.
+        let flat = |q: P3| [dot(sub(q, o), x), dot(sub(q, o), y)].map(|c| if c.abs() < 1e-9 * r { 0.0 } else { c });
         let mid = fillet.then(|| flat(madd(p, unit(add(da, db)), size / half.sin() - size)));
         let profile = Profile { o, n: cross(x, y), x, loops: vec![corner(flat(qa), mid, flat(qb), flat(p), [None; 2])] };
-        Ok(Body::Ring(crate::gcreate::revolve(&profile, ax.o, ax.z, std::f64::consts::TAU, 0.0)?))
+        turned(&profile, ax)
     }
 
     /// Whether this goes over the edge.
@@ -429,6 +436,7 @@ impl Body {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
             Body::Ring(b) => return crate::gbool::boolean(g, b, op),
+            Body::Tip(b, left) => return crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse }),
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
         };
         // Beyond each end until the body has left the solid (or is all within it): then nothing
@@ -457,6 +465,48 @@ impl Body {
             }
         }
     }
+}
+
+/// A closed row of pieces that is one section turned all round one axis.
+fn whole_ring(pieces: &[Piece]) -> Option<R<Body>> {
+    let Piece::Turn { profile, ax, r, .. } = &pieces[0] else { return None };
+    let mut all = 0.0;
+    for p in pieces {
+        let Piece::Turn { ax: b, r: q, angle, .. } = p else { return None };
+        if dist(ax.o, b.o) > 1e-7 || len(cross(ax.z, b.z)) > 1e-9 || dot(ax.z, b.z) < 0.0 || (r - q).abs() > 1e-7 {
+            return None;
+        }
+        all += angle;
+    }
+    ((all - std::f64::consts::TAU).abs() < 1e-6).then(|| turned(profile, ax))
+}
+
+/// The body of a section turned all round the axis, the y of the section's frame.
+fn turned(p: &Profile, ax: &Ax) -> R<Body> {
+    let all = |sides: Vec<Seg2>| crate::gcreate::revolve(&Profile { loops: vec![sides], ..p.clone() }, ax.o, ax.z, std::f64::consts::TAU, 0.0);
+    // The blend from a to b, then the sides by way of the edge.
+    let ends = |s: &Seg2| match s { Seg2::Line { a, b } | Seg2::Arc { a, b, .. } => Some((*a, *b)), _ => None };
+    let back = |s: &Seg2| match s {
+        Seg2::Line { a, b } => Seg2::Line { a: *b, b: *a },
+        Seg2::Arc { a, m, b } => Seg2::Arc { a: *b, m: *m, b: *a },
+        s => s.clone(),
+    };
+    let mut sides = p.loops[0].clone();
+    let Some((a, b)) = ends(&sides[0]) else { return Err("no section".into()) };
+    if a[0] != 0.0 && b[0] != 0.0 {
+        return all(sides).map(Body::Ring);
+    }
+    if a[0] != 0.0 {
+        sides = vec![back(&sides[0]), back(&sides[2]), back(&sides[1])];
+    }
+    let Some((a, b)) = ends(&sides[0]) else { return Err("no section".into()) };
+    if b[0] == 0.0 || (a[1] - b[1]).abs() < 1e-6 * b[0] {
+        return Err("a blend that reaches the axis twice".into());
+    }
+    // Up to the axis at the height of the other contact.
+    let c = [0.0, b[1]];
+    let flat = |a: P2, b: P2| Seg2::Line { a, b };
+    Ok(Body::Tip(all(vec![flat(a, c), flat(c, b), sides[1].clone(), sides[2].clone()])?, all(vec![sides[0].clone(), flat(b, c), flat(c, a)])?))
 }
 
 /// Pieces in a row as one body: each ends with the face that the next one starts with. In a closed

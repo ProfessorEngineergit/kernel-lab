@@ -188,9 +188,9 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         ok => return ok,
     };
     if let (&Edit::Offset(d), &[f]) = (&edit, faces) {
-        match by_slab(g, f, d) {
+        match by_slab(g, f, d).or_else(|| by_ring(g, f, d)) {
             Some(Ok(h)) => return Ok(h),
-            Some(Err(x)) => debug(|| format!("by a slab: {x}")),
+            Some(Err(x)) => debug(|| format!("by a body of its own: {x}")),
             None => {}
         }
     }
@@ -245,9 +245,7 @@ fn by_slab(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
     }
     let run = || -> R<GBrep> {
         let mut slab = crate::gcreate::extrude_face(g, f, d)?;
-        // Each face of the slab goes on from one of the solid's: marked by its number.
-        let mut h = g.clone();
-        h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+        // Each face of the slab goes on from one of the solid's.
         for k in 0..slab.faces.len() {
             let p = on_face(&slab, &slab.faces[k])?;
             let up = dot(sub(p, ax.o), n);
@@ -264,18 +262,77 @@ fn by_slab(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
                 near.map_or(0, |s| s.1 as u32 + 1)
             };
         }
-        let op = if d > 0.0 { crate::gbool::BoolOp::Fuse } else { crate::gbool::BoolOp::Cut };
-        let mut h = crate::gbool::boolean(&h, &slab, op)?;
-        if h.faces.is_empty() {
-            return no("nothing would be left");
+        with_body(g, slab, d > 0.0, &sz)
+    };
+    Some(run())
+}
+
+/// The solid with a body put on or cut off, whose faces are marked by the number (from 1) of the
+/// face each goes on from. Faces that go on in one surface are joined, and keep the solid's marks.
+fn with_body(g: &GBrep, body: GBrep, on: bool, sz: &Size) -> R<GBrep> {
+    let mut h = g.clone();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let op = if on { crate::gbool::BoolOp::Fuse } else { crate::gbool::BoolOp::Cut };
+    let mut h = crate::gbool::boolean(&h, &body, op)?;
+    if h.faces.is_empty() {
+        return no("nothing would be left");
+    }
+    let tags: Vec<u32> = h.faces.iter().map(|f| f.tag).collect();
+    h = crate::gunify::unify_where(&h, &|a, b| tags[a] > 0 && tags[a] == tags[b]).0;
+    crate::gunify::edges(&mut h, sz.scale);
+    for f in &mut h.faces {
+        f.tag = if f.tag == 0 { 0 } else { g.faces[f.tag as usize - 1].tag };
+    }
+    Ok(h)
+}
+
+/// A whole cylinder between two flat faces across it (a hole, a pin), its radius changed: the ring
+/// between the two radii put on or cut off. It may then run into other parts of the solid.
+fn by_ring(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
+    let face = &g.faces[f];
+    let Surface::Cyl(ax, r) = &face.surf else { return None };
+    if crate::budget::env_on!("BZK_NO_RING") {
+        return None;
+    }
+    let sz = size(g);
+    let ef = edge_faces(g);
+    // The rims: heights along the axis and the faces there. The rest are seams.
+    let mut rims: Vec<(f64, usize)> = Vec::new();
+    for w in &face.wires {
+        for &(e, _) in w {
+            let ed = &g.edges[e];
+            let c = ed.curve.as_ref()?;
+            let &[(a, _), (b, _)] = ef[e].as_slice() else { return None };
+            if a == b {
+                continue;
+            }
+            let q = if a == f { b } else { a };
+            let whole = matches!(c, Curve::Circle { .. }) && ed.v0 == ed.v1;
+            let across = matches!(&g.faces[q].surf, Surface::Plane(p) if len(cross(p.z, ax.z)) < 1e-9);
+            if !whole || !across {
+                return None;
+            }
+            rims.push((dot(sub(c.at(ed.t0), ax.o), ax.z), q));
         }
-        let tags: Vec<u32> = h.faces.iter().map(|f| f.tag).collect();
-        h = crate::gunify::unify_where(&h, &|a, b| tags[a] > 0 && tags[a] == tags[b]).0;
-        crate::gunify::edges(&mut h, sz.scale);
-        for f in &mut h.faces {
-            f.tag = if f.tag == 0 { 0 } else { g.faces[f.tag as usize - 1].tag };
+    }
+    rims.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &[(lo, below), (hi, above)] = rims.as_slice() else { return None };
+    let r1 = if face.rev { r - d } else { r + d };
+    let run = || -> R<GBrep> {
+        if r1 < 1e-6 * sz.scale || hi - lo < 1e-6 * sz.scale {
+            return no("a face shrinks to nothing");
         }
-        Ok(h)
+        let circle = |r: f64| vec![crate::gcreate::Seg2::Circle { c: [0.0; 2], r }];
+        let p = crate::gcreate::Profile { o: madd(ax.o, ax.z, lo), n: ax.z, x: ax.x, loops: vec![circle(r.max(r1)), circle(r.min(r1))] };
+        let mut ring = crate::gcreate::extrude(&p, hi - lo)?;
+        for k in 0..ring.faces.len() {
+            let at = dot(sub(on_face(&ring, &ring.faces[k])?, ax.o), ax.z);
+            ring.faces[k].tag = 1 + match &ring.faces[k].surf {
+                Surface::Plane(_) => if at < 0.5 * (lo + hi) { below } else { above },
+                _ => f,
+            } as u32;
+        }
+        with_body(g, ring, d > 0.0, &sz)
     };
     Some(run())
 }

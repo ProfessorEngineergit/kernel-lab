@@ -1463,7 +1463,7 @@ fn main() {
             if std::env::var_os("BZK_PRINT_VOL").is_some() {
                 if let Out::G(g) = &b {
                     let t = std::time::Instant::now();
-                    let v = bzk::gmass::volume_with_scale(g);
+                    let v = bzk::gmass::volume_with_scale(g).or_else(|| bzk::gmass::props(g).map(|p| (p.volume, 0.0)));
                     eprintln!("gmass volume {:?} in {:.3} ms", v, t.elapsed().as_secs_f64() * 1e3);
                 }
             }
@@ -1484,6 +1484,10 @@ fn main() {
             }
             if std::env::var_os("BZK_COUNT").is_some() {
                 eprintln!("count: {} grid searches, {} inversions, {} newton iterations", bzk::geom::GRID_SEARCHES.load(std::sync::atomic::Ordering::Relaxed), bzk::geom::INVERTS.load(std::sync::atomic::Ordering::Relaxed), bzk::geom::ITERS.load(std::sync::atomic::Ordering::Relaxed));
+            }
+            if let (Some(_), Out::G(g)) = (std::env::var_os("BZK_CHECK_PCURVES"), &b) {
+                let off = bzk::gcheck::pcurves_off(g, 1e-5);
+                eprintln!("pcurves off: {} of {} edges, worst {:?}", off.len(), g.edges.len(), off.iter().max_by(|a, b| a.2.total_cmp(&b.2)));
             }
             println!("ok {ms:.6} {reps}");
         }

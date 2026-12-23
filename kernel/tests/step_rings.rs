@@ -52,3 +52,27 @@ fn edges_run_over_the_start_of_a_closed_spline_curve() {
         r = stepin::import(stepout::export(&r).as_bytes()).unwrap();
     }
 }
+
+/// A cone may be given from a point beyond its apex, where its radius is negative (an offset can
+/// leave it so); no file format knows that.
+#[test]
+fn cones_from_beyond_their_apex_are_written_from_this_side() {
+    let circle = |r: f64| vec![bzk::gcreate::Seg2::Circle { c: [0.; 2], r }];
+    let p = bzk::gcreate::Profile { o: [0.; 3], n: [0., 0., 1.], x: [1., 0., 0.], loops: vec![circle(5.)] };
+    let mut g = bzk::gcreate::taper(&p, 4., 0.5).unwrap();
+    let was = volume(&g).unwrap();
+    let mut n = 0;
+    for f in &mut g.faces {
+        let Surface::Cone(ax, r, a) = f.surf else { continue };
+        // From where the radius is -1.
+        let v = (-1. - r) / a.sin();
+        let o = [0, 1, 2].map(|k| ax.o[k] + ax.z[k] * v * a.cos());
+        f.surf = Surface::Cone(Ax { o, ..ax }, -1., a);
+        n += 1;
+    }
+    assert_eq!(n, 1);
+    let text = stepout::export(&g);
+    assert!(!text.lines().any(|l| l.contains("CONICAL_SURFACE") && l.split(',').nth(2).unwrap().starts_with('-')));
+    let back = stepin::import(text.as_bytes()).unwrap();
+    assert!((volume(&back).unwrap() - was).abs() < 1e-9 * was);
+}

@@ -350,3 +350,28 @@ fn mesh_volume_is_stable_far_from_the_origin() {
     let mesh = crate::tess::tessellate(&g, 0.01, 0.1).unwrap();
     assert!((mesh_volume(&mesh) - 30.).abs() < 1e-10);
 }
+
+/// The uses of edges whose parameter curves do not lie on them: face, edge, how far off, and that
+/// in terms of the edge's tolerance above `slack`.
+pub fn pcurves_off(g: &GBrep, slack: f64) -> Vec<(usize, usize, f64)> {
+    let mut out = Vec::new();
+    for (ei, e) in g.edges.iter().enumerate() {
+        let Some(c) = &e.curve else { continue };
+        for (f, pc, twin) in &e.pcs {
+            let Some(face) = g.faces.get(*f) else {
+                out.push((*f, ei, f64::INFINITY));
+                continue;
+            };
+            for q in std::iter::once(pc).chain(twin.as_ref()) {
+                let off = (0..=8)
+                    .map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / 8.0)
+                    .map(|t| { let uv = q.at(t); dist(face.surf.at(uv[0], uv[1]), c.at(t)) })
+                    .fold(0.0, f64::max);
+                if off > e.tol + slack {
+                    out.push((*f, ei, off));
+                }
+            }
+        }
+    }
+    out
+}

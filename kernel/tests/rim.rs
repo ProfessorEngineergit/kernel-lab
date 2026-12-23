@@ -37,6 +37,10 @@ fn round_or_chamfer_the_rim_of_a_drilled_block() {
             }));
             tessellate(&g, 0.01, 0.1).unwrap();
         }
-        assert!(blend(&part, &[edge], 3., true).is_err());
+        // As far as the block's sides: the top is left in its four corners.
+        let g = blend(&part, &[edge], 3., true).unwrap();
+        let n = 20000;
+        let ring: f64 = (0..n).map(|k| 2. + 3. * (k as f64 + 0.5) / n as f64).map(|q| 2. * PI * q * (3. - (9. - (5. - q) * (5. - q)).sqrt()) * 3. / n as f64).sum();
+        assert!((volume(&g).unwrap() - (1000. - 40. * PI - ring)).abs() < 1e-4);
     }
 }

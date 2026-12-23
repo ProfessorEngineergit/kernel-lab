@@ -164,9 +164,19 @@ fn a_ball_rolls_over_the_rim_of_a_hole() {
     assert!((before - mesh_volume(&f, 1e-4) - taken).abs() < 2e-3 * taken);
     // A chamfer goes on to the hole's wall: less by the hole's part of the corner (blend_ends.rs).
     assert!(volume(&blend(&g, &[e], r, false).unwrap()).is_some());
-    // A hole that reaches the edge itself is refused.
-    let g = boolean(&block([0.; 3], [30., 20., 10.]), &cylinder_brep([14., 1.52, -1.], Z, X, rh, 12.), BoolOp::Cut).unwrap();
-    assert!(blend(&g, &[edge_at(&g, [3., 0., 10.])], r, true).is_err());
+    // A hole that all but reaches the edge itself: the round goes through it as if it was not there,
+    // less by what the hole has of the corner.
+    let yc = 1.52;
+    let g = boolean(&block([0.; 3], [30., 20., 10.]), &cylinder_brep([14., yc, -1.], Z, X, rh, 12.), BoolOp::Cut).unwrap();
+    let f = blend(&g, &[edge_at(&g, [3., 0., 10.])], r, true).unwrap();
+    // Across the hole by the angle, its chord's ends being steep.
+    let hole = quad(0., PI, 2000, |a| {
+        let y: f64 = yc - rh * a.cos();
+        let depth = if y < r { r - (r * r - (r - y) * (r - y)).sqrt() } else { 0. };
+        2. * (rh * a.sin()).powi(2) * depth
+    });
+    let taken = corner(r, true).0 * 30. - hole;
+    assert!((volume(&g).unwrap() - volume(&f).unwrap() - taken).abs() < 1e-5 * taken);
 }
 
 /// The volume a ball of radius r takes off the level edge at height z of a leaning cylinder's face, by

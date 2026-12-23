@@ -105,8 +105,8 @@ pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) 
         pieces.push(match &s.path {
             Path::Line { p, d, x, y } => Piece::Bar { profile: Profile { o: *p, n: cross(*x, *y), x: *x, loops: vec![corner(a, mid, b, [0.0; 2], sides)] }, along: *d, length: s.len },
             Path::Arc { ax, r } => {
-                let out = |q: P2| [r + q[0], q[1]];
-                if [a, b].iter().any(|q| r + q[0] <= 1e-6 * r) {
+                let out = |q: P2| [if (r + q[0]).abs() < 1e-9 * r { 0.0 } else { r + q[0] }, q[1]];
+                if [a, b].iter().any(|q| r + q[0] < -1e-9 * r) {
                     return Err("the ring reaches its axis".into());
                 }
                 Piece::Turn { profile: Profile { o: ax.o, n: cross(ax.x, ax.z), x: ax.x, loops: vec![corner(out(a), mid.map(out), out(b), [*r, 0.0], [None; 2])] }, ax: *ax, r: *r, angle: s.len / r }

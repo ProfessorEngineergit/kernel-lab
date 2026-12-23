@@ -1,0 +1,45 @@
+//! Whole modelling histories through the program runner: every one is built, and its last step has
+//! the volume that OCCT gave for it.
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[test]
+fn histories_keep_their_volumes() {
+    let text = include_str!("histories/agreed.txt");
+    let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
+    assert!(cases.len() > 100);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for n in 0..4 {
+            let (next, bad, cases) = (&next, &bad, &cases);
+            s.spawn(move || loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(case) = cases.get(k) else { break };
+                let (head, program) = case.split_once('\n').unwrap();
+                let (name, want) = head.split_once(' ').unwrap();
+                let want: f64 = want.parse().unwrap();
+                let out = std::env::temp_dir().join(format!("bzk-history-{}-{n}.brep", std::process::id()));
+                let mut p = Command::new(env!("CARGO_BIN_EXE_bzk-run"))
+                    .args([".", out.to_str().unwrap()])
+                    .envs([("BZK_APP", "1"), ("BZK_PRINT_VOL", "1"), ("BZK_CHECK_PCURVES", "1")])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                p.stdin.take().unwrap().write_all(format!("{program}\n").as_bytes()).unwrap();
+                let o = p.wait_with_output().unwrap();
+                let _ = std::fs::remove_file(&out);
+                let (said, notes) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let volume = notes.lines().find_map(|l| l.strip_prefix("gmass volume Some((")?.split([',', ')']).next()?.parse::<f64>().ok());
+                let curves = notes.lines().any(|l| l.starts_with("pcurves off: 0 "));
+                if !volume.is_some_and(|v| (v - want).abs() <= 2e-6 * want) || !curves {
+                    bad.lock().unwrap().push(format!("{name}: {} volume {volume:?} for {want}, parameter curves {curves}", said.trim()));
+                }
+            });
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}

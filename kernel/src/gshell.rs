@@ -501,6 +501,16 @@ pub(crate) fn circles_clear(g: &GBrep, face: &GFace, polys: &[Vec<P2>], tol: f64
             };
             if gap <= tol { return false; }
         }
+        // Straight edges that it touches.
+        let touched = face.wires.iter().flatten().filter(|u| u.0 != id).any(|u| {
+            let e = &g.edges[u.0];
+            let Some(c @ Curve::Line { .. }) = &e.curve else { return false };
+            let (a, b) = (c.at(e.t0), c.at(e.t1));
+            let d = sub(b, a);
+            let t = (dot(sub(ax.o, a), d) / dot(d, d)).clamp(0.0, 1.0);
+            (dist(madd(a, d, t), ax.o) - r).abs() <= tol
+        });
+        if touched { return false; }
         circles.push((ax.o, *r, outer));
     }
     true

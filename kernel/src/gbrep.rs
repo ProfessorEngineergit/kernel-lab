@@ -546,15 +546,20 @@ impl GBrep {
                     }
                     let p = self.verts[v].p;
                     let (lo, hi) = (b.t0.min(b.t1), b.t0.max(b.t1));
+                    // They may start a little apart.
+                    let off = APART + a.tol.max(b.tol).min(1e-7) * 1e-2 + 2.0 * dist(ca.at(ta), cb.at(tb)).min(1e-7);
                     let mut far = 0.0;
                     let mut x = 1e-7;
                     while x < 0.5 {
                         let q = ca.at(ta + sa * x);
-                        if crate::gbool::near_curve(cb, lo, hi, q).0 > APART + a.tol.max(b.tol).min(1e-7) * 1e-2 {
+                        if crate::gbool::near_curve(cb, lo, hi, q).0 > off {
                             break;
                         }
                         far = dist(p, q);
                         x *= 1.25;
+                    }
+                    if crate::budget::env_on!("BZK_DEBUG_CORNERS") {
+                        eprintln!("corner {p:?} edges {e0} {e1}: together up to {far:e} (share {x:e}), off {off:e}; {:?}", [1e-6, 1e-5, 1e-4, 1e-3, 1e-2].map(|x| crate::gbool::near_curve(cb, lo, hi, ca.at(ta + sa * x)).0));
                     }
                     // Two that never part lie on each other: parts of the solid touch there.
                     if x < 0.5 {
@@ -566,7 +571,37 @@ impl GBrep {
         tol
     }
 
+    /// Cones given from a point beyond their apex (an offset can leave them so) given from one on
+    /// the side of their faces: file formats know no negative radius. None: there are none.
+    pub(crate) fn cones_forward(&self) -> Option<GBrep> {
+        let back = |f: &GFace| matches!(f.surf, Surface::Cone(_, r, _) if r < 0.0);
+        if !self.faces.iter().any(back) {
+            return None;
+        }
+        let mut g = self.clone();
+        for fi in 0..g.faces.len() {
+            let Surface::Cone(ax, r, a) = g.faces[fi].surf else { continue };
+            if r >= 0.0 {
+                continue;
+            }
+            let by = -2.0 * r / a.sin();
+            g.faces[fi].surf = Surface::Cone(Ax { o: madd(ax.o, ax.z, by * a.cos()), ..ax }, -r, a);
+            for (_, p, twin) in g.edges.iter_mut().flat_map(|e| &mut e.pcs).filter(|x| x.0 == fi) {
+                for p in std::iter::once(p).chain(twin.as_mut()) {
+                    match p {
+                        PCurve::Line { o, .. } | PCurve::Trig { o, .. } => o[1] -= by,
+                        PCurve::Spline { poles, .. } => poles.iter_mut().for_each(|q| q[1] -= by),
+                    }
+                }
+            }
+        }
+        Some(g)
+    }
+
     pub fn to_occt(&self) -> String {
+        if let Some(g) = self.cones_forward() {
+            return g.to_occt();
+        }
         let vtol = self.corner_tolerances();
         let nv = self.verts.len();
         let ne = self.edges.len();

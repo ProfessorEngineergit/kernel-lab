@@ -5319,3 +5319,38 @@ straight edges and turned along arcs. It is cut off (put on at a concave edge) w
   where the face ends; we take the wedge off. Both are solids, ours is a little smaller (3.8 of 47810).
 - All four sets: dev2 900 chamfer and dev4 869 fillet and chamfer go from refused to right, nothing lost.
 
+### 2026-12-23: Every kept modelling history judged, not only solved
+
+The history test (`bench/tools/fuzz/history_fuzz.py`) keeps the programs whose last step was refused or new. All
+of them were run again and judged by OCCT's checker and by OCCT's own volume, which turned up three wrong results that had
+passed as solved:
+
+- 25.38.9 chamfer: a face of the result had a strip of no width, its boundary running along itself. Now refused by that
+  way; the cutting way solves it.
+- 22.13.4 shell: a circle that touches a straight edge of its face was taken as clear of it. Fixed.
+- 2.37.7 shell: OCCT's checker crashed on the written file. The body itself was right. An offset had left a cone given
+  from beyond its apex (negative radius), which neither the BREP nor the STEP format knows, so the reader dropped the
+  surface and every later face got its neighbour's. Both writers now give such a cone from the side of its faces.
+  Found with a new self-check, `gcheck::pcurves_off` (`BZK_CHECK_PCURVES=1` in the runner), and `bench/tools/facecrash`.
+
+New in the kernel:
+
+- **Blends that reach the axis** (the round bottom of a hole, the round end of a pin): a ring that shrinks to the axis is
+  no single revolved body. All of it up to the axis is filled or cut, then what lies beyond the blend is put back.
+  25.36.1, 24.13.3 and 11.14.5 agree with OCCT to 14 digits, 3 to 4 ms.
+- A flat face between square walls is pushed by a slab, a whole cylinder's radius changed by a ring, both through the
+  boolean, where moving the face's edges would fail.
+- The allowance at corners counts how far apart the two curves start.
+- Overlay booleans: spline patches that are tori or spheres are known as such, finite boxes for cones, quick
+  rejection by speed bounds. 13.32.8 578 -> 77 ms, 23.40.8 342 -> 135 ms.
+
+Regression over the four model sets for the state before the axis blends (build n21 against n20): 11 refusals solved, none lost, one
+new wrong verdict where there was none before (dev2/3691 tessellate, volume off by 4.4e-7 of itself).
+
+Two unit tests expected refusals that the cutting way now solves (`rim`, `blend_runs`). They now check the
+volume against an integral instead.
+
+The histories whose volume agrees with OCCT's are kept as a test, `kernel/tests/histories.rs`: 109 programs in about a
+second, volume within 2e-6 and all parameter curves on their edges.
+
+In several refused moves OCCT's own answer is no reference: 11.2.9 leaves 17.5 of 12409 mm3.
