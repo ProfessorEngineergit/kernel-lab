@@ -98,6 +98,7 @@ it.skipIf(!existsSync(binary))(
     }
     for (const face of faces) await kernel.dispose(face.id);
     await kernel.dispose(body);
-    expect(await kernel.liveShapeCount()).toBe(0);
+    // Described faces stay for whoever comes back to them; nothing else does.
+    expect(await kernel.liveShapeCount()).toBe(3 * faces.length);
   },
 );

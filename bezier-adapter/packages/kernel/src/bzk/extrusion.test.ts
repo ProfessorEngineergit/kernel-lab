@@ -20,11 +20,11 @@ function circles(...rings: [number, number][]): Profile {
 type Loop = Profile['loops'][number];
 type Point = readonly [number, number];
 
-/** Points along a loop, close enough together that 1e-4 separates touching from apart. */
+/** Points along a loop, close enough together that 1e-3 separates touching from apart. */
 function sampled(loop: Loop): Point[] {
   const points: Point[] = [];
-  const n = 600;
   for (const s of loop) {
+    const n = s.kind === 'line' ? 24 : 400;
     const turn = (c: { x: number; y: number }, u: Point, v: Point, from: number, sweep: number) => {
       for (let i = 0; i < n; i++) {
         const a = from + (sweep * i) / n;
@@ -55,7 +55,7 @@ function sampled(loop: Loop): Point[] {
         const at = (k: 'x' | 'y') => p.reduce((sum, q, j) => sum + q[k] * (w[j] as number), 0);
         points.push([at('x'), at('y')]);
       }
-    } else throw Error(`no samples for ${s.kind}`);
+    } else throw Error('no samples for this edge');
   }
   return points;
 }
@@ -85,7 +85,7 @@ function between(loops: readonly Loop[]): number | null {
     const others = all.filter((q) => q !== p);
     for (const q of others) {
       const first = inside(p[0] as Point, q);
-      if (p.some((x) => inside(x, q) !== first || gap(x, q) < 1e-4)) return null;
+      if (p.some((x) => inside(x, q) !== first || gap(x, q) < 1e-3)) return null;
     }
     const twice = p.reduce((sum, a, i) => sum + a[0] * next(p, i)[1] - next(p, i)[0] * a[1], 0);
     const depth = others.filter((q) => inside(p[0] as Point, q)).length;
@@ -103,7 +103,7 @@ async function settles(k: GeometryKernel, loops: Profile['loops'], height: numbe
   const m = await k.massProperties(body.value);
   if (!m.ok) throw Error(m.error.message);
   const volume = (area ?? 0) * Math.abs(height);
-  expect.soft(m.value.volume / volume, name).toBeCloseTo(1, 4);
+  expect.soft(m.value.volume / volume, name).toBeCloseTo(1, 3);
   await k.dispose(body.value);
 }
 

@@ -370,7 +370,8 @@ describe.skipIf(!existsSync(binary))('drafted extrusions', () => {
         }
         await k.dispose(id);
       }
-    for (const hole of [opening(0.5, 9), opening(3, 14), opening(13, 16)]) {
+    // Walls that run into each other on the way; an opening beside the plate is a body of its own.
+    for (const hole of [opening(0.5, 9), opening(3, 14)]) {
       expect((await k.extrude({ ...rect, loops: [...rect.loops, hole] }, 5, 5)).ok).toBe(false);
     }
   });

@@ -43,6 +43,7 @@ const STYLE_ARGUMENT: Readonly<Record<string, number>> = {
 };
 
 const RENDERING = /\bSURFACE_STYLE_RENDERING\s*(?=\()/;
+const PLACEMENT = /\bREPRESENTATION_RELATIONSHIP\s*(?=\()/;
 
 const refOf = (arg: Arg | undefined): number | undefined =>
   typeof arg === 'object' && 'ref' in arg ? arg.ref : undefined;
@@ -197,11 +198,13 @@ export function stepParts(data: string): (solid: number) => StepPartLook | undef
     let type = (head[2] as string).toUpperCase();
     let open = head[0].length;
     if (type === '') {
-      // An entity of several types: only a rendering has a colour.
-      const rendering = RENDERING.exec(statement);
-      if (!rendering) return;
-      type = 'SURFACE_STYLE_RENDERING';
-      open = rendering.index + rendering[0].length;
+      // An entity of several types: a rendering has a colour, a placement links two shapes.
+      const part = RENDERING.exec(statement) ?? PLACEMENT.exec(statement);
+      if (!part) return;
+      type = part[0].startsWith('R')
+        ? 'SHAPE_REPRESENTATION_RELATIONSHIP'
+        : 'SURFACE_STYLE_RENDERING';
+      open = part.index + part[0].length;
     }
     const args = () => argumentsAt(statement, open);
     const styleArgument = STYLE_ARGUMENT[type];
