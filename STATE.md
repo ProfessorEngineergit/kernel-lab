@@ -17,7 +17,8 @@ development set (99 fresh ABC models).
 - The stored OCCT baselines were older than some fillet, chamfer and shell cases. Being run again on all three sets;
   use the new ones.
 - Dev against the new native baseline (table at the end of results.md): ALL | 2013 | 1648/1670 (99%) | 207/343 (60%) | 61 | 97 | 14.3x (1647).
-- Next: the same for dev2 and holdout; speed of concave blends, drafts and splits; blends that end on slanted or
+- dev2: 1495 of 1527 (98 %), 140 of 282, 79 wrong, 13.2x. Holdout: 1355 of 1421 (95 %), 138 of 279, 63 wrong of 1700, 12.9x.
+- Next: speed of concave blends, drafts and splits; blends that end on slanted or
   curved faces (3331, 0602, 1225), then warm WebAssembly and clean timings on an idle machine.
 
 ### 2026-12-22, night

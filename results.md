@@ -4517,3 +4517,51 @@ timed with one to three other runs on the four cores, so the factors are to be m
 
 What OCCT solves and bzk does not, apart from display meshes, STEP round trips and unclean files: 1703 shell, 3948 cut-12,
 2710 fillet and chamfer, 4211 offset out and in.
+
+### dev2 and holdout against new native baselines
+
+OCCT run again on both sets as well. Builds: dev2 as for dev; holdout o39, edits e5, concave blends f4. Timed with other
+runs on the machine.
+
+dev2:
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 588 | 538/542 (99%) | 30/46 (65%) | 16 | 4 | 11.3x (538) | 16.5x |
+| chamfer | 66 | 31/32 (97%) | 6/34 (18%) | 17 | 12 | 30.3x (31) | 7.4x |
+| chamfer-in | 47 | 43/44 (98%) | 0/3 (0%) | 1 | 3 | 3.5x (43) | 2.9x |
+| cut12 | 99 | 91/92 (99%) | 4/7 (57%) | 2 | 2 | 14.3x (91) | 23.9x |
+| draft | 40 | 26/26 (100%) | 14/14 (100%) | 0 | 0 | 4.7x (26) | 1.7x |
+| fillet | 66 | 40/41 (98%) | 3/25 (12%) | 13 | 10 | 20.1x (40) | 8.3x |
+| fillet-in | 47 | 43/44 (98%) | 0/3 (0%) | 1 | 3 | 3.5x (43) | 2.9x |
+| import | 99 | 99/99 (100%) | – | 0 | 0 | 22.3x (99) | 9.9x |
+| mesh | 99 | 86/99 (87%) | – | 13 | 0 | 15.5x (86) | 8.1x |
+| offset | 219 | 142/143 (99%) | 59/76 (78%) | 0 | 18 | 25.4x (142) | 34.7x |
+| remove | 44 | 41/42 (98%) | 1/2 (50%) | 0 | 2 | 17.5x (41) | 13.8x |
+| shell | 98 | 41/42 (98%) | 20/56 (36%) | 0 | 37 | 17.0x (41) | 12.6x |
+| split | 198 | 182/185 (98%) | 1/13 (8%) | 11 | 4 | 7.5x (182) | 7.9x |
+| step | 99 | 92/96 (96%) | 2/3 (67%) | 5 | 0 | 37.5x (92) | 14.2x |
+| ALL | 1809 | 1495/1527 (98%) | 140/282 (50%) | 79 | 95 | 13.2x (1495) | 15.8x |
+
+Holdout (totals only, no case looked at):
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 558 | 495/516 (96%) | 26/42 (62%) | 9 | 28 | 12.0x (495) | 17.6x |
+| chamfer | 58 | 37/38 (97%) | 2/20 (10%) | 10 | 9 | 20.0x (37) | 5.8x |
+| chamfer-in | 46 | 41/41 (100%) | 1/5 (20%) | 1 | 3 | 4.9x (41) | 5.7x |
+| cut12 | 95 | 82/87 (94%) | 7/8 (88%) | 2 | 4 | 11.2x (82) | 10.3x |
+| draft | 30 | 13/15 (87%) | 15/15 (100%) | 1 | 1 | 6.4x (13) | 0.9x |
+| fillet | 58 | 41/43 (95%) | 2/15 (13%) | 7 | 8 | 15.7x (41) | 5.5x |
+| fillet-in | 46 | 41/41 (100%) | 1/5 (20%) | 1 | 3 | 4.7x (41) | 6.2x |
+| import | 98 | 91/95 (96%) | 2/3 (67%) | 1 | 4 | 22.7x (91) | 2.7x |
+| mesh | 95 | 83/95 (87%) | – | 9 | 3 | 15.4x (83) | 6.8x |
+| offset | 202 | 116/117 (99%) | 54/85 (64%) | 2 | 30 | 19.4x (116) | 44.2x |
+| remove | 35 | 32/32 (100%) | 2/3 (67%) | 1 | 0 | 16.1x (32) | 13.1x |
+| shell | 94 | 35/38 (92%) | 23/56 (41%) | 0 | 36 | 16.6x (35) | 5.5x |
+| split | 190 | 165/170 (97%) | 1/20 (5%) | 12 | 12 | 7.2x (165) | 7.8x |
+| step | 95 | 83/93 (89%) | 2/2 (100%) | 7 | 3 | 33.5x (83) | 10.4x |
+| ALL | 1700 | 1355/1421 (95%) | 138/279 (49%) | 63 | 144 | 12.9x (1355) | 13.7x |
+
+The step from dev2 (98 %) to the holdout (95 %) is mostly booleans, 12 holes and STEP. Drafts take as long as in OCCT over
+all cases, though 5x to 6x less in the mean: a few of them are very slow.
