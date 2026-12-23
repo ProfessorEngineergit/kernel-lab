@@ -4621,3 +4621,23 @@ failures, because their import is wrong or refused: 1244 (offset surface), 3174 
 faces), 1430 (closed B-spline surface crossed), 2667 and 3276 (wire not closed in parameter space), 3935, 3040, 778, 2765, 3462.
 After import, shell is the weak spot.
 
+
+## 2026-12-23: a second reference for volumes, open meshes, and a faster fine mesh (checks, all drivers)
+- **Files whose references disagree.** OCCT integrates a volume along parameter curves. In 21 of 270 development
+  files three readings by OCCT itself (its tight integration, a line integral along the parameter curves, a
+  line integral along the 3D edges' feet on the faces) differ by more than 1e-6, in abc/3475 by 2.7e-3. There
+  the tight integration is wrong: 117.2504 with an error estimate of 1e-5, 116.0001 by default, and 116.9372
+  both by edges and by parameter curves once integrated finely; ours is 116.9388.
+- `bench/tools/edgevol` measures the solid that the 3D edges bound. The checker uses it only where a volume
+  misses, for the file and for the result alike, **with the tolerance unchanged**, and only where the measure
+  itself is sure to a tenth of the tolerance and every boundary point has its foot on the face (352 of 395
+  files so far; `bench/results/edge-refs.json`). Blends and face edits count from the same measure.
+- What it can mend: 785, 790, 2928, 3911 agree with ours to 5e-7 by the edges. What it does not: 2326, 2710,
+  4058, dev2/2146, dev2/2834, dev3/260, dev3/778 and 3475 stay wrong. Their edges lie up to 8e-3 off their
+  faces, and where the solid ends is then a matter of reading (2326: we take the faces' own crossing, 5e-3
+  from the edge, 1.2e-3 in volume).
+- **Open meshes are confirmed at finer deflections too**, like the other complaints. dev2/3102 cut-12-holes is
+  open at 0.04 only, in an edge between two bores, and closed at 0.005 to 0.03 and at 0.06; the previous kernel's
+  result for the same case, which passed, is open at another deflection.
+- The finer meshes come from native BRepMesh in place of OCCT's WebAssembly: abc/2 fuse-turned-copy took
+  minutes there, 2 and 15 s now. Self-intersections are only counted where the topology is right.

@@ -6,6 +6,7 @@
 #   tools/meshedges out.brep [defl] [ang]  (BRepMesh edges not shared by two triangles)
 #   tools/meshretry in.brep defl out.bin  (BRepMesh, rotating wire starts of faces it skips; checker)
 #   tools/tightvol a.step b.brep ...  (volume, tight integration; used by the checker)
+#   tools/edgevol a.step b.brep ...  (volume of the solid its 3D edges bound; second reference of the checker)
 #   tools/pcdist a.(step|brep)  (per face and edge: distance between 3D curve and parameter curve)
 #   tools/polewire a.brep  (faces with a degenerated edge: per wire, edge orientation, parameter end points and ranges)
 #   tools/wirexing a.brep [n]  (wires BRepCheck rejects: pcurve crossings, vertex gaps, ShapeAnalysis points)
@@ -19,6 +20,7 @@ g++ -w -O1 -std=c++17 meshedges.cpp -I/usr/include/opencascade $L -lTKMesh -o me
 g++ -w -O2 -std=c++17 edgedev.cpp -I/usr/include/opencascade $L -o edgedev || exit 1
 g++ -O2 -std=c++17 meshretry.cpp -I/usr/include/opencascade $L -lTKMesh -o meshretry || exit 1
 g++ -w -O1 -std=c++17 tightvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o tightvol || exit 1
+g++ -w -O2 -std=c++17 edgevol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o edgevol || exit 1
 g++ -w -O1 -std=c++17 pcdist.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o pcdist || exit 1
 g++ -w -O1 -std=c++17 reproj.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o reproj || exit 1
 g++ -w -O1 -std=c++17 fixvol.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o fixvol || exit 1
