@@ -4429,3 +4429,12 @@ with the general way behind the short one for prisms. `fillet/boss-root` stays r
 
 Holdout, all older categories with build o39: 1111 of the 1173 cases OCCT solves (95 %), 66 of its 168 failures, 57
 wrong, 107 refused, 15.7x geo. mean, 14.1x total.
+
+Crossing check of the edits: a face all on one side of another's plane is not meshed (flat and ruled faces, bounds of
+their edges). Same statuses; 24.5x on dev and 22.2x on dev2 (build e7, from 16.9x and 16.0x). Drafts stay at 4.4x and
+5.3x: OCCT does not check its result there, and 32 of its 89 are wrong.
+
+Booleans, splits and 12 holes on dev and dev2 with build e6 against o35: nothing lost, five more pass (the four
+constructed solids that touch themselves, dev2 2562 split-mid-z). Three builds one after another on an idle machine
+(132 booleans, two rounds): o39 1.00x and 1.03x, e7 1.01x and 1.03x of o35, so no change in speed.
+

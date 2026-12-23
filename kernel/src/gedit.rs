@@ -758,11 +758,13 @@ fn sound(g: &GBrep, (h, touched): (GBrep, Vec<bool>), was: &[usize], grows: f64,
             return no("a face would turn");
         }
     }
+    // A face all on one side of another's plane does not cross it.
+    let clear = |a: usize, b: usize| beside(&h, a, b, sz.tol) || beside(&h, b, a, sz.tol);
     // The edited faces against all others, then their neighbours.
     let labels = |one: &dyn Fn(usize) -> bool| -> Vec<(usize, usize)> { (0..h.faces.len()).map(|f| (usize::from(!one(f)), f)).collect() };
     let moved = |f: usize| touched[f] && !same(&h.faces[f].surf, &g.faces[was[f]].surf);
     for set in [labels(&moved), labels(&|f| touched[f] && !moved(f))] {
-        if set.iter().any(|x| x.0 == 0) && crate::gcheck::operand_faces_cross(&h, &set, dev)? {
+        if set.iter().any(|x| x.0 == 0) && crate::gcheck::faces_cross(&h, &set, dev, &clear)? {
             return no("a face would run into another part of the solid");
         }
     }
@@ -773,6 +775,41 @@ fn sound(g: &GBrep, (h, touched): (GBrep, Vec<bool>), was: &[usize], grows: f64,
         }
     }
     Ok(h)
+}
+
+/// Whether face b lies on one side of the plane of face a, as far as is easily told.
+fn beside(h: &GBrep, a: usize, b: usize, tol: f64) -> bool {
+    let Surface::Plane(ax) = &h.faces[a].surf else { return false };
+    // Flat and ruled faces reach farthest at their boundaries.
+    if !matches!(h.faces[b].surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..)) {
+        return false;
+    }
+    let n = unit(cross(ax.x, ax.y));
+    let d = |p: P3| dot(sub(p, ax.o), n);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(e, _) in h.faces[b].wires.iter().flatten() {
+        let ed = &h.edges[e];
+        let mut take = |x: f64, slack: f64| (lo, hi) = (lo.min(x - slack), hi.max(x + slack));
+        match &ed.curve {
+            None => take(d(h.verts[ed.v0].p), 0.0),
+            Some(Curve::Line { .. }) => [ed.v0, ed.v1].iter().for_each(|&v| take(d(h.verts[v].p), 0.0)),
+            Some(Curve::Nurbs(c)) => c.pw.iter().for_each(|q| take(d([q[0] / q[3], q[1] / q[3], q[2] / q[3]]), 0.0)),
+            Some(c @ (Curve::Circle { .. } | Curve::Ellipse { .. })) => {
+                let (ax, ra, rb) = match c {
+                    Curve::Circle { ax, r } => (ax, *r, *r),
+                    Curve::Ellipse { ax, a, b } => (ax, *a, *b),
+                    _ => unreachable!(),
+                };
+                let step = (ed.t1 - ed.t0) / 16.0;
+                let slack = (ra * dot(ax.x, n)).hypot(rb * dot(ax.y, n)) * (1.0 - (0.5 * step).cos());
+                (0..=16).for_each(|k| take(d(c.at(ed.t0 + step * k as f64)), slack));
+            }
+        }
+        if lo < -tol && hi > tol {
+            return false;
+        }
+    }
+    true
 }
 
 fn same(a: &Surface, b: &Surface) -> bool {

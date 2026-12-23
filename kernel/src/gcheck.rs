@@ -14,6 +14,11 @@ use crate::geom::*;
 /// Whether a face from operand 0 and one from operand 1 cross, on a mesh of deflection `defl`.
 /// `forig` gives each result face's operand and face there.
 pub fn operand_faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64) -> Result<bool, String> {
+    faces_cross(out, forig, defl, &|_, _| false)
+}
+
+/// The same, leaving out pairs of faces known not to cross (`clear`).
+pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clear: &dyn Fn(usize, usize) -> bool) -> Result<bool, String> {
     // Only faces whose boxes meet a box of the other operand's faces can cross: mesh those.
     let fb: Vec<(P3, P3)> = (0..out.faces.len()).map(|f| crate::tess::face_box(out, f)).collect();
     let near = |i: usize, j: usize| (0..3).all(|k| fb[i].0[k] <= fb[j].1[k] && fb[j].0[k] <= fb[i].1[k]);
@@ -29,7 +34,7 @@ pub fn operand_faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64) -> 
         cand.clear();
         tb.query(fb[f].0, fb[f].1, &mut cand);
         for &g in &cand {
-            if near(f, g as usize) {
+            if near(f, g as usize) && !clear(f, g as usize) {
                 keep[f] = true;
                 keep[g as usize] = true;
             }
