@@ -20,6 +20,7 @@ pub mod gedit;
 mod gextend;
 mod gapart;
 pub mod gfillet;
+mod gfillet_cut;
 mod gfillet_chain;
 mod gfillet_sweep;
 mod grim;

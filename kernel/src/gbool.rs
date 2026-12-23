@@ -2977,16 +2977,36 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                         let re = &out.edges[id];
                         // b's piece along a's: a's edge, in a's direction.
                         if s == 1 && one[s][e] && copl.as_ref().unwrap().pieces[s][e][j].along.is_some() {
-                            let Some(ax) = plane else { return Err("boolean: an edge along another on a curved face".into()) };
                             let c = re.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
                             let cb = ed.curve.as_ref().ok_or("boolean: degenerate edge on a plane")?;
                             let tm = 0.5 * (re.t0 + re.t1);
                             let (pm, da) = c.d1(tm);
                             let (_, db) = cb.d1(crate::gxsect::param_near(cb, pm, t0, t1));
                             let fw2 = if dot(da, db) > 0.0 { fw } else { !fw };
-                            let (a0, a1) = (local2(&ax, c.at(re.t0)), local2(&ax, c.at(re.t1)));
+                            let (pc, a0, a1) = match plane {
+                                Some(ax) => (dummy.clone(), local2(&ax, c.at(re.t0)), local2(&ax, c.at(re.t1))),
+                                None if p2.is_some() => return Err("boolean: an edge along another on a curved face".into()),
+                                None => {
+                                    // On a curved face: a's edge there, beside b's own parameters.
+                                    let hint = pcu.at(if dot(da, db) > 0.0 { t0 } else { t1 });
+                                    let start = f.surf.invert(c.at(re.t0), Some(hint));
+                                    let (pc, dev) = pcurve(c, re.t0, re.t1, &f.surf, 1e-9 * scale, Some(start));
+                                    let near = (0..=4).all(|i| {
+                                        let t = re.t0 + (re.t1 - re.t0) * i as f64 / 4.0;
+                                        let q = pcu.at(crate::gxsect::param_near(cb, c.at(t), t0, t1));
+                                        let q = f.surf.at(q[0], q[1]);
+                                        let w = pc.at(t);
+                                        dist(f.surf.at(w[0], w[1]), q) < 1e-6 * scale + ed.tol + re.tol
+                                    });
+                                    if !near || !(dev < 1e-6 * scale + ed.tol) {
+                                        return Err("boolean: an edge along another on a curved face".into());
+                                    }
+                                    let (x, y) = (pc.at(re.t0), pc.at(re.t1));
+                                    (pc, x, y)
+                                }
+                            };
                             let (v0, v1, uv0, uv1) = if fw2 { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
-                            uses.push(Use { e: id, fw: fw2, pc: dummy.clone(), pc2: None, v0, v1, uv0, uv1 });
+                            uses.push(Use { e: id, fw: fw2, pc, pc2: None, v0, v1, uv0, uv1 });
                             continue;
                         }
                         let (a0, a1) = match plane {
@@ -4445,7 +4465,9 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         let second = out.second_fans();
         for &(_, _, v, _) in &second {
             let p = out.verts[v].p;
-            if !FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, p) <= out.verts[v].tol + 1e-12)) {
+            // (Parts on the two sides of a plane may meet in a point of it.)
+            let between = crate::gxsect::PARTED.with(|x| x.get()).is_some_and(|(o, n)| dot(sub(p, o), n).abs() < 2.0 * out.verts[v].tol + 1e-9);
+            if !between && !FREE_PTS.with(|f| f.borrow().iter().any(|q| dist(*q, p) <= out.verts[v].tol + 1e-12)) {
                 return Err("boolean: parts of the result touch at a vertex".into());
             }
         }

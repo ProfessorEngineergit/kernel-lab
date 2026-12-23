@@ -164,9 +164,55 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 }
 
 /// Moves the given faces as `edit` says; their neighbours follow.
+///
+/// A face pushed out or in that goes over smoothly into others takes these along where it cannot
+/// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    let e = match edited(g, faces, &edit, Past::Piece) {
+    let e = match alone(g, faces, &edit) {
+        Err(e) => e,
+        ok => return ok,
+    };
+    if !matches!(edit, Edit::Offset(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
+        return Err(e);
+    }
+    let all = smooth_chain(g, faces);
+    if all.len() == faces.len() {
+        return Err(e);
+    }
+    alone(g, &all, &edit).map_err(|x| {
+        debug(|| format!("with {} smooth neighbours: {x}", all.len() - faces.len()));
+        e
+    })
+}
+
+/// The faces and all that go over smoothly into them, one after another.
+fn smooth_chain(g: &GBrep, faces: &[usize]) -> Vec<usize> {
+    let ef = edge_faces(g);
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); g.faces.len()];
+    for (ed, fs) in g.edges.iter().zip(&ef) {
+        if let (Some(c), &[(a, da), (b, db)]) = (&ed.curve, fs.as_slice()) {
+            if a != b && kind_of(g, ed, c, &[(a, da), (b, db)]) == Kind::Tangent {
+                next[a].push(b);
+                next[b].push(a);
+            }
+        }
+    }
+    let mut all = faces.to_vec();
+    let mut k = 0;
+    while k < all.len() {
+        for &f in &next[all[k]] {
+            if !all.contains(&f) {
+                all.push(f);
+            }
+        }
+        k += 1;
+    }
+    all
+}
+
+fn alone(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
+    let e = match edited(g, faces, edit, Past::Piece) {
         Err(e) => e,
         ok => return ok,
     };
@@ -175,7 +221,7 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     if !retrace() || !g.faces.iter().any(splines) {
         return Err(e);
     }
-    edited(g, faces, &edit, Past::Tangent).map_err(|x| {
+    edited(g, faces, edit, Past::Tangent).map_err(|x| {
         debug(|| format!("straight on: {x}"));
         e
     })
@@ -793,6 +839,16 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
         let hit = hit.or_else(|| {
             let out = |f: usize| madd(p, n_out(&h.faces[f], p, None), shift[f]);
             faces.iter().filter(|&&f| shift[f] != 0.0).map(|&f| out(f)).find(|&q| faces.iter().all(|&f| sdist(&surfs[f], q).is_some_and(|d| d.abs() <= tol))).map(|q| (q, 1.0))
+        });
+        // Two such runs of faces crossing: the corner stays in the plane across their edge.
+        let hit = hit.or_else(|| {
+            let ns: Vec<P3> = faces.iter().map(|&f| n_out(&h.faces[f], p, None)).collect();
+            let t = ns.iter().map(|n| cross(ns[0], *n)).find(|t| len(*t) > 1e-3).map(unit)?;
+            if ns.iter().any(|n| dot(*n, t).abs() > 1e-7) {
+                return None;
+            }
+            cons.push(Con::Plane(p, t));
+            [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8))
         });
         let Some((q, _)) = hit else {
             debug(|| {

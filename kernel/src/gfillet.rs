@@ -97,7 +97,7 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
 }
 
 /// Whether the solid fills more than half of the space round an edge, in its middle.
-fn inner_edge(g: &GBrep, e: usize) -> Option<bool> {
+pub(crate) fn inner_edge(g: &GBrep, e: usize) -> Option<bool> {
     let ed = &g.edges[e];
     let (p, t) = ed.curve.as_ref()?.d1(0.5 * (ed.t0 + ed.t1));
     let us = edge_uses(g, e);
@@ -115,16 +115,16 @@ fn blend_inner(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
         g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
         g
     };
-    blend_outer(&turned(g.clone()), edges, size, fillet).map(turned)
+    blend_plain(&turned(g.clone()), edges, size, fillet).map(turned)
 }
 
 /// The middle of an edge and its direction there, to find it again.
-fn mark(g: &GBrep, e: usize) -> Option<(P3, P3)> {
+pub(crate) fn mark(g: &GBrep, e: usize) -> Option<(P3, P3)> {
     let ed = &g.edges[e];
     ed.curve.as_ref().map(|c| c.d1(0.5 * (ed.t0 + ed.t1))).map(|(p, t)| (p, unit(t)))
 }
 
-fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
+pub(crate) fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
     let tol = sizes(g).1;
     (0..g.edges.len()).find(|&e| {
         let ed = &g.edges[e];
@@ -137,7 +137,7 @@ fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
 
 /// Blends convex edges. A run ends where the edge turns by more than 0.08 degrees; where no end can be made
 /// there, because the faces beside it turn as little, it goes on over it (off: BZK_NO_BLEND_WIDE_TURNS).
-fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let r = blend_ending(g, edges, size, fillet);
     if r.is_ok() || !wide_turns() {
         return r;
@@ -149,6 +149,12 @@ fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
         eprintln!("over slight turns: {e}");
     }
     w.or(r)
+}
+
+/// Those, and where something is in the way, round it (gfillet_cut.rs).
+fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    crate::gfillet_cut::in_way(None);
+    blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
 }
 
 fn wide_turns() -> bool {
@@ -1526,6 +1532,7 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
                     if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
                         eprintln!("face {f}: edge {e} at {p:?} in the part {:?}, depth {:e}, skipped {skip:?}", &q[..q.len().min(12)], depth(&q, p));
                     }
+                    crate::gfillet_cut::in_way(Some(c.at(0.5 * (ed.t0 + ed.t1))));
                     return Err("blend: the blend reaches another edge of a face".into());
                 }
             }

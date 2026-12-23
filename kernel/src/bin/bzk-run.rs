@@ -1063,11 +1063,21 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
     }
 }
 
-/// The nearest edge to a point (by distance to sampled points of its curve).
+/// The nearest edge to a point (by distance to sampled points of its curve). Where a face closes
+/// on itself (a seam) there is no edge to pick, and where it starts is each kernel's own choice.
 fn nearest_edge(g: &bzk::gbrep::GBrep, p: P3) -> Result<usize, Fail> {
     let mut cands: Vec<(f64, usize)> = Vec::new();
+    let mut seam = vec![false; g.edges.len()];
+    for f in &g.faces {
+        let mut used: Vec<usize> = f.wires.iter().flatten().map(|u| u.0).collect();
+        used.sort_unstable();
+        used.windows(2).filter(|w| w[0] == w[1]).for_each(|w| seam[w[0]] = true);
+    }
     for (i, e) in g.edges.iter().enumerate() {
         let Some(c) = &e.curve else { continue };
+        if seam[i] {
+            continue;
+        }
         let mut d = f64::INFINITY;
         for k in 0..=64 {
             let t = e.t0 + (e.t1 - e.t0) * k as f64 / 64.0;

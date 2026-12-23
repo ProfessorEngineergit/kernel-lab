@@ -1550,6 +1550,8 @@ pub(crate) struct CPiece {
 }
 
 thread_local! {
+    /// The contact plane between the solids of the last section, where it has one on each side.
+    pub(crate) static PARTED: std::cell::Cell<Option<(P3, P3)>> = const { std::cell::Cell::new(None) };
     static COPL: std::cell::RefCell<Option<Copl>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1917,6 +1919,30 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
                 len(cross(ua, ub)) < 1e-9 && len(sub(r, mul(ua, dot(r, ua)))) < ctol
             }
             (Curve::Circle { ax: a1, r: r1 }, Curve::Circle { ax: a2, r: r2 }) => dist(a1.o, a2.o) < ctol && (r1 - r2).abs() < ctol && len(cross(a1.z, a2.z)) < 1e-9,
+            (Curve::Ellipse { ax: a1, a: p1, b: q1 }, Curve::Ellipse { ax: a2, a: p2, b: q2 }) => {
+                // (Either radius may be the greater one.)
+                let same = (p1 - p2).abs() < ctol && (q1 - q2).abs() < ctol && len(cross(a1.x, a2.x)) < 1e-9;
+                let turned = (p1 - q2).abs() < ctol && (q1 - p2).abs() < ctol && dot(a1.x, a2.x).abs() < 1e-9;
+                dist(a1.o, a2.o) < ctol && len(cross(a1.z, a2.z)) < 1e-9 && (same || turned)
+            }
+            (Curve::Nurbs(x), Curve::Nurbs(y)) => {
+                // The same poles, from either end.
+                let at = |q: &[f64; 4]| [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+                let n = x.pw.len();
+                x.kn.deg == y.kn.deg && n == y.pw.len() && [false, true].iter().any(|&back| (0..n).all(|i| {
+                    let (p, q) = (&x.pw[i], &y.pw[if back { n - 1 - i } else { i }]);
+                    dist(at(p), at(q)) < ctol && (p[3] * y.pw[0][3] - q[3] * x.pw[0][3]).abs() < 1e-9 * p[3].abs().max(q[3].abs())
+                })) && {
+                    // And the same course between them.
+                    let (a, b) = (x.kn.domain(), y.kn.domain());
+                    let back = dist(ca.at(a.0), cb.at(b.0)) > ctol;
+                    (1..8).all(|i| {
+                        let t = i as f64 / 8.0;
+                        let u = if back { 1.0 - t } else { t };
+                        dist(ca.at(a.0 + (a.1 - a.0) * t), cb.at(b.0 + (b.1 - b.0) * u)) < ctol
+                    })
+                }
+            }
             _ => false,
         }
     };
@@ -1929,7 +1955,24 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
             let (ca, cb) = (eda.curve.as_ref()?, edb.curve.as_ref()?);
             if colinear(ca, cb) {
                 // Along one curve: they share a piece if one's interior point lies on the other.
-                let shares = x.pl.windows(2).map(|w| mul(add(w[0], w[1]), 0.5)).chain(y.pl.windows(2).map(|w| mul(add(w[0], w[1]), 0.5))).any(|q| {
+                // (The polyline's middles lie off a curved edge: the points of the edge there.)
+                let on = |ed: &crate::gbrep::GEdge, pl: &[P3]| -> Vec<P3> {
+                    pl.windows(2)
+                        .map(|w| {
+                            let m = mul(add(w[0], w[1]), 0.5);
+                            match &ed.curve {
+                                Some(c) if !matches!(c, Curve::Line { .. }) => foot(ed, pl, m).map_or(m, |r| c.at(r.0)),
+                                _ => m,
+                            }
+                        })
+                        .collect()
+                };
+                // And the middles between the ends of both.
+                let mut ts = vec![eda.t0, eda.t1];
+                ts.extend([edb.t0, edb.t1].iter().filter_map(|&t| foot(eda, &x.pl, cb.at(t)).map(|r| r.0)));
+                ts.sort_by(|a, b| a.total_cmp(b));
+                let mids: Vec<P3> = ts.windows(2).filter(|w| w[1] > w[0]).map(|w| ca.at(0.5 * (w[0] + w[1]))).collect();
+                let shares = on(eda, &x.pl).into_iter().chain(on(edb, &y.pl)).chain(mids).any(|q| {
                     let (_, da) = foot(eda, &x.pl, q).unwrap_or((0.0, f64::INFINITY));
                     let (_, db) = foot(edb, &y.pl, q).unwrap_or((0.0, f64::INFINITY));
                     da < ctol && db < ctol
@@ -2098,7 +2141,12 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
                         if doms[o][g].is_none() {
                             doms[o][g] = Some(face_dom(solids[o], g, cdefl, Some(ddefl))?);
                         }
-                        let (inside, _) = doms[o][g].as_ref().unwrap().classify(&solids[o].faces[g].surf, p, margin).or_else(|| dbg("an in-plane edge near a boundary of the other solid"))?;
+                        let (inside, _) = doms[o][g].as_ref().unwrap().classify(&solids[o].faces[g].surf, p, margin).or_else(|| doms[o][g].as_ref().unwrap().classify_tight(&solids[o].faces[g].surf, p, 1e9 * tau)).or_else(|| {
+                            if crate::budget::debug_on() {
+                                eprintln!("in plane: solid {s} edge {e} {c:?} {}..{} at {p:?}, face {g}, pieces {bounds:?}", w[0].0, w[1].0);
+                            }
+                            dbg("an in-plane edge near a boundary of the other solid")
+                        })?;
                         if inside {
                             if pc.inface.is_some() {
                                 return dbg("an in-plane edge inside two faces");
@@ -2244,6 +2292,102 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
         return one_sided_in(cp, g, o, f, k, tau, cdefl, near);
     }
     r
+}
+
+/// Whether a contact plane has one solid on each side, both reaching it only with the faces and
+/// edges known to lie in it. None also where that is not certain.
+fn parted(cp: &Copl, solids: [&GBrep; 2], tau: f64, margin: f64, cdefl: f64, ddefl: f64) -> Option<(P3, P3)> {
+    if crate::budget::env_on!("BZK_NO_PARTED") {
+        return None;
+    }
+    let tol = 1e3 * tau;
+    let no = |k: usize, o: usize, what: &str, i: usize| {
+        if crate::budget::debug_on() {
+            eprintln!("not parted by plane {k}: solid {o} {what} {i}");
+        }
+        false
+    };
+    let ok = |k: usize, o: usize, out: P3| -> bool {
+        let (g, h) = (solids[o], |p: P3| dot(sub(p, cp.planes[k].0), out));
+        let inpl = |e: usize| cp.edge_pl[o][e].contains(&k) || cp.beside[o].contains(&(e, k));
+        let mut flat = vec![false; g.verts.len()];
+        for e in (0..g.edges.len()).filter(|&e| inpl(e)) {
+            flat[g.edges[e].v0] = true;
+            flat[g.edges[e].v1] = true;
+        }
+        let used: std::collections::BTreeSet<usize> = g.faces.iter().flat_map(|f| f.wires.iter().flatten().map(|u| u.0)).collect();
+        for e in used {
+            let ed = &g.edges[e];
+            let Some(c) = &ed.curve else { continue };
+            if inpl(e) {
+                continue;
+            }
+            for (v, t) in [(ed.v0, ed.t0), (ed.v1, ed.t1)] {
+                let x = h(c.at(t));
+                if x > tol || x > -tol && !flat[v] {
+                    return no(k, o, "end of edge", e);
+                }
+            }
+            // Where a curved edge comes nearest to the plane between its ends.
+            let turn = |a: P3, b: P3, m: P3| -> bool {
+                let t = dot(b, out).atan2(dot(a, out));
+                let l = dot(a, out).hypot(dot(b, out));
+                let t = ed.t0 + (t - ed.t0).rem_euclid(TAU);
+                t < ed.t1 && h(m) + l > -tol && l > tol && {
+                    // At a vertex in the plane it is that vertex.
+                    let p = c.at(t);
+                    ![ed.v0, ed.v1].iter().any(|&v| flat[v] && dist(p, g.verts[v].p) < 100.0 * tol)
+                }
+            };
+            let bad = match c {
+                Curve::Line { .. } => false,
+                Curve::Circle { ax, r } => turn(mul(ax.x, *r), mul(ax.y, *r), ax.o),
+                Curve::Ellipse { ax, a, b } => turn(mul(ax.x, *a), mul(ax.y, *b), ax.o),
+                Curve::Nurbs(n) => n.pw.iter().any(|q| !(q[3] > 0.0) || h([q[0] / q[3], q[1] / q[3], q[2] / q[3]]) > tol),
+            };
+            if bad {
+                return no(k, o, "edge", e);
+            }
+        }
+        g.faces.iter().enumerate().all(|(fi, f)| {
+            if cp.face_pl[o][fi] == Some(k) {
+                return true;
+            }
+            let lies = || f.wires.iter().flatten().any(|u| inpl(u.0));
+            // Ruled surfaces come nearest on their boundaries, unless a ruling lies in the plane.
+            // The surface's farthest point: off the plane, a vertex in it, or outside the face
+            // (whose own farthest point is then on its boundary).
+            let away = |p: P3| {
+                h(p) < -tol
+                    || h(p) < tol && f.wires.iter().flatten().any(|u| [g.edges[u.0].v0, g.edges[u.0].v1].iter().any(|&v| flat[v] && dist(g.verts[v].p, p) < 100.0 * tol))
+                    || face_dom(g, fi, cdefl, Some(ddefl)).and_then(|d| d.classify(&f.surf, p, margin)).is_some_and(|x| !x.0)
+            };
+            let clear = match &f.surf {
+                Surface::Plane(_) => true,
+                Surface::Cyl(a, r) => dot(a.z, out).abs() > 1e-9 || (h(a.o) + r).abs() > tol || lies(),
+                Surface::Cone(a, r, al) => {
+                    let tip = sub(a.o, mul(a.z, r / al.tan()));
+                    h(tip).abs() > tol || (dot(a.z, out).abs() - al.sin().abs()).abs() > 1e-9 || lies()
+                }
+                Surface::Sphere(a, r) => away(add(a.o, mul(out, *r))),
+                Surface::Torus(a, r1, r2) => {
+                    let across = sub(out, mul(a.z, dot(a.z, out)));
+                    let w = len(across);
+                    if w < 1e-9 { h(a.o) + r2 < -tol || h(a.o) + r2 < tol && lies() } else { away(add(a.o, add(mul(across, r1 / w), mul(out, *r2)))) }
+                }
+                Surface::Nurbs(n) => n.pw.iter().all(|q| q[3] > 0.0 && h([q[0] / q[3], q[1] / q[3], q[2] / q[3]]) < tol),
+                _ => false,
+            };
+            if !clear && crate::budget::debug_on() {
+                eprintln!("face {fi} {:?}", f.surf);
+            }
+            clear || no(k, o, "face", fi)
+        })
+    };
+    (0..cp.planes.len()).find_map(|k| {
+        let n = unit(cp.planes[k].1);
+        [n, mul(n, -1.0)].iter().any(|&n| ok(k, 0, n) && ok(k, 1, mul(n, -1.0))).then_some((cp.planes[k].0, n))
+    })
 }
 
 /// A plane face that crosses a contact plane and has edges in it (a notch in the face stands on
@@ -2637,6 +2781,7 @@ pub(crate) fn face_holds(g: &GBrep, f: usize, p: P3, scale: f64) -> Option<bool>
 
 /// The exact section of solids a and b, or None where it cannot be decided exactly.
 pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)> {
+    PARTED.with(|x| x.set(None));
     PLANE_SAME.with(|x| x.set(1e3));
     NEARLY.with(|x| x.set(false));
     let r = section_at(a, b, scale);
@@ -2712,6 +2857,11 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
     // Faces of both solids on a common plane: their boundaries there are handled by the
     // boolean's rebuild (BZK_COPLANAR), not as crossings.
     let mut copl = if coplanar_on() { copl_setup(solids, &pairs, tau, margin, cdefl, ddefl, &mut doms)? } else { None };
+    // Solids on the two sides of a contact plane meet nowhere else, however their other surfaces
+    // go on beyond it.
+    let apart = copl.as_ref().and_then(|cp| parted(cp, solids, tau, margin, cdefl, ddefl));
+    PARTED.with(|x| x.set(apart));
+    let pairs = if apart.is_some() { Vec::new() } else { pairs };
     // Events at the crossings of boundaries in contact planes, made when a curve ends there.
     let mut xev: Vec<Option<usize>> = vec![None; copl.as_ref().map_or(0, |c| c.cv.len())];
     let mut evs: Vec<XEv> = Vec::new();
@@ -6808,6 +6958,11 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Ok(Meet::Curves(Vec::new())),
         _ => {}
     }
+    if why == "torus against a surface of revolution" && !crate::budget::env_on!("BZK_NO_COAX_TORUS") {
+        if let Some(c) = coaxial_torus(sa, sb, eps)? {
+            return Ok(Meet::Curves(c));
+        }
+    }
     if why.contains("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") || why.contains("nearly") {
         return Err(format!("overlay: {why}"));
     }
@@ -6875,6 +7030,79 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         }
     }
     Err(format!("overlay: {why}"))
+}
+
+/// The circles in which a torus meets a surface of revolution about its axis: where the outlines of
+/// the two meet in a half plane through it, a line or a circle each. Where those touch, one circle.
+fn coaxial_torus(sa: &Surface, sb: &Surface, eps: f64) -> Result<Option<Vec<Curve>>, String> {
+    use Surface::*;
+    let (ax, rr, r, other) = match (sa, sb) {
+        (Torus(a, rr, r), o) | (o, Torus(a, rr, r)) => (a, *rr, *r, o),
+        _ => return Ok(None),
+    };
+    // In (distance from the axis, height): the torus' circle about (rr, 0).
+    let h = |p: P3| dot(sub(p, ax.o), ax.z);
+    let near = |d: f64| -> Result<Option<bool>, String> {
+        // Apart, touching, or crossing.
+        if d.abs() <= 3.0 * eps { Ok(None) } else if d.abs() < 30.0 * eps { Err("overlay: a torus nearly touches".into()) } else { Ok(Some(d < 0.0)) }
+    };
+    let on = |foot: [f64; 2], along: [f64; 2], d: f64| -> Result<Vec<[f64; 2]>, String> {
+        // d: how much farther than r the foot is from the torus' centre.
+        let half = |at: f64| ((r - at) * (r + at)).max(0.0).sqrt();
+        Ok(match near(d)? {
+            None => vec![foot],
+            Some(false) => vec![],
+            Some(true) => [-1.0, 1.0].map(|k| { let w = k * half(r + d); [foot[0] + along[0] * w, foot[1] + along[1] * w] }).to_vec(),
+        })
+    };
+    let ps = match other {
+        Cyl(a, r2) => {
+            if len(cross(a.z, ax.z)) > 1e-9 {
+                return Ok(None);
+            }
+            on([*r2, 0.0], [0.0, 1.0], (r2 - rr).abs() - r)?
+        }
+        Cone(a, r2, al) => {
+            // The outline runs along (sin, cos) from (r2, height of the origin).
+            let (sn, cs) = al.sin_cos();
+            let (d, o) = ([sn, cs * dot(a.z, ax.z).signum()], [*r2, h(a.o)]);
+            let t = (rr - o[0]) * d[0] - o[1] * d[1];
+            let foot = [o[0] + t * d[0], o[1] + t * d[1]];
+            on(foot, d, (foot[0] - rr).hypot(foot[1]) - r)?
+        }
+        Sphere(..) | Torus(..) => {
+            let (c, r2) = match other {
+                Sphere(a, r2) => ([0.0, h(a.o)], *r2),
+                Torus(a, q, r2) => ([*q, h(a.o)], *r2),
+                _ => unreachable!(),
+            };
+            let v = [c[0] - rr, c[1]];
+            let l = v[0].hypot(v[1]);
+            if l <= 30.0 * eps {
+                return Ok(None);
+            }
+            let u = [v[0] / l, v[1] / l];
+            // From outside, or one within the other.
+            let at = |x: f64| [rr + u[0] * x, u[1] * x];
+            if near(l - r - r2)?.is_none() {
+                vec![at(r)]
+            } else if near(l - (r - r2).abs())?.is_none() {
+                vec![at(if r > r2 { r } else { -r })]
+            } else if l > r + r2 || l < (r - r2).abs() {
+                vec![]
+            } else {
+                let x = (l * l + r * r - r2 * r2) / (2.0 * l);
+                let w = ((r - x) * (r + x)).max(0.0).sqrt();
+                let f = at(x);
+                vec![[f[0] - u[1] * w, f[1] + u[0] * w], [f[0] + u[1] * w, f[1] - u[0] * w]]
+            }
+        }
+        _ => return Ok(None),
+    };
+    if ps.iter().any(|q| q[0].abs() <= 30.0 * eps) {
+        return Err("overlay: a torus meets its axis".into());
+    }
+    Ok(Some(ps.into_iter().filter(|q| q[0] > 0.0).map(|q| circle(madd(ax.o, ax.z, q[1]), ax.z, Some(ax.x), q[0])).collect()))
 }
 
 /// The signed distance of p from an elementary surface.

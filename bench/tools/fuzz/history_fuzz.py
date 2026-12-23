@@ -156,6 +156,10 @@ for h in range(N):
         name, new, res = feature(steps, cur, es, fs)
         o2, wo, mo = make(OCCT, steps + new); b2, wb, mb = make(BZK, steps + new)
         good = o2 is not None and o2[2] and o2[1] == o2[1] and 0 < o2[1] < 50 * vol
+        # A face pushed out adds at most its way times the surface, and never takes away.
+        if good and name == "move-face":
+            d = float(new[0].split()[2]); grown = (o2[1] - vol) * math.copysign(1, d)
+            good = -1e-9 * vol <= grown <= 2 * abs(d) * sum(f["area"] for f in fs)
         if good and abs(o2[1] - vol) < 1e-9 * vol and b2 is None: kind = "nothing"     # a step that does nothing: refusing it is fine
         elif good and b2 and b2[2] and abs(b2[1] - o2[1]) <= 1e-6 * abs(o2[1]): kind = "same"
         elif good and b2 is None: kind = "REFUSED"
