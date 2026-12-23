@@ -94,6 +94,11 @@ fn may_cross_between(polys: &[&Vec<P2>], n: usize) -> bool {
     false
 }
 
+fn contact_tol_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CONTACT_TOL").is_none())
+}
+
 /// Where wires (lists of curves, each over [0, 1]) cross themselves or each other: their
 /// polygons, refined only at the segments that cross until no crossing is left (it was the
 /// chords') or one stays on segments of 1e-9 of the wires' extent.
@@ -215,12 +220,46 @@ fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
         .collect();
     let verts_of = |w: &Vec<usize>| -> Vec<usize> { w.iter().flat_map(|&e| [g.edges[e].v0, g.edges[e].v1]).collect() };
     let spacing = |v: &[(usize, f64, P3)]| v.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| dist(w[0].2, w[1].2)).fold(0.0, f64::max);
+    let bx = |v: &[(usize, f64, P3)]| {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for x in v {
+            for k in 0..3 {
+                lo[k] = lo[k].min(x.2[k]);
+                hi[k] = hi[k].max(x.2[k]);
+            }
+        }
+        (lo, hi)
+    };
+    let gap2 = |a: &(P3, P3), b: &(P3, P3)| -> f64 { (0..3).map(|k| (a.0[k] - b.1[k]).max(b.0[k] - a.1[k]).max(0.0).powi(2)).sum() };
+    let whole: Vec<((P3, P3), f64)> = samples.iter().map(|v| (bx(v), spacing(v))).collect();
+    let verts: Vec<Vec<usize>> = wires.iter().map(verts_of).collect();
+    // Samples in runs of one edge, with their boxes.
+    let runs_of = |b: &[(usize, f64, P3)]| -> Vec<(usize, usize, (P3, P3))> {
+        let mut runs = Vec::new();
+        let mut k0 = 0;
+        while k0 < b.len() {
+            let mut k1 = k0 + 1;
+            while k1 < b.len() && b[k1].0 == b[k0].0 && k1 - k0 < 64 {
+                k1 += 1;
+            }
+            runs.push((k0, k1, bx(&b[k0..k1])));
+            k0 = k1;
+        }
+        runs
+    };
+    let runs: Vec<_> = samples.iter().map(|v| runs_of(v)).collect();
     for i in 0..wires.len() {
         for j in i + 1..wires.len() {
+            // Sample boxes farther apart than the samples' spacing: no pair comes near (leaving
+            // samples out only shrinks both).
+            if gap2(&whole[i].0, &whole[j].0).sqrt() > whole[i].1.max(whole[j].1) {
+                continue;
+            }
             // Where two boundaries meet in a common vertex they do touch, which is as it should be
             // (whether the solid does too is seen at the vertex): left out are the vertex and
             // half a sample step from it.
-            let common: Vec<usize> = verts_of(&wires[i]).into_iter().filter(|v| verts_of(&wires[j]).contains(v)).collect();
+            let common: Vec<usize> = verts[i].iter().copied().filter(|v| verts[j].contains(v)).collect();
             let clip = |v: &Vec<(usize, f64, P3)>| -> Vec<(usize, f64, P3)> {
                 v.iter().filter(|x| {
                     let e = &g.edges[x.0];
@@ -233,48 +272,29 @@ fn wires_touch(g: &GBrep, wires: &[Vec<usize>], scale: f64) -> bool {
                 continue;
             }
             let reach = spacing(a).max(spacing(b));
-            // Sample boxes further apart than `reach`: no sample pair comes closer, skip as the
-            // full search below would.
-            let bx = |v: &[(usize, f64, P3)]| {
-                let mut lo = [f64::INFINITY; 3];
-                let mut hi = [f64::NEG_INFINITY; 3];
-                for x in v {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(x.2[k]);
-                        hi[k] = hi[k].max(x.2[k]);
-                    }
-                }
-                (lo, hi)
-            };
-            let ((la, ha), (lb, hb)) = (bx(a), bx(b));
-            let gap2: f64 = (0..3).map(|k| (la[k] - hb[k]).max(lb[k] - ha[k]).max(0.0).powi(2)).sum();
-            if gap2.sqrt() > reach {
-                continue;
-            }
-            // Closest sample pair; b's samples in runs of one edge, each run skipped where its
-            // box is no closer than the best pair so far (the same pair as a full search).
-            let mut runs: Vec<(usize, usize, P3, P3)> = Vec::new();
-            let mut k0 = 0;
-            while k0 < b.len() {
-                let mut k1 = k0 + 1;
-                while k1 < b.len() && b[k1].0 == b[k0].0 && k1 - k0 < 64 {
-                    k1 += 1;
-                }
-                let (lo, hi) = bx(&b[k0..k1]);
-                runs.push((k0, k1, lo, hi));
-                k0 = k1;
-            }
+            // The closest sample pair, if no farther apart than `reach`: runs of samples whose
+            // boxes are no closer than the best pair so far are skipped.
+            let own = clipped.as_ref().map(|c| (runs_of(&c.0), runs_of(&c.1)));
+            let (ra, rb) = own.as_ref().map_or((&runs[i], &runs[j]), |c| (&c.0, &c.1));
             let mut best = (f64::INFINITY, 0, 0);
-            for (ia, x) in a.iter().enumerate() {
-                for &(k0, k1, lo, hi) in &runs {
-                    let g2: f64 = (0..3).map(|k| (lo[k] - x.2[k]).max(x.2[k] - hi[k]).max(0.0).powi(2)).sum();
-                    if g2.sqrt() >= best.0 {
-                        continue;
-                    }
-                    for ib in k0..k1 {
-                        let d = dist(x.2, b[ib].2);
-                        if d < best.0 {
-                            best = (d, ia, ib);
+            let mut lim = reach.next_up();
+            for (a0, a1, abx) in ra {
+                let near: Vec<&(usize, usize, (P3, P3))> = rb.iter().filter(|r| gap2(abx, &r.2).sqrt() < lim).collect();
+                if near.is_empty() {
+                    continue;
+                }
+                for ia in *a0..*a1 {
+                    let x = a[ia].2;
+                    for &&(k0, k1, r) in &near {
+                        if gap2(&(x, x), &r).sqrt() >= lim {
+                            continue;
+                        }
+                        for ib in k0..k1 {
+                            let d = dist(x, b[ib].2);
+                            if d < lim {
+                                lim = d;
+                                best = (d, ia, ib);
+                            }
                         }
                     }
                 }
@@ -2500,6 +2520,31 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 }
             }
             xv.push(v);
+            // The plane a curve ends on can lie off the vertex: an edge leaving the plane there
+            // crosses the curve up to off / sin(angle) from it. The vertex covers that.
+            if contact_tol_on() {
+                for s in 0..2 {
+                    let Some(w) = x.v[s] else { continue };
+                    for &(so, eo, _) in x.on.iter().filter(|o| o.0 == s) {
+                        for &k in &cp.edge_pl[so][eo] {
+                            let (po, n) = cp.planes[k];
+                            let off = dot(sub(solids[s].verts[w].p, po), n).abs();
+                            if off <= 0.5 * tol {
+                                continue;
+                            }
+                            let mut sn = 1.0f64;
+                            for ed in solids[s].edges.iter().filter(|e| e.v0 == w || e.v1 == w) {
+                                let Some(c) = &ed.curve else { continue };
+                                let x = dot(unit(c.d1(if ed.v0 == w { ed.t0 } else { ed.t1 }).1), n).abs();
+                                if x > 1e-3 {
+                                    sn = sn.min(x);
+                                }
+                            }
+                            out.verts[v].tol = out.verts[v].tol.max(1.5 * off / sn.max(0.05));
+                        }
+                    }
+                }
+            }
         }
         for s in 0..2 {
             cpst[s] = vec![Vec::new(); solids[s].edges.len()];
@@ -2557,7 +2602,28 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                         }
                     };
                     let (rv0, rv1) = (map_v(pc.x0, ed.v0), map_v(pc.x1, ed.v1));
-                    out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0: rv0, v1: rv1, tol: ed.tol, pcs: Vec::new() });
+                    // The two solids' planes agree within the contact tolerance only: the edge
+                    // carries what it lies off the other solid's face or edge.
+                    let mut etol = ed.tol;
+                    if let (Some(c), true) = (ed.curve.as_ref(), contact_tol_on()) {
+                        let ps = [0.0, 0.5, 1.0].map(|x| c.at(pc.t0 + x * (pc.t1 - pc.t0)));
+                        let off = match (pc.inface, pc.along) {
+                            (Some(g), _) => ps.iter().map(|p| match &solids[1 - s].faces[g].surf { Surface::Plane(ax) => dot(sub(*p, ax.o), ax.z).abs(), _ => 0.0 }).fold(0.0, f64::max),
+                            (None, Some((eo, _))) => solids[1 - s].edges[eo].curve.as_ref().map_or(0.0, |co| {
+                                let (x, y) = (solids[1 - s].edges[eo].t0, solids[1 - s].edges[eo].t1);
+                                ps.iter().map(|p| dist(co.at(crate::gxsect::param_near(co, *p, x, y)), *p)).fold(0.0, f64::max)
+                            }),
+                            _ => 0.0,
+                        };
+                        // Beside noise only.
+                        if off > 0.5 * tol {
+                            etol = etol.max(1.5 * off);
+                            for v in [rv0, rv1] {
+                                out.verts[v].tol = out.verts[v].tol.max(etol);
+                            }
+                        }
+                    }
+                    out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0: rv0, v1: rv1, tol: etol, pcs: Vec::new() });
                     eorig.push((s, e));
                     pieces[s][e].push((pc.t0, pc.t1, Some(out.edges.len() - 1)));
                 }

@@ -172,7 +172,8 @@ fn ssi(sa: &Surface, sb: &Surface, tau: f64) -> Ssi {
             }
             if c.abs() < 1e-12 {
                 let d = dot(sub(a.o, p.o), p.z);
-                if (d.abs() - r).abs() < 1e3 * tau {
+                if (d.abs() - r).abs() < plane_same() * tau {
+                    nearly((d.abs() - r).abs() / tau);
                     return Ssi::Unsupported("plane tangent to a cylinder");
                 }
                 if d.abs() > *r {
@@ -616,7 +617,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
     };
     // The band within which a touch cannot be told from a miss or a crossing: an analytic edge
     // against an implicit surface has exact values (rounding only), so a narrower band.
-    let ttol = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { 1e3 * tau } else { 1e4 * tau };
+    let ttol = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { plane_same() * tau } else { 1e4 * tau };
     let n = match c {
         Curve::Line { .. } => 32,
         Curve::Circle { .. } | Curve::Ellipse { .. } => 64,
@@ -679,7 +680,7 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&
         }
         return dbg("an edge ends on the other surface");
     }
-    if gs.iter().all(|x| x.abs() < 1e3 * tau) {
+    if gs.iter().all(|x| x.abs() < ttol.min(1e3 * tau)) {
         return dbg("an edge lies on the other surface");
     }
     // The root in [a, b] (g(a) = ga and g(b) = gb of opposite signs): regula falsi with the
@@ -1595,7 +1596,12 @@ fn edge_poly(ed: &crate::gbrep::GEdge, defl: f64) -> Option<Vec<P3>> {
 #[allow(clippy::too_many_arguments)]
 fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, margin: f64, cdefl: f64, ddefl: f64, doms: &mut [Vec<Option<FDom<'a>>>; 2]) -> Option<Option<Copl>> {
     let ctol = 1e3 * tau;
-    let same = |p: &Ax, o: P3, n: P3| len(cross(n, p.z)) < 1e-9 && dot(sub(p.o, o), n).abs() < ctol;
+    let ptol = plane_same() * tau;
+    let same = |p: &Ax, o: P3, n: P3| len(cross(n, p.z)) < 1e-9 && {
+        let d = dot(sub(p.o, o), n).abs();
+        if d < ptol { nearly(d / tau) }
+        d < ptol
+    };
     let mut planes: Vec<(P3, P3)> = Vec::new();
     for &(fa, fb) in pairs {
         let (Surface::Plane(p), Surface::Plane(q)) = (&solids[0].faces[fa].surf, &solids[1].faces[fb].surf) else { continue };
@@ -2124,18 +2130,33 @@ fn copl_one_sided(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, 
     r
 }
 
-/// Whether the plane face f of solid o meets contact plane k, within the box, only along its own
-/// edges in that plane. The two planes share one line: every stretch of it in the box, between
-/// the crossings of f's boundary, is one of those edges or lies outside f. false: not so, or not
+/// A plane face that crosses a contact plane and has edges in it (a notch in the face stands on
+/// the plane).
+#[derive(Clone)]
+struct Notch {
+    /// The face's solid.
+    o: usize,
+    k: usize,
+    /// Its vertices at the ends of those edges where the face goes on along the planes' line.
+    verts: Vec<usize>,
+    /// Those edges, as segments.
+    own: Vec<(P3, P3)>,
+}
+
+/// Where the plane face f of solid o meets contact plane k within the box. The two planes share
+/// one line: every stretch of it in the box, between the crossings of f's boundary, is one of
+/// f's own edges in the plane, lies outside f, or inside it. The last kind may end at vertices
+/// of such edges: those are returned (none, and no edges: no stretch lies inside). None: not
 /// certain.
-fn flat_meets_only_by_edges(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, bx: &(P3, P3), dm: &FDom, tau: f64, cdefl: f64, scale: f64) -> bool {
-    let Surface::Plane(ax) = &g.faces[f].surf else { return false };
+fn flat_in_contact(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, bx: &(P3, P3), dm: &FDom, tau: f64, cdefl: f64, scale: f64) -> Option<Notch> {
+    let nothing = Notch { o, k, verts: Vec::new(), own: Vec::new() };
+    let Surface::Plane(ax) = &g.faces[f].surf else { return None };
     let (po, n) = cp.planes[k];
     let dir = cross(ax.z, n);
     // sin of the angle; the line's nearest point to the face's frame origin.
     let sn = len(dir);
     if sn < 1e-3 {
-        return false;
+        return None;
     }
     let dir = mul(dir, 1.0 / sn);
     let to = cross(dir, ax.z);
@@ -2146,7 +2167,7 @@ fn flat_meets_only_by_edges(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, 
     for d in 0..3 {
         if dir[d].abs() < 1e-12 {
             if q[d] < bx.0[d] || q[d] > bx.1[d] {
-                return true;
+                return Some(nothing);
             }
             continue;
         }
@@ -2155,17 +2176,23 @@ fn flat_meets_only_by_edges(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, 
         t1 = t1.min(x.max(y));
     }
     if !(t1 > t0) {
-        return true;
+        return Some(nothing);
     }
     let ctol = 1e3 * tau;
     let mut cuts = vec![t0, t1];
     let mut own: Vec<(f64, f64)> = Vec::new();
+    // Ends of the own edges, and of other edges that end in the plane.
+    let mut tips: Vec<(f64, usize)> = Vec::new();
+    let mut bare: Vec<f64> = Vec::new();
+    let mut slanted = false;
     for &(e, _) in g.faces[f].wires.iter().flatten() {
-        let Some(pl) = edge_poly(&g.edges[e], cdefl) else { return false };
+        let Some(pl) = edge_poly(&g.edges[e], cdefl) else { return None };
         let at = |p: P3| dot(sub(p, q), dir);
         if cp.edge_pl[o][e].contains(&k) || cp.beside[o].contains(&(e, k)) {
             let (x, y) = (at(pl[0]), at(pl[pl.len() - 1]));
             own.push((x.min(y), x.max(y)));
+            tips.extend([(x, g.edges[e].v0), (y, g.edges[e].v1)]);
+            slanted = slanted || !cp.edge_pl[o][e].contains(&k);
             cuts.extend([x, y]);
             continue;
         }
@@ -2188,30 +2215,94 @@ fn flat_meets_only_by_edges(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, 
             // An end of the edge in the plane, the edge leaving it.
             if (i == 0 && x.abs() <= ctol && y.abs() > 10.0 * ctol) || (i == last && y.abs() <= ctol && x.abs() > 10.0 * ctol) {
                 cuts.push(if x.abs() <= ctol { a } else { b });
+                bare.push(if x.abs() <= ctol { a } else { b });
                 continue;
             }
             if x.abs().min(y.abs()) <= ctol.max(stray) {
                 if crate::budget::debug_on() {
                     eprintln!("flat face {f} of solid {o}: edge {e} near plane {k}, {x:e} {y:e}");
                 }
-                return false;
+                return None;
             }
         }
     }
     cuts.sort_by(|a, b| a.total_cmp(b));
-    cuts.windows(2).all(|w| {
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e4 * tau;
+    let mut verts: Vec<usize> = Vec::new();
+    let mut any = false;
+    for w in cuts.windows(2) {
         let (x, y) = (w[0].max(t0), w[1].min(t1));
         let m = 0.5 * (x + y);
         if y - x <= 1e4 * tau || own.iter().any(|r| r.0 < m && m < r.1) {
-            return true;
+            continue;
         }
         let p = add(q, mul(dir, m));
         let c = dm.classify(&g.faces[f].surf, p, 1e-5 * scale).or_else(|| dm.classify_tight(&g.faces[f].surf, p, scale)).map(|r| r.0);
-        if c != Some(false) && crate::budget::debug_on() {
-            eprintln!("flat face {f} of solid {o} meets plane {k} off its edges: {x} to {y} of {t0}..{t1}, at {p:?} {c:?}; own {own:?} cuts {cuts:?}");
+        if c == Some(false) {
+            continue;
         }
-        c == Some(false)
-    })
+        // Its edges really in the plane: off it by a little, the curve ends elsewhere.
+        let off = g.faces[f].wires.iter().flatten().filter(|&&(e, _)| cp.edge_pl[o][e].contains(&k)).map(|&(e, _)| dot(sub(g.verts[g.edges[e].v0].p, po), n).abs().max(dot(sub(g.verts[g.edges[e].v1].p, po), n).abs())).fold(0.0, f64::max);
+        if c.is_none() || slanted || off > 10.0 * tau || !notch_on() {
+            if crate::budget::debug_on() {
+                eprintln!("flat face {f} of solid {o} meets plane {k} off its edges: {x} to {y} of {t0}..{t1}, at {p:?} {c:?}; own {own:?} cuts {cuts:?}");
+            }
+            return None;
+        }
+        any = true;
+        for z in [x, y] {
+            if let Some(&(_, v)) = tips.iter().find(|t| near(t.0, z)) {
+                if verts.contains(&v) {
+                    return None;
+                }
+                verts.push(v);
+            } else if bare.iter().any(|&t| near(t, z)) {
+                return None;
+            }
+        }
+    }
+    if !any {
+        return Some(nothing);
+    }
+    Some(Notch { o, k, verts, own: own.iter().map(|r| (add(q, mul(dir, r.0)), add(q, mul(dir, r.1)))).collect() })
+}
+
+/// Whether an edge with its start (z0) or end (z1) in the plane leaves it there and stays on one
+/// side: every sample off the plane by more than the edge strays between samples.
+fn leaves_plane(ed: &crate::gbrep::GEdge, pl: (P3, P3), z0: bool, z1: bool, tau: f64, cdefl: f64) -> bool {
+    let Some(ps) = edge_poly(ed, cdefl) else { return false };
+    let off: Vec<f64> = ps.iter().map(|p| dot(sub(*p, pl.0), pl.1)).collect();
+    let n = off.len();
+    let ctol = 1e3 * tau;
+    if matches!(ed.curve, Some(Curve::Line { .. })) {
+        return (z0 != z1) && off[0].abs().max(off[n - 1].abs()) > 10.0 * ctol;
+    }
+    let stray = 0.25 * off.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f64::max);
+    let inner = &off[usize::from(z0)..n - usize::from(z1)];
+    let Some(&x) = inner.first() else { return false };
+    // Next to an end in the plane the chord rises faster than the edge strays from it.
+    inner.iter().all(|y| x * y > 0.0 && y.abs() > 10.0 * ctol.max(stray * 0.1)) && inner[0].abs() > 2.0 * stray && inner[inner.len() - 1].abs() > 2.0 * stray
+}
+
+thread_local! { static PLANE_SAME: std::cell::Cell<f64> = const { std::cell::Cell::new(1e3) }; }
+thread_local! { static NEARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// Notes a distance (in tau) taken as none although it is more than noise.
+fn nearly(d: f64) {
+    if d > 10.0 {
+        NEARLY.with(|x| x.set(true));
+    }
+}
+
+/// How far apart (in tau) parallel planes count as one, and how near to touching a plane and a
+/// cylinder count as tangent.
+fn plane_same() -> f64 {
+    PLANE_SAME.with(|x| x.get())
+}
+
+fn notch_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_NOTCH").is_none())
 }
 
 fn far_edges_on() -> bool {
@@ -2430,6 +2521,21 @@ pub(crate) fn face_holds(g: &GBrep, f: usize, p: P3, scale: f64) -> Option<bool>
 
 /// The exact section of solids a and b, or None where it cannot be decided exactly.
 pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)> {
+    PLANE_SAME.with(|x| x.set(1e3));
+    NEARLY.with(|x| x.set(false));
+    let r = section_at(a, b, scale);
+    if r.is_some() || !NEARLY.with(|x| x.get()) || crate::budget::env_on!("BZK_NO_NEARLY") {
+        return r;
+    }
+    // Planes taken as one although a little apart (or a plane as tangent to a cylinder): again
+    // with each where it is.
+    PLANE_SAME.with(|x| x.set(10.0));
+    let r = section_at(a, b, scale);
+    PLANE_SAME.with(|x| x.set(1e3));
+    r
+}
+
+fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)> {
     TOUCHES.with(|t| t.borrow_mut().clear());
     COPL.with(|c| *c.borrow_mut() = None);
     NURBS_HI.with(|m| m.borrow_mut().clear());
@@ -2500,6 +2606,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     let mut covers: crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>> = Default::default();
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
+        let mut notches: Vec<Notch> = Vec::new();
         if let Some(cp) = &copl {
             let (ka, kb) = (cp.face_pl[0][fa], cp.face_pl[1][fb]);
             // Two faces on one contact plane.
@@ -2529,15 +2636,18 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                     } {
                         continue;
                     }
-                    let sided = sided.or_else(|| {
-                        if !far_edges_on() || !matches!(solids[o].faces[g].surf, Surface::Plane(_)) {
-                            return None;
-                        }
+                    if sided.is_none() && far_edges_on() && matches!(solids[o].faces[g].surf, Surface::Plane(_)) {
                         if doms[o][g].is_none() {
                             doms[o][g] = Some(face_dom(solids[o], g, cdefl, Some(ddefl))?);
                         }
-                        flat_meets_only_by_edges(cp, solids[o], o, g, k, &close, doms[o][g].as_ref().unwrap(), tau, cdefl, scale).then_some(true)
-                    });
+                        let nt = flat_in_contact(cp, solids[o], o, g, k, &close, doms[o][g].as_ref().unwrap(), tau, cdefl, scale)?;
+                        if nt.own.is_empty() {
+                            skip = true;
+                        } else {
+                            notches.push(nt);
+                        }
+                        continue;
+                    }
                     if sided? {
                         skip = true;
                     }
@@ -2545,6 +2655,51 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             }
             if skip {
                 continue;
+            }
+        }
+        // The line of a notched face and the contact face starts at the notch's vertices: events
+        // there, where they lie inside the contact face.
+        let mut tips: Vec<usize> = Vec::new();
+        for nt in &notches {
+            let (o, f) = (nt.o, if nt.o == 1 { fa } else { fb });
+            let cp = copl.as_mut().unwrap();
+            for &v in &nt.verts {
+                let p = solids[o].verts[v].p;
+                let xi = match cp.cv.iter().position(|x| x.v[o] == Some(v)) {
+                    // Already made for another face, or on a boundary of the contact face.
+                    Some(i) => {
+                        if cp.cv[i].on.iter().any(|x| x.0 != o) || cp.cv[i].v[1 - o].is_some() {
+                            return dbg("a notch ends on a boundary in a contact plane");
+                        }
+                        i
+                    }
+                    None => {
+                        if doms[1 - o][f].is_none() {
+                            doms[1 - o][f] = Some(face_dom(solids[1 - o], f, cdefl, Some(ddefl))?);
+                        }
+                        let (inside, _) = doms[1 - o][f].as_ref().unwrap().classify(&solids[1 - o].faces[f].surf, p, margin).or_else(|| dbg("a notch ends near a boundary in a contact plane"))?;
+                        if !inside {
+                            continue;
+                        }
+                        let mut vv = [None, None];
+                        vv[o] = Some(v);
+                        let gs = solids[o];
+                        let on = (0..gs.edges.len())
+                            .filter(|&e| cp.edge_pl[o][e].contains(&nt.k))
+                            .flat_map(|e| [(gs.edges[e].v0, e, gs.edges[e].t0), (gs.edges[e].v1, e, gs.edges[e].t1)])
+                            .filter(|x| x.0 == v)
+                            .map(|x| (o, x.1, x.2))
+                            .collect();
+                        cp.cv.push(CVert { p, v: vv, on, ev: None });
+                        xev.push(None);
+                        cp.cv.len() - 1
+                    }
+                };
+                let k = *xev[xi].get_or_insert_with(|| {
+                    evs.push(XEv { p, side: 3, edge: usize::MAX, t: 0.0, face: fb, uv: b.faces[fb].surf.invert(p, None) });
+                    evs.len() - 1
+                });
+                tips.push(k);
             }
         }
         let (sa, sb) = (&a.faces[fa].surf, &b.faces[fb].surf);
@@ -3064,6 +3219,23 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let og = solids[1 - s as usize];
             let osurf = &og.faces[of].surf;
             for &(e, _) in g.faces[f].wires.iter().flatten() {
+                // A notched face's edges in the contact plane bound no piece of the line; one
+                // that ends on them must leave the plane for good (its end is no crossing).
+                if let Some(nt) = notches.iter().find(|n| n.o == s as usize) {
+                    let cp = copl.as_ref().unwrap();
+                    let inpl = |x: usize| cp.edge_pl[nt.o][x].contains(&nt.k);
+                    if inpl(e) {
+                        continue;
+                    }
+                    let ends = |v: usize| g.faces[f].wires.iter().flatten().any(|&(x, _)| inpl(x) && (g.edges[x].v0 == v || g.edges[x].v1 == v));
+                    let (z0, z1) = (ends(g.edges[e].v0), ends(g.edges[e].v1));
+                    if z0 || z1 {
+                        if !leaves_plane(&g.edges[e], cp.planes[nt.k], z0, z1, tau, cdefl) {
+                            return dbg("an edge from a notch comes back to the contact plane");
+                        }
+                        continue;
+                    }
+                }
                 let key = (s, e, of);
                 if !ev_of.contains_key(&key) {
                     let ed = &g.edges[e];
@@ -3205,6 +3377,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
                 here.extend(ev_of[&key].iter().copied());
             }
         }
+        here.extend(tips.iter().copied());
         here.sort_unstable();
         here.dedup();
         // Each event on exactly one curve of the pair (analytic ones first, then the general
@@ -3251,7 +3424,7 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let (d, ci, t) = best?;
             // The input's edges lie within their tolerance of their faces, so a crossing can sit
             // that far off the exact curve (the arc then ends at it through samples).
-            let etol = solids[if evs[k].side == 1 { 1 } else { 0 }].edges[evs[k].edge].tol.min(1e-3 * scale);
+            let etol = if evs[k].edge == usize::MAX { 0.0 } else { solids[if evs[k].side == 1 { 1 } else { 0 }].edges[evs[k].edge].tol.min(1e-3 * scale) };
             // With nearest-point distances (ellipses included) an end crossing more than twice
             // its edge's tolerance from the curve leaves a vertex that does not cover the curve's
             // end (BZK_NO_TIGHT_OFF: four times, as with the eccentric-angle distance).
@@ -3707,6 +3880,11 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
             let mut known: Vec<Option<bool>> = (0..m)
                 .map(|i| {
                     let t1 = if i + 1 == n { list[0].0 + TAU } else { list[i + 1].0 };
+                    // Along a notch's own edge: on the notched face's boundary, no curve.
+                    let m = c.at(0.5 * (list[i].0 + t1));
+                    if notches.iter().flat_map(|n| &n.own).any(|r| seg_seg(r.0, r.1, m, m) < 1e3 * tau) {
+                        return Some(false);
+                    }
                     piece_in(&|t| Some(c.at(t)), list[i].0, t1)
                 })
                 .collect();
@@ -3786,7 +3964,10 @@ pub(crate) fn section(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec
     if let Some(cp) = copl.as_mut() {
         // An edge in contact is crossed by no face of the other solid (its pieces are decided
         // in the plane).
-        if evs.iter().any(|x| x.side < 2 && cp.contact[x.side as usize][x.edge]) {
+        if let Some(x) = evs.iter().find(|x| x.side < 2 && cp.contact[x.side as usize][x.edge]) {
+            if crate::budget::debug_on() {
+                eprintln!("crossed in contact: side {} edge {} by face {} at {:?}, planes {:?}, pieces {:?}", x.side, x.edge, x.face, x.p, cp.edge_pl[x.side as usize][x.edge].iter().map(|&k| (k, cp.planes[k])).collect::<Vec<_>>(), cp.pieces[x.side as usize][x.edge]);
+            }
             return dbg("a crossing on an edge in contact");
         }
         for (x, k) in cp.cv.iter_mut().zip(xev.iter()) {

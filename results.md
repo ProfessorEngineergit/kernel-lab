@@ -4221,8 +4221,22 @@ times the old one, else refused): both valid. Off: BZK_NO_LOOP_CHECK.
 
 ### Contact planes: edges far from the contact, and notches (2026-12-22, web)
 
-abc 3047 and dev2 3052 cut-shifted fall back to the mesh (1.3 s and 0.33 s, OCCT 0.17 and 0.3): a flat face stands across the
-contact plane and has edges in it. Two parts are settled exactly now: where those edges are far from the other solid's
-contact face the pair is an ordinary one, and where the planes' common line lies in the flat face only at such edges
-there is no curve. Open: beside its notch the face really is cut by the contact face, a curve that starts at a vertex
-in the middle of that face; the section has no event for this yet. Off: BZK_NO_FAR_EDGES.
+abc 3047 and dev2 3052 cut-shifted fell back to the mesh (1.3 s and 0.33 s, OCCT 0.17 and 0.3): the only two booleans both
+solve where ours was slower. A flat face stands across the contact plane and has edges in it. In steps:
+
+- Where those edges are far from the other solid's contact face, the pair is an ordinary one. Off: BZK_NO_FAR_EDGES.
+- Where the planes' common line lies in the flat face only at such edges there is no curve; where it goes on into the
+  face from the end of one, the curve gets an event at that vertex. Off: BZK_NO_NOTCH.
+- That alone gave an invalid 3047. The "contact" is none: the planes are 5.5e-5 apart, taken as one because the band is
+  1e3 tau = 1.1e-3 there, and a cylinder leaves the plane at 0.3 degrees, so the ends are off by 0.01 sideways. No
+  tolerance on the vertices mends this. Now a section refused after planes a little apart were taken as one (or a plane
+  as tangent to a cylinder) is tried once more with a band of 10 tau, each face where it is. Off: BZK_NO_NEARLY.
+- Contact pieces carry the distance to the other solid's face as their tolerance. Off: BZK_NO_CONTACT_TOL.
+
+3047: 1332 to 23 ms; 3052: 331 to 32 ms, both valid.
+
+### Rebuild: near boundaries of one face (2026-12-23, web)
+
+The check whether two boundaries of a face touch looked for the closest pair of samples of every two of them, though only
+pairs within a sample's spacing matter. Starting from that bound, with boxes for both sides: the same output byte for
+byte, dev2 864 fuse 1110 to 675 million instructions in all.
