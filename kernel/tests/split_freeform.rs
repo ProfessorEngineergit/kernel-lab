@@ -340,6 +340,23 @@ fn plane_along_the_seam_of_a_dome() {
 }
 
 #[test]
+fn plane_through_the_pole_of_a_ball() {
+    // The section runs through the pole, where the surface's parameters collapse.
+    let r = 5.0f64;
+    let ball = sphere_brep([0.; 3], Z, [1., 0., 0.], r);
+    for (az, tilt) in [(0.7f64, 0.3f64), (2.0, 0.9), (4.4, 1.3), (5.5, 0.15)] {
+        let n = [tilt.sin() * az.cos(), tilt.sin() * az.sin(), tilt.cos()];
+        let (a, b) = split_plane(&ball, [0., 0., r], n).unwrap();
+        let h = r - r * tilt.cos();
+        let cap = PI * h * h * (3. * r - h) / 3.;
+        close(volume(&b).unwrap(), cap, 1e-6, "above");
+        close(volume(&a).unwrap(), 4. / 3. * PI * r * r * r - cap, 1e-6, "below");
+        closed(&a);
+        closed(&b);
+    }
+}
+
+#[test]
 fn plane_along_a_meridian_that_bounds_a_sphere_face() {
     // One eighth of a ball: the plane holds a flat side, the pole and a bounding meridian.
     let mut g = sphere_brep([0.; 3], Z, [1., 0., 0.], 1.);
