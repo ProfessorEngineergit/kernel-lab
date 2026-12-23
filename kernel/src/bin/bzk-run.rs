@@ -166,7 +166,9 @@ fn output(s: &Shape) -> Result<Out, String> {
         _ => {
             let mut f = Vec::new();
             cfaces(s, &mut f)?;
-            Ok(Out::C(cbrep::assemble(&f)?))
+            let b = cbrep::assemble(&f)?;
+            // Parts that touch along a line: each gets its own copy of the edge.
+            Ok(if b.shares_edges() { Out::G(b.to_general()?) } else { Out::C(b) })
         }
     }
 }

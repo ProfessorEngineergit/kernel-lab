@@ -2,8 +2,9 @@
 # Part histories as people model them: boxes, polygon prisms, slots and cylinders with whole and half
 # dimensions on a grid, fused, cut and intersected one after another, so vertices, edges and faces
 # of the operands coincide all the time. Every step runs in both kernels from the same program.
-# Checked: BRepCheck, the volume against the exact point set (sampled, for gross errors), against
-# cut + intersect = whole, and against OCCT.
+# Checked: BRepCheck, the volume against the exact point set (sampled, for gross errors), the balance
+# of volumes (cut + intersect = first solid, fuse + intersect = both), and against OCCT. A volume
+# other than OCCT's counts as DIFFERS where the balance cannot decide, as "occt off" where it holds.
 import math, os, random, subprocess, sys
 import numpy as np
 D = os.environ.get("FUZZ_DIR", "/tmp/bzk-fuzz"); os.makedirs(D, exist_ok=True)
@@ -58,10 +59,11 @@ def run(exe, lines, tag):
     if not r.startswith("ok"): return r.replace("\n", " ")[:110], None, None
     try: v = float(out([TV, f]).split()[0])
     except Exception: v = 0.0
+    if v != v: v = 0.0  # nothing left
     return "ok", v, v == 0.0 or out([BC, f]).startswith("valid 1")
 stats = {}; msgs = {}
 for it in range(N):
-    l, cur = prim(); lines = [l]; val = cur(pts); last = 0
+    l, cur = prim(); lines = [l]; val = cur(pts); last = 0; vcur = run(BZK, lines, "b")[1]
     for step in range(rnd.randint(2, 6)):
         l, s = prim(); op = rnd.choice(["fuse", "fuse", "cut", "cut", "cut", "intersect"]); sv = s(pts)
         nv = {"fuse": val | sv, "cut": val & ~sv, "intersect": val & sv}[op]
@@ -76,14 +78,21 @@ for it in range(N):
         if b != "ok": res = "refused"; msgs[b] = msgs.get(b, 0) + 1
         elif not okb: res = "INVALID"
         elif wrong(vb): res = "WRONG"
-        elif good and abs(vb - vo) > 1e-7 * max(vo, 1): res = "DIFFERS"
-        else: res = "ok"
+        else:
+            c, vc, okc = run(BZK, lines[:-1] + ["%s %d %d" % ("cut" if op == "intersect" else "intersect", last, len(lines) - 2)], "c")
+            vs = run(BZK, [l], "s")[1]; near = lambda a, z: abs(a - z) <= 1e-7 * max(z, 1)
+            if c != "ok" or not okc: held = None
+            else: held = near(vb + vc, vcur + (vs if op == "fuse" else 0))
+            if held is None: msgs["(other part) " + c] = msgs.get("(other part) " + c, 0) + 1
+            if held is False: res = "UNBALANCED"
+            elif good and not near(vb, vo): res = "DIFFERS" if held is None else "ok, occt off"
+            else: res = "ok"
         k = (op, res, "occt ok" if good else "occt bad"); stats[k] = stats.get(k, 0) + 1
-        if res != "ok":
+        if not res.startswith("ok"):
             name = "%s/g%d-%d-%d" % (D, seed, it, step)
             open(name + ".in", "w").write("1 1e12 %d %d\n%s\n" % (len(lines) - 1, len(lines), "\n".join(lines)))
             print(os.path.basename(name), op, res, b if b != "ok" else "", "bzk", vb, "occt", o, vo, oko, "sampled %.2f+-%.2f" % (truth, sig), flush=True)
             break
-        val = nv; last = len(lines) - 1
+        val = nv; last = len(lines) - 1; vcur = vb
 for k, v in sorted(stats.items(), key=lambda x: -x[1]): print(v, *k)
 for k, v in sorted(msgs.items(), key=lambda x: -x[1]): print("  refused", v, k)

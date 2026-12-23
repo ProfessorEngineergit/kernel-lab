@@ -484,6 +484,13 @@ impl CBrep {
         }
     }
 
+    /// Whether more than two faces meet in some edge.
+    pub fn shares_edges(&self) -> bool {
+        let mut uses = vec![0; self.groups.len()];
+        self.faces.iter().flat_map(|f| f.1.iter().flatten()).for_each(|x| uses[x.0] += 1);
+        uses.iter().any(|&n| n > 2)
+    }
+
     /// The same solid as a general B-rep, its shells sorted into solids and voids there.
     pub fn to_general(&self) -> Result<crate::gbrep::GBrep, String> {
         use crate::gbrep::{GBrep, GEdge, GFace, GVert};

@@ -274,22 +274,26 @@ fn on_carrier(k: Carrier, p: P2, tol: f64) -> bool {
 }
 
 impl Ctx {
-    /// The exact vertex between carriers i and j near the approximate point p.
-    fn vertex(&self, i: u32, j: u32, p: P2) -> P2 {
+    /// How far a circle's polygon lies inside it, at most.
+    fn sagitta(r: f64) -> f64 { r * (1.0 - (STEP / 2.0).cos()) }
+
+    /// The exact vertex between carriers i and j near the approximate point p. The polygons lie
+    /// off their circles by the sagitta, so p lies off by that over the sine of the crossing.
+    fn vertex(&self, i: u32, j: u32, p: P2) -> Result<P2, String> {
         let (a, b) = (self.carriers[i as usize], self.carriers[j as usize]);
-        let reach = 4.0 * self.max_r * (1.0 - (STEP / 2.0).cos()) + 1e3 * self.tol;
+        let base = 4.0 * Ctx::sagitta(self.max_r) + 1e3 * self.tol;
         // Input endpoints on both carriers win (they are exact by construction).
         let mut best: Option<(f64, P2)> = None;
         for &e in &self.ends {
             let d = dist2(e, p);
-            if d <= reach && on_carrier(a, e, 4.0 * self.tol) && on_carrier(b, e, 4.0 * self.tol) && best.map_or(true, |x| d < x.0) {
+            if d <= base && on_carrier(a, e, 4.0 * self.tol) && on_carrier(b, e, 4.0 * self.tol) && best.map_or(true, |x| d < x.0) {
                 best = Some((d, e));
             }
         }
         if let Some((_, e)) = best {
-            return e;
+            return Ok(e);
         }
-        let cands = match (a, b) {
+        let mut cands = match (a, b) {
             (Carrier::Line(p1, d1), Carrier::Line(p2, d2)) => {
                 let den = cross2(d1, d2);
                 if den.abs() < 1e-300 {
@@ -302,7 +306,72 @@ impl Ctx {
             (Carrier::Line(q, d), Carrier::Circle(c, r)) | (Carrier::Circle(c, r), Carrier::Line(q, d)) => line_circle(q, d, c, r),
             (Carrier::Circle(c1, r1), Carrier::Circle(c2, r2)) => circle_circle(c1, r1, c2, r2),
         };
-        cands.into_iter().min_by(|x, y| dist2(*x, p).total_cmp(&dist2(*y, p))).filter(|x| dist2(*x, p) <= reach).unwrap_or(p)
+        cands.sort_by(|x, y| dist2(*x, p).total_cmp(&dist2(*y, p)));
+        let refuse = || Err(format!("2d: no exact vertex near {p:?}"));
+        let Some(&x) = cands.first() else { return refuse() };
+        let dir = |k: Carrier| match k {
+            Carrier::Line(_, d) => d,
+            Carrier::Circle(c, r) => [(x[1] - c[1]) / r, (c[0] - x[0]) / r],
+        };
+        let d = dist2(x, p);
+        let clear = cands.get(1).map_or(true, |y| dist2(*y, p) > 2.0 * d);
+        if d <= base || (clear && d <= base / cross2(dir(a), dir(b)).abs().max(1e-6)) { Ok(x) } else { refuse() }
+    }
+
+    /// Whether the polygons may decide wrongly which side of each other the curves pass: two
+    /// carriers closer to touching than the polygons' error, or a corner that close to a circle.
+    /// What touches exactly, or joins there in the input, is as good as the input.
+    fn undecided(&self) -> bool {
+        let near = |id: u32, t: P2, w: f64| self.edges.iter().any(|e| e.2 == id && seg_dist(t, e.0, e.1) <= w);
+        let joined = |a: Carrier, b: Carrier, t: P2, w: f64| self.ends.iter().any(|&e| dist2(e, t) <= w && on_carrier(a, e, 4.0 * self.tol) && on_carrier(b, e, 4.0 * self.tol));
+        for (i, &a) in self.carriers.iter().enumerate() {
+            let Carrier::Circle(c, r) = a else { continue };
+            let sag = Ctx::sagitta(r);
+            for &e in &self.ends {
+                let g = (dist2(e, c) - r).abs();
+                if g > 4.0 * self.tol && g <= 2.0 * sag && near(i as u32, e, 3.0 * sag) {
+                    return true;
+                }
+            }
+            for (j, &b) in self.carriers.iter().enumerate() {
+                // Gap at the point of closest approach, that point, and the radius that says how
+                // fast the two part from there.
+                let (g, t, rel, s) = match b {
+                    Carrier::Line(q, d) => {
+                        let h = cross2(d, sub2(c, q));
+                        // The foot on the line, from the centre.
+                        ((h.abs() - r).abs(), [c[0] + d[1] * h, c[1] - d[0] * h], r, sag)
+                    }
+                    Carrier::Circle(c2, r2) => {
+                        if j <= i {
+                            continue;
+                        }
+                        let v = sub2(c2, c);
+                        let d = dot2(v, v).sqrt();
+                        if d <= self.tol {
+                            continue;
+                        }
+                        let s = sag + Ctx::sagitta(r2);
+                        let (out, inn) = ((d - r - r2).abs(), (d - (r - r2).abs()).abs());
+                        let u = [v[0] / d, v[1] / d];
+                        if out <= inn {
+                            (out, [c[0] + u[0] * r, c[1] + u[1] * r], r * r2 / (r + r2), s)
+                        } else {
+                            let k = if r >= r2 { r } else { -r };
+                            (inn, [c[0] + u[0] * k, c[1] + u[1] * k], r * r2 / (r - r2).abs().max(self.tol), s)
+                        }
+                    }
+                };
+                if g <= 4.0 * self.tol || g > 2.0 * s {
+                    continue;
+                }
+                let w = (2.0 * rel * (g + 2.0 * s)).sqrt().min(2.0 * r);
+                if near(i as u32, t, w) && near(j as u32, t, w) && !joined(a, b, t, w) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn classify(&self, idx: &EdgeIndex, p: P2, q: P2) -> Option<u32> {
@@ -369,7 +438,7 @@ impl Ctx {
         let mut out = Vec::new();
         let mut i = start;
         let mut first_v: Option<P2> = None;
-        let mut prev_v = self.vertex(car[(start + n - 1) % n], car[start], pts[start]);
+        let mut prev_v = self.vertex(car[(start + n - 1) % n], car[start], pts[start])?;
         loop {
             let c = car[i];
             let mut j = i;
@@ -379,7 +448,7 @@ impl Ctx {
                 count += 1;
             }
             let jn = j % n;
-            let v = if jn == start { first_v.unwrap_or(prev_v) } else { self.vertex(c, car[jn], pts[jn]) };
+            let v = if jn == start { first_v.unwrap_or(prev_v) } else { self.vertex(c, car[jn], pts[jn])? };
             if first_v.is_none() {
                 first_v = Some(prev_v);
             }
@@ -477,6 +546,9 @@ pub fn boolean(a: &Region, b: &Region, rule: Rule) -> Result<Region, String> {
     let mut ctx = Ctx { tol: (1e-9 * size).max(5e-8), carriers: vec![], edges: vec![], ends: vec![], max_r: 0.0 };
     let pa: Vec<Vec<P2>> = a.iter().flatten().map(|l| ctx.polygon(l)).filter(|p| p.len() >= 2).collect();
     let pb: Vec<Vec<P2>> = if rule == Rule::Subject { vec![] } else { b.iter().flatten().map(|l| ctx.polygon(l)).filter(|p| p.len() >= 2).collect() };
+    if rule != Rule::Subject && ctx.undecided() {
+        return Err("2d: curves too close to touching".into());
+    }
     let orule = match rule {
         Rule::Union => OverlayRule::Union,
         Rule::Intersect => OverlayRule::Intersect,
