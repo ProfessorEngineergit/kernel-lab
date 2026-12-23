@@ -1549,7 +1549,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
     }
     let nr = ig.faces.len();
     let tops = crate::gshell_ribbon::build(&cx, &mut ig, &ribbons)?;
-    crate::gshell_free::measure(&mut ig, |e| if e < g.edges.len() && smooth(e) {
+    crate::gshell_free::measure(&mut ig, 0, |e| if e < g.edges.len() && smooth(e) {
         slack(e)
     } else if e < g.edges.len() && ef[e].iter().any(|u| free(&g.faces[u.0].surf)) {
         1.1 * (10.0 * tol + g.edges[e].tol)
@@ -1801,15 +1801,21 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
 }
 
 /// Prints the faces and the vertices with concave edges (debugging aid).
-pub(crate) fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
-    let sn = |s: &Surface| match s {
+/// A surface's kind and size, for debug output.
+pub(crate) fn name(s: &Surface) -> String {
+    match s {
         Surface::Plane(_) => "Plane".to_string(),
         Surface::Cyl(_, r) => format!("Cyl {r:.4}"),
         Surface::Cone(_, r, a) => format!("Cone {r:.4} {a:.4}"),
         Surface::Sphere(_, r) => format!("Sphere {r:.4}"),
         Surface::Torus(_, a, b) => format!("Torus {a:.4} {b:.4}"),
-        _ => "Other".into(),
-    };
+        Surface::Nurbs(n) => format!("Spline {}x{}", n.ku.n(), n.kv.n()),
+        Surface::Extrusion(..) => "Extrusion".into(),
+        Surface::Revolution(..) => "Revolution".into(),
+    }
+}
+
+pub(crate) fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
     let cn = |c: &Option<Curve>| match c {
         Some(Curve::Line { .. }) => "L".to_string(),
         Some(Curve::Circle { r, .. }) => format!("C{r:.4}"),
@@ -1823,12 +1829,12 @@ pub(crate) fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], ope
             eprintln!("  opened wire");
             for &(e, _) in w {
                 let k = ef[e].iter().map(|u| u.0).find(|&f| f != o).unwrap_or(o);
-                eprintln!("    e{e} {:?} {} | f{k} {} rev {}", kinds[e], cn(&g.edges[e].curve), sn(&g.faces[k].surf), g.faces[k].rev);
+                eprintln!("    e{e} {:?} {} | f{k} {} rev {}", kinds[e], cn(&g.edges[e].curve), name(&g.faces[k].surf), g.faces[k].rev);
             }
         }
     }
     for (fi, f) in g.faces.iter().enumerate() {
-        eprintln!("  f{fi} {} rev {} wires {:?}", sn(&f.surf), f.rev, f.wires.iter().map(|w| w.iter().map(|u| u.0).collect::<Vec<_>>()).collect::<Vec<_>>());
+        eprintln!("  f{fi} {} rev {} wires {:?}", name(&f.surf), f.rev, f.wires.iter().map(|w| w.iter().map(|u| u.0).collect::<Vec<_>>()).collect::<Vec<_>>());
     }
     for (v, gv) in g.verts.iter().enumerate() {
         let es: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].v0 == v || g.edges[e].v1 == v).collect();

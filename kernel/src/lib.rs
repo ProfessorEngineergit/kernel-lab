@@ -28,6 +28,7 @@ mod gshell_joins;
 mod gshell_meet;
 mod gshell_profile;
 mod gshell_ribbon;
+mod gshell_sheet;
 mod gshell_split;
 mod gseam;
 pub mod gsplit;

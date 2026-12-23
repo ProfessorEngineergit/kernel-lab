@@ -54,7 +54,15 @@ pub(crate) struct Poly<'a> {
     pts: &'a [P2],
     lo: P2,
     hi: P2,
-    arcs: Vec<(P2, P2, P2, f64)>,
+    /// Its chords, and the arcs, by the bands of the second parameter they reach into.
+    bands: Vec<(Vec<(P2, P2)>, Vec<(P2, P2, P2, f64)>)>,
+}
+
+impl Poly<'_> {
+    fn band(&self, v: f64) -> usize {
+        let n = self.bands.len();
+        ((v - self.lo[1]) / (self.hi[1] - self.lo[1]) * n as f64).clamp(0.0, n as f64 - 1.0) as usize
+    }
 }
 
 fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2], dev: f64) -> Poly<'a> {
@@ -97,7 +105,23 @@ fn poly<'a>(g: &GBrep, w: &[(usize, bool)], pts: &'a [P2], dev: f64) -> Poly<'a>
         }
         start += m;
     }
-    Poly { pts, lo, hi, arcs }
+    let m = if hi[1] > lo[1] { (n / 8).clamp(1, 128) } else { 1 };
+    let mut p = Poly { pts, lo, hi, bands: vec![Default::default(); m] };
+    for k in 0..n {
+        let (a, b) = (pts[(k + n - 1) % n], pts[k]);
+        for i in p.band(a[1].min(b[1]))..=p.band(a[1].max(b[1])) {
+            p.bands[i].0.push((a, b));
+        }
+    }
+    for x in arcs {
+        // (The heights at which `inside` may find a point beside it.)
+        let (a, d, c) = (x.0[1], x.1[1], x.2[1]);
+        let (l, h) = (a + (-0.1 * d).min(1.1 * d) - 0.26 * c.abs(), a + (-0.1 * d).max(1.1 * d) + 0.26 * c.abs());
+        for i in p.band(l)..=p.band(h) {
+            p.bands[i].1.push(x);
+        }
+    }
+    p
 }
 
 /// Whether q lies inside the polygons (even-odd), and whether that is sure: the arc a chord stands
@@ -124,16 +148,15 @@ fn inside(polys: &[Poly], uper: Option<f64>, vper: Option<f64>, q: P2) -> (bool,
                     continue;
                 }
                 let mut c = false;
-                let mut a = poly.pts[poly.pts.len() - 1];
-                for &b in poly.pts {
+                let band = &poly.bands[poly.band(v)];
+                for &(a, b) in &band.0 {
                     if (a[1] > v) != (b[1] > v) && a[0] + (v - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > u {
                         c = !c;
                     }
-                    a = b;
                 }
                 hit |= c;
                 // The arc strays from its chord along the second difference, by an eighth of it.
-                sure &= !poly.arcs.iter().any(|&(a, d, c2, inv)| {
+                sure &= !band.1.iter().any(|&(a, d, c2, inv)| {
                     let w = [u - a[0], v - a[1]];
                     (cross2(d, w) * inv).abs() <= 0.25 && (-0.1..=1.1).contains(&(cross2(w, c2) * inv))
                 });
@@ -146,16 +169,19 @@ fn inside(polys: &[Poly], uper: Option<f64>, vper: Option<f64>, q: P2) -> (bool,
 
 /// Whether the surface point at uv lies in the face: by its polygons, near a curved edge by the
 /// side of the edge it lies on.
-fn holds(g: &GBrep, f: &GFace, polys: &[Poly], uper: Option<f64>, vper: Option<f64>, uv: P2) -> bool {
+fn holds(g: &GBrep, f: &GFace, polys: &[Poly], ebx: &[Bx], uper: Option<f64>, vper: Option<f64>, uv: P2) -> bool {
     let (by_polygon, sure) = inside(polys, uper, vper, uv);
     if sure {
         return by_polygon;
     }
     let foot = f.surf.at(uv[0], uv[1]);
     let mut best = (f64::INFINITY, None);
-    for &(e, fw) in f.wires.iter().flatten() {
+    for (k, &(e, fw)) in f.wires.iter().flatten().enumerate() {
         let ed = &g.edges[e];
         let Some(c) = &ed.curve else { continue };
+        if ebx.get(k).is_some_and(|b| (0..3).map(|k| (b[0][k] - foot[k]).max(foot[k] - b[1][k]).max(0.0).powi(2)).sum::<f64>().sqrt() > best.0) {
+            continue;
+        }
         let (x, t) = nearest(ed, c, foot);
         if x < best.0 {
             let (q, tan) = c.d1(t);
@@ -261,7 +287,7 @@ fn extent(polys: &[Vec<P2>]) -> (P2, P2) {
 
 /// Whether the surface point at uv lies in the face.
 pub(crate) fn has(g: &GBrep, s: &Side, uv: P2) -> bool {
-    holds(g, s.f, &s.polys, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
+    holds(g, s.f, &s.polys, &s.ebx, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
 }
 
 /// Points of the face on a grid of its parameters.
@@ -273,7 +299,7 @@ fn grid(g: &GBrep, f: &GFace, polys: &[Poly]) -> Vec<P3> {
     for i in 0..GRID {
         for j in 0..GRID {
             let q = [at(i, 0), at(j, 1)];
-            if holds(g, f, polys, None, None, q) {
+            if holds(g, f, polys, &[], None, None, q) {
                 out.push(f.surf.at(q[0], q[1]));
             }
         }
@@ -348,7 +374,7 @@ fn nearer(g: &GBrep, s: &Side, p: P3, d: f64) -> bool {
         let ed = &g.edges[e];
         !apart(&s.ebx[k], &[p, p], d) && ed.curve.as_ref().is_some_and(|c| nearest(ed, c, p).0 < d)
     };
-    s.f.wires.iter().flatten().enumerate().any(near) || holds(g, s.f, &s.polys, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
+    s.f.wires.iter().flatten().enumerate().any(near) || holds(g, s.f, &s.polys, &s.ebx, s.f.surf.uperiod(), s.f.surf.vperiod(), uv)
 }
 
 /// Where the two sides come together by design: the inner side's faces that reach the outer side
