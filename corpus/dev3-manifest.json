@@ -1,0 +1,805 @@
+{
+ "note": "Written by corpus/fetch.py --write-manifest. Files are fetched, not committed.",
+ "models": [
+  {
+   "id": "dev3/00000054",
+   "file": "dev3/00000054.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000054/00000054_666139e3bff64d4e8a6ce183_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 254737,
+   "sha256": "fa2afb7f19cd4f5eb3f0fe97d843207598cf3eeac1377b944b046e7a61b2e5ee"
+  },
+  {
+   "id": "dev3/00000111",
+   "file": "dev3/00000111.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000111/00000111_ce24e0cbec8e45c89735d148_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 117719,
+   "sha256": "593ab7385b7c53fbfaaa5c5a0b70068b7e1a284f9c81d8879eeee8eca41be6c9"
+  },
+  {
+   "id": "dev3/00000152",
+   "file": "dev3/00000152.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000152/00000152_a951550b8a1043a68423c541_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 180254,
+   "sha256": "26f005bd4e6cebd832ea2729fb7aa748318a682c3143c40928093ae3cceadc77"
+  },
+  {
+   "id": "dev3/00000183",
+   "file": "dev3/00000183.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000183/00000183_6c4172e8a17140f89d3b1c0a_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 40903,
+   "sha256": "b183f781ff1c44347794a65988bc6ef2701ea05434610369b9a18da1537dbf09"
+  },
+  {
+   "id": "dev3/00000260",
+   "file": "dev3/00000260.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000260/00000260_845fb06d7f2f4802a806a600_step_005.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 73254,
+   "sha256": "1f61bfb274df01ac0640c5f6cc1c163e34e57ee23122a1be5d6ef5f516156b35"
+  },
+  {
+   "id": "dev3/00000293",
+   "file": "dev3/00000293.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000293/00000293_58f8ff46b7564e989f9695b7_step_006.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 15151,
+   "sha256": "0141ffdf414e02c9672e64bf74915462e3cf1ff28db20acd42bc7021321828d8"
+  },
+  {
+   "id": "dev3/00000330",
+   "file": "dev3/00000330.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000330/00000330_12a935cd9b684f879c0505fe_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 121130,
+   "sha256": "517d480e77c1aac8dead8b812dd322b441c7a9be72ca9edf433df2a0136bf56c"
+  },
+  {
+   "id": "dev3/00000374",
+   "file": "dev3/00000374.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000374/00000374_23c957e8e7b2428282a13ae2_step_007.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 164763,
+   "sha256": "45375aee0fb9b691bfb243b920d882fb641e48d7b5b24feab4a0f39bc2c65733"
+  },
+  {
+   "id": "dev3/00000418",
+   "file": "dev3/00000418.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000418/00000418_ce5b31679ee845a69ba89d6f_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 30397,
+   "sha256": "db69652634e11363ef3ebdda71586904653393c32784dbee47db6bda63dab06d"
+  },
+  {
+   "id": "dev3/00000509",
+   "file": "dev3/00000509.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000509/00000509_d1c0a44331fd41faa91d4c2e_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 55629,
+   "sha256": "829b755dbe245ca19eac9843e5d874a50c1cc6de69821a9b9598fb76449db34b"
+  },
+  {
+   "id": "dev3/00000578",
+   "file": "dev3/00000578.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000578/00000578_5a4cef68211d4706b1ec8586_step_007.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 541639,
+   "sha256": "edf2645bce6291c8d3c8f62dd78ea77b95e3d99c68aad4aa032d491e1775a8cb"
+  },
+  {
+   "id": "dev3/00000620",
+   "file": "dev3/00000620.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000620/00000620_c710d414bbbc4340b682c58a_step_006.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 145560,
+   "sha256": "3ebdf6e8ecf99b3fbc8bd91629b83e28d0eb86f0ee3a9108d8ce4cb626beb333"
+  },
+  {
+   "id": "dev3/00000682",
+   "file": "dev3/00000682.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000682/00000682_75a2d3f5d4e84d09b4b668b2_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 85828,
+   "sha256": "d5de428a6893cba30bf5e84d9014fd4df3c66dc0b47015c19db84bc7146de621"
+  },
+  {
+   "id": "dev3/00000723",
+   "file": "dev3/00000723.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000723/00000723_8ed79b6bcb024d1a9f2aa5e7_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 119641,
+   "sha256": "8368d9ecbb6eae305dd49d342dc218c48d9a9cd9c507676091aa1ded030665dc"
+  },
+  {
+   "id": "dev3/00000778",
+   "file": "dev3/00000778.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000778/00000778_a25fb37392a44447b9684f16_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 717879,
+   "sha256": "275fdf2189f2d9d3f5bc2d4360e649571ae9770adcdd79812152779226c19e10"
+  },
+  {
+   "id": "dev3/00000809",
+   "file": "dev3/00000809.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000809/00000809_05cadeb104be4c8aa75ccc71_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 210500,
+   "sha256": "c1716b20633c2ad830f4ec9eb7298fdf49a1585cf2a8c4bed354f4c165630674"
+  },
+  {
+   "id": "dev3/00000850",
+   "file": "dev3/00000850.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000850/00000850_2c1efcc32d094e9fb9e1a88e_step_010.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 13444,
+   "sha256": "4921e4bd58c080602a40c29797d24f9a8d280e9f6bddbcd8bac24d7da926d655"
+  },
+  {
+   "id": "dev3/00000882",
+   "file": "dev3/00000882.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000882/00000882_029c2575dd474650ba1b8d21_step_022.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 26027,
+   "sha256": "c978fc0012b3b13453ec498dc7cdb5928bdd5a73cec29c159e0fac6738755bc2"
+  },
+  {
+   "id": "dev3/00000930",
+   "file": "dev3/00000930.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000930/00000930_f34a61c158d746509e54780c_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 119991,
+   "sha256": "ceec6be4d417156757b13f444e0067812322a99968d397a9a3ee0fba2975c97d"
+  },
+  {
+   "id": "dev3/00000993",
+   "file": "dev3/00000993.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00000993/00000993_ac4ba032d4b5431ca04f542c_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 20640,
+   "sha256": "a9e244d81db84e2a083575c1d46683b4863a449400195e761b38b6066b655f21"
+  },
+  {
+   "id": "dev3/00001026",
+   "file": "dev3/00001026.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001026/00001026_0f133d8e7fd448708a554e28_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 83333,
+   "sha256": "2acb60631b577096bdccb41fd2621a18753c8ea480f13f2b798643567693159d"
+  },
+  {
+   "id": "dev3/00001069",
+   "file": "dev3/00001069.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001069/00001069_8a2edcf36bcd435092f4c8ae_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 48513,
+   "sha256": "9f1a43e5e9dd59551ffb45de97cb40575dfb7392ca2ed9ed9054221c56bc9814"
+  },
+  {
+   "id": "dev3/00001159",
+   "file": "dev3/00001159.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001159/00001159_f112d6f3e0c644ae9de2a724_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 16739,
+   "sha256": "852102928508202e813c78b7b1787b3b25208545448c77e66de2da44480d062d"
+  },
+  {
+   "id": "dev3/00001207",
+   "file": "dev3/00001207.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001207/00001207_e44a0f9afbe84b918f789f0f_step_007.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 139813,
+   "sha256": "142076afd32bc2737735c779cebb662cd413c8e473612c35be33ca571c4bf916"
+  },
+  {
+   "id": "dev3/00001244",
+   "file": "dev3/00001244.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001244/00001244_96503b6a26c64074ad598927_step_006.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 352739,
+   "sha256": "73eef71ac7afd278315fe57692bce589a3769d2d19fb69ebba79f259e13723ce"
+  },
+  {
+   "id": "dev3/00001298",
+   "file": "dev3/00001298.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001298/00001298_b53ece83d8964b44bbf1f8ed_step_034.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 101728,
+   "sha256": "679f57da3eb0454f1a7544cb3fc6dd81256fbac31e527968e6d64a848b1b1662"
+  },
+  {
+   "id": "dev3/00001345",
+   "file": "dev3/00001345.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001345/00001345_d8d97699a52842539e08d117_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 38667,
+   "sha256": "dffff7c5c2549c45c3b93c6bd21e858487a397c26ca8f811f8f13814d27fb87f"
+  },
+  {
+   "id": "dev3/00001392",
+   "file": "dev3/00001392.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001392/00001392_406eb61c554a429ebd8a4d4f_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 146759,
+   "sha256": "331cf97a3936048940445eae3abfbef61c167ffe5b8f80d9c7f464cbd08cd09c"
+  },
+  {
+   "id": "dev3/00001430",
+   "file": "dev3/00001430.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001430/00001430_a45f6c99e2154f3b94955175_step_014.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 321428,
+   "sha256": "4d1f5380fa297707e25b8cf1ba56c3fb62b19bf72b45db11953705fb3d4012fc"
+  },
+  {
+   "id": "dev3/00001473",
+   "file": "dev3/00001473.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001473/00001473_a45f6c99e2154f3b94955175_step_057.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 315271,
+   "sha256": "cbf6c3e0ff80cc4fc88aa943b9f0eabda8dbe285a47cca9e490bb23eea3be69d"
+  },
+  {
+   "id": "dev3/00001517",
+   "file": "dev3/00001517.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001517/00001517_5696c053883042c4b316adf0_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 125453,
+   "sha256": "0bbedf130c1d7389baead32380d3cb87f7d29188d8d667b63da4b5285d9ca9d7"
+  },
+  {
+   "id": "dev3/00001556",
+   "file": "dev3/00001556.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001556/00001556_30de00089a3f4a339eddb68d_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 567746,
+   "sha256": "c2577119ba92f38679d46be998bc2e4c09707c2fcd25eac0dbaead5b955108d7"
+  },
+  {
+   "id": "dev3/00001602",
+   "file": "dev3/00001602.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001602/00001602_c118664e9f6f4943855293fa_step_004.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 226200,
+   "sha256": "34ab62e226d4f263f4fa8e9b2606d5104a40779bf5a5f702c55f8615f173c505"
+  },
+  {
+   "id": "dev3/00001651",
+   "file": "dev3/00001651.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001651/00001651_f79d807a033e4d0da2ae5d3a_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 64514,
+   "sha256": "bb93e4fb18f026866f8ce49bdd7d5ef3eb25146ea7103e20273557fb1bf213af"
+  },
+  {
+   "id": "dev3/00001694",
+   "file": "dev3/00001694.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001694/00001694_2d229d781dc9461a9375c9af_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 30816,
+   "sha256": "372b00b2b33d62ad0e2b26d34dcc0ee25355d78b5412ec2c9b52276d6304a723"
+  },
+  {
+   "id": "dev3/00001736",
+   "file": "dev3/00001736.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001736/00001736_58088030d4b7419b8ad214f6_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 127756,
+   "sha256": "00c2373f38b92cbb0fcf89d487b2feb68b4e4f9344094beea50f67333cddc684"
+  },
+  {
+   "id": "dev3/00001780",
+   "file": "dev3/00001780.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001780/00001780_b8592e9925204df1805bd0c3_step_005.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 9520,
+   "sha256": "c732523e68fb02b2fa8b760523cdb788c32391c0fa8cded85419a31785d3eb8e"
+  },
+  {
+   "id": "dev3/00001824",
+   "file": "dev3/00001824.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001824/00001824_ba7989baf7ae4fc6804d0697_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 91082,
+   "sha256": "4e19412de4b1b57eea2c32238d23880489b0e5fdd5bfa0e35cb46208bc1aa781"
+  },
+  {
+   "id": "dev3/00001866",
+   "file": "dev3/00001866.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001866/00001866_2aa112dc030f4962a5942ce6_step_004.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 27783,
+   "sha256": "85844b464911a2770c779a5a252c48be6d02fd64d80c2fd2930ea7aa2952fae1"
+  },
+  {
+   "id": "dev3/00001911",
+   "file": "dev3/00001911.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001911/00001911_84deecba8b6449b5988f2e56_step_007.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 24574,
+   "sha256": "5e7e8c8ee203646fc1117a8d23830d83711a9a7f64dad6be27b68cb82e962a0d"
+  },
+  {
+   "id": "dev3/00001965",
+   "file": "dev3/00001965.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00001965/00001965_b8d96f4f331a4ca2bb3c2348_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 55265,
+   "sha256": "e8506518697c80d58db9b8324a9d346e658962fa7e820ce3193c5f49c72212fa"
+  },
+  {
+   "id": "dev3/00002002",
+   "file": "dev3/00002002.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002002/00002002_b53d499a5d5c42dfade565bf_step_004.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 9558,
+   "sha256": "8e1b7913cabc886d787c48eed4109db7b0295e9e6e3f3dbf6b17db9b67145ac8"
+  },
+  {
+   "id": "dev3/00002040",
+   "file": "dev3/00002040.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002040/00002040_f5f0cb8f8edf486a9023ef1d_step_014.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 103810,
+   "sha256": "2b6f80fc7f4796d0c075dbead651d9e78b90cd7035eb1fd7198e3c3bfdf8eb36"
+  },
+  {
+   "id": "dev3/00002076",
+   "file": "dev3/00002076.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002076/00002076_85dcae7150144b0b9ff18da6_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 613013,
+   "sha256": "161ad306b012d1f5a77b74e0f6eb8a6418a54d863227746374b08faa3334afdd"
+  },
+  {
+   "id": "dev3/00002129",
+   "file": "dev3/00002129.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002129/00002129_73edd109b85b4e1599f01a4c_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 8021,
+   "sha256": "d26df9bd546014a708f4919ead8e0df5e1ab091e9f756cf8ecdb2e21f523cc3e"
+  },
+  {
+   "id": "dev3/00002173",
+   "file": "dev3/00002173.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002173/00002173_af3af6b131e747f38dbcb2c5_step_008.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 40835,
+   "sha256": "f955b2d5b7336a1e5301a53202106a2f6aef0cdaad5839deb5e9dda10a5de660"
+  },
+  {
+   "id": "dev3/00002214",
+   "file": "dev3/00002214.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002214/00002214_1ab6b066f6d94400916b30d8_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 127842,
+   "sha256": "5f3c44cd9e9428d57dcef52093ce55712f4278e454197fc715588678bf380efd"
+  },
+  {
+   "id": "dev3/00002248",
+   "file": "dev3/00002248.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002248/00002248_65faef9c5d8646d4877ff0a6_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 239837,
+   "sha256": "bc8cf7e1e7368c4f87f273149e77d32137a56a9664ff83167980433905cc036b"
+  },
+  {
+   "id": "dev3/00002283",
+   "file": "dev3/00002283.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002283/00002283_d78016eb44004ecb82bdbaa7_step_008.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 75087,
+   "sha256": "69f6b10b642091c8b5a6aebee141b1c4af06abece4c9798952ffa434f7fe9720"
+  },
+  {
+   "id": "dev3/00002316",
+   "file": "dev3/00002316.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002316/00002316_96a1886a20204327b8f8d136_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 52553,
+   "sha256": "671bf6b10030cea3777bf6187cc320e85c736d7bcf5d24099a759596296cee8d"
+  },
+  {
+   "id": "dev3/00002354",
+   "file": "dev3/00002354.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002354/00002354_86e98ad260da4c83aed7a272_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 26060,
+   "sha256": "93e3d971d913da6cdc1f25bbca3b6edf49d846342b121ac9a57e3ad4f82bcdca"
+  },
+  {
+   "id": "dev3/00002391",
+   "file": "dev3/00002391.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002391/00002391_c2ddbd82b3f840f3a16ef838_step_009.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 114636,
+   "sha256": "05c71c5680faf315fea4daf3e199d087559bb5c73d781a9e32ebb096728102be"
+  },
+  {
+   "id": "dev3/00002444",
+   "file": "dev3/00002444.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002444/00002444_ece945968068453ab36dc00a_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 215835,
+   "sha256": "2db80d24f337734c0cfb428e4bfcfd63dc4fa0d1866f5fe84c45bb2bce55fcf3"
+  },
+  {
+   "id": "dev3/00002500",
+   "file": "dev3/00002500.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002500/00002500_a6da4aea6b0047b6abb890a7_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 278715,
+   "sha256": "6eb6d36e673e15e5295b8b50dcfdf7a830e5b38f31a54fe98f4dc0021a10605f"
+  },
+  {
+   "id": "dev3/00002543",
+   "file": "dev3/00002543.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002543/00002543_5e4d22a38bcd4fd681d0253b_step_005.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 1353419,
+   "sha256": "16b9e8d00e3e8d44bd69c297026ce8477fd6b5c06092b097aa15d0f4867a8863"
+  },
+  {
+   "id": "dev3/00002581",
+   "file": "dev3/00002581.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002581/00002581_fd01cf376be341af82063b07_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 40049,
+   "sha256": "d904d103336722eb5f893620c41430c644520b6ab1bdb35e002e3643447b360b"
+  },
+  {
+   "id": "dev3/00002623",
+   "file": "dev3/00002623.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002623/00002623_89e4911a99ba40bfa29de7c4_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 8848,
+   "sha256": "cbfcdecbb82869b7b6f052dbe958336e4967f22cf78a04b6e40f002829f64b62"
+  },
+  {
+   "id": "dev3/00002667",
+   "file": "dev3/00002667.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002667/00002667_f161f588b3fc4bd39c387901_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 586791,
+   "sha256": "248f61056e0da27c6341fed67b89bd8f1d1efee641ea6d265ee136c5d6d3f2d6"
+  },
+  {
+   "id": "dev3/00002703",
+   "file": "dev3/00002703.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002703/00002703_57d0ed693e5f43db94b48a6c_step_012.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 11833,
+   "sha256": "224399f009867ea06f9276eca64e8aeeeddeb540a28ac4955b664f1b53807b31"
+  },
+  {
+   "id": "dev3/00002730",
+   "file": "dev3/00002730.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002730/00002730_98d8f78b1bb5495f9a193852_step_016.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 18997,
+   "sha256": "321d54e92fb8c330142a2ec8a0204de99f3739b14af0eb96b176b444e1d9453d"
+  },
+  {
+   "id": "dev3/00002765",
+   "file": "dev3/00002765.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002765/00002765_af75bfffba064290821a87cf_step_021.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 819881,
+   "sha256": "2fab0af3bb0a10a0ec1493fb5547b434ff16414d8c40a107236974b64a6ac644"
+  },
+  {
+   "id": "dev3/00002806",
+   "file": "dev3/00002806.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002806/00002806_7454d9a8628d471c8c040e20_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 13417,
+   "sha256": "10cb5271b8dc14062a1619f20c42756f3f4698f62b694c32a59ddc36e36d2364"
+  },
+  {
+   "id": "dev3/00002853",
+   "file": "dev3/00002853.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002853/00002853_fd92ba86ea354cce817faf60_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 108204,
+   "sha256": "e82538a8a65b8e654000d766f36642eedf6b2f5d8a33be9874b24fd1bb062f7f"
+  },
+  {
+   "id": "dev3/00002907",
+   "file": "dev3/00002907.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002907/00002907_be672fd89a55461c8986ee57_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 37355,
+   "sha256": "877294113b1f83c70e88474aae70da4a8329407e6504174a21df62cb18ddb0bb"
+  },
+  {
+   "id": "dev3/00002957",
+   "file": "dev3/00002957.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00002957/00002957_1212f04812bc4821bfd87412_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 6359,
+   "sha256": "2f9a56767bc6eda580f51be5969d237fa6e864a7e826e80df37a0a2b8d8e4a93"
+  },
+  {
+   "id": "dev3/00003000",
+   "file": "dev3/00003000.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003000/00003000_908273af75b045f395baae81_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 97513,
+   "sha256": "7d7cee27db0b6e4e2612d5b33ef7ec353c44479cd75dbfde657f13bac75a349e"
+  },
+  {
+   "id": "dev3/00003040",
+   "file": "dev3/00003040.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003040/00003040_623a6f12d0724d62a351e2a1_step_027.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 126448,
+   "sha256": "8dd216ac8919541995cf2820ac8f374e848497fc7a29c472f77e47690b7e4ada"
+  },
+  {
+   "id": "dev3/00003073",
+   "file": "dev3/00003073.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003073/00003073_a7d9266fc0a542148831dbb5_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 109549,
+   "sha256": "27dd213b373a4b2aef3de8f13d3d2d74041b876e3f9aa3af50c6a25f00e5c2d0"
+  },
+  {
+   "id": "dev3/00003124",
+   "file": "dev3/00003124.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003124/00003124_89e6a825d21e4fafaa8b314a_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 158135,
+   "sha256": "bda75a563dae595fef93ca77214db7f8291e9809d3a71ecf048f48765ba1dcd0"
+  },
+  {
+   "id": "dev3/00003174",
+   "file": "dev3/00003174.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003174/00003174_26f20c66d02a498caa6d51c8_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 180762,
+   "sha256": "315191973ce37e819ef61fe46e65f4bccf796d67d1930852db0aaddca8628d95"
+  },
+  {
+   "id": "dev3/00003208",
+   "file": "dev3/00003208.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003208/00003208_7bec57689ee04fb4aecca452_step_013.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 43634,
+   "sha256": "b520f4bdf9d92a67b0a91c6b67b3f31c9cfb0d4c9e415897e06cc17fb726d583"
+  },
+  {
+   "id": "dev3/00003244",
+   "file": "dev3/00003244.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003244/00003244_64bf0eb2d82b4b9aac59e530_step_008.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 160240,
+   "sha256": "c0a2a03e1ff920ba67f09c57dfe86d5f56bc083ace71e0ce80650b78e2d09136"
+  },
+  {
+   "id": "dev3/00003276",
+   "file": "dev3/00003276.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003276/00003276_02de8eacbe8c4f0f89b0d655_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 1362447,
+   "sha256": "ea03cbc853fc07a054226f7ab4831766b4f79d7b2adfc874d18dd091ea25269e"
+  },
+  {
+   "id": "dev3/00003324",
+   "file": "dev3/00003324.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003324/00003324_0397a0a89fda483c9ea0eea7_step_012.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 61982,
+   "sha256": "17770140769ab31c871837ebeea47481239190e17036e9afeedd6c1734f759c1"
+  },
+  {
+   "id": "dev3/00003359",
+   "file": "dev3/00003359.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003359/00003359_9b231e07646740d3aa893236_step_006.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 8734,
+   "sha256": "ae4c8b0df00f31278aaddc2c8e976a709c424fbf34ed78b1eb3b80f6a7cf9582"
+  },
+  {
+   "id": "dev3/00003391",
+   "file": "dev3/00003391.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003391/00003391_d1935b1677774007a13273d5_step_008.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 9917,
+   "sha256": "2c859d4c65aeaa238e692aa71bee95d441a691f10c5f4bda97889c1f423f84fc"
+  },
+  {
+   "id": "dev3/00003424",
+   "file": "dev3/00003424.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003424/00003424_bb04f6b317e24130a1bec395_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 172292,
+   "sha256": "ecff5408f96545584c45c155b0044c1747cd42c81e222ccc22c2694eff0e7aa3"
+  },
+  {
+   "id": "dev3/00003462",
+   "file": "dev3/00003462.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003462/00003462_a793916e797e4b94a72e2957_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 332399,
+   "sha256": "4d7294267303eb1dd577caa2f2358bdd3bfd7c6b6669f3d1068835a19778ab55"
+  },
+  {
+   "id": "dev3/00003516",
+   "file": "dev3/00003516.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003516/00003516_b2a8d6b76e0f4d12a233d574_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 70891,
+   "sha256": "e78131ed84a5177f65de94a683bb403d41b3f748f3e131046728fb3b8ce34de4"
+  },
+  {
+   "id": "dev3/00003562",
+   "file": "dev3/00003562.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003562/00003562_eda85e7e50824947bc393fff_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 30235,
+   "sha256": "691038ff674c32cd3efd6fd95a9cde4e52bfd5720ac19cb5d81ffaf9b3861af6"
+  },
+  {
+   "id": "dev3/00003593",
+   "file": "dev3/00003593.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003593/00003593_1cfbfbf0cf7f42bf818d20c1_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 22811,
+   "sha256": "30a02e50d428dfa1fe3b422762086f0ef2814ca5af82e61afeb5552d0f4b13c7"
+  },
+  {
+   "id": "dev3/00003629",
+   "file": "dev3/00003629.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003629/00003629_7ef2498822ef47b796e03092_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 82485,
+   "sha256": "789e20526e75a03f7c1b186b86a00834aa2a001c890396a3a41b8aa906c70d84"
+  },
+  {
+   "id": "dev3/00003676",
+   "file": "dev3/00003676.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003676/00003676_a2b0fad560234fbbbe012494_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 15935,
+   "sha256": "741da488c809295c7fca1fb2d757b72f392afcbf9587fe7e837f890cc9ae1dd3"
+  },
+  {
+   "id": "dev3/00003713",
+   "file": "dev3/00003713.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003713/00003713_939d7f2bcd8443da97eddf78_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 32514,
+   "sha256": "ae11904e12069df726e90fad52e2cd0413d8d55dc762de0317b56149fa962de1"
+  },
+  {
+   "id": "dev3/00003758",
+   "file": "dev3/00003758.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003758/00003758_5a120f520a1e415faa00b880_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 438061,
+   "sha256": "cccc15bf0bf0e0aa533e3c8891af07085d5037b7585b942424aeb95732aa996c"
+  },
+  {
+   "id": "dev3/00003807",
+   "file": "dev3/00003807.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003807/00003807_83b7cdf86a9a4630a9217b6a_step_004.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 59955,
+   "sha256": "dd7c84262e2c7f0cf5f94b7d240a513ae0ca1805b91ea1454d873a3d9a6fbe7b"
+  },
+  {
+   "id": "dev3/00003838",
+   "file": "dev3/00003838.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003838/00003838_72cefc6fb8cf4e0eaa77627b_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 146759,
+   "sha256": "385d115fa9ff131941d83614edb2d2c834d35b58355a5f6e4ab5e555b4c4308e"
+  },
+  {
+   "id": "dev3/00003886",
+   "file": "dev3/00003886.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003886/00003886_fccbfd35afb2490db703dd25_step_001.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 205246,
+   "sha256": "67bb89e5da32b1d67668f0841714af80a9ce6f86eebec3ad7490503cefc590ff"
+  },
+  {
+   "id": "dev3/00003935",
+   "file": "dev3/00003935.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003935/00003935_ede23de007fb458aabef7e02_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 550460,
+   "sha256": "5a8a51a60c9cc94a0620fd83cc0c18f6c96750e30a38f01a12071f9c62e98769"
+  },
+  {
+   "id": "dev3/00003985",
+   "file": "dev3/00003985.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00003985/00003985_30214440d29b401c8b860c42_step_020.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 903910,
+   "sha256": "9f53ae3cc9c0d0e2e73c0b23cf104b03e0a3f05f7013922fa02c03763e217eec"
+  },
+  {
+   "id": "dev3/00004043",
+   "file": "dev3/00004043.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004043/00004043_a2b97ffc41cd43b3870d840b_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 19591,
+   "sha256": "ded06efe532b4745b1302b1e8346e3fc58d60e62c244d5f5b6f7df37f396b83b"
+  },
+  {
+   "id": "dev3/00004092",
+   "file": "dev3/00004092.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004092/00004092_682d0d68eb404db58e39f511_step_005.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 18962,
+   "sha256": "2243585003ae868b033f5395a677195896fd05bbe794a07d4248784fb03047ce"
+  },
+  {
+   "id": "dev3/00004127",
+   "file": "dev3/00004127.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004127/00004127_d06a5c3a89af43dcb8f12e0d_step_014.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 67499,
+   "sha256": "acd1f1ebe198230b74a83f30d4b756a3a398fffc4bbc4482a892f206230cd891"
+  },
+  {
+   "id": "dev3/00004203",
+   "file": "dev3/00004203.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004203/00004203_1b9c7489515446c5861c0ced_step_002.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 11940,
+   "sha256": "d98edafd5551e8b8f4a6d1e17a25cb4b46c32b316544bf334b66896e3cfad5fb"
+  },
+  {
+   "id": "dev3/00004240",
+   "file": "dev3/00004240.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004240/00004240_b69e6a79f73f4e4f94e0b432_step_000.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 17223,
+   "sha256": "2abcd3609cbf679309dc57eedbf906a34423f2ffe6ec791c3f4147d4118d0b62"
+  },
+  {
+   "id": "dev3/00004277",
+   "file": "dev3/00004277.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004277/00004277_f69bf34d6f7e4eb887450aa2_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 147136,
+   "sha256": "00ce4d8bf3429c218206d9194c53fb697959e9074b3dca3c3dc2c702f5e1b653"
+  },
+  {
+   "id": "dev3/00004307",
+   "file": "dev3/00004307.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004307/00004307_00e12f076c9f44728924a007_step_019.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 78934,
+   "sha256": "67b6023a15b22747dec3fc3feb50e1f8440519479e653f1a5e6bb9df41d789f4"
+  },
+  {
+   "id": "dev3/00004335",
+   "file": "dev3/00004335.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004335/00004335_00e12f076c9f44728924a007_step_047.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 13373,
+   "sha256": "ef96cf69d6ea95250f17df85e7234bbcb288ea8a5f34386904cad17cc3c8f4ac"
+  },
+  {
+   "id": "dev3/00004367",
+   "file": "dev3/00004367.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004367/00004367_c290684bc7264c05b2054a59_step_028.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 209133,
+   "sha256": "cbe01b8a0b3b011248f939503a8ccad97398fb156e483eb9dde083e535ea1e88"
+  },
+  {
+   "id": "dev3/00004405",
+   "file": "dev3/00004405.step",
+   "source": "https://archive.nyu.edu/rest/bitstreams/88598/retrieve (abc_0000_step_v00.7z) :: 00004405/00004405_2f3c47ebc0054b4f8e0e4cf4_step_003.step",
+   "licence": "ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/",
+   "bytes": 292399,
+   "sha256": "b78002d7fff5a7349af849e1b8c0d5f6a375e87c5dcd0f9f219e0186024663df"
+  }
+ ]
+}

@@ -24,6 +24,7 @@ so no model is in both sets. Written to corpus/holdout/ and corpus/holdout-manif
 "holdout/<id>". Kernel development never looks at these models; they are only run for the report.
 Second development set (--dev2): the same rule with offset 5, in neither of the other two. Written to
 corpus/dev2/ and corpus/dev2-manifest.json, ids "dev2/<id>". Free to look at and to debug.
+Third development set (--dev3): the same rule with offset 18, in none of the others; likewise.
 
 Requires: curl, 7z (p7zip-full).
 """
@@ -42,6 +43,7 @@ CACHE = os.path.join(HERE, "_cache")
 MANIFEST = os.path.join(HERE, "manifest.json")
 HOLDOUT_MANIFEST = os.path.join(HERE, "holdout-manifest.json")
 DEV2_MANIFEST = os.path.join(HERE, "dev2-manifest.json")
+DEV3_MANIFEST = os.path.join(HERE, "dev3-manifest.json")
 
 NIST_URL = "https://www.nist.gov/document/nist-pmi-step-files"
 NIST_PAGE = ("https://www.nist.gov/ctl/smart-connected-systems-division/"
@@ -162,6 +164,7 @@ def main() -> None:
     ap.add_argument("--write-manifest", action="store_true")
     ap.add_argument("--holdout", action="store_true", help="fetch the held-out ABC set instead")
     ap.add_argument("--dev2", action="store_true", help="fetch the second development ABC set instead")
+    ap.add_argument("--dev3", action="store_true", help="fetch the third development ABC set instead")
     args = ap.parse_args()
     entries: list = []
     manifest = MANIFEST
@@ -171,6 +174,9 @@ def main() -> None:
     elif args.dev2:
         manifest = DEV2_MANIFEST
         fetch_abc(entries, args.abc_count, offset=5, prefix="dev2")
+    elif args.dev3:
+        manifest = DEV3_MANIFEST
+        fetch_abc(entries, args.abc_count, offset=18, prefix="dev3")
     else:
         fetch_nist(entries)
         if not args.no_abc:

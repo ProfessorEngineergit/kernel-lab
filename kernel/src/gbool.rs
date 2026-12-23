@@ -44,8 +44,8 @@ pub(crate) fn polys_cross(polys: &[&Vec<P2>]) -> bool {
 /// near each other that the curves between the points may cross: nearer than the points' second
 /// differences, eight times what a smooth curve strays from its chord.
 fn may_cross_between(polys: &[&Vec<P2>], n: usize) -> bool {
-    // Segment, stray, polygon, index.
-    let mut segs: Vec<(P2, P2, f64, usize, usize)> = Vec::new();
+    // Segment, stray, polygon, index; n of them for each curve, in order.
+    let mut segs: Vec<(P2, P2, f64, usize, usize)> = Vec::with_capacity(polys.iter().map(|p| p.len()).sum());
     for (w, p) in polys.iter().enumerate() {
         let m = p.len();
         let second = |i: usize| -> f64 {
@@ -53,45 +53,50 @@ fn may_cross_between(polys: &[&Vec<P2>], n: usize) -> bool {
             let (a, b, c) = (p[i - 1], p[i], p[(i + 1) % m]);
             (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
         };
-        for k in 0..m {
-            let (u, j) = (k / n, k % n);
-            let l = second(u * n + j.clamp(1, n - 1));
-            let r = second(u * n + (j + 1).clamp(1, n - 1));
-            segs.push((p[k], p[(k + 1) % m], l.max(r), w, k));
+        for u in 0..m / n {
+            let mut l = second(u * n + 1);
+            for j in 0..n {
+                let k = u * n + j;
+                let r = if j == 0 || j + 1 == n { l } else { second(k + 1) };
+                segs.push((p[k], p[(k + 1) % m], l.max(r), w, k));
+                l = r;
+            }
         }
     }
-    let lox = |s: &(P2, P2, f64, usize, usize)| s.0[0].min(s.1[0]) - s.2;
-    let hix = |s: &(P2, P2, f64, usize, usize)| s.0[0].max(s.1[0]) + s.2;
-    segs.sort_by(|a, b| lox(a).total_cmp(&lox(b)));
     let to_seg = |a: P2, b: P2, q: P2| -> f64 {
         let (d, e) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
         let dd = d[0] * d[0] + d[1] * d[1];
         let t = if dd > 0.0 { ((d[0] * e[0] + d[1] * e[1]) / dd).clamp(0.0, 1.0) } else { 0.0 };
         (e[0] - d[0] * t).hypot(e[1] - d[1] * t)
     };
-    let mut active: Vec<usize> = Vec::new();
-    for i in 0..segs.len() {
-        let s = segs[i];
-        let x = lox(&s);
-        active.retain(|&j| hix(&segs[j]) >= x);
-        for &j in &active {
-            let t = segs[j];
-            let stray = s.2 + t.2;
-            let m = polys[s.3].len();
-            // Not two pieces of one curve, nor neighbours.
-            if s.3 == t.3 && (s.4 / n == t.4 / n || (s.4 + 1) % m == t.4 || (t.4 + 1) % m == s.4) {
-                continue;
-            }
-            if s.0[1].min(s.1[1]) - stray > t.0[1].max(t.1[1]) || t.0[1].min(t.1[1]) - stray > s.0[1].max(s.1[1]) {
-                continue;
-            }
-            // Next to a shared corner they are near each other anyway.
-            let d = to_seg(s.0, s.1, t.0).min(to_seg(s.0, s.1, t.1)).min(to_seg(t.0, t.1, s.0)).min(to_seg(t.0, t.1, s.1));
-            if d < stray {
-                return true;
+    type Bx = (P2, P2);
+    let of = |s: &(P2, P2, f64, usize, usize)| -> Bx { (std::array::from_fn(|k| s.0[k].min(s.1[k]) - s.2), std::array::from_fn(|k| s.0[k].max(s.1[k]) + s.2)) };
+    let meet = |a: &Bx, b: &Bx| (0..2).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k]);
+    let bs: Vec<Bx> = segs.iter().map(of).collect();
+    let mut curves: Vec<(usize, Bx)> = (0..segs.len() / n)
+        .map(|c| (c * n, bs[c * n + 1..(c + 1) * n].iter().fold(bs[c * n], |a, b| (std::array::from_fn(|k| a.0[k].min(b.0[k])), std::array::from_fn(|k| a.1[k].max(b.1[k]))))))
+        .collect();
+    curves.sort_by(|a, b| a.1.0[0].total_cmp(&b.1.0[0]));
+    let mut mine: Vec<usize> = Vec::new();
+    for (i, a) in curves.iter().enumerate() {
+        for b in curves[i + 1..].iter().take_while(|b| b.1.0[0] <= a.1.1[0]).filter(|b| meet(&a.1, &b.1)) {
+            mine.clear();
+            mine.extend((a.0..a.0 + n).filter(|&x| meet(&bs[x], &b.1)));
+            for y in (b.0..b.0 + n).filter(|&y| !mine.is_empty() && meet(&bs[y], &a.1)) {
+                let t = segs[y];
+                for &x in mine.iter().filter(|&&x| meet(&bs[x], &bs[y])) {
+                    let s = segs[x];
+                    let m = polys[s.3].len();
+                    // Not neighbours: next to a shared corner they are near each other anyway.
+                    if s.3 == t.3 && ((s.4 + 1) % m == t.4 || (t.4 + 1) % m == s.4) {
+                        continue;
+                    }
+                    if to_seg(s.0, s.1, t.0).min(to_seg(s.0, s.1, t.1)).min(to_seg(t.0, t.1, s.0)).min(to_seg(t.0, t.1, s.1)) < s.2 + t.2 {
+                        return true;
+                    }
+                }
             }
         }
-        active.push(i);
     }
     false
 }
@@ -164,8 +169,59 @@ fn poly_crossings(polys: &[&Vec<P2>], first: bool) -> Vec<P2> {
     seg_crossings(&segs, first).into_iter().map(|x| x.0).collect()
 }
 
+/// Whether two segments share an end.
+fn joined(s: &(P2, P2), t: &(P2, P2)) -> bool {
+    s.0 == t.0 || s.0 == t.1 || s.1 == t.0 || s.1 == t.1
+}
+
+/// Whether any segments cross. Segments that follow each other without turning back form a run,
+/// which cannot cross itself; runs are compared by their boxes first.
+fn runs_cross(segs: &[(P2, P2)]) -> bool {
+    type Bx = (P2, P2);
+    let of = |s: &(P2, P2)| -> Bx { ([s.0[0].min(s.1[0]), s.0[1].min(s.1[1])], [s.0[0].max(s.1[0]), s.0[1].max(s.1[1])]) };
+    let meet = |a: &Bx, b: &Bx| a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1];
+    let bs: Vec<Bx> = segs.iter().map(of).collect();
+    let mut runs: Vec<(usize, usize, Bx)> = Vec::new();
+    let mut k = 0;
+    while k < segs.len() {
+        let d = [segs[k].1[0] - segs[k].0[0], segs[k].1[1] - segs[k].0[1]];
+        let (mut e, mut b) = (k + 1, bs[k]);
+        while e < segs.len() && e - k < 24 && segs[e].0 == segs[e - 1].1 && (segs[e].1[0] - segs[e].0[0]) * d[0] + (segs[e].1[1] - segs[e].0[1]) * d[1] > 0.0 {
+            b = ([b.0[0].min(bs[e].0[0]), b.0[1].min(bs[e].0[1])], [b.1[0].max(bs[e].1[0]), b.1[1].max(bs[e].1[1])]);
+            e += 1;
+        }
+        runs.push((k, e, b));
+        k = e;
+    }
+    runs.sort_by(|a, b| a.2.0[0].total_cmp(&b.2.0[0]));
+    let mut mine: Vec<usize> = Vec::new();
+    for (i, a) in runs.iter().enumerate() {
+        for b in runs[i + 1..].iter().take_while(|b| b.2.0[0] <= a.2.1[0]).filter(|b| meet(&a.2, &b.2)) {
+            mine.clear();
+            mine.extend((a.0..a.1).filter(|&x| meet(&bs[x], &b.2)));
+            if mine.is_empty() {
+                continue;
+            }
+            for y in (b.0..b.1).filter(|&y| meet(&bs[y], &a.2)) {
+                let t = &segs[y];
+                for &x in mine.iter().filter(|&&x| meet(&bs[x], &bs[y])) {
+                    let s = &segs[x];
+                    if !joined(s, t) && o2(s.0, s.1, t.0) * o2(s.0, s.1, t.1) < 0.0 && o2(t.0, t.1, s.0) * o2(t.0, t.1, s.1) < 0.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Where segments cross, with the two segments (only the first when `first`).
 fn seg_crossings(segs: &[(P2, P2)], first: bool) -> Vec<(P2, usize, usize)> {
+    // Nearly always there are none, which runs of segments show much sooner.
+    if !runs_cross(segs) {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     let mut order: Vec<usize> = (0..segs.len()).collect();
     let lox = |s: &(P2, P2)| s.0[0].min(s.1[0]);
@@ -182,7 +238,7 @@ fn seg_crossings(segs: &[(P2, P2)], first: bool) -> Vec<(P2, usize, usize)> {
             if t.0[1].max(t.1[1]) < ylo || t.0[1].min(t.1[1]) > yhi {
                 continue;
             }
-            if s.0 == t.0 || s.0 == t.1 || s.1 == t.0 || s.1 == t.1 {
+            if joined(&s, &t) {
                 continue;
             }
             let (d1, d2) = (o2(s.0, s.1, t.0), o2(s.0, s.1, t.1));
@@ -3420,10 +3476,18 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
         }
     }
+    // One circle in two parts is neither thin nor crosses itself.
+    let round = |out: &GBrep, w: &Vec<usize>| match w.iter().map(|&u| &out.edges[uses[u].e]).collect::<Vec<_>>()[..] {
+        [GEdge { curve: Some(Curve::Circle { ax: a, r }), t0, t1, .. }, GEdge { curve: Some(Curve::Circle { ax: b, r: q }), t0: s0, t1: s1, .. }] => {
+            a.o == b.o && r == q && len(cross(a.z, b.z)) < 1e-12 && (t1 - t0 + s1 - s0 - std::f64::consts::TAU).abs() < 1e-9
+        }
+        _ => false,
+    };
+    let rounds: Vec<bool> = wires.iter().map(|w| plane.is_some() && round(out, w)).collect();
     // A boundary of two edges with the same ends no farther apart than a few times their
     // tolerance: a sliver within the input's accuracy, whose edges may cross each other.
-    for w in &wires {
-        if w.len() != 2 {
+    for (w, round) in wires.iter().zip(&rounds) {
+        if w.len() != 2 || *round {
             continue;
         }
         let (ea, eb) = (&out.edges[uses[w[0]].e], &out.edges[uses[w[1]].e]);
@@ -3467,7 +3531,8 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
     ss.extend((7..16).flat_map(|j| [0.5f64.powi(j), 1.0 - 0.5f64.powi(j)]));
     ss.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let at3 = |q: P2| match plane { Some(ax) => add(add(ax.o, mul(ax.x, q[0])), mul(ax.y, q[1])), None => surf.at(q[0], q[1]) };
-    for w in wires.iter().filter(|w| w.len() == 2) {
+    let pairs: Vec<&Vec<usize>> = wires.iter().zip(&rounds).filter(|(w, round)| w.len() == 2 && !**round).map(|x| x.0).collect();
+    for w in pairs {
         let fine: Vec<P2> = w.iter().flat_map(|&u| ss.iter().map(move |&x| (u, x))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect();
         // Crossings within a vertex's tolerance of it are no crossing (as BRepCheck counts).
         // (Growing the vertex's tolerance to the edges' instead was tried: 2820 then gave an
