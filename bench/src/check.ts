@@ -90,7 +90,7 @@ function meshRetry(brep: string, defl: number, quick = false): MeshReport | unde
   const p = `/dev/shm/bench-tight/${process.pid}.mr.brep`, o = `/dev/shm/bench-tight/${process.pid}.mr.bin`;
   writeFileSync(p, brep);
   try {
-    const r = spawnSync(MESHRETRY, [p, String(defl), o], { encoding: 'utf8', timeout: 600000 });
+    const r = spawnSync(MESHRETRY, [p, String(defl), o], { encoding: 'utf8', timeout: quick ? 60000 : 600000 });
     if (r.status !== 0) return undefined;
     const b = readFileSync(o);
     const nv = b.readUInt32LE(0);
@@ -225,7 +225,8 @@ export class Checker {
           // cut-12-holes: open at 0.04 only, closed at 0.005 to 0.03 and at 0.06):
           // confirm at finer ones before calling it wrong. Same for every driver.
           for (const by of [8, 32, 100]) {
-            // (Native BRepMesh: minutes less than in WebAssembly on faces with long boundaries.)
+            // (Native BRepMesh: minutes less than in WebAssembly on faces with long boundaries. A mesh
+            // that takes it more than a minute confirms nothing: the complaint stands.)
             const fine = meshRetry(k.toBREP(s), defl / by, true);
             if (fine && fine.triangles > 4e6) break;
             if (fine && fine.closed && fine.manifold && fine.oriented && fine.selfIntersections === 0) {
