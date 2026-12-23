@@ -4598,3 +4598,26 @@ changes in 412 splits. Without any limit, 4106 split-oblique (5.9e-5) comes out 
   cuts 1.57x and 1.46x faster (part of it is a less loaded machine), no status changed. Booleans now 17.7x and 16.7x over OCCT
   (geometric mean), 20.8x and 22.0x in total time, on dev and dev2.
 
+### First run on dev3, models never seen before (2026-12-23, build g4)
+
+1731 cases of 93 models, before any work on them:
+
+| category | cases | pass | wrong | refused |
+|---|---|---|---|---|
+| boolean | 561 | 505 | 22 | 34 |
+| 12 holes | 96 | 86 | 5 | 5 |
+| split | 192 | 166 | 12 | 14 |
+| import | 98 | 88 | 5 | 5 |
+| step | 96 | 82 | 9 | 5 |
+| mesh | 96 | 80 | 11 | 5 |
+| fillet, chamfer | 124 | 103 | 9 | 12 |
+| concave blends | 96 | 70 | 10 | 16 |
+| shell | 91 | 51 | 1 | 39 |
+| offset, draft, remove | 281 | 247 | 13 | 21 |
+| ALL | 1731 | 1478 (85 %) | 97 | 156 |
+
+The kernel is not as general as dev and dev2 (98 to 99 % of what OCCT solves) suggest. About ten files cause well over half of the
+failures, because their import is wrong or refused: 1244 (offset surface), 3174 (a loop round with no pole), 1556 and 1069 (invalid
+faces), 1430 (closed B-spline surface crossed), 2667 and 3276 (wire not closed in parameter space), 3935, 3040, 778, 2765, 3462.
+After import, shell is the weak spot.
+
