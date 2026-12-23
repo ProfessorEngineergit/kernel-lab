@@ -25,6 +25,21 @@ fn signed_area(l: &[P3], n: P3) -> f64 {
     dot(a, n) / 2.0
 }
 
+/// Whether vertex v, in the plane of the loop with normal n, lies inside it.
+fn inside(l: &[u32], v: u32, n: P3, verts: &[P3]) -> bool {
+    let k = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap();
+    let (x, y) = ((k + 1) % 3, (k + 2) % 3);
+    let p = verts[v as usize];
+    let mut c = false;
+    for i in 0..l.len() {
+        let (a, b) = (verts[l[i] as usize], verts[l[(i + 1) % l.len()] as usize]);
+        if (a[y] > p[y]) != (b[y] > p[y]) && p[x] < a[x] + (p[y] - a[y]) / (b[y] - a[y]) * (b[x] - a[x]) {
+            c = !c;
+        }
+    }
+    c
+}
+
 pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
     // Size and weld tolerance.
     let mut lo = [f64::INFINITY; 3];
@@ -144,6 +159,46 @@ pub fn assemble(faces: &[Face]) -> Result<Brep, String> {
             *l = out;
         }
     }
+    // A boundary that comes to a vertex twice: a hole that touches the outline (or another hole)
+    // there is a boundary of its own.
+    let mut more = Vec::new();
+    for (n, d, loops) in fl.iter_mut() {
+        let twice = |l: &[u32]| (0..l.len()).flat_map(|i| (i + 1..l.len()).map(move |j| (i, j))).find(|&(i, j)| l[i] == l[j]);
+        if loops.iter().all(|l| twice(l).is_none()) {
+            continue;
+        }
+        let mut parts: Vec<(bool, Vec<u32>)> = Vec::new();
+        let mut todo: Vec<(bool, Vec<u32>)> = loops.iter().enumerate().map(|(i, l)| (i == 0, l.clone())).collect();
+        while let Some((outer, l)) = todo.pop() {
+            match twice(&l) {
+                Some((i, j)) => {
+                    todo.push((outer, l[i..j].to_vec()));
+                    todo.push((outer, l[j..].iter().chain(&l[..i]).copied().collect()));
+                }
+                None => parts.push((outer, l)),
+            }
+        }
+        let area = |l: &[u32]| signed_area(&l.iter().map(|&v| verts[v as usize]).collect::<Vec<_>>(), *n);
+        // Outlines that touch in a vertex are faces of their own, each with the holes in it.
+        let (out, holes): (Vec<_>, Vec<_>) = parts.into_iter().map(|p| p.1).partition(|p| area(p) > 0.0);
+        let mut made: Vec<Vec<Vec<u32>>> = out.into_iter().map(|l| vec![l]).collect();
+        let fits = holes.into_iter().all(|h| {
+            if made.len() > 1 {
+                // By a corner of the hole that is none of the outline's.
+                let k = (0..made.len()).filter(|&k| h.iter().find(|v| !made[k][0].contains(v)).is_some_and(|&v| inside(&made[k][0], v, *n, &verts))).min_by(|&i, &j| area(&made[i][0]).total_cmp(&area(&made[j][0])));
+                let Some(k) = k else { return false };
+                made[k].push(h);
+            } else if let Some(m) = made.first_mut() {
+                m.push(h);
+            }
+            true
+        });
+        if fits && !made.is_empty() {
+            *loops = made.remove(0);
+            more.extend(made.into_iter().map(|m| (*n, *d, m)));
+        }
+    }
+    fl.append(&mut more);
     // Pair half-edges. Where more than two faces meet at an edge (solids touching along it), go
     // round the edge and pair each face with the next one across the material between them.
     let mut he: HashMap<(u32, u32), Vec<(usize, bool)>> = HashMap::default();

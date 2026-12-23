@@ -188,7 +188,12 @@ fn as_poly(s: &Shape) -> Result<Option<Solid>, Fail> {
 /// A boolean by the short ways for polyhedra, prisms and turned solids where they apply, else (or
 /// where one of them fails) by the general one.
 fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
-    let r = boolean_short(a, b, op);
+    // The result of a short way counts once its faces close: an edge in which parts of it touch
+    // is found only then.
+    let r = boolean_short(a, b, op).and_then(|r| match &r {
+        Shape::G(_) | Shape::Poly(_) => Ok(r),
+        _ => output(&r).map(|_| r).map_err(Fail::Error),
+    });
     if r.is_ok() || std::env::var_os("BZK_NO_PRIM_G").is_some() || matches!((a, b), (Shape::G(_), Shape::G(_))) {
         return r;
     }
@@ -279,7 +284,29 @@ fn boolean_short(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
 /// circle (a cylinder).
 fn as_g(s: &Shape) -> Result<Option<bzk::gbrep::GBrep>, Fail> {
     if let Some(p) = as_poly(s)? {
-        return Ok(Some(bzk::gprim::from_poly(&p)));
+        let g = bzk::gprim::from_poly(&p);
+        // One shell in which every edge joins two faces, else sorted out by assembling it.
+        let mut uses = vec![(0, 0); g.edges.len()];
+        for &(e, fw) in g.faces.iter().flat_map(|f| f.wires.iter().flatten()) {
+            if fw { uses[e].0 += 1 } else { uses[e].1 += 1 }
+        }
+        let mut seen = vec![false; g.faces.len()];
+        let mut by_edge = vec![Vec::new(); g.edges.len()];
+        for (i, f) in g.faces.iter().enumerate() {
+            f.wires.iter().flatten().for_each(|x| by_edge[x.0].push(i));
+        }
+        let mut todo = vec![0];
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut seen[i], true) {
+                todo.extend(g.faces[i].wires.iter().flatten().flat_map(|x| by_edge[x.0].iter().copied()));
+            }
+        }
+        if uses.iter().all(|u| *u == (1, 1)) && seen.iter().all(|x| *x) {
+            return Ok(Some(g));
+        }
+        let mut f = Vec::new();
+        cfaces(&Shape::Poly(p), &mut f)?;
+        return general(&f).map(Some);
     }
     match s {
         Shape::G(g) => Ok(Some(g.clone())),

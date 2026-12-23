@@ -73,11 +73,25 @@ impl GBrep {
                 skip[ed.v1] = true;
             }
         }
-        for w in self.faces.iter().flat_map(|f| &f.wires) {
-            for (i, &(e0, f0)) in w.iter().enumerate() {
-                let (e1, f1) = w[(i + 1) % w.len()];
-                let (ra, rb) = (find(&mut parent, 2 * e0 + f0 as usize), find(&mut parent, 2 * e1 + !f1 as usize));
-                parent[ra] = rb;
+        // Corners of one face at the same vertex (boundaries that touch in it) stay together: the
+        // face has to know that it is one place.
+        let mut here: Vec<(usize, usize)> = Vec::new();
+        for f in &self.faces {
+            here.clear();
+            for w in &f.wires {
+                for (i, &(e0, f0)) in w.iter().enumerate() {
+                    let (e1, f1) = w[(i + 1) % w.len()];
+                    let (ra, rb) = (find(&mut parent, 2 * e0 + f0 as usize), find(&mut parent, 2 * e1 + !f1 as usize));
+                    parent[ra] = rb;
+                    here.push((if f0 { self.edges[e0].v1 } else { self.edges[e0].v0 }, rb));
+                }
+            }
+            here.sort_unstable();
+            for w in here.windows(2) {
+                if w[0].0 == w[1].0 {
+                    let (ra, rb) = (find(&mut parent, w[0].1), find(&mut parent, w[1].1));
+                    parent[ra] = rb;
+                }
             }
         }
         let mut fan = vec![usize::MAX; self.verts.len()];

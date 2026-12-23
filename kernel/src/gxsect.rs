@@ -6389,3 +6389,142 @@ fn a_spline_off_a_cylinder_is_clear_and_one_through_it_is_not() {
     }
     assert!((200..400).contains(&clear), "{clear}");
 }
+
+// ------------------------------------------------------------------ for the overlay (gbool/overlay.rs)
+
+/// A face's boundary for point-in-face tests.
+pub(crate) struct FaceDomain<'a> {
+    d: FDom<'a>,
+    s: &'a Surface,
+    scale: f64,
+}
+
+impl<'a> FaceDomain<'a> {
+    pub(crate) fn new(g: &'a GBrep, f: usize, scale: f64) -> Option<FaceDomain<'a>> {
+        Some(FaceDomain { d: face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?, s: &g.faces[f].surf, scale })
+    }
+    /// Whether p, on the face's surface, lies in the face, and its parameters in the range of the
+    /// boundary's. None too close to the boundary to tell.
+    pub(crate) fn holds(&self, p: P3) -> Option<(bool, P2)> {
+        self.d.classify(self.s, p, 1e-5 * self.scale).or_else(|| self.d.classify_tight(self.s, p, self.scale))
+    }
+}
+
+/// Where two elementary surfaces meet: whole curves, or branches known by exact samples over the
+/// parameter box of either face. A curve along which they only touch is one of the curves; a
+/// point in which they touch is left out.
+pub(crate) enum Meet {
+    Curves(Vec<Curve>),
+    Branches(Vec<Comp>),
+}
+
+pub(crate) fn surfaces_meet<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), bb: (P3, P3), eps: f64, scale: f64) -> Result<Meet, String> {
+    use Surface::*;
+    let tau = 1e-9 * scale.max(1.0);
+    let (sa, sb) = (da.s, db.s);
+    let old = PLANE_SAME.with(|x| x.replace(1e2));
+    let r = ssi(sa, sb, tau);
+    // Special positions (axes that cross, equal radii) met only as well as the solids are known.
+    let r = match r {
+        Ssi::Unsupported(w) => match ssi(sa, sb, 0.5 * eps) {
+            Ssi::Curves(cs) if cs.iter().all(|c| !matches!(c, Curve::Line { .. }) && (0..16).all(|i| [sa, sb].iter().all(|s| implicit(s, c.at(TAU * i as f64 / 16.0)).is_some_and(|d| d.abs() <= eps)))) => Ssi::Curves(cs),
+            _ => Ssi::Unsupported(w),
+        },
+        r => r,
+    };
+    PLANE_SAME.with(|x| x.set(old));
+    let why = match r {
+        Ssi::Curves(c) => return Ok(Meet::Curves(c)),
+        Ssi::Unsupported(w) => w,
+    };
+    let line = |p: P3, d: P3| Ok(Meet::Curves(vec![Curve::Line { p, d }]));
+    match (why, sa, sb) {
+        ("plane tangent to a cylinder", Plane(p), Cyl(a, _)) | ("plane tangent to a cylinder", Cyl(a, _), Plane(p)) => return line(sub(a.o, mul(p.z, dot(sub(a.o, p.o), p.z))), a.z),
+        ("parallel cylinders touching", Cyl(a, r1), Cyl(b, r2)) => {
+            let q = sub(b.o, a.o);
+            let n = unit(sub(q, mul(a.z, dot(q, a.z))));
+            // Outside each other, else one inside the other: on the side of the smaller one's axis.
+            let off = len(sub(q, mul(a.z, dot(q, a.z))));
+            let k = if off > r1.max(*r2) || r1 > r2 { *r1 } else { -*r1 };
+            return line(add(a.o, mul(n, k)), a.z);
+        }
+        ("plane tangent to a torus", Plane(p), Torus(a, rr, _)) | ("plane tangent to a torus", Torus(a, rr, _), Plane(p)) => {
+            let t = dot(sub(p.o, a.o), p.z) / dot(p.z, a.z);
+            return Ok(Meet::Curves(vec![circle(add(a.o, mul(a.z, t)), a.z, Some(a.x), *rr)]));
+        }
+        ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Ok(Meet::Curves(Vec::new())),
+        _ => {}
+    }
+    if why.contains("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") || why.contains("nearly") {
+        return Err(format!("overlay: {why}"));
+    }
+    let wpad = 8e-4 * scale;
+    let pbox = |d: &FDom| d.polys.iter().flatten().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, x| [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[0]), b[3].max(x[1])]);
+    let swapped = |mut cs: Vec<Comp>, swap: bool| {
+        if swap {
+            for x in cs.iter_mut().flat_map(|c| c.pts.iter_mut()) {
+                std::mem::swap(&mut x.1, &mut x.2);
+            }
+        }
+        Meet::Branches(cs)
+    };
+    let widened = |cb: [f64; 4], r: [f64; 2], full_v: bool| -> [f64; 4] {
+        let (up, vp) = (wpad / r[0].max(1e-300), wpad / r[1]);
+        let u = if cb[2] - cb[0] + 2.0 * up >= TAU { [cb[0], cb[0] + TAU] } else { [cb[0] - up, cb[2] + up] };
+        let v = if full_v && cb[3] - cb[1] + 2.0 * vp >= TAU { [cb[1], cb[1] + TAU] } else { [cb[1] - vp, cb[3] + vp] };
+        [u[0], v[0], u[1], v[1]]
+    };
+    // By the rulings of a cylinder or cone, the thinner one first.
+    let mut order: Vec<bool> = Vec::new();
+    let thin = |s: &Surface| match s { Cyl(_, r) => *r, Cone(..) => 1e299, _ => f64::INFINITY };
+    for swap in if thin(sb) < thin(sa) { [true, false] } else { [false, true] } {
+        if matches!(if swap { sb } else { sa }, Cyl(..) | Cone(..)) {
+            order.push(swap);
+        }
+    }
+    for swap in order {
+        let (rs, os, dm, ob) = if swap { (sb, sa, &db.d, ba) } else { (sa, sb, &da.d, bb) };
+        if implicit(os, [0.0; 3]).is_none() || matches!(os, Torus(..)) {
+            continue;
+        }
+        let cb = pbox(dm);
+        let rmin = match rs {
+            Cyl(_, r) => *r,
+            Cone(_, r, al) => (r + (cb[1] - wpad) * al.sin()).abs().min((r + (cb[3] + wpad) * al.sin()).abs()),
+            _ => 0.0,
+        };
+        let bx = if rmin > 1e-2 * scale || matches!(rs, Cyl(..)) { widened(cb, [rmin, 1.0], false) } else { pbox(dm.finest().ok_or("overlay: no parameter box")?) };
+        if let Some(cs) = ruled_ssi(rs, os, bx, Some(ob), tau, scale) {
+            return Ok(swapped(cs, swap));
+        }
+    }
+    for swap in [false, true] {
+        let (ts, os, dm) = if swap { (sb, sa, &db.d) } else { (sa, sb, &da.d) };
+        if let Torus(_, rr, r) = ts {
+            if let Some(cs) = crate::gfamily::torus_ssi(ts, os, widened(pbox(dm), [rr - r, *r], true), tau, scale) {
+                return Ok(swapped(cs, swap));
+            }
+        }
+    }
+    let cover = |d: &FaceDomain| uv_box(d.s, &d.d, wpad, scale).map(|(bx, tx)| crate::gfree::FaceCover::new(d.s, bx, tx));
+    if let (Some(ca), Some(cb)) = (cover(da), cover(db)) {
+        if let Some(cs) = crate::gfree::free_ssi(sa, sb, &ca, &cb, false, tau, scale) {
+            return Ok(Meet::Branches(cs));
+        }
+    }
+    Err(format!("overlay: {why}"))
+}
+
+/// The signed distance of p from an elementary surface.
+pub(crate) fn off_surface(s: &Surface, p: P3) -> Option<f64> {
+    implicit(s, p)
+}
+
+/// The box of an edge, and of a face.
+pub(crate) fn box_of_edge(e: &crate::gbrep::GEdge) -> Option<(P3, P3)> {
+    edge_box(e)
+}
+
+pub(crate) fn box_of_face(g: &GBrep, f: usize) -> (P3, P3) {
+    ray_box(g, f)
+}

@@ -10,6 +10,7 @@
 
 mod aligned;
 mod contact;
+mod overlay;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -1151,6 +1152,11 @@ pub(crate) struct XEdge {
     pub(crate) dev: f64,
 }
 
+thread_local! {
+    /// Set while an edge is built whose samples close in on a vertex on purpose: none is dropped.
+    static KEEP_SAMPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The intersection edge through exact samples (first and last fixed), refined until the 3D
 /// curve and both parameter curves stay within `tol` of the true intersection.
 pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64) -> R<XEdge> {
@@ -1193,7 +1199,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     // Dense samples (over 64: the exact section samples at its own step) are thinned first: a sample is
     // dropped where the cubic Hermite piece between the kept neighbours passes it within half
     // the fit tolerance. The refinement below still checks every piece against the surfaces.
-    if xs.len() > 64 && !crate::budget::env_on!("BZK_NOTHIN") {
+    if xs.len() > 64 && !KEEP_SAMPLES.with(|k| k.get()) && !crate::budget::env_on!("BZK_NOTHIN") {
         let mut cum = vec![0.0];
         for w in xs.windows(2) {
             cum.push(cum.last().unwrap() + dist(w[0].p, w[1].p));
@@ -1831,6 +1837,17 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
                 }
             }
         }
+    }
+    // Then with contact as the ordinary case.
+    let t0 = std::time::Instant::now();
+    EXACT_MODE.with(|m| m.set(true));
+    let r = overlay::boolean(a, b, op, boolean_scale(a, b));
+    EXACT_MODE.with(|m| m.set(false));
+    if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
+        eprintln!("boolean overlay: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
+    }
+    if let Ok(r) = r {
+        return Ok(r);
     }
     if !*freeform_tried && free_first() {
         *freeform_tried = true;
@@ -3180,6 +3197,9 @@ fn unlooped(out: &GBrep, u: &Use, surf: &Surface) -> R<Option<(PCurve, f64)>> {
     Ok(Some((pc, 1.5 * off)))
 }
 
+/// Tolerance of a vertex in which two boundaries of a face touch.
+const PINCH_TOL: f64 = 3e-7;
+
 /// Chains the uses of one face into closed wires (each next use starts at the vertex the last
 /// one ended at, nearest in uv; where several start at the same place, the one turning most to
 /// the right, so regions that touch at a vertex stay separate faces), then makes one face per
@@ -3273,6 +3293,27 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             cur = j;
         }
         wires.push(w);
+    }
+    // A hole that touches the boundary round it in a vertex came out as one wire with it: a wire
+    // of its own. The vertex has to cover the place where the two run off each other.
+    let mut k = 0;
+    while k < wires.len() && !crate::budget::env_on!("BZK_NO_PINCH") {
+        let w = &wires[k];
+        let n = w.len();
+        let pinch = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).find(|&(i, j)| {
+            let (a, b) = (&uses[w[i]], &uses[w[j]]);
+            a.v0 == b.v0 && d2(a.uv0, b.uv0) <= if plane.is_some() { (4.0 * out.verts[a.v0].tol).powi(2) } else { 1e-12 }
+        });
+        if let Some((i, j)) = pinch {
+            let v = &mut out.verts[uses[w[i]].v0];
+            v.tol = v.tol.max(PINCH_TOL);
+            let one = w[i..j].to_vec();
+            let rest: Vec<usize> = w[j..].iter().chain(&w[..i]).copied().collect();
+            wires[k] = one;
+            wires.push(rest);
+        } else {
+            k += 1;
+        }
     }
     // Outer wires (counter-clockwise in uv) and holes.
     let area_of = |w: &Vec<usize>| -> (f64, Vec<P2>) {
@@ -3441,7 +3482,14 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         if info[i].0 > 0.0 {
             continue;
         }
-        let p = info[i].1[0];
+        // A hole that touches an outer boundary in a vertex is told by its place farthest from it.
+        let touches = |o: usize| wires[i].iter().any(|&u| wires[o].iter().any(|&x| uses[x].v0 == uses[u].v0));
+        let p = if outers.iter().any(|&o| touches(o)) {
+            let near = |q: &P2| outers.iter().filter(|&&o| touches(o)).flat_map(|&o| info[o].1.iter()).map(|x| d2(*x, *q)).fold(f64::INFINITY, f64::min);
+            info[i].1.iter().map(|q| (near(q), *q)).fold((-1.0, info[i].1[0]), |a, b| if b.0 > a.0 { b } else { a }).1
+        } else {
+            info[i].1[0]
+        };
         let mut best: Option<(f64, usize)> = None;
         for (gi, &o) in outers.iter().enumerate() {
             if point_in_poly(&info[o].1, p) && best.map_or(true, |b| info[o].0 < b.0) {
