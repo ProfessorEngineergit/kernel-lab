@@ -58,7 +58,7 @@ pub(crate) fn grad(s: &Surface, p: P3, h: f64) -> P3 {
 
 /// The surface moved by `d` along the face's outward normal (n_out at the sample point p).
 /// `span` is the face's range of parameters, `tol` what a fitted surface may be off by.
-fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (P2, P2), tol: f64) -> R<Surface> {
+pub(crate) fn offset_surface(s: &Surface, p: P3, n_out: P3, d: f64, h: f64, span: (P2, P2), tol: f64) -> R<Surface> {
     let sigma = if dot(grad(s, p, h), n_out) >= 0.0 { 1.0 } else { -1.0 };
     let k = sigma * d;
     let pos = |r: f64| -> R<f64> {
@@ -245,7 +245,7 @@ pub(crate) fn n_out(f: &GFace, p: P3, hint: Option<P2>) -> P3 {
 }
 
 /// Faces using each edge, with the use's direction.
-fn edge_faces(g: &GBrep) -> Vec<Vec<(usize, bool)>> {
+pub(crate) fn edge_faces(g: &GBrep) -> Vec<Vec<(usize, bool)>> {
     let mut ef = vec![Vec::new(); g.edges.len()];
     for (fi, f) in g.faces.iter().enumerate() {
         for &(e, fw) in f.wires.iter().flatten() {
@@ -261,6 +261,33 @@ pub(crate) enum Kind {
     Concave,
     Tangent,
     Seam,
+}
+
+/// How the two faces that use the edge (with the uses' directions) meet along it.
+pub(crate) fn kind_of(g: &GBrep, ed: &GEdge, c: &Curve, uses: &[(usize, bool)]) -> Kind {
+    if uses[0].0 == uses[1].0 {
+        return Kind::Seam;
+    }
+    let (p, tan) = c.d1(0.5 * (ed.t0 + ed.t1));
+    let tan = unit(tan);
+    let mut dd = [[0.0; 3]; 2];
+    let mut nn = [[0.0; 3]; 2];
+    for i in 0..2 {
+        let (fi, fw) = uses[i];
+        let f = &g.faces[fi];
+        let uv = f.surf.invert(p, None);
+        let ns = normal(&f.surf, uv);
+        let tu = if fw { tan } else { mul(tan, -1.0) };
+        dd[i] = unit(cross(ns, tu));
+        nn[i] = if f.rev { mul(ns, -1.0) } else { ns };
+    }
+    if dot(nn[0], nn[1]) > 1.0 - 1e-9 {
+        Kind::Tangent
+    } else if dot(dd[0], nn[1]) < 0.0 && dot(dd[1], nn[0]) < 0.0 {
+        Kind::Convex
+    } else {
+        Kind::Concave
+    }
 }
 
 /// Picks the face nearest each point (on its surface and inside its boundary).
@@ -336,7 +363,7 @@ pub(crate) fn chords(ed: &GEdge, c: &Curve, dev: f64) -> usize {
 
 /// Sampled parameter-space polygons of a face's wires (3D samples inverted on the surface,
 /// unwrapped along each wire).
-fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
+pub(crate) fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
     let mut polys = Vec::new();
     for w in &f.wires {
         let mut poly: Vec<P2> = Vec::new();
@@ -387,7 +414,7 @@ fn wire_polys(g: &GBrep, f: &GFace, dev: f64) -> Vec<Vec<P2>> {
 
 /// The polygons of a periodic surface moved by whole periods into the span of the widest one, so
 /// that a hole is compared with the boundary round it.
-fn aligned(s: &Surface, mut polys: Vec<Vec<P2>>) -> Vec<Vec<P2>> {
+pub(crate) fn aligned(s: &Surface, mut polys: Vec<Vec<P2>>) -> Vec<Vec<P2>> {
     for (k, per) in [s.uperiod(), s.vperiod()].into_iter().enumerate() {
         let Some(t) = per else { continue };
         let span = |p: &[P2]| p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(q[k]), m.1.max(q[k])));
@@ -656,6 +683,29 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let plain = if free_on { crate::gshell_free::plain_revolved(g) } else { None };
     let g = plain.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
+    // Where the hollow does not keep the solid's arrangement of edges it is built from its walls
+    // (gshell_hollow.rs).
+    let anew = |e: String| {
+        if std::env::var_os("BZK_NO_SHELL_HOLLOW").is_some() {
+            return Err(e);
+        }
+        crate::gshell_hollow::hollow(g, open, t, scale).map_err(|x| {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("by its walls: {x}");
+            }
+            // These are no failures of this way: there is no such shell.
+            if x.contains("nothing is left") || x.contains("separate solids") { x } else { e }
+        })
+    };
+    if std::env::var_os("BZK_SHELL_HOLLOW").is_some() {
+        return anew("shell: not by its walls".into());
+    }
+    moved(g, open, t, scale).or_else(anew)
+}
+
+/// The shell whose hollow has a face, edge and corner for each of the solid's.
+fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
+    let free_on = std::env::var_os("BZK_NO_SHELL_FREE").is_none();
     let h = 1e-7 * scale;
     let tol = (1e-9 * scale).max(1e-7);
     let ef = edge_faces(g);
@@ -710,32 +760,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             return Err("shell: an edge not shared by two faces".into());
         }
         let Some(c) = &ed.curve else { return Err("shell: a degenerate edge".into()) };
-        if uses[0].0 == uses[1].0 {
-            kinds[e] = Kind::Seam;
-            continue;
-        }
-        let tm = 0.5 * (ed.t0 + ed.t1);
-        let (p, tan) = c.d1(tm);
-        let tan = unit(tan);
-        let mut dd = [[0.0; 3]; 2];
-        let mut nn = [[0.0; 3]; 2];
-        for i in 0..2 {
-            let (fi, fw) = uses[i];
-            let f = &g.faces[fi];
-            let uv = f.surf.invert(p, None);
-            let ns = normal(&f.surf, uv);
-            let tu = if fw { tan } else { mul(tan, -1.0) };
-            dd[i] = unit(cross(ns, tu));
-            nn[i] = if f.rev { mul(ns, -1.0) } else { ns };
-        }
-        kinds[e] = if dot(nn[0], nn[1]) > 1.0 - 1e-9 {
-            Kind::Tangent
-        } else if dot(dd[0], nn[1]) < 0.0 && dot(dd[1], nn[0]) < 0.0 {
-            Kind::Convex
-        } else {
-            Kind::Concave
-        };
-
+        kinds[e] = kind_of(g, ed, c, uses);
         if kinds[e] == Kind::Tangent && d_of(uses[0].0) != d_of(uses[1].0) {
             tangent_open.push(e);
         }
@@ -1588,7 +1613,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     // Along a ribbon the inner side comes up to the outer one.
     let meet: Vec<P3> = ribbons.iter().flat_map(|r| r.ends.iter().map(|s| ig.verts[s.w].p)).collect();
     let margin = g.edges.iter().map(|e| e.tol).fold(1e-6 * scale, f64::max).max(1e-4 * t).min(0.1 * t);
-    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet }) {
+    if std::env::var_os("BZK_NO_SHELL_CLEAR").is_none() && !crate::gshell_clear::keeps_distance(g, &gp, &ig, &ip, open, 0, t, margin, dev, &crate::gshell_clear::Meet { faces: nr..ig.faces.len(), at: &meet }) {
         return Err("shell: the offset comes too near to another wall".into());
     }
 
@@ -1791,7 +1816,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
 }
 
 /// Prints the faces and the vertices with concave edges (debugging aid).
-fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
+pub(crate) fn describe(g: &GBrep, ef: &[Vec<(usize, bool)>], kinds: &[Kind], open: &[usize], t: f64) {
     let sn = |s: &Surface| match s {
         Surface::Plane(_) => "Plane".to_string(),
         Surface::Cyl(_, r) => format!("Cyl {r:.4}"),
