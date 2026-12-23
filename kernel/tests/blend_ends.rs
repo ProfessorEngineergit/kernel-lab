@@ -5,6 +5,7 @@
 use bzk::{
     gbool::{BoolOp, boolean},
     gbrep::GBrep,
+    gcreate::{Profile, Seg2, extrude},
     geom::{P3, dist},
     gfillet::blend,
     gmass::volume,
@@ -173,5 +174,32 @@ fn a_ball_rolls_along_the_foot_of_a_boss() {
         let want = n as f64 * one;
         let got = volume(&g).unwrap() - vol(&f);
         assert!((got - want).abs() < 3e-3 * want, "{got} {want}");
+    }
+}
+
+/// A wall that hangs over the front as well: under it there is nothing the blend's lower line could
+/// run into. Its cylinder goes on down to that line, meeting the front in an edge of its own.
+#[test]
+fn a_blend_ends_at_a_wall_that_hangs_over() {
+    let g = boolean(&block([0.; 3], [20., 10., 10.]), &cylinder_brep([17., 3., 10.], Z, X, 5., 5.), BoolOp::Fuse).unwrap();
+    let e = edge_at(&g, [5., 0., 10.]);
+    for (size, round) in [(1., true), (1., false), (0.3, true), (0.3, false)] {
+        let want = quad(0., size, 20000, |d| width(size, round, d) * (17. - (25. - (d - 3.) * (d - 3.)).sqrt()));
+        let got = taken(&g, &[e], size, round);
+        assert!((got - want).abs() < 1e-6, "{size} {round}: {got} {want}");
+    }
+}
+
+/// The wall hangs over a slanted side, just above the front's own edge: the wall goes on down that edge
+/// to the blend's end.
+#[test]
+fn a_blend_ends_at_a_wall_above_the_fronts_edge() {
+    let p = [[0., 0.], [4., 0.], [6., 2.], [6., 4.], [0., 4.]];
+    let foot = Profile { o: [0.; 3], n: Z, x: X, loops: vec![(0..5).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 5] }).collect()] };
+    let g = boolean(&extrude(&foot, 3.).unwrap(), &block([4., 0., 3.], [4., 4., 3.]), BoolOp::Fuse).unwrap();
+    let e = edge_at(&g, [2., 0., 3.]);
+    for (size, round) in [(1., true), (1., false), (0.3, true), (0.3, false)] {
+        let got = taken(&g, &[e], size, round);
+        assert!((got - 4. * area(size, round)).abs() < 1e-9, "{size} {round}: {got}");
     }
 }

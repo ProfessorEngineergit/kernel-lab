@@ -112,7 +112,7 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64
     Err("blend: the changing section does not converge".into())
 }
 
-fn hom(p: P3, w: f64) -> [f64; 4] {
+pub(crate) fn hom(p: P3, w: f64) -> [f64; 4] {
     [p[0] * w, p[1] * w, p[2] * w, w]
 }
 

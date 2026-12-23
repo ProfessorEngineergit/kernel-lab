@@ -14,14 +14,6 @@ use bzk::{
 };
 use std::f64::consts::PI;
 
-/// Runs that meet are followed to their end, as single runs are. By default the picked edges alone are
-/// blended where that is possible.
-fn follow() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    // Before the first blend of the process: every test starts here.
-    SET.call_once(|| unsafe { std::env::set_var("BZK_BLEND_MEET_FIRST", "1") });
-}
-
 const X: P3 = [1., 0., 0.];
 const Y: P3 = [0., 1., 0.];
 const Z: P3 = [0., 0., 1.];
@@ -105,7 +97,6 @@ fn inner(w: f64) -> f64 {
 /// All round a plate with two rounded and two sharp corners.
 #[test]
 fn a_run_closes_over_sharp_corners() {
-    follow();
     let g = plate();
     let e = [[20., 0., 10.], [40., 15., 10.], [20., 30., 10.]].map(|p| edge_at(&g, p));
     for (size, round) in [(1., true), (1., false), (2.5, true), (3.9, true), (3.5, false)] {
@@ -119,7 +110,6 @@ fn a_run_closes_over_sharp_corners() {
 /// The same with the sharp corners' upright edges picked: a ball in either corner.
 #[test]
 fn runs_end_in_a_corner_of_three() {
-    follow();
     let g = plate();
     let e = [[20., 0., 10.], [40., 15., 10.], [40., 0., 5.], [40., 30., 5.]].map(|p| edge_at(&g, p));
     for (size, round) in [(1., true), (3., true), (1., false), (3., false)] {
@@ -141,7 +131,6 @@ fn runs_end_in_a_corner_of_three() {
 /// smaller rounds with depth, sharp corners once they are used up.
 #[test]
 fn a_blend_wider_than_the_corner_it_rounds() {
-    follow();
     let g = plate();
     let e = [[20., 0., 10.], [40., 15., 10.]].map(|p| edge_at(&g, p));
     let inner = |w: f64| {
@@ -159,7 +148,6 @@ fn a_blend_wider_than_the_corner_it_rounds() {
 /// Mitres into an inner corner of the common face.
 #[test]
 fn a_mitre_at_an_inner_corner() {
-    follow();
     let g = boolean(&plate(), &block([25., -1., -1.], [16., 12., 12.]), BoolOp::Cut).unwrap();
     let e = [[12., 0., 10.], [25., 5., 10.], [33., 11., 10.], [40., 20., 10.], [20., 30., 10.]].map(|p| edge_at(&g, p));
     for (size, round) in [(1., true), (1., false), (2.5, true), (3.9, true), (3.5, false)] {
@@ -174,7 +162,6 @@ fn a_mitre_at_an_inner_corner() {
 /// the wider one goes on alone.
 #[test]
 fn a_mitre_between_unequal_sides() {
-    follow();
     // A prism standing on [0, 20] x [0, 20], drawn in at the top by a (x = 0) and b (y = 0) over
     // its height 10; the outer sides upright.
     for (a, b) in [(4., 0.), (4., -3.), (1., 6.), (-2., -5.)] {
@@ -224,7 +211,6 @@ fn a_mitre_between_unequal_sides() {
 /// curve.
 #[test]
 fn a_mitre_between_a_round_and_a_straight_edge() {
-    follow();
     let g = boolean(&cylinder_brep([0.; 3], Z, X, 10., 10.), &block([4., -20., -1.], [20., 40., 12.]), BoolOp::Cut).unwrap();
     let e = [edge_at(&g, [4., 0., 10.]), edge_at(&g, [-10., 0., 10.])];
     // A disc of radius r right of which x > c is missing.

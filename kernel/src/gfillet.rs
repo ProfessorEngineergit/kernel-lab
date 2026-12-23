@@ -149,7 +149,7 @@ fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
     let (scale, tol) = sizes(g);
     // Runs that go on over tangent edges first (gfillet_chain.rs). Single edges with three edges at
     // each end, corners and mitres are built directly; other ends by the walk of the runs.
-    let shape = crate::gfillet_chain::Shape { size, fillet, legs: None };
+    let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
     let chain = |continued| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, continued);
     if chain_first() {
         return chain(false);
@@ -157,14 +157,31 @@ fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
     if chain_on() {
         match chain(true) {
             Ok(r) => return Ok(r),
-            Err(e) if std::env::var_os("BZK_DEBUG_BLEND").is_some() => eprintln!("runs first: {e}"),
-            Err(_) => {}
+            Err(e) => {
+                if debug() {
+                    eprintln!("runs first: {e}");
+                }
+                // The direct construction ends at the picked edges: only where no run goes on.
+                if e != crate::gfillet_chain::ENDS_HERE && whole_runs() {
+                    return chain(false);
+                }
+            }
         }
     }
     match direct(g, edges, size, fillet, scale, tol) {
-        Err(e) if chain_on() => chain(false).map_err(|c| if std::env::var_os("BZK_DEBUG_BLEND").is_some() { format!("{c} ({e})") } else { c }),
+        Err(e) if chain_on() => chain(false).map_err(|c| if debug() { format!("{c} ({e})") } else { c }),
         r => r,
     }
+}
+
+fn debug() -> bool {
+    std::env::var_os("BZK_DEBUG_BLEND").is_some()
+}
+
+/// A run that goes on is followed to its end or refused (off: BZK_NO_BLEND_WHOLE_RUNS).
+fn whole_runs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_WHOLE_RUNS").is_none())
 }
 
 /// The model's size and the tolerance that goes with it.
@@ -205,19 +222,65 @@ pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) ->
     let (scale, tol) = sizes(g);
     let picks: Vec<usize> = edges.iter().map(|x| x.0).collect();
     let legs = crate::gfillet_chain::Legs { first, second, on: edges.to_vec() };
-    let shape = crate::gfillet_chain::Shape { size: first, fillet: false, legs: Some(legs) };
+    let shape = crate::gfillet_chain::Shape { size: first, fillet: false, legs: Some(legs), taper: None };
     crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false)
 }
 
-/// Rounds straight edges between flat faces with a radius that goes linearly from the first value at
-/// the edge's start vertex to the second at its end vertex. One other face at either vertex.
+/// Rounds edges with a radius that goes linearly from the first value at the edge's start vertex to the
+/// second at its end vertex: straight ones and arcs of circles, convex or concave, that do not meet each
+/// other. An edge that goes on as another piece of the same line or circle is blended with it, and
+/// the two values hold at the ends of the whole.
 pub fn blend_linear(g: &GBrep, edges: &[(usize, [f64; 2])]) -> R<GBrep> {
     let _budget = crate::budget::guard();
     if edges.is_empty() || edges.iter().any(|x| x.0 >= g.edges.len() || x.1.iter().any(|r| !(*r > 0.0 && r.is_finite()))) {
         return Err("blend: a radius must be positive".into());
     }
     let (scale, tol) = sizes(g);
-    crate::gfillet_chain::blend_linear(g, edges, scale, tol)
+    // Between flat faces the blend is a part of a cone.
+    if edges.iter().all(|x| flat_in(g, x.0) && inner_edge(g, x.0) != Some(true)) {
+        return crate::gfillet_chain::blend_linear(g, edges, scale, tol);
+    }
+    let mut verts: Vec<usize> = edges.iter().flat_map(|x| [g.edges[x.0].v0, g.edges[x.0].v1]).collect();
+    verts.sort_unstable();
+    if verts.windows(2).any(|w| w[0] == w[1]) {
+        return Err("blend: edges with a changing radius share a vertex, or one is closed".into());
+    }
+    // One after the other; the edges keep their ends, or the radii there would no longer hold.
+    let mut h = g.clone();
+    for &(e, r) in edges {
+        let ed = &g.edges[e];
+        let gone = "blend: an edge is gone after the others";
+        let i = find_mark(&h, mark(g, e).ok_or(gone)?).ok_or(gone)?;
+        let [a, b] = [h.edges[i].v0, h.edges[i].v1].map(|v| h.verts[v].p);
+        let [p, q] = [ed.v0, ed.v1].map(|v| g.verts[v].p);
+        let r = if dist(a, p).max(dist(b, q)) <= 10.0 * tol {
+            r
+        } else if dist(a, q).max(dist(b, p)) <= 10.0 * tol {
+            [r[1], r[0]]
+        } else {
+            return Err("blend: another blend shortens an edge with a changing radius".into());
+        };
+        let inner = inner_edge(&h, i) == Some(true);
+        if inner {
+            h.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+        }
+        h = if flat_in(&h, i) {
+            crate::gfillet_chain::blend_linear(&h, &[(i, r)], scale, tol)?
+        } else {
+            let shape = crate::gfillet_chain::Shape { size: r[0].max(r[1]), fillet: true, legs: None, taper: Some(r) };
+            crate::gfillet_chain::blend(&h, &[i], &shape, scale, tol, false)?
+        };
+        if inner {
+            h.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+        }
+    }
+    Ok(h)
+}
+
+/// A straight edge between two flat faces.
+fn flat_in(g: &GBrep, e: usize) -> bool {
+    let us = edge_uses(g, e);
+    matches!(g.edges[e].curve, Some(Curve::Line { .. })) && us.len() == 2 && us.iter().all(|u| matches!(g.faces[u.0].surf, Surface::Plane(_)))
 }
 
 fn chain_on() -> bool {
@@ -572,7 +635,9 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
         for i in 0..2 {
             let p0 = en_point(&ends, 0, i);
             let len = dist(p0, en_point(&ends, 1, i));
-            out.edges.push(GEdge { curve: Some(Curve::Line { p: p0, d: b.dir }), t0: 0.0, t1: len, v0: vq[0][i], v1: vq[1][i], tol, pcs: Vec::new() });
+            // An imported edge can lie off its flat faces a little, and the line with it.
+            let dev = plane_of(&g.faces[b.f[i]]).map_or(0.0, |(ax, _)| [0.0, len].map(|t| dot(sub(madd(p0, b.dir, t), ax.o), ax.z).abs()).into_iter().fold(0.0, f64::max));
+            out.edges.push(GEdge { curve: Some(Curve::Line { p: p0, d: b.dir }), t0: 0.0, t1: len, v0: vq[0][i], v1: vq[1][i], tol: tol.max(1.5 * dev), pcs: Vec::new() });
             lines[i] = out.edges.len() - 1;
             let (fi, wi, pos, fw) = edge_uses(&out, b.e).into_iter().find(|u| u.0 == b.f[i]).ok_or("blend: edge lost")?;
             out.faces[fi].wires[wi][pos] = (lines[i], fw);
@@ -777,6 +842,10 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
             };
             let (a0, a1) = (uvp(re.t0), uvp(re.t1));
             let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
+            if let Surface::Plane(ax) = &surf {
+                let dev = [re.t0, re.t1].map(|t| dot(sub(c.at(t), ax.o), ax.z).abs()).into_iter().fold(0.0, f64::max);
+                out.edges[e].tol = out.edges[e].tol.max(1.5 * dev);
+            }
             uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
         }
         new_faces.push((surf, rev, uses));
@@ -1006,8 +1075,9 @@ fn cut_fast(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), 
     }
     let tol = 1e-7_f64.max(1e-10 * scale);
     let h = 1e-7 * scale.max(1e-3);
+    let level = crate::gfillet_chain::Level::new(gs, dist(q0, q1));
     let solve = |l: f64, guess: f64| -> Option<(P3, f64)> {
-        let f = |x: f64| crate::gxsect::implicit(gs, pt(l, x)).unwrap_or(f64::NAN);
+        let f = |x: f64| level.at(pt(l, x));
         let mut x = guess;
         for _ in 0..50 {
             let fx = f(x);
@@ -1123,12 +1193,13 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
     use crate::gbool::XS;
     let n = 16;
     let h = 1e-7 * scale.max(1e-3);
+    let level = crate::gfillet_chain::Level::new(gs, dist(q0, q1));
     let mut pts: Vec<P3> = vec![q0];
     let mut w = w0;
     for k in 1..n {
         let l = k as f64 / n as f64;
         let mut x = if k == 1 { w0 + (w1 - w0) * l } else { w + (w1 - w0) / n as f64 };
-        let f = |x: f64| crate::gxsect::implicit(gs, pt(l, x)).unwrap_or(f64::NAN);
+        let f = |x: f64| level.at(pt(l, x));
         let mut ok = false;
         for _ in 0..50 {
             let fx = f(x);

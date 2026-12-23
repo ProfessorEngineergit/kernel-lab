@@ -65,9 +65,103 @@ fn clean(g: &GBrep) -> GBrep {
     c
 }
 
+/// How spline faces and edges go on past their ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Past {
+    /// Their last polynomial piece goes on.
+    Piece,
+    /// Straight on, along the tangents at the end.
+    Tangent,
+}
+
+/// The end of a spline with poles p goes on straight by l in the parameter.
+fn straight_end(kn: &Knots, p: &[[f64; 4]], l: f64) -> Option<(Knots, Vec<[f64; 4]>)> {
+    let (d, n) = (kn.deg, kn.n());
+    let end = kn.k[n];
+    if d == 0 || !(l > 0.0) || kn.k[n..].iter().any(|x| *x != end) || kn.k[n - 1] >= end || (p[n - 1][3] - p[n - 2][3]).abs() > 1e-12 * p[n - 1][3].abs() {
+        return None;
+    }
+    let mut k = kn.k[..n + d].to_vec();
+    k.extend(vec![end + l; d + 1]);
+    let mut q = p.to_vec();
+    q.extend((1..=d).map(|j| std::array::from_fn(|c| p[n - 1][c] + (p[n - 1][c] - p[n - 2][c]) * l / (end - kn.k[n - 1]) * j as f64)));
+    Some((Knots { deg: d, k }, q))
+}
+
+/// Both ends straight on by the length `by`, at the pace of the slowest line of poles.
+fn straight_on(kn: &Knots, lines: &[Vec<[f64; 4]>], by: f64) -> (Knots, Vec<Vec<[f64; 4]>>) {
+    let turned = |kn: &Knots, ls: &[Vec<[f64; 4]>]| {
+        (Knots { deg: kn.deg, k: kn.k.iter().rev().map(|x| -x).collect() }, ls.iter().map(|l| l.iter().rev().copied().collect()).collect::<Vec<Vec<[f64; 4]>>>())
+    };
+    let (mut k, mut ls) = (kn.clone(), lines.to_vec());
+    for _ in 0..2 {
+        let (n, d) = (k.n(), k.deg as f64);
+        let pace = ls.iter().map(|l| d * len([0, 1, 2].map(|c| l[n - 1][c] / l[n - 1][3] - l[n - 2][c] / l[n - 2][3])) / (k.k[n] - k.k[n - 1])).fold(f64::INFINITY, f64::min);
+        let (a, b) = k.domain();
+        let l = if pace > 0.0 { (by / pace).min(b - a) } else { 0.0 };
+        if let Some(r) = ls.iter().map(|x| straight_end(&k, x, l)).collect::<Option<Vec<_>>>() {
+            k = r[0].0.clone();
+            ls = r.into_iter().map(|x| x.1).collect();
+        }
+        (k, ls) = turned(&k, &ls);
+    }
+    (k, ls)
+}
+
+fn longer_curve(c: &Curve, by: f64, past: Past) -> Curve {
+    let Curve::Nurbs(n) = c else { return c.clone() };
+    let (a, b) = n.kn.domain();
+    if past == Past::Piece || c.period().is_some() || dist(c.at(a), c.at(b)) < 1e-9 * by {
+        return crate::gextend::curve(c, by);
+    }
+    let (kn, mut l) = straight_on(&n.kn, std::slice::from_ref(&n.pw), by);
+    Curve::Nurbs(Box::new(Nurbs { kn, pw: l.remove(0), rational: n.rational, periodic: false, spans: SpanCache::default() }))
+}
+
+fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
+    match s {
+        Surface::Extrusion(c, d) => Surface::Extrusion(Box::new(longer_curve(c, by, past)), *d),
+        Surface::Revolution(c, o, a) => Surface::Revolution(Box::new(longer_curve(c, by, past)), *o, *a),
+        Surface::Nurbs(n) if past == Past::Tangent => {
+            let mut n = (**n).clone();
+            if !n.vclosed {
+                let rows: Vec<Vec<[f64; 4]>> = n.pw.chunks(n.kv.n()).map(|r| r.to_vec()).collect();
+                let (k, rows) = straight_on(&n.kv, &rows, by);
+                (n.kv, n.pw) = (k, rows.concat());
+            }
+            if !n.uclosed {
+                let nv = n.kv.n();
+                let cols: Vec<Vec<[f64; 4]>> = (0..nv).map(|j| n.pw.iter().skip(j).step_by(nv).copied().collect()).collect();
+                let (k, cols) = straight_on(&n.ku, &cols, by);
+                n.pw = (0..k.n() * nv).map(|x| cols[x % nv][x / nv]).collect();
+                n.ku = k;
+            }
+            n.patches = PatchCache::default();
+            Surface::Nurbs(Box::new(n))
+        }
+        s => crate::gextend::surface(s, by),
+    }
+}
+
 /// Moves the given faces as `edit` says; their neighbours follow.
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    let e = match edited(g, faces, &edit, Past::Piece) {
+        Err(e) => e,
+        ok => return ok,
+    };
+    // A cubic piece that goes on can turn back soon; the tangents do not.
+    let splines = |f: &GFace| matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..));
+    if !retrace() || !g.faces.iter().any(splines) {
+        return Err(e);
+    }
+    edited(g, faces, &edit, Past::Tangent).map_err(|x| {
+        debug(|| format!("straight on: {x}"));
+        e
+    })
+}
+
+fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
     if faces.is_empty() || faces.iter().any(|&f| f >= g.faces.len()) {
         return no("no such face");
     }
@@ -81,7 +175,7 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         let f = &g.faces[fi];
         let p = on_face(g, f)?;
         let n = n_out(f, p, None);
-        surfs[fi] = match edit {
+        surfs[fi] = match *edit {
             Edit::Offset(d) => {
                 shift[fi] = d;
                 if sdist(&f.surf, p).is_none() {
@@ -100,7 +194,7 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     }
     // Faces and edges beside the moved ones may have to go on past their ends.
     let mut h = g.clone();
-    let by = match edit {
+    let by = match *edit {
         Edit::Offset(d) => 4.0 * d.abs(),
         Edit::Draft(.., a) => sz.scale * a.tan().abs(),
     };
@@ -112,7 +206,7 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     for (fi, f) in g.faces.iter().enumerate() {
         let splines = matches!(f.surf, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..));
         if splines && !faces.contains(&fi) && f.wires.iter().flatten().any(|&(e, _)| near[g.edges[e].v0] || near[g.edges[e].v1]) {
-            surfs[fi] = crate::gextend::surface(&f.surf, by);
+            surfs[fi] = longer_surface(&f.surf, by, past);
             h.faces[fi].surf = surfs[fi].clone();
         }
     }
@@ -120,14 +214,19 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         .edges
         .iter()
         .map(|e| match &e.curve {
-            Some(c @ Curve::Nurbs(_)) if near[e.v0] != near[e.v1] || near[e.v0] && e.v0 != e.v1 => Some(crate::gextend::curve(c, by)),
+            Some(c @ Curve::Nurbs(_)) if near[e.v0] != near[e.v1] || near[e.v0] && e.v0 != e.v1 => Some(longer_curve(c, by, past)),
             _ => None,
         })
         .collect();
-    let (set, fresh) = part(&mut h, &surfs, faces, &shift, &longer, &sz)?;
-    let was: Vec<usize> = (0..g.faces.len()).collect();
+    let (set, fresh, turned) = part(&mut h, &surfs, faces, &shift, &longer, &sz)?;
+    let mut was: Vec<usize> = (0..g.faces.len()).collect();
+    for m in turned {
+        was.push(m);
+        surfs.push(surfs[m].clone());
+        shift.push(0.0);
+    }
     let h = refit(h, &surfs, faces, &shift, &longer, &set, &fresh, &sz)?;
-    let grows = if let Edit::Offset(d) = edit { d } else { 0.0 };
+    let grows = if let Edit::Offset(d) = *edit { d } else { 0.0 };
     sound(g, h, &was, grows, &sz)
 }
 
@@ -177,10 +276,14 @@ fn meets(h: &GBrep, e: usize, end: usize, longer: &[Option<Curve>], on: [&Surfac
     let ed = &h.edges[e];
     let c = longer.get(e).and_then(|c| c.as_ref()).or(ed.curve.as_ref())?;
     let (t0, other) = if end == 0 { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };
-    let t = slide(c, t0, s, sz)?;
+    let Some(t) = slide(c, t0, s, sz) else {
+        debug(|| format!("edge {e} from {:?} at {t0} meets nothing in {:?}: {:?}", c.at(t0), c.domain(), (0..=12).map(|k| { let (a, b) = c.domain(); c.at(a + (b - a) * k as f64 / 12.0) }).collect::<Vec<_>>()));
+        return None;
+    };
     let mut p = c.at(t);
     if matches!(c, Curve::Nurbs(_)) {
         // The spline is only near its faces.
+        debug(|| format!("spline edge {e} from {:?} at {t0} to {p:?} at {t}, domain {:?}, old range {} {}", c.at(t0), c.domain(), ed.t0, ed.t1));
         p = solve_point(&[Con::Surf(on[0]), Con::Surf(on[1]), Con::Surf(s)], p, sz.scale).filter(|r| r.1 > 1e-8)?.0;
     }
     Some((p, (t - t0) * (other - t0) > 0.0))
@@ -190,10 +293,14 @@ fn meets(h: &GBrep, e: usize, end: usize, longer: &[Option<Curve>], on: [&Surfac
 /// no longer meet it in one place, the corner comes apart. If the moved face cuts those edges
 /// off, each ends in a corner of its own, with an edge of the moved face between one and the
 /// next. If it moves away from them they still meet where they did, and an edge between the moved
-/// face's two neighbours goes on from there. Returns the new corners' places and the new edges.
-fn part(h: &mut GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], longer: &[Option<Curve>], sz: &Size) -> R<(Vec<(usize, P3)>, Vec<usize>)> {
+/// face's two neighbours goes on from there: along the common surface where both are parts of one,
+/// and where the two meet in a line that never reaches the moved face, the face between them
+/// goes on past the corner, looking the other way. Returns the new corners' places, the new edges, and
+/// for every new face the one it goes on from.
+fn part(h: &mut GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], longer: &[Option<Curve>], sz: &Size) -> R<(Vec<(usize, P3)>, Vec<usize>, Vec<usize>)> {
     let mut set = Vec::new();
     let mut new: Vec<(usize, [usize; 2])> = Vec::new();
+    let mut turned: Vec<usize> = Vec::new();
     let cs = crate::gshell_joins::corners(h);
     for (v, here) in cs.iter().enumerate() {
         let at: Vec<usize> = (0..here.len()).filter(|&k| changed.contains(&here[k].0)).collect();
@@ -269,8 +376,45 @@ fn part(h: &mut GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
                 return no("a corner comes apart");
             }
             let start = madd(p, n_out(&h.faces[face], p, None), shift[face]);
-            let cons = [Con::Surf(&surfs[a.0]), Con::Surf(&surfs[b.0]), Con::Surf(&surfs[face])];
-            let Some((q, _)) = [start, p].into_iter().find_map(|x| solve_point(&cons, x, sz.scale).filter(|r| r.1 > 1e-8)) else {
+            let (na, nm) = (n_out(&h.faces[a.0], p, None), n_out(&h.faces[face], p, None));
+            let one = one_surface() && dot(na, n_out(&h.faces[b.0], p, None)) > 1.0 - 1e-9 && same(&surfs[a.0], &surfs[b.0]) && len(cross(na, nm)) > 1e-3;
+            let cons = if one {
+                // Any line of the surface would do: the steepest.
+                [Con::Surf(&surfs[a.0]), Con::Plane(p, unit(cross(na, nm))), Con::Surf(&surfs[face])]
+            } else {
+                [Con::Surf(&surfs[a.0]), Con::Surf(&surfs[b.0]), Con::Surf(&surfs[face])]
+            };
+            let hit = [start, p].into_iter().find_map(|x| solve_point(&cons, x, sz.scale).filter(|r| r.1 > 1e-8));
+            if let (None, 4, [Some((p1, _)), Some((p2, _))], true) = (hit, fan.len(), hits.as_slice(), one_surface()) {
+                let m = fan[2].0;
+                let flat = [a.0, b.0, m, face].iter().all(|&f| matches!(surfs[f], Surface::Plane(_)));
+                let up = cross(sub(*p1, p), sub(*p2, p));
+                if flat && dist(*p1, *p2) > near && len(up) > 1e-6 * dist(*p1, p) * dist(*p2, p) {
+                    let w = [*p1, *p2].map(|q| {
+                        h.verts.push(GVert { p: q, tol: sz.tol });
+                        set.push((h.verts.len() - 1, q));
+                        h.verts.len() - 1
+                    });
+                    end_at(h, first.2, w[0]);
+                    end_at(h, first.1, w[1]);
+                    let side = [edge(h, v, w[0], [(a.0, a.2), (m, a.2)]), edge(h, v, w[1], [(b.0, b.1), (m, b.1)])];
+                    let foot = edge(h, w[0], w[1], [(face, first.2), (m, a.2)]);
+                    new.extend([(side[0], [a.0, a.0]), (side[1], [b.0, b.0]), (foot, [face, face])]);
+                    let mut f = h.faces[m].clone();
+                    f.rev = !f.rev;
+                    f.wires = vec![vec![(side[0], true), (foot, true), (side[1], false)]];
+                    let Surface::Plane(ax) = &surfs[m] else { unreachable!() };
+                    if dot(up, ax.z) < 0.0 {
+                        f.wires = vec![vec![(side[1], true), (foot, false), (side[0], false)]];
+                    }
+                    let shell = h.shells.iter_mut().find(|s| s.contains(&m)).ok_or("face edit: a face without a shell")?;
+                    shell.push(h.faces.len());
+                    h.faces.push(f);
+                    turned.push(m);
+                    continue;
+                }
+            }
+            let Some((q, _)) = hit else {
                 debug(|| format!("corner v{v} {p:?} comes apart: {hits:?}, no corner for {:?} {:?} {:?}", surfs[a.0], surfs[b.0], surfs[face]));
                 return no("a corner comes apart");
             };
@@ -289,7 +433,16 @@ fn part(h: &mut GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
         }
     }
     mend(h, &new)?;
-    Ok((set, new.into_iter().map(|x| x.0).collect()))
+    // The new faces lie on the right side of their edges.
+    let uses = edge_faces(h);
+    let wrong = |&(e, _): &(usize, [usize; 2])| match uses[e][..] {
+        [(a, x), (b, y)] => (x ^ h.faces[a].rev) == (y ^ h.faces[b].rev),
+        _ => true,
+    };
+    if !turned.is_empty() && new.iter().any(wrong) {
+        return no("a corner comes apart");
+    }
+    Ok((set, new.into_iter().map(|x| x.0).collect(), turned))
 }
 
 /// Puts new edges, each with its two faces, into those faces' wires where these have a gap.
@@ -300,6 +453,7 @@ fn mend(h: &mut GBrep, new: &[(usize, [usize; 2])]) -> R<()> {
     faces.dedup();
     for f in faces {
         let mut left: Vec<usize> = new.iter().filter(|x| x.1.contains(&f)).map(|x| x.0).collect();
+        // Edges of a new face are in its own wire already.
         for w in 0..h.faces[f].wires.len() {
             let old = h.faces[f].wires[w].clone();
             let mut wire = Vec::with_capacity(old.len() + left.len());
@@ -376,6 +530,23 @@ fn slide(c: &Curve, t0: f64, s: &Surface, sz: &Size) -> Option<f64> {
     let speed = len(c.d1(t0).1).max(1e-300);
     let h = 1e-6 * sz.scale / speed;
     let mut t = t0;
+    let (lo, hi) = c.domain();
+    if c.period().is_none() && lo.is_finite() && nearest() {
+        // A spline can cross several times, and Newton steps leap to any of them: from the nearest one.
+        let f0 = sdist(s, c.at(t0))?;
+        if f0.abs() > 1e-10 * sz.scale {
+            let d = 0.005 * (hi - lo);
+            let over = |t: f64| (lo..=hi).contains(&t) && sdist(s, c.at(t)).is_some_and(|f| f * f0 <= 0.0);
+            let k = (1..=200).find(|&k| over(t0 - k as f64 * d) || over(t0 + k as f64 * d))? as f64;
+            let way = if over(t0 + k * d) { d } else { -d };
+            let (mut a, mut b) = (t0 + (k - 1.0) * way, t0 + k * way);
+            for _ in 0..20 {
+                let m = 0.5 * (a + b);
+                if sdist(s, c.at(m))? * f0 > 0.0 { a = m } else { b = m }
+            }
+            t = 0.5 * (a + b);
+        }
+    }
     for _ in 0..60 {
         let f = sdist(s, c.at(t))?;
         let df = (sdist(s, c.at(t + h))? - sdist(s, c.at(t - h))?) / (2.0 * h);
@@ -524,6 +695,14 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
             let e = vedges[v][0];
             let ed = &h.edges[e];
             let t = if ed.v0 == v { ed.t0 } else { ed.t1 };
+            if retrace() && faces.iter().any(|&f| free(&surfs[f])) {
+                let uv = [faces[0], faces[1]].map(|f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(t)));
+                let by = 4.0 * shift.iter().fold(tol, |m, d| m.max(d.abs()));
+                if let Some(q) = crate::gfillet_chain::carried([&surfs[faces[0]], &surfs[faces[1]]], p, unit(ed.curve.as_ref().unwrap().d1(t).1), uv, by, scale) {
+                    moved[v] = Some(q);
+                    continue;
+                }
+            }
             cons.push(Con::Plane(p, unit(ed.curve.as_ref().unwrap().d1(t).1)));
         }
         let sum = faces.iter().filter(|&&f| shift[f] != 0.0).fold(p, |q, &f| madd(q, n_out(&h.faces[f], p, None), shift[f]));
@@ -576,16 +755,23 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
         let mut given: Option<[PCurve; 2]> = None;
         // Imported corners lie on their faces as well as their tolerance says.
         let reach = (10.0 * tol).max((2.0 * ed.tol.max(old.verts[ed.v0].tol).max(old.verts[ed.v1].tol)).min(1e-4 * scale));
-        let kept = if anew { None } else { along(c, [ed.t0, ed.t1], ends, sz)? };
+        let kept = if anew { None } else { along(c, [ed.t0, ed.t1], (ed.t0.min(ed.t1), ed.t0.max(ed.t1)), ends, sz)? };
         anew |= kept.is_none();
         let (nc, t0, t1, off) = if let Some((a, b)) = kept {
             (c.clone(), a, b, ed.tol)
         } else {
             let (fa, fb) = (ef[e][0].0, ef[e][1].0);
-            if fa == fb {
+            // A spline face's seam goes on as the face does.
+            let long = longer.get(e).and_then(|c| c.as_ref()).filter(|_| fa == fb && free(&surfs[fa]) && retrace());
+            let on = |c: &Curve| (0..=8).all(|k| { let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0); sdist(&surfs[fa], p).is_some_and(|d| d.abs() < 10.0 * tol) });
+            if let Some((c, (a, b))) = long.filter(|c| on(c)).and_then(|c| along(c, [ed.t0, ed.t1], c.domain(), ends, sz).ok()?.map(|r| (c.clone(), r))) {
+                (c, a, b, ed.tol)
+            } else if fa == fb {
                 let c = seam_curve(&surfs[fa], &ed, fa, ends)?;
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 (c, a, b, tol)
+            } else if let Some((c, l)) = straight(&surfs[fa], ends, tol).filter(|_| one_surface() && fresh.contains(&e) && same(&surfs[fa], &surfs[fb])) {
+                (c, 0.0, l, tol)
             } else if let Some(c) = section(&surfs[fa], &surfs[fb], c, &ed, ends, reach, sz)? {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 // An arc that shrank past nothing would come out as the rest of its circle.
@@ -596,10 +782,36 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
                 }
                 (c, a, b, tol)
             } else {
-                let (c, t1, pcs, dev) = crate::gshell::moved_section(&old, e, [fa, fb], [&surfs[fa], &surfs[fb]], [shift[fa], shift[fb]], ends, tol, scale)
-                    .map_err(|x| x.replace("shell:", "face edit:").replace("offset", "result"))?;
-                given = Some(pcs);
-                (c, 0.0, t1, tol.max(1.1 * dev))
+                let moved = crate::gshell::moved_section(&old, e, [fa, fb], [&surfs[fa], &surfs[fb]], [shift[fa], shift[fb]], ends, tol, scale)
+                    .map_err(|x| x.replace("shell:", "face edit:").replace("offset", "result"));
+                match moved {
+                    Ok((c, t1, pcs, dev)) => {
+                        given = Some(pcs);
+                        (c, 0.0, t1, tol.max(1.1 * dev))
+                    }
+                    // Long edges of spline faces take more points than that has.
+                    Err(x) if retrace() => {
+                        let long = longer.get(e).and_then(|c| c.as_ref()).unwrap_or(c);
+                        let by = 4.0 * shift.iter().fold(tol, |m, d| m.max(d.abs()));
+                        let near = |x: f64| [fa, fb].map(|f| ed.pcs.iter().find(|p| p.0 == f).map(|p| p.1.at(x)));
+                        let (c, t0, t1) = crate::gfillet_chain::traced([&surfs[fa], &surfs[fb]], long, [ed.t0, ed.t1], &near, ends, by, tol, scale).map_err(|y| {
+                            debug(|| format!("edge {e} between faces {fa} and {fb}: {y}"));
+                            x
+                        })?;
+                        let fit = [fa, fb].map(|f| {
+                            let near = ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(ed.t0));
+                            pcurve(&c, t0, t1, &surfs[f], 1e-9 * scale, Some(surfs[f].invert(ends[0], near)))
+                        });
+                        let dev = fit[0].1.max(fit[1].1);
+                        if !(dev <= 10.0 * tol) {
+                            debug(|| format!("edge {e} traced, off by {:e} and {:e}", fit[0].1, fit[1].1));
+                            return no("a moved edge is off its faces");
+                        }
+                        given = Some(fit.map(|x| x.0));
+                        (c, t0, t1, tol.max(1.1 * dev))
+                    }
+                    Err(x) => return Err(x),
+                }
             }
         };
         let ne = &mut h.edges[e];
@@ -627,13 +839,38 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
     Ok((h, touched))
 }
 
+/// Spline edges cut where they first meet a moved face (off: BZK_NO_EDIT_NEAREST).
+fn nearest() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDIT_NEAREST").is_none())
+}
+
+/// The straight line between two points of a surface, and its length, where it lies on the surface.
+fn straight(s: &Surface, ends: [P3; 2], tol: f64) -> Option<(Curve, f64)> {
+    let d = sub(ends[1], ends[0]);
+    let on = (0..=8).all(|k| sdist(s, madd(ends[0], d, k as f64 / 8.0)).is_some_and(|x| x.abs() <= tol));
+    (on && len(d) > tol).then(|| (Curve::Line { p: ends[0], d: unit(d) }, len(d)))
+}
+
+/// Corners between two parts of one surface, and faces that turn over in a corner (off:
+/// BZK_NO_EDIT_CORNERS).
+fn one_surface() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDIT_CORNERS").is_none())
+}
+
+/// Moved edges traced point by point where the usual fit fails (off: BZK_NO_EDIT_TRACE).
+fn retrace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EDIT_TRACE").is_none())
+}
+
 /// The range between the new ends of an edge that keeps its curve; None where the curve ends
 /// before it.
-fn along(c: &Curve, t: [f64; 2], ends: [P3; 2], sz: &Size) -> R<Option<(f64, f64)>> {
+fn along(c: &Curve, t: [f64; 2], (lo, hi): (f64, f64), ends: [P3; 2], sz: &Size) -> R<Option<(f64, f64)>> {
     let (a, b) = (c.project(ends[0], Some(t[0])), c.project(ends[1], Some(t[1])));
     if let (Curve::Nurbs(_), None) = (c, c.period()) {
-        // It does not go on past its ends.
-        let (lo, hi) = (t[0].min(t[1]), t[0].max(t[1]));
+        // It does not go on past the range's ends.
         if [a, b].iter().any(|x| *x < lo || *x > hi) || dist(c.at(a), ends[0]) > 10.0 * sz.tol || dist(c.at(b), ends[1]) > 10.0 * sz.tol {
             return Ok(None);
         }
@@ -840,7 +1077,48 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         left = left.iter().filter(|f| !patch.contains(f)).map(|f| was.iter().position(|w| w == f).unwrap()).collect();
         g = h;
     }
+    if apart(&mut g) {
+        hollows(&g, &sz)?;
+    }
     Ok(g)
+}
+
+/// A bore that was the only way to a hollow leaves two closed shells: every connected piece becomes a
+/// shell of its own. Says whether there were such.
+fn apart(g: &mut GBrep) -> bool {
+    let ef = edge_faces(g);
+    let mut any = false;
+    for sh in 0..g.shells.len() {
+        let mut rest = std::mem::take(&mut g.shells[sh]);
+        let mut pieces: Vec<Vec<usize>> = Vec::new();
+        while let Some(f) = rest.pop() {
+            let mut piece = vec![f];
+            let mut k = 0;
+            while k < piece.len() {
+                for &(e, _) in g.faces[piece[k]].wires.iter().flatten() {
+                    for &(o, _) in &ef[e] {
+                        if let Some(i) = rest.iter().position(|&x| x == o) {
+                            piece.push(rest.swap_remove(i));
+                        }
+                    }
+                }
+                k += 1;
+            }
+            piece.sort_unstable();
+            pieces.push(piece);
+        }
+        let mut pieces = pieces.into_iter();
+        g.shells[sh] = pieces.next().unwrap_or_default();
+        for p in pieces {
+            any = true;
+            g.shells.push(p);
+            let new = g.shells.len() - 1;
+            if let Some(s) = g.solids.iter_mut().find(|s| s.contains(&sh)) {
+                s.push(new);
+            }
+        }
+    }
+    any
 }
 
 /// A stretch of the gap's boundary along one kept face: the face, its wire, the edges in the
