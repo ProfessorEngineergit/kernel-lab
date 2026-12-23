@@ -57,8 +57,34 @@ function tightOfBrep(brep: string): number {
   }
 }
 
+const EDGEVOL = resolve(import.meta.dirname, '../tools/edgevol');
+const EDGE_REFS = resolve(import.meta.dirname, '../results/edge-refs.json');
+let edgeRefs: Record<string, [number, number, number] | null> | undefined;
+
+/**
+ * The second look at a volume that missed. OCCT integrates along parameter curves, which in unclean files
+ * lie up to a hundredth off the edges, and its integration errs by up to 1 % on some faces (results.md
+ * 2026-12-23): then the reference itself is wrong. tools/edgevol measures the solid its 3D edges bound,
+ * for the file and for the result alike. Says how far the result is from the file by that measure,
+ * less how far it should be by OCCT's; undefined where the measure is not sure to within tol.
+ */
+function missByEdges(file: string, brep: string, want: number, tol: number): number | undefined {
+  edgeRefs ??= existsSync(EDGE_REFS) ? JSON.parse(readFileSync(EDGE_REFS, 'utf8')) : {};
+  const ref = edgeRefs![file];
+  if (!ref || !existsSync(EDGEVOL) || !(ref[1] < 0.1 * tol)) return undefined;
+  mkdirSync('/dev/shm/bench-tight', { recursive: true });
+  const p = `/dev/shm/bench-tight/${process.pid}.ev.brep`;
+  writeFileSync(p, brep);
+  try {
+    const [v, err, , lost] = (spawnSync(EDGEVOL, [p], { encoding: 'utf8', timeout: 300000 }).stdout ?? '').trim().split(' ').map(Number);
+    return v !== undefined && err! < 0.1 * tol && lost === 0 ? v - ref[0] - (want - ref[2]) : undefined;
+  } finally {
+    rmSync(p, { force: true });
+  }
+}
+
 /** Native BRepMesh with wire-start rotation for skipped faces (tools/meshretry.cpp). */
-function meshRetry(brep: string, defl: number): MeshReport | undefined {
+function meshRetry(brep: string, defl: number, quick = false): MeshReport | undefined {
   if (!existsSync(MESHRETRY)) throw new Error('bench/tools/meshretry missing: run bench/tools/build.sh');
   mkdirSync('/dev/shm/bench-tight', { recursive: true });
   const p = `/dev/shm/bench-tight/${process.pid}.mr.brep`, o = `/dev/shm/bench-tight/${process.pid}.mr.bin`;
@@ -72,6 +98,10 @@ function meshRetry(brep: string, defl: number): MeshReport | undefined {
     const nt = b.readUInt32LE(4 + nv * 24);
     const off = 8 + nv * 24;
     const indices = new Uint32Array(b.buffer.slice(b.byteOffset + off, b.byteOffset + off + nt * 12));
+    if (quick) {
+      const r = analyseMesh({ positions, indices }, false);
+      if (!r.closed || !r.manifold || !r.oriented) return undefined;
+    }
     return analyseMesh({ positions, indices }, true);
   } finally {
     rmSync(p, { force: true });
@@ -145,11 +175,17 @@ export class Checker {
         // default vertex tolerance) may differ in volume by up to area x 1e-7 with neither
         // wrong; a strict check cannot ask for less (results.md 2026-12-11).
         const tol = Math.max(e.volumeTol! * Math.abs(ref), 1e-7 * v.area);
-        if (!(Math.abs(got - ref) <= tol)) reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
+        const off = Math.abs(got - ref) <= tol ? 0 : missByEdges(first.file, out.brep, e.volume, tol);
+        if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
       } else if (e.volume !== undefined) {
         const want = e.volume, tol = (e.volumeTol ?? 1e-6) * Math.abs(want);
         const fits = (x: number) => Math.abs(x - want) <= tol;
-        if (!fits(v.volume) && !fits((v.volumeTight = tightOfBrep(out.brep)))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) != ${want}`);
+        if (!fits(v.volume) && !fits((v.volumeTight = tightOfBrep(out.brep)))) {
+          // Only where the part itself is what is expected: other references do not come from the file's volume.
+          const whole = first?.op === 'import' && (c.category === 'step' || c.category === 'split');
+          const off = whole ? missByEdges(first.file, out.brep, want, tol) : undefined;
+          if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) != ${want}`);
+        }
       }
       // The default integration can be off by up to 1 % on a trimmed face with holes, depending on
       // where the surface's seam lies (results.md 2026-12-22). A volume that misses is confirmed
@@ -157,7 +193,11 @@ export class Checker {
       if (e.volumeRange) {
         const [lo, hi] = e.volumeRange;
         const fits = (x: number) => x >= lo && x <= hi;
-        if (!fits(v.volume) && !fits((v.volumeTight ??= tightOfBrep(out.brep)))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
+        if (!fits(v.volume) && !fits((v.volumeTight ??= tightOfBrep(out.brep)))) {
+          const tol = (hi - lo) / 2;
+          const off = first?.op === 'import' && c.category !== 'shell' ? missByEdges(first.file, out.brep, (lo + hi) / 2, tol) : undefined;
+          if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
+        }
       }
       if (e.area !== undefined) {
         const tol = (e.areaTol ?? 1e-6) * Math.abs(e.area);
@@ -178,15 +218,17 @@ export class Checker {
           const again = meshRetry(k.toBREP(s), defl);
           if (again && again.closed) r = again;
         }
-        if (!r.manifold || !r.oriented || r.selfIntersections > 0) {
+        if (!r.closed || !r.manifold || !r.oriented || r.selfIntersections > 0) {
           // Two faces meeting at a wedge thinner than the deflection get coinciding or crossing
           // triangles (results.md, 2026-12-12 and 2026-12-22: wedges of 1 to 3 degrees). A solid that
-          // really is non-manifold, misoriented or crosses itself does so at any deflection:
+          // really is open, non-manifold, misoriented or crosses itself is so at any deflection (dev2/3102
+          // cut-12-holes: open at 0.04 only, closed at 0.005 to 0.03 and at 0.06):
           // confirm at finer ones before calling it wrong. Same for every driver.
           for (const by of [8, 32, 100]) {
-            const fine = this.meshReport(s, defl / by);
-            if (fine.triangles > 4e6) break;
-            if (fine.closed && fine.manifold && fine.oriented && fine.selfIntersections === 0) {
+            // (Native BRepMesh: minutes less than in WebAssembly on faces with long boundaries.)
+            const fine = meshRetry(k.toBREP(s), defl / by, true);
+            if (fine && fine.triangles > 4e6) break;
+            if (fine && fine.closed && fine.manifold && fine.oriented && fine.selfIntersections === 0) {
               r = fine;
               break;
             }
