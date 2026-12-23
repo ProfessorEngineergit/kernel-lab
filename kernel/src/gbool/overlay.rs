@@ -93,6 +93,8 @@ struct Overlay<'a> {
     /// Vertices inside each face.
     inner: [Vec<Vec<usize>>; 2],
     doms: [Vec<std::cell::OnceCell<Option<FaceDomain<'a>>>>; 2],
+    /// The torus or sphere of which a spline face is a part.
+    arcs: [Vec<Option<Surface>>; 2],
     /// Where a solid touches itself along pieces: the first piece there for each piece, and the
     /// edges that lie there by that piece.
     first: [Vec<usize>; 2],
@@ -172,6 +174,24 @@ fn off_surface(s: &Surface, p: P3) -> Option<f64> {
     })
 }
 
+/// How fast a point runs along a curve at most, by its parameter.
+fn speed_of(c: &Curve) -> f64 {
+    match c {
+        Curve::Line { d, .. } => len(*d),
+        Curve::Circle { r, .. } => *r,
+        Curve::Ellipse { a, b, .. } => a.max(*b),
+        Curve::Nurbs(_) => f64::INFINITY,
+    }
+}
+
+/// Whether a distance that changes no faster than `speed` stays above `tol` from a to b, as far as
+/// a few places tell.
+fn stays_off(f: &dyn Fn(f64) -> f64, a: f64, b: f64, speed: f64, tol: f64, depth: usize) -> bool {
+    let m = 0.5 * (a + b);
+    // (Nothing said of a distance that is no number.)
+    f(m).abs() > 0.5 * speed * (b - a) + tol || depth > 0 && speed.is_finite() && stays_off(f, a, m, speed, tol, depth - 1) && stays_off(f, m, b, speed, tol, depth - 1)
+}
+
 fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     let f = |t: f64| off_surface(s, c.at(t)).unwrap_or(f64::NAN);
     if let (Curve::Line { .. }, Surface::Plane(_)) = (c, s) {
@@ -184,6 +204,11 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
         }
         return Ok(Hits::At(vec![(t0 + (t1 - t0) * a / (a - b), false)]));
     }
+    let w = t1 - t0;
+    // The distance changes no faster than the way along the curve.
+    if stays_off(&f, t0, t1, speed_of(c), GREY * eps, 4) {
+        return Ok(Hits::At(Vec::new()));
+    }
     const ODD: [f64; 9] = [0.0, 0.11, 0.23, 0.37, 0.5, 0.61, 0.78, 0.89, 1.0];
     let m = ODD.iter().map(|x| f(t0 + (t1 - t0) * x).abs()).fold(0.0, f64::max);
     if !m.is_finite() {
@@ -194,17 +219,6 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     }
     if m <= GREY * eps {
         return Err("overlay: an edge nearly on a surface".into());
-    }
-    let w = t1 - t0;
-    // The distance changes no faster than the way along the curve.
-    let speed = match c {
-        Curve::Line { d, .. } => len(*d),
-        Curve::Circle { r, .. } => *r,
-        Curve::Ellipse { a, b, .. } => a.max(*b),
-        Curve::Nurbs(_) => f64::INFINITY,
-    };
-    if f(0.5 * (t0 + t1)).abs() > 0.5 * speed * w + GREY * eps {
-        return Ok(Hits::At(Vec::new()));
     }
     let n = match c {
         Curve::Nurbs(b) => (8 * b.pw.len()).clamp(64, 1024),
@@ -349,6 +363,9 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
         }
         return Ok(vec![(t, s)]);
     }
+    if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), GREY * eps, 4) {
+        return Ok(Vec::new());
+    }
     let n = 96usize;
     let ts: Vec<f64> = (0..=n).map(|i| ta.0 + (ta.1 - ta.0) * i as f64 / n as f64).collect();
     let ds: Vec<f64> = ts.iter().map(|&t| d(t).0).collect();
@@ -413,7 +430,12 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
             let turned = if dot(x.z, y.z) < 0.0 { -v } else { *v };
             dist(tip(x, p, u), tip(y, q, v)) + len(cross(x.z, y.z)) * r + (u - turned).abs() * r
         }
-        (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => return Ok(format!("{a:?}") == format!("{b:?}")),
+        (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => {
+            return match (crate::gxsect::turned_arc(a, r.max(1.0)), crate::gxsect::turned_arc(b, r.max(1.0))) {
+                (Some(x), Some(y)) => same_surface(&x, &y, c, r, eps),
+                _ => Ok(format!("{a:?}") == format!("{b:?}")),
+            };
+        }
         _ => return Ok(false),
     };
     if d <= 4.0 * eps {
@@ -460,6 +482,7 @@ impl<'a> Overlay<'a> {
             }
             ef
         });
+        let arcs = [0, 1].map(|s: usize| (0..g[s].faces.len()).map(|f| if reached(s, f) { crate::gxsect::turned_arc(&g[s].faces[f].surf, scale) } else { None }).collect());
         let mut o = Overlay {
             g,
             scale,
@@ -473,6 +496,7 @@ impl<'a> Overlay<'a> {
             cuts: g.map(|g| vec![Vec::new(); g.edges.len()]),
             inner: g.map(|g| vec![Vec::new(); g.faces.len()]),
             doms: g.map(|g| (0..g.faces.len()).map(|_| Default::default()).collect()),
+            arcs,
             first: Default::default(),
             round: Default::default(),
         };
@@ -544,9 +568,16 @@ impl<'a> Overlay<'a> {
         self.doms[s][f].get_or_init(|| FaceDomain::new(self.g[s], f, self.scale)).as_ref().ok_or_else(|| "overlay: a face's boundary cannot be sampled".into())
     }
 
+    /// The surface of a face, or the elementary one of which it is a part.
+    fn shape(&self, s: usize, f: usize) -> &Surface {
+        self.arcs[s][f].as_ref().unwrap_or(&self.g[s].faces[f].surf)
+    }
+
     #[track_caller]
     fn holds(&self, s: usize, f: usize, p: P3) -> R<Option<P2>> {
         match self.dom(s, f)?.holds(p) {
+            // On another part of that surface.
+            Some((_, uv)) if self.arcs[s][f].is_some() && dist(self.g[s].faces[f].surf.at(uv[0], uv[1]), p) > 1e-5 * self.scale => Ok(None),
             Some((true, uv)) => Ok(Some(uv)),
             Some((false, _)) => Ok(None),
             None => {
@@ -565,7 +596,15 @@ impl<'a> Overlay<'a> {
         for p in places {
             let p = p?;
             last = p;
-            let ins = |s: usize, f: usize, d: &FaceDomain| if meets(&self.fbox[s][f], &(p, p), self.eps) { d.holds(p).map(|x| x.0) } else { Some(false) };
+            // (A curve of the whole surface of which a spline is a part goes on off it.)
+            let off = |s: usize, f: usize| match &self.g[s].faces[f].surf {
+                n @ Surface::Nurbs(_) => {
+                    let uv = n.invert(p, None);
+                    dist(n.at(uv[0], uv[1]), p) > 1e-5 * self.scale
+                }
+                _ => false,
+            };
+            let ins = |s: usize, f: usize, d: &FaceDomain| if meets(&self.fbox[s][f], &(p, p), self.eps) && !off(s, f) { d.holds(p).map(|x| x.0) } else { Some(false) };
             match (ins(0, fa, a), ins(1, fb, b)) {
                 (Some(false), _) | (_, Some(false)) => return Ok(false),
                 (Some(true), Some(true)) => return Ok(true),
@@ -634,7 +673,7 @@ impl<'a> Overlay<'a> {
                     if !meets(&self.fbox[o][f], &bp, reach) || done.iter().any(|&e| self.ef[o][e].iter().any(|x| x.0 == f)) {
                         continue;
                     }
-                    let d = off_surface(&self.g[o].faces[f].surf, p).unwrap().abs();
+                    let d = off_surface(self.shape(o, f), p).unwrap().abs();
                     if d > reach || !done.is_empty() && d > self.eps {
                         continue;
                     }
@@ -672,7 +711,7 @@ impl<'a> Overlay<'a> {
                 }
                 for f in 0..self.g[s].faces.len() {
                     let face = &self.g[s].faces[f];
-                    if !meets(&self.fbox[s][f], &(p, p), self.eps) || self.inner[s][f].contains(&v) || off_surface(&face.surf, p).unwrap().abs() > self.eps {
+                    if !meets(&self.fbox[s][f], &(p, p), self.eps) || self.inner[s][f].contains(&v) || off_surface(self.shape(s, f), p).unwrap().abs() > self.eps {
                         continue;
                     }
                     if face.wires.iter().flatten().any(|x| self.cuts[s][x.0].iter().any(|c| c.1 == v)) {
@@ -769,7 +808,7 @@ impl<'a> Overlay<'a> {
                     if !meets(&be, &self.fbox[o][f], GREY * eps) {
                         continue;
                     }
-                    let surf = &self.g[o].faces[f].surf;
+                    let surf = &self.shape(o, f).clone();
                     let hits = match curve_hits(c, ed.t0, ed.t1, surf, eps)? {
                         Hits::At(h) => h,
                         Hits::All => {
@@ -916,7 +955,7 @@ impl<'a> Overlay<'a> {
                     if on[f].binary_search(&p.v0).is_err() || on[f].binary_search(&p.v1).is_err() || !meets(&self.fbox[o][f], &(m, m), self.eps) {
                         continue;
                     }
-                    let sf = &self.g[o].faces[f].surf;
+                    let sf = self.shape(o, f);
                     let d = [0.5, 0.21, 0.77].iter().map(|x| off_surface(sf, c.at(p.t0 + (p.t1 - p.t0) * x)).unwrap().abs()).fold(0.0, f64::max);
                     if d > self.eps {
                         continue;
@@ -1143,7 +1182,7 @@ impl<'a> Overlay<'a> {
             }
             // Off the chord by no more than the branch bends between two samples.
             if best.0 > self.slack(sa, sb, p) + 0.25 * best.3 {
-                note(|| format!("vertex {v} {p:?} on faces {fa}/{fb} is {:e} off their branches (step {:e})", best.0, best.3));
+                note(|| format!("vertex {v} {p:?} on faces {fa}/{fb} is {:e} off their branches (step {:e}): {sa:?} and {sb:?}, branches {:?}", best.0, best.3, cs.iter().map(|c| (c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>()));
                 return Err("overlay: a vertex off the curve in which its faces meet".into());
             }
             // A branch is given in parts where it leaves the box of parameters or crosses another:
@@ -1178,6 +1217,9 @@ impl<'a> Overlay<'a> {
             let point = |x: f64| -> R<P3> {
                 let k = x.floor() as usize;
                 let (a, b) = (&c.pts[k % m], &c.pts[(k + 1) % m]);
+                if x == x.floor() {
+                    return Ok(a.0);
+                }
                 let q = add(a.0, mul(sub(b.0, a.0), x - x.floor()));
                 let d = sub(b.0, a.0);
                 if len(d) < 1e-12 * scale {
@@ -1198,7 +1240,9 @@ impl<'a> Overlay<'a> {
                 }
             }
             for (t0, t1, v0, v1) in parts {
-                let mid = point(0.5 * (t0 + t1))?;
+                // A sample if there is one: exact also where the surfaces are tangent.
+                let at_sample = (0.5 * (t0 + t1)).round();
+                let mid = point(if at_sample > t0 + 0.25 && at_sample < t1 - 0.25 { at_sample } else { 0.5 * (t0 + t1) })?;
                 // Along an edge already there: by a short chord at the middle.
                 let chord = Curve::Line { p: mid, d: [1.0, 0.0, 0.0] };
                 if taken(self, [fa, fb], v0, v1, &chord, 0.0, 0.0)? {

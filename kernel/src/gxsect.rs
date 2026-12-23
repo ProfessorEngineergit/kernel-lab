@@ -6514,6 +6514,26 @@ fn ray_box(g: &GBrep, f: usize) -> (P3, P3) {
                 hi[k] = hi[k].min(b.1[k]);
             }
         }
+        // The same with the apex as the other end.
+        Surface::Cone(..) if !crate::budget::env_on!("BZK_NO_CONE_BOX") => {
+            let mut b = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for &(e, _) in g.faces[f].wires.iter().flatten() {
+                let ed = &g.edges[e];
+                let (l, h) = match (&ed.curve, edge_box(ed)) {
+                    (_, Some(x)) => x,
+                    (None, None) => (g.verts[ed.v0].p, g.verts[ed.v0].p),
+                    _ => return (lo, hi),
+                };
+                for k in 0..3 {
+                    b.0[k] = b.0[k].min(l[k]);
+                    b.1[k] = b.1[k].max(h[k]);
+                }
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].max(b.0[k]);
+                hi[k] = hi[k].min(b.1[k]);
+            }
+        }
         // The turned profile's poles bound its radius and its extent along the axis.
         Surface::Revolution(c, o, z, ..) if free_ray_on() => {
             if let Curve::Nurbs(n) = &**c {
@@ -6968,6 +6988,29 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         Ssi::Curves(c) => return Ok(Meet::Curves(c)),
         Ssi::Unsupported(w) => w,
     };
+    if matches!(sa, Nurbs(_)) || matches!(sb, Nurbs(_)) {
+        let (ta, tb) = (turned_arc(sa, scale), turned_arc(sb, scale));
+        if ta.is_some() || tb.is_some() {
+            let (ta, tb) = (ta.as_ref().unwrap_or(sa), tb.as_ref().unwrap_or(sb));
+            if let Some(mut cs) = tube_going_on(ta, tb, eps) {
+                for x in cs.iter_mut().flat_map(|c| c.pts.iter_mut()) {
+                    (x.1, x.2) = (sa.invert(x.0, None), sb.invert(x.0, None));
+                }
+                return Ok(Meet::Branches(cs));
+            }
+            if let Some(c) = coaxial_torus(ta, tb, eps)? {
+                return Ok(Meet::Curves(c));
+            }
+            match ssi(ta, tb, tau) {
+                Ssi::Curves(c) => return Ok(Meet::Curves(c)),
+                Ssi::Unsupported(w) => {
+                    if let Some(c) = in_touching(w, ta, tb) {
+                        return Ok(Meet::Curves(c));
+                    }
+                }
+            }
+        }
+    }
     let touch = match (sa, sb) {
         (Plane(p), Torus(a, rr, r)) => at_equator(p, &da.d, (a, *rr, *r), &db.d, eps),
         (Torus(a, rr, r), Plane(p)) => at_equator(p, &db.d, (a, *rr, *r), &da.d, eps),
@@ -6976,39 +7019,8 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
     if touch && !crate::budget::env_on!("BZK_NO_EQUATOR") {
         return Ok(Meet::Curves(Vec::new()));
     }
-    let line = |p: P3, d: P3| Ok(Meet::Curves(vec![Curve::Line { p, d }]));
-    match (why, sa, sb) {
-        ("plane tangent to a cylinder", Plane(p), Cyl(a, _)) | ("plane tangent to a cylinder", Cyl(a, _), Plane(p)) => return line(sub(a.o, mul(p.z, dot(sub(a.o, p.o), p.z))), a.z),
-        ("parallel cylinders touching", Cyl(a, r1), Cyl(b, r2)) => {
-            let q = sub(b.o, a.o);
-            let n = unit(sub(q, mul(a.z, dot(q, a.z))));
-            // Outside each other, else one inside the other: on the side of the smaller one's axis.
-            let off = len(sub(q, mul(a.z, dot(q, a.z))));
-            let k = if off > r1.max(*r2) || r1 > r2 { *r1 } else { -*r1 };
-            return line(add(a.o, mul(n, k)), a.z);
-        }
-        ("plane tangent to a torus", Plane(p), Torus(a, rr, _)) | ("plane tangent to a torus", Torus(a, rr, _), Plane(p)) => {
-            let t = dot(sub(p.o, a.o), p.z) / dot(p.z, a.z);
-            return Ok(Meet::Curves(vec![circle(add(a.o, mul(a.z, t)), a.z, Some(a.x), *rr)]));
-        }
-        ("plane tangent to a cone", Plane(p), Cone(a, r, al)) | ("plane tangent to a cone", Cone(a, r, al), Plane(p)) => {
-            // The ruling furthest to the plane's side, or furthest against it.
-            let (sn, cs) = al.sin_cos();
-            let out = unit(sub(p.z, mul(a.z, dot(p.z, a.z))));
-            let d = [1.0, -1.0].map(|k| unit(add(mul(a.z, cs), mul(out, k * sn))));
-            let d = if dot(d[0], p.z).abs() < dot(d[1], p.z).abs() { d[0] } else { d[1] };
-            return line(madd(madd(a.o, a.z, -r / al.tan()), d, r / sn), d);
-        }
-        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if dot(p.z, a.z).abs() > 1e-5 => {
-            // A very long ellipse.
-            let k = dot(p.z, a.z);
-            let o = add(a.o, mul(a.z, dot(sub(p.o, a.o), p.z) / k));
-            let m = unit(cross(a.z, p.z));
-            let x = cross(p.z, m);
-            return Ok(Meet::Curves(vec![Curve::Ellipse { ax: Ax { o, z: p.z, x, y: cross(p.z, x) }, a: r / k.abs(), b: *r }]));
-        }
-        ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Ok(Meet::Curves(Vec::new())),
-        _ => {}
+    if let Some(c) = in_touching(why, sa, sb) {
+        return Ok(Meet::Curves(c));
     }
     if matches!(why, "torus against a surface of revolution" | "surfaces of revolution touching" | "surfaces of revolution nearly touching") && !crate::budget::env_on!("BZK_NO_COAX_TORUS") {
         if let Some(c) = coaxial_torus(sa, sb, eps)? {
@@ -7016,6 +7028,7 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         }
     }
     if why.contains("coincident") || why.contains("touching") || why.contains("tangent") || why.contains("apex") || why.contains("nearly") {
+        note_pair(|| format!("no section of {sa:?} within {ba:?} and {sb:?} within {bb:?}: {why}"));
         return Err(format!("overlay: {why}"));
     }
     let wpad = 8e-4 * scale;
@@ -7034,6 +7047,9 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         let v = if full_v && cb[3] - cb[1] + 2.0 * vp >= TAU { [cb[1], cb[1] + TAU] } else { [cb[1] - vp, cb[3] + vp] };
         [u[0], v[0], u[1], v[1]]
     };
+    if let Some(cs) = tube_going_on(sa, sb, eps) {
+        return Ok(swapped(cs, matches!(sa, Torus(..))));
+    }
     // By the rulings of a cylinder or cone, the thinner one first.
     let mut order: Vec<bool> = Vec::new();
     let thin = |s: &Surface| match s { Cyl(_, r) => *r, Cone(..) => 1e299, _ => f64::INFINITY };
@@ -7083,6 +7099,147 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
     }
     note_pair(|| format!("no section of {sa:?} within {ba:?} and {sb:?} within {bb:?}"));
     Err(format!("overlay: {why}"))
+}
+
+/// A cylinder that goes on from a torus' tube, touching it along the circle c between them: that
+/// circle in two halves, and the curve in which they meet besides, which crosses it at the top and
+/// the bottom. With the tube's radius r, its middle's R and x along the cylinder from c, the points
+/// off the circle are as far beyond the middle of one as they are within that of the other:
+/// y = R - x² / 4R. Parameters on the cylinder first.
+fn tube_going_on(sa: &Surface, sb: &Surface, eps: f64) -> Option<Vec<Comp>> {
+    let (cyl, c, q, tor, a, big, r) = match (sa, sb) {
+        (Surface::Cyl(c, q), Surface::Torus(a, big, r)) => (sa, c, *q, sb, a, *big, *r),
+        (Surface::Torus(a, big, r), Surface::Cyl(c, q)) => (sb, c, *q, sa, a, *big, *r),
+        _ => return None,
+    };
+    if (q - r).abs() > 0.5 * eps || dot(a.z, c.z).abs() * (big + r) > 0.1 * eps || crate::budget::env_on!("BZK_NO_TUBE_ON") {
+        return None;
+    }
+    // The cylinder's axis: where it comes nearest the torus' axis, and how far off.
+    let m = sub(madd(c.o, c.z, dot(sub(a.o, c.o), c.z)), a.o);
+    let up = dot(m, a.z);
+    let y = sub(m, mul(a.z, up));
+    if up.abs() > 0.5 * eps || (len(y) - big).abs() > 0.5 * eps {
+        return None;
+    }
+    let y = unit(y);
+    let x = cross(y, a.z);
+    let at = |u: f64, v: f64, w: f64| add(a.o, add(mul(x, u), add(mul(y, v), mul(a.z, w))));
+    let n = 64;
+    let mut out = Vec::new();
+    for side in [1.0, -1.0] {
+        for off in [false, true] {
+            let mut pts: Vec<(P3, P2, P2)> = Vec::with_capacity(n + 1);
+            for i in 0..=n {
+                let s = 0.5 * std::f64::consts::PI * i as f64 / n as f64;
+                let t = std::f64::consts::PI * s.sin().powi(2);
+                // Exactly at the top and the bottom.
+                let (sn, cs) = if i == n { (0.0, -1.0) } else { t.sin_cos() };
+                let p = if off { at(side * (4.0 * big * r * sn).sqrt(), big - r * sn, r * cs) } else { at(0.0, big + side * r * sn, r * cs) };
+                let (u, v) = match pts.last() {
+                    Some(l) => (cyl.invert(p, Some(l.1)), tor.invert(p, Some(l.2))),
+                    None => (cyl.invert(p, None), tor.invert(p, None)),
+                };
+                pts.push((p, u, v));
+            }
+            out.push(Comp { pts, closed: false });
+        }
+    }
+    Some(out)
+}
+
+/// The curve in which two surfaces only touch, by why `ssi` refused them (none for a point), or
+/// a very long ellipse.
+fn in_touching(why: &str, sa: &Surface, sb: &Surface) -> Option<Vec<Curve>> {
+    use Surface::*;
+    let line = |p: P3, d: P3| Some(vec![Curve::Line { p, d }]);
+    match (why, sa, sb) {
+        ("plane tangent to a cylinder", Plane(p), Cyl(a, _)) | ("plane tangent to a cylinder", Cyl(a, _), Plane(p)) => return line(sub(a.o, mul(p.z, dot(sub(a.o, p.o), p.z))), a.z),
+        ("parallel cylinders touching", Cyl(a, r1), Cyl(b, r2)) => {
+            let q = sub(b.o, a.o);
+            let n = unit(sub(q, mul(a.z, dot(q, a.z))));
+            // Outside each other, else one inside the other: on the side of the smaller one's axis.
+            let off = len(sub(q, mul(a.z, dot(q, a.z))));
+            let k = if off > r1.max(*r2) || r1 > r2 { *r1 } else { -*r1 };
+            return line(add(a.o, mul(n, k)), a.z);
+        }
+        ("plane tangent to a torus", Plane(p), Torus(a, rr, _)) | ("plane tangent to a torus", Torus(a, rr, _), Plane(p)) => {
+            let t = dot(sub(p.o, a.o), p.z) / dot(p.z, a.z);
+            return Some(vec![circle(add(a.o, mul(a.z, t)), a.z, Some(a.x), *rr)]);
+        }
+        ("plane tangent to a cone", Plane(p), Cone(a, r, al)) | ("plane tangent to a cone", Cone(a, r, al), Plane(p)) => {
+            // The ruling furthest to the plane's side, or furthest against it.
+            let (sn, cs) = al.sin_cos();
+            let out = unit(sub(p.z, mul(a.z, dot(p.z, a.z))));
+            let d = [1.0, -1.0].map(|k| unit(add(mul(a.z, cs), mul(out, k * sn))));
+            let d = if dot(d[0], p.z).abs() < dot(d[1], p.z).abs() { d[0] } else { d[1] };
+            return line(madd(madd(a.o, a.z, -r / al.tan()), d, r / sn), d);
+        }
+        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if dot(p.z, a.z).abs() > 1e-5 => {
+            // A very long ellipse.
+            let k = dot(p.z, a.z);
+            let o = add(a.o, mul(a.z, dot(sub(p.o, a.o), p.z) / k));
+            let m = unit(cross(a.z, p.z));
+            let x = cross(p.z, m);
+            return Some(vec![Curve::Ellipse { ax: Ax { o, z: p.z, x, y: cross(p.z, x) }, a: r / k.abs(), b: *r }]);
+        }
+        ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Some(Vec::new()),
+        _ => {}
+    }
+    None
+}
+
+/// The sphere or torus of a spline patch that is an arc turned about an axis: the blend's surface
+/// where its tube reaches over the axis, which has no torus of its own in the formats.
+pub(crate) fn turned_arc(s: &Surface, scale: f64) -> Option<Surface> {
+    let Surface::Nurbs(n) = s else { return None };
+    if n.ku.deg != 2 || n.kv.deg != 2 || !n.rational || crate::budget::env_on!("BZK_NO_TURNED_ARC") {
+        return None;
+    }
+    let ends = |k: &Knots| (k.k[0], k.k[k.k.len() - 1]);
+    let ((u0, u1), (v0, v1)) = (ends(&n.ku), ends(&n.kv));
+    // Centre and normal of the circle through three points.
+    let round = |a: P3, b: P3, c: P3| -> Option<(P3, P3)> {
+        let (x, y) = (sub(b, a), sub(c, a));
+        let w = cross(x, y);
+        let ww = dot(w, w);
+        if ww < 1e-6 * dot(x, x) * dot(y, y) || ww == 0.0 {
+            return None;
+        }
+        let o = add(a, mul(add(mul(cross(y, w), dot(x, x)), mul(cross(w, x), dot(y, y))), 0.5 / ww));
+        Some((o, mul(w, 1.0 / ww.sqrt())))
+    };
+    for along_u in [true, false] {
+        // Turned by t in 0..1, at x in 0..1 along the arc.
+        let at = |t: f64, x: f64| {
+            let (u, v) = if along_u { (t, x) } else { (x, t) };
+            s.at(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)
+        };
+        // About the axis of its widest circle.
+        let Some((o, z, wide)) = [0.0, 0.5, 1.0].iter().filter_map(|&x| round(at(0.0, x), at(0.5, x), at(1.0, x)).map(|(o, z)| (o, z, dist(o, at(0.0, x))))).max_by(|a, b| a.2.total_cmp(&b.2)) else { continue };
+        if wide < 1e-6 * scale {
+            continue;
+        }
+        let flat = |p: P3| {
+            let d = sub(p, o);
+            let h = dot(d, z);
+            (len(sub(d, mul(z, h))), h)
+        };
+        // The arc in the half plane, as points of the plane z = 0.
+        let q = [0.0, 0.5, 1.0].map(|x| { let (a, b) = flat(at(0.0, x)); [a, b, 0.0] });
+        let Some((c, _)) = round(q[0], q[1], q[2]) else { continue };
+        let r = dist(c, q[0]);
+        let ok = (0..=6).all(|i| (0..=6).all(|j| {
+            let (a, b) = flat(at(i as f64 / 6.0, j as f64 / 6.0));
+            ((a - c[0]).hypot(b - c[1]) - r).abs() < 1e-10 * scale
+        }));
+        if !ok || c[0] < -1e-10 * scale {
+            continue;
+        }
+        let ax = Ax::new(add(o, mul(z, c[1])), z, None);
+        return Some(if c[0] < 1e-10 * scale { Surface::Sphere(ax, r) } else { Surface::Torus(ax, c[0], r) });
+    }
+    None
 }
 
 /// Whether a plane along a torus' axis touches it at an equator and the two faces have nothing else
