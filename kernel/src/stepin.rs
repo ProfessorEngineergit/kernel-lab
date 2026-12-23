@@ -1677,9 +1677,48 @@ pub fn import_with_sources(src: &[u8]) -> R<(GBrep, Vec<u32>)> {
     Ok((g, ids))
 }
 
+/// The flat faces of a file without solids: a body of single faces, to take their outlines from.
+/// Refused where a face is curved.
+pub fn import_loose(src: &[u8]) -> R<GBrep> {
+    let _budget = crate::budget::guard();
+    let file = step::parse(src)?;
+    let mut contexts = units::Contexts::default();
+    let mut im = Imp::new(&file, 1., 1., 1e-7);
+    let mut shells = Vec::new();
+    for (_, e) in file.numbered() {
+        contexts.observe(&file, e)?;
+        if e.name() != "SHELL_BASED_SURFACE_MODEL" {
+            continue;
+        }
+        for sh in e.args().get(1).and_then(Val::list).ok_or("STEP: surface model without shells")? {
+            shells.push(faces_of(&im, args_of(im.ent(sh)?)?, false)?);
+        }
+    }
+    if shells.is_empty() {
+        return Err("STEP: no solid".into());
+    }
+    (im.len, im.ang) = contexts.resolve(&file, 0)?;
+    load_shells(&mut im, &shells)?;
+    let mut g = im.b;
+    if g.faces.iter().any(|f| !matches!(f.surf, Surface::Plane(_)) || f.wires.is_empty()) {
+        return Err("STEP: loose curved faces are not read".into());
+    }
+    g.solids.clear();
+    g.fix_tolerances();
+    Ok(g)
+}
+
+/// The arguments of an open or closed shell.
+fn args_of(e: &Ent) -> R<&[Val]> {
+    args(e, "OPEN_SHELL").or_else(|_| args(e, "CLOSED_SHELL"))
+}
+
 fn shell_faces(im: &Imp<'_>, shell: &Val, reverse: bool) -> R<Vec<(u32, bool)>> {
-    let sh = im.ent(shell)?;
-    let fl = args(sh, "CLOSED_SHELL")?.get(1).and_then(Val::list)
+    faces_of(im, args(im.ent(shell)?, "CLOSED_SHELL")?, reverse)
+}
+
+fn faces_of(im: &Imp<'_>, shell: &[Val], reverse: bool) -> R<Vec<(u32, bool)>> {
+    let fl = shell.get(1).and_then(Val::list)
         .filter(|v| !v.is_empty()).ok_or("STEP: shell faces")?;
     let mut faces = Vec::new();
     for fr in fl {

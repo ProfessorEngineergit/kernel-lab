@@ -96,9 +96,13 @@ fn go(g: &GBrep, m: &Moves) -> R<GBrep> {
     let which: Vec<usize> = m.keys().copied().collect();
     on_solids(g, &which, &|part, here| {
         // A face that slides in itself has nowhere to go.
-        let to = here.iter().map(|&f| { let face = &part.faces[f]; m[&(face.tag as usize - 1)].surface(&face.surf) }).collect::<Vec<_>>();
+        let to = here.iter().map(|&f| {
+            let face = &part.faces[f];
+            let to = &m[&(face.tag as usize - 1)];
+            (to.surface(&face.surf), if let To::Moved(m) = to { Some(*m) } else { None })
+        });
         let on = |a: &Surface, b: &Surface| matches!((a, b), (Surface::Plane(a), Surface::Plane(b)) if len(cross(a.z, b.z)) < 1e-12 && dot(sub(a.o, b.o), a.z).abs() < 1e-9);
-        let (fs, to): (Vec<usize>, Vec<Surface>) = here.iter().copied().zip(to).filter(|(f, s)| !on(&part.faces[*f].surf, s)).unzip();
+        let (fs, to): (Vec<usize>, Vec<_>) = here.iter().copied().zip(to).filter(|(f, (s, _))| !on(&part.faces[*f].surf, s)).unzip();
         if fs.is_empty() { Ok(part.clone()) } else { bzk::gedit::edit(part, &fs, Edit::Onto(to)) }
     })
 }

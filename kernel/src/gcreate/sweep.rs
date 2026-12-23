@@ -344,7 +344,7 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
             // The section at the start: a mitre's when the path closes in one.
             let flat = |p: &Vec<Piece>| (p.clone(), vec![0.0; p.len()]);
             let project = |b: &[Piece], d: P3, c: (P3, P3)| -> R<(Vec<Piece>, Vec<f64>)> { Ok(b.iter().map(|p| onto(p, d, c.0, c.1)).collect::<R<Vec<_>>>()?.into_iter().unzip()) };
-            let first = if ring && (mitre[m - 1] || slant[m - 1] && legs[0].p.is_line()) { project(&lp(&starts, 0), legs[0].p.tangents().0, cut(m - 1))? } else { flat(&lp(&starts, 0)) };
+            let first = if ring && mitre[m - 1] { project(&lp(&starts, 0), legs[0].p.tangents().0, cut(m - 1))? } else if ring && slant[m - 1] && legs[0].p.is_line() { flat(&lp(&ends, m - 1)) } else { flat(&lp(&starts, 0)) };
             let mut strip = Strip { sec: vec![first.0.clone()], ..Default::default() };
             for k in 0..m {
                 let base = lp(&starts, k);
@@ -352,8 +352,9 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
                 let last = ring && k + 1 == m;
                 let (rails, walls, end) = match &l.p.c {
                     Curve::Line { d, .. } => {
-                        let before = if k == 0 { first.clone() } else if mitre[k - 1] || slant[k - 1] { project(&base, *d, cut(k - 1))? } else { flat(&base) };
-                        let after = if mitre[k] || slant[k] { project(&base, *d, cut(k))? } else { flat(&lp(&ends, k)) };
+                        // (A slanted end is the section of the curve next to it.)
+                        let before = if k == 0 { first.clone() } else if mitre[k - 1] { project(&base, *d, cut(k - 1))? } else if slant[k - 1] { flat(&lp(&ends, k - 1)) } else { flat(&base) };
+                        let after = if mitre[k] { project(&base, *d, cut(k))? } else if slant[k] { flat(&lp(&starts, (k + 1) % m)) } else { flat(&lp(&ends, k)) };
                         let (r, w) = pushed(&base, &before.0, &after.0, &before.1, &after.1, *d)?;
                         (r, w, after.0)
                     }

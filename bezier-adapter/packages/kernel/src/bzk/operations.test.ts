@@ -5,7 +5,6 @@ import type { KernelResult } from '../errors.js';
 import type { GeometryKernel, Profile } from '../kernel.js';
 import { createOcctKernel } from '../occt-kernel.js';
 import { createBzkKernel } from './bzk-kernel.js';
-import { createHybridKernel } from './hybrid.js';
 
 const binary = fileURLToPath(new URL('../../../../vendor/bzk/bzk.wasm', import.meta.url));
 const origin = { x: 0, y: 0, z: 0 };
@@ -852,9 +851,8 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
       }
       return Math.round(r);
     });
-    const hybrid = createHybridKernel(kernel, await createOcctKernel());
     const outside = { ...plane, origin: { ...origin, z: 12 } };
-    expect(value(await hybrid.sectionByPlane(a, outside))).toEqual([]);
+    expect(value(await kernel.sectionByPlane(a, outside))).toEqual([]);
     expect(radii.sort()).toEqual([2, 6]);
     expect((await kernel.sectionByPlane(a, { ...plane, normal: origin })).ok).toBe(false);
   });
@@ -918,8 +916,7 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
     expect((await kernel.sectionDrawing(block, 1)).ok).toBe(false);
     const tube = value(await kernel.extrude(ring, 10));
     expect((await kernel.projectDrawing(tube, 'top')).ok).toBe(false);
-    const hybrid = createHybridKernel(kernel, occt);
-    expect(value(await hybrid.projectDrawing(tube, 'top')).visible.length).toBeGreaterThan(0);
+    expect(value(await kernel.projectDrawing(tube, 'top')).visible.length).toBeGreaterThan(0);
   });
   it('previews the original edge on a separately disposable whole selection', async () => {
     const a = value(await kernel.extrude(ring, 10));

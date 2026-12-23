@@ -612,7 +612,7 @@ it.skipIf(!existsSync(binary))(
       for (const reuse of [false, true]) {
         const result = await kernel.importStep(bad, { reuse });
         expect(result.ok).toBe(false);
-        if (!result.ok) expect(result.error.message).toContain('STEP:');
+        if (!result.ok) expect(result.error.detail).toContain('STEP:');
       }
       const names = await kernel.importNames(keyOf(bad), bad);
       expect(names.ok).toBe(false);

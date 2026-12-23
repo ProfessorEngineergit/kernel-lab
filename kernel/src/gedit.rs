@@ -25,8 +25,26 @@ pub enum Edit {
     /// Unit pull direction, height of the neutral plane along it, angle in radians: walls lean
     /// in along the pull for positive angles.
     Draft(P3, f64, f64),
-    /// Each face onto a surface of its own, near enough for its neighbours to follow.
-    Onto(Vec<Surface>),
+    /// Each face onto a surface of its own, near enough for its neighbours to follow, with the
+    /// rigid motion (rows of turn and shift) that takes it there where there is one.
+    Onto(Vec<(Surface, Option<Rigid>)>),
+}
+
+/// Three rows: a turn, then a shift.
+pub type Rigid = [f64; 12];
+
+fn turned(m: &Rigid, v: P3) -> P3 {
+    std::array::from_fn(|i| m[4 * i] * v[0] + m[4 * i + 1] * v[1] + m[4 * i + 2] * v[2])
+}
+
+fn carried(m: &Rigid, p: P3) -> P3 {
+    let q = turned(m, p);
+    std::array::from_fn(|i| q[i] + m[4 * i + 3])
+}
+
+/// A curve moved rigidly.
+fn carried_curve(m: &Rigid, c: &Curve) -> Curve {
+    c.moved(&Motion { pt: &|p| carried(m, p), dir: &|d| turned(m, d) })
 }
 
 fn no<T>(what: &str) -> R<T> {
@@ -173,6 +191,7 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
     let g = &g;
     let mut surfs: Vec<Surface> = g.faces.iter().map(|f| f.surf.clone()).collect();
     let mut shift = vec![0.0; g.faces.len()];
+    let mut rigid: Vec<Option<Rigid>> = vec![None; g.faces.len()];
     for (k, &fi) in faces.iter().enumerate() {
         let f = &g.faces[fi];
         let p = on_face(g, f)?;
@@ -193,7 +212,8 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
             }
             &Edit::Draft(z, h, a) => leaning(&f.surf, p, n, z, h, a)?,
             Edit::Onto(to) => {
-                let s = to.get(k).ok_or("face edit: a face without a place to go")?;
+                let (s, by) = to.get(k).ok_or("face edit: a face without a place to go")?;
+                rigid[fi] = *by;
                 let uv = s.invert(p, None);
                 shift[fi] = dot(sub(s.at(uv[0], uv[1]), p), n);
                 s.clone()
@@ -238,8 +258,9 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
         was.push(m);
         surfs.push(surfs[m].clone());
         shift.push(0.0);
+        rigid.push(None);
     }
-    let h = refit(h, &surfs, faces, &shift, &longer, &set, &fresh, &sz)?;
+    let h = refit(h, &surfs, faces, &shift, &rigid, &longer, &set, &fresh, &sz)?;
     let grows = if let &Edit::Offset(d) = edit { d } else { 0.0 };
     sound(g, h, &was, grows, &sz)
 }
@@ -624,8 +645,8 @@ fn smooth(old: &GBrep, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], c: &Curve, 
 /// `h` has the solid's connections after the edit and, for its corners and edges, the old places;
 /// `surfs` its new surfaces. Solves the corners and edges beside the faces `changed` again, and
 /// those at the corners `set` (with their new places) and the edges `fresh`. `shift` is how far
-/// each face moved along its normal. Returns the solid and which faces it touched.
-fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], longer: &[Option<Curve>], set: &[(usize, P3)], fresh: &[usize], sz: &Size) -> R<(GBrep, Vec<bool>)> {
+/// each face moved along its normal, `rigid` the motion of those that moved as they are. Returns the solid and which faces it touched.
+fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigid: &[Option<Rigid>], longer: &[Option<Curve>], set: &[(usize, P3)], fresh: &[usize], sz: &Size) -> R<(GBrep, Vec<bool>)> {
     let (scale, tol) = (sz.scale, sz.tol);
     let is = |f: usize| changed.contains(&f);
     let ef = edge_faces(&h);
@@ -644,7 +665,15 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
             }
         }
     }
-    // A face that goes over smoothly into one that stays would no longer do so.
+    // An edge that goes along with a face as it is and still lies on the other.
+    let along_with = |ed: &GEdge, on: [usize; 2]| -> Option<Curve> {
+        let c = ed.curve.as_ref()?;
+        on.iter().filter_map(|&f| rigid[f]).map(|m| carried_curve(&m, c)).find(|c| {
+            (0..=8).all(|k| on.iter().all(|&f| sdist(&surfs[f], c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0)).is_some_and(|d| d.abs() <= tol)))
+        })
+    };
+    // A face that goes over smoothly into one that stays would no longer do so, unless it slides
+    // along it.
     for (e, ed) in h.edges.iter().enumerate() {
         let &[(a, da), (b, db)] = ef[e].as_slice() else {
             if ed.curve.is_none() && ef[e].len() == 1 {
@@ -654,7 +683,7 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
         };
         if a != b && is(a) != is(b) && !fresh.contains(&e) {
             let c = ed.curve.as_ref().ok_or("face edit: a degenerate edge")?;
-            if kind_of(&h, ed, c, &[(a, da), (b, db)]) == Kind::Tangent {
+            if kind_of(&h, ed, c, &[(a, da), (b, db)]) == Kind::Tangent && along_with(ed, [a, b]).is_none() {
                 return no("a face tangent to one that stays");
             }
         }
@@ -680,6 +709,12 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
             if faces.iter().any(|&f| sdist(&surfs[f], q).is_none_or(|d| d.abs() > tol)) {
                 return no("another face at a pole");
             }
+            moved[v] = Some(q);
+            continue;
+        }
+        // With a face as it is, where that is on every other one.
+        let with = faces.iter().filter_map(|&f| rigid[f]).map(|m| carried(&m, p));
+        if let Some(q) = with.into_iter().find(|&q| faces.iter().all(|&f| sdist(&surfs[f], q).is_some_and(|d| d.abs() <= tol))) {
             moved[v] = Some(q);
             continue;
         }
@@ -824,6 +859,9 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
                 (c, a, b, tol)
             } else if let Some((c, l)) = straight(&surfs[fa], ends, tol).filter(|_| one_surface() && fresh.contains(&e) && same(&surfs[fa], &surfs[fb])) {
                 (c, 0.0, l, tol)
+            } else if let Some(c) = along_with(&ed, [fa, fb]) {
+                let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
+                (c, a, b, tol)
             } else if let Some(c) = smooth(&old, [fa, fb], [&surfs[fa], &surfs[fb]], [shift[fa], shift[fb]], c, &ed, tol) {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 (c, a, b, tol)
@@ -1495,6 +1533,6 @@ fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: Opti
     }
     let surfs: Vec<Surface> = h.faces.iter().map(|f| f.surf.clone()).collect();
     let shift = vec![0.0; surfs.len()];
-    let r = refit(h, &surfs, &[], &shift, &[], &set, &fresh, sz)?;
+    let r = refit(h, &surfs, &[], &shift, &vec![None; shift.len()], &[], &set, &fresh, sz)?;
     Ok((sound(g, r, &was, 0.0, sz)?, was))
 }

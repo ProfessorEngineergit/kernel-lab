@@ -10,6 +10,7 @@ mod lines;
 mod mesh;
 mod moves;
 mod packet;
+mod rounds;
 mod stl;
 pub mod store;
 
@@ -88,8 +89,9 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         6 => {
             let g = body(i.num()?)?;
             out.push(g.faces.len() as f64);
-            for f in 0..g.faces.len() {
-                out.extend([put(Item::Face(g.clone(), f)), f64::from(g.faces[f].tag), facts::surface_kind(&g.faces[f].surf)]);
+            let ids = put_faces(&g);
+            for (f, id) in ids.into_iter().enumerate() {
+                out.extend([id, f64::from(g.faces[f].tag), facts::surface_kind(&g.faces[f].surf)]);
             }
         }
         7 => out.extend(body(i.num()?)?.faces.iter().map(|f| f64::from(f.tag))),
@@ -117,22 +119,35 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         }
         12 => {
             for id in i.list()? {
+                if let Item::Edge(g, e) = get(id)? {
+                    out.push(0.0);
+                    push3(out, middle(&g.edges[e], &g));
+                    continue;
+                }
                 let (g, f) = face(id)?;
                 let p = facts::of_face(&g, f)?;
                 out.push(p.area);
                 push3(out, p.face_centre());
             }
         }
-        13 => drop_item(i.count()?),
+        13 => dispose(i.count()?),
         14 => {
             let target = i.num()?;
             let (fillet, size) = (i.count()? == 1, i.num()?);
-            general::edit(target, &i.list()?, out, |g, e| bzk::gfillet::blend(g, e, size, fillet))?;
+            let edges = i.list()?;
+            facts::cornered(&edges)?;
+            if fillet {
+                rounds::round(target, &edges, size, out)?;
+            } else {
+                general::edit(target, &edges, out, |g, e| bzk::gfillet::blend(g, e, size, false))?;
+            }
         }
         52 => {
             let target = i.num()?;
             let (first, second) = (i.num()?, i.num()?);
-            general::edit(target, &i.list()?, out, |g, e| {
+            let edges = i.list()?;
+            facts::cornered(&edges)?;
+            general::edit(target, &edges, out, |g, e| {
                 let around = sides(g);
                 let on: Vec<(usize, usize)> = e.iter().map(|&e| (e, around[e][0])).collect();
                 bzk::gfillet::chamfer(g, &on, first, bzk::gfillet::Other::Leg(second))
@@ -141,6 +156,9 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         15 => {
             let target = i.num()?;
             let t = i.num()?;
+            if body(target)?.solids.len() > 1 {
+                return Err("one solid at a time can be hollowed".into());
+            }
             general::edit(target, &i.list()?, out, |g, f| bzk::gshell::shell(g, f, t))?;
         }
         16 => {
@@ -148,7 +166,11 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             let fb = if Rc::ptr_eq(&a.0, &b.0) { Some(b.1) } else { by_hash(&a.0).get(&b.0.faces[b.1].tag).copied() };
             let around = sides(&a.0);
             let shared: Vec<usize> = (0..around.len()).filter(|&e| fb.is_some_and(|f| f != a.1 && around[e].contains(&a.1) && around[e].contains(&f))).collect();
-            out.push(if let [e] = shared[..] { put(Item::Edge(a.0.clone(), e)) } else { 0.0 });
+            out.push(match shared[..] {
+                [e] => put(Item::Edge(a.0.clone(), e)),
+                _ if fb.is_none() => facts::common_edge(&a, &b).map_or(0.0, put),
+                _ => 0.0,
+            });
         }
         19 => out.push(new_body((*body(i.num()?)?).clone())),
         20 => beside(out, &*body(i.num()?)?, &*body(i.num()?)?),
@@ -182,7 +204,11 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             let known = by_hash(&g);
             let on = |f: usize, v: usize| g.faces[f].wires.iter().flatten().any(|u| [g.edges[u.0].v0, g.edges[u.0].v1].contains(&v));
             let here: Option<Vec<usize>> = faces.iter().map(|(h, f)| if Rc::ptr_eq(h, &g) { Some(*f) } else { known.get(&h.faces[*f].tag).copied() }).collect();
-            let common: Vec<usize> = here.map_or(Vec::new(), |fs| (0..g.verts.len()).filter(|&v| fs.iter().all(|&f| on(f, v))).collect());
+            let Some(here) = here else {
+                out.push(facts::common_corner(&faces).map_or(0.0, put));
+                return Ok(());
+            };
+            let common: Vec<usize> = (0..g.verts.len()).filter(|&v| here.iter().all(|&f| on(f, v))).collect();
             out.push(if let [v] = common[..] { put(Item::Vertex(g, v)) } else { 0.0 });
         }
         24 => {
@@ -281,6 +307,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             }
             file(packet::write(&solids(&g, &(from..to).collect::<Vec<_>>())), out);
         }
+        62 => file(packet::write(&*body(i.num()?)?), out),
         _ => return Err("unknown call".into()),
     }
     Ok(())
@@ -364,12 +391,18 @@ pub extern "C" fn bz_alloc_bytes(n: usize) -> *mut u8 {
 pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 {
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, n)) };
     let mut out = vec![0.0, 0.0];
-    if matches!(op, 53 | 56) {
-        let result = bzk::stepin::import_with_sources(&bytes).map(|(mut g, sources)| {
-            if op == 53 {
+    if matches!(op, 53 | 56 | 63) {
+        let read = bzk::stepin::import_with_sources(&bytes).or_else(|e| {
+            // A file of loose flat faces is one to take sketches from.
+            if e == "STEP: no solid" { bzk::stepin::import_loose(&bytes).map(|g| (g, vec![])).map_err(|_| e) } else { Err(e) }
+        });
+        let result = read.map(|(mut g, sources)| {
+            if op != 56 {
                 name_all(&mut g);
                 let g = Rc::new(g.clone());
-                with(|s| s.kept = Some(g.clone()));
+                if op == 53 {
+                    with(|s| s.kept = Some(g.clone()));
+                }
                 out.push(put(Item::Body(g)));
             }
             for (id, shells) in sources.iter().zip(&g.solids) {

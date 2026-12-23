@@ -228,7 +228,10 @@ fn write_file(b: &GBrep, parts: &[StepPart]) -> String {
     } else {
         let mut styles = Vec::new();
         for (i, (&solid, part)) in solids.iter().zip(parts).enumerate() {
-            let pds = w.product(pc, ac, &format!("part-{}", i + 1), &part.name);
+            // The name is the product's number too, unless another product has it.
+            let taken = part.name.is_empty() || parts[..i].iter().any(|p| p.name == part.name);
+            let id = if taken { format!("part-{}", i + 1) } else { part.name.clone() };
+            let pds = w.product(pc, ac, &id, &part.name);
             w.representation(pds, &[solid, a], ctx);
             if let Some(rgb) = part.colour {
                 styles.push(w.style(solid, rgb));

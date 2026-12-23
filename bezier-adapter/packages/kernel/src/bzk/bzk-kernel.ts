@@ -16,7 +16,8 @@ import type {
 } from '../kernel.js';
 import type { DrawingDirection } from '../projection.js';
 import { drawingBasis } from '../projection.js';
-import { keyOf } from '../shape-store.js';
+import { COMBINE_REFUSED } from '../refine-history.js';
+import { keyOf, type ShapeStore } from '../shape-store.js';
 import type {
   EdgeSet,
   EvolutionData,
@@ -32,6 +33,7 @@ import type {
 import { DEFAULT_TESSELLATION } from '../types.js';
 import { Display } from './display.js';
 import { polylines, projection } from './drawing.js';
+import { KeptImports, type Parts } from './kept.js';
 import { type Call, loadBzk, Refused } from './load.js';
 import { faceMoves } from './move.js';
 import { AdoptedPackets, encodePacket, packetsOf } from './packets.js';
@@ -72,6 +74,8 @@ const OPS = {
   sharedEdge: 16,
   importStep: 17,
   importAndKeep: 53,
+  importWithSources: 63,
+  writeBody: 62,
   restore: 54,
   forget: 55,
   partSources: 56,
@@ -114,6 +118,10 @@ const OPS = {
   wrap: 48,
 } as const;
 
+const unfit = (what: 'round' | 'bevel', size: number) =>
+  `A ${String(size)} mm ${what} does not fit on this edge. ` +
+  `Try a smaller ${what === 'round' ? 'radius' : 'distance'}.`;
+
 const xyz = (v: Vec3) => [v.x, v.y, v.z];
 const vec = (a: Float64Array, i: number): Vec3 => ({
   x: a[i] as number,
@@ -122,9 +130,14 @@ const vec = (a: Float64Array, i: number): Vec3 => ({
 });
 const shape = (n: number) => n as ShapeId;
 
-function refusal(code: KernelErrorCode, error: unknown): KernelResult<never> {
+/** `message` is for the user; the kernel's own words go along as detail, for bug reports. */
+function refusal(code: KernelErrorCode, message: string, error: unknown): KernelResult<never> {
   if (!(error instanceof Refused)) throw error;
-  return err(code, `The bzk kernel: ${error.message}.`);
+  const shown =
+    error.message === 'smooth edge'
+      ? 'This edge is already smooth, so there is no corner to work on.'
+      : message;
+  return err(code, shown, error.message);
 }
 
 function encodeSegment(segment: ProfileSegment): number[] {
@@ -192,27 +205,33 @@ class Bzk {
   readonly #call: Call;
   // The WASM instance retains one immutable body independently of live handles.
   #keptKey: string | undefined;
-  readonly #parts = new Map<string, ReturnType<typeof placedParts>>();
+  readonly #parts = new Map<string, Parts>();
+  readonly #store: KeptImports | undefined;
   readonly #display = new Display();
   /** Meshes other workers made. */
   readonly #adopted = new AdoptedPackets();
   /** Hashes of the face handles given out, for calls that take faces and need hashes. */
   readonly #hashOfFace = new Map<number, FaceHash>();
 
-  constructor(call: Call) {
+  constructor(call: Call, store?: ShapeStore) {
     this.#call = call;
+    this.#store = store && new KeptImports(store);
   }
 
-  #try<T>(code: KernelErrorCode, run: () => T): Promise<KernelResult<T>> {
+  async #try<T>(
+    code: KernelErrorCode,
+    message: string,
+    run: () => T | Promise<T>,
+  ): Promise<KernelResult<T>> {
     try {
-      return Promise.resolve(ok(run()));
+      return ok(await run());
     } catch (error) {
-      return Promise.resolve(refusal(code, error));
+      return refusal(code, message, error);
     }
   }
 
   extrude(profile: Profile, distance: number, taper?: number) {
-    return this.#try('open-profile', () => {
+    return this.#try('open-profile', 'This sketch could not be turned into a solid.', () => {
       if (taper !== undefined && taper !== 0) {
         const args = [...encodeProfile(profile, distance), taper];
         return shape(this.#call(OPS.taper, args)[0] as number);
@@ -222,7 +241,7 @@ class Bzk {
   }
 
   loft(profiles: readonly Profile[], ruled = false) {
-    return this.#try('open-profile', () =>
+    return this.#try('open-profile', 'These sections could not be lofted into a solid.', () =>
       shape(
         this.#call(
           OPS.loft,
@@ -232,7 +251,7 @@ class Bzk {
     );
   }
   sweep(profile: Profile, path: Profile) {
-    return this.#try('open-profile', () =>
+    return this.#try('open-profile', 'The profile could not be swept along this path.', () =>
       shape(
         this.#call(OPS.sweep, [
           ...encodeProfile(profile, 0),
@@ -242,15 +261,17 @@ class Bzk {
     );
   }
   revolve(profile: Profile, origin: Vec3, axis: Vec3, angle: number, pitch = 0) {
-    return this.#try('open-profile', () => {
+    return this.#try('open-profile', 'This sketch could not be revolved into a solid.', () => {
       const args = [...encodeProfile(profile, angle), ...xyz(origin), ...xyz(axis), pitch];
       return shape(this.#call(OPS.revolve, args)[0] as number);
     });
   }
 
   extrudeFace(face: ShapeId, distance: number) {
-    return this.#try('invalid-result', () =>
-      shape(this.#call(OPS.extrudeFace, [face, distance])[0] as number),
+    return this.#try(
+      'invalid-result',
+      'This face could not be extruded. Select a flat face and a non-zero distance.',
+      () => shape(this.#call(OPS.extrudeFace, [face, distance])[0] as number),
     );
   }
 
@@ -258,43 +279,44 @@ class Bzk {
     kind: 'fuse' | 'cut' | 'intersect',
     a: ShapeId,
     b: ShapeId,
+    message: string,
     merge = false,
     followTool = false,
   ) {
     const code = { fuse: 0, cut: 1, intersect: 2 }[kind];
-    return this.#try('boolean-failed', () =>
+    return this.#try('boolean-failed', message, () =>
       history(this.#call(OPS.boolean, [code, a, b, Number(merge), Number(followTool)])),
     );
   }
 
   fuse(a: ShapeId, b: ShapeId, options?: { merge?: boolean }) {
-    return this.#boolean('fuse', a, b, options?.merge);
+    return this.#boolean('fuse', a, b, COMBINE_REFUSED.shapes, options?.merge);
   }
   cut(target: ShapeId, tool: ShapeId) {
-    return this.#boolean('cut', target, tool);
+    return this.#boolean('cut', target, tool, 'This cut could not be applied.');
   }
   intersect(a: ShapeId, b: ShapeId) {
-    return this.#boolean('intersect', a, b);
+    return this.#boolean('intersect', a, b, 'These two shapes could not be intersected.');
   }
   combine(kind: 'fuse' | 'cut' | 'intersect', target: ShapeId, tool: ShapeId) {
-    return this.#boolean(kind, target, tool, false, true);
+    return this.#boolean(kind, target, tool, COMBINE_REFUSED[kind], false, true);
   }
 
   splitByPlane(solid: ShapeId, origin: Vec3, normal: Vec3) {
-    return this.#try('boolean-failed', () =>
+    return this.#try('boolean-failed', 'This body could not be split there.', () =>
       history(this.#call(OPS.split, [solid, ...xyz(origin), ...xyz(normal)])),
     );
   }
 
   mirror(solid: ShapeId, point: Vec3, normal: Vec3) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'This body could not be mirrored.', () =>
       history(this.#call(OPS.mirror, [solid, ...xyz(point), ...xyz(normal)])),
     );
   }
 
   scale(solid: ShapeId, center: Vec3, factor: number | Vec3) {
     const by = typeof factor === 'number' ? [factor, factor, factor] : xyz(factor);
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'This body could not be scaled.', () =>
       history(this.#call(OPS.scale, [solid, ...xyz(center), ...by])),
     );
   }
@@ -305,23 +327,29 @@ class Bzk {
   }
 
   translate(solid: ShapeId, by: Vec3) {
-    return this.#try('unknown', () => history(this.#call(OPS.translate, [solid, ...xyz(by)])));
+    return this.#try('unknown', 'This body could not be moved.', () =>
+      history(this.#call(OPS.translate, [solid, ...xyz(by)])),
+    );
   }
   rotate(solid: ShapeId, origin: Vec3, axis: Vec3, angle: number) {
-    return this.#try('unknown', () =>
+    return this.#try('unknown', 'This body could not be rotated.', () =>
       history(this.#call(OPS.rotate, [solid, ...xyz(origin), ...xyz(axis), angle])),
     );
   }
 
   duplicate(solid: ShapeId) {
-    return this.#try('unknown', () => shape(this.#call(OPS.duplicate, [solid])[0] as number));
+    return this.#try('unknown', 'This body could not be copied.', () =>
+      shape(this.#call(OPS.duplicate, [solid])[0] as number),
+    );
   }
   compound(original: ShapeId, copy: ShapeId) {
-    return this.#try('unknown', () => history(this.#call(OPS.compound, [original, copy])));
+    return this.#try('unknown', 'These bodies could not be kept side by side.', () =>
+      history(this.#call(OPS.compound, [original, copy])),
+    );
   }
 
   solidFaceGroups(solid: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'The bodies could not be read.', () => {
       const out = this.#call(OPS.solidFaces, [solid]);
       let at = 1;
       return Array.from({ length: out[0] as number }, () => {
@@ -334,7 +362,7 @@ class Bzk {
   }
 
   partitionByHashes(solid: ShapeId, faces: readonly FaceHash[]) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'The selected body could not be found.', () => {
       const out = this.#call(OPS.partition, [solid, faces.length, ...faces]);
       return {
         selected: shape(out[0] as number),
@@ -348,7 +376,7 @@ class Bzk {
   }
 
   subShapes(solid: ShapeId, type: 'face' | 'edge' | 'vertex' | 'solid') {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', `The ${type}s of this shape could not be read.`, () => {
       const kind = { face: 0, edge: 1, vertex: 2, solid: 3 }[type];
       const ids = Array.from(this.#call(OPS.subShapes, [solid, kind]), shape);
       if (type === 'face') {
@@ -360,7 +388,7 @@ class Bzk {
   }
 
   describeFaces(solid: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'The faces of this shape could not be read.', () => {
       const out = this.#call(OPS.faces, [solid]);
       return Array.from({ length: out[0] as number }, (_, i) => {
         const id = shape(out[1 + 3 * i] as number);
@@ -372,32 +400,36 @@ class Bzk {
   }
 
   faceHashes(solid: ShapeId) {
-    return this.#try('unknown', () => Array.from(this.#call(OPS.hashes, [solid])) as FaceHash[]);
+    return this.#try(
+      'unknown',
+      'The faces of this shape could not be read.',
+      () => Array.from(this.#call(OPS.hashes, [solid])) as FaceHash[],
+    );
   }
 
   measureFaces(faces: readonly ShapeId[]) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'These faces could not be measured.', () => {
       const out = this.#call(OPS.measureFaces, [faces.length, ...faces]);
       return faces.map((_, i) => ({ area: out[4 * i] as number, centre: vec(out, 4 * i + 1) }));
     });
   }
 
   massProperties(solid: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'This body could not be measured.', () => {
       const out = this.#call(OPS.mass, [solid]);
       return { volume: out[0] as number, area: out[1] as number, centre: vec(out, 2) };
     });
   }
 
   bounds(solid: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'The extents of this shape could not be read.', () => {
       const out = this.#call(OPS.bounds, [solid]);
       return { min: vec(out, 0), max: vec(out, 3) };
     });
   }
 
   measureShape(id: ShapeId) {
-    return this.#try('invalid-result', (): ShapeFacts => {
+    return this.#try('invalid-result', 'This could not be measured.', (): ShapeFacts => {
       const a = this.#call(OPS.measure, [id]);
       const radius = a[3] || null;
       if (a[0] === 0)
@@ -423,23 +455,25 @@ class Bzk {
   }
 
   resizeCylinder(solid: ShapeId, face: ShapeId, radius: number) {
-    return this.#try('invalid-result', () =>
-      history(this.#call(OPS.resize, [solid, face, radius])),
+    return this.#try(
+      'invalid-result',
+      'This radius does not fit this cylindrical wall. Try a smaller change.',
+      () => history(this.#call(OPS.resize, [solid, face, radius])),
     );
   }
 
   wrapTool(face: ShapeId, profile: Profile, depth: number) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'This could not be wrapped onto the face.', () =>
       shape(this.#call(OPS.wrap, [face, ...encodeProfile(profile, depth)])[0] as number),
     );
   }
   rimBand(face: ShapeId, width: number, distance: number) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'No band could be laid along this rim.', () =>
       shape(this.#call(OPS.band, [face, width, distance])[0] as number),
     );
   }
   faceCylinder(face: ShapeId) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'This face could not be classified.', () => {
       const a = this.#call(OPS.cylinder, [face]);
       return a.length
         ? {
@@ -455,14 +489,18 @@ class Bzk {
   }
 
   contact(a: ShapeId, b: ShapeId) {
-    return this.#try('invalid-result', (): 'apart' | 'touching' | 'overlapping' => {
-      const state = this.#call(OPS.contact, [a, b, CONTACT_TOLERANCE])[0];
-      return state === 0 ? 'apart' : state === 1 ? 'touching' : 'overlapping';
-    });
+    return this.#try(
+      'invalid-result',
+      'Could not tell whether these bodies meet.',
+      (): 'apart' | 'touching' | 'overlapping' => {
+        const state = this.#call(OPS.contact, [a, b, CONTACT_TOLERANCE])[0];
+        return state === 0 ? 'apart' : state === 1 ? 'touching' : 'overlapping';
+      },
+    );
   }
 
   contactsNear(body: ShapeId, near: ShapeId, limit: number) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'Could not find the bodies it meets.', () => {
       const pairs = this.#call(OPS.nearby, [body, near, limit, CONTACT_TOLERANCE]);
       if (pairs[0] === -1) return null;
       const found: { face: FaceHash; contact: 'touching' | 'overlapping' }[] = [];
@@ -476,7 +514,7 @@ class Bzk {
   }
 
   flatOutlines(solid: ShapeId) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'The faces of this shape could not be read.', () => {
       const a = this.#call(OPS.flat, [solid]);
       const faces = [];
       let i = 0;
@@ -497,19 +535,19 @@ class Bzk {
     });
   }
   sectionByPlane(solid: ShapeId, plane: { origin: Vec3; normal: Vec3; xDirection: Vec3 }) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'The part could not be cut by the sketch plane.', () => {
       const a = this.#call(OPS.section, [solid, ...xyz(plane.origin), ...xyz(plane.normal)]);
       return polylines(a);
     });
   }
   projectDrawing(solid: ShapeId, direction: DrawingDirection) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'The drawing projection could not be built.', () => {
       const frame = drawingBasis(direction);
       return projection(direction, frame, this.#call(OPS.project, [solid, ...xyz(frame.toViewer)]));
     });
   }
   sectionDrawing(solid: ShapeId, fraction: number) {
-    return this.#try('invalid-result', () => ({
+    return this.#try('invalid-result', 'The section could not be computed.', () => ({
       direction: 'section' as const,
       hidden: [],
       visible: polylines(this.#call(OPS.horizontal, [solid, fraction])).map((line) =>
@@ -518,20 +556,20 @@ class Bzk {
     }));
   }
   facePlane(face: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'Only a flat face can be sketched on.', () => {
       const out = this.#call(OPS.facePlane, [face]);
       return { origin: vec(out, 0), normal: vec(out, 3) };
     });
   }
 
   sharedEdge(a: ShapeId, b: ShapeId) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'These two faces do not meet along an edge.', () => {
       const id = this.#call(OPS.sharedEdge, [a, b])[0] as number;
       return id ? shape(id) : null;
     });
   }
   sharedVertex(faces: readonly ShapeId[]) {
-    return this.#try('unknown', () => {
+    return this.#try('unknown', 'These faces do not meet at one corner.', () => {
       const id = this.#call(OPS.sharedVertex, [faces.length, ...faces])[0] as number;
       return id ? shape(id) : null;
     });
@@ -546,37 +584,42 @@ class Bzk {
     solids: readonly number[] | undefined,
     options: TessellationOptions,
   ) {
-    return this.#try('unknown', (): Mesh => {
-      const made = solids ? undefined : this.#adopted.mesh(solid, options);
-      const out =
-        made ??
-        this.#display.read(this.#call, solids ? OPS.detail : OPS.tessellate, [
-          solid,
-          options.linearDeflection,
-          options.angularDeflection,
-          ...(solids ? [solids.length, ...solids] : []),
-        ]);
-      const vertices = out[0] as number;
-      const positions = new Float32Array(out.subarray(1, 1 + 3 * vertices));
-      const normals = new Float32Array(out.subarray(1 + 3 * vertices, 1 + 6 * vertices));
-      let at = 1 + 6 * vertices;
-      const corners = out[at++] as number;
-      const indices = new Uint32Array(out.subarray(at, at + corners));
-      at += corners;
-      const triangleFaces = new Uint32Array(out.subarray(at, at + corners / 3));
-      at += triangleFaces.length;
-      const mesh: Mesh = { positions, normals, indices, triangleFaces };
-      if (at < out.length) {
-        const n = (out.length - at) / 2;
-        mesh.solidTriangles = Uint32Array.from({ length: n + 1 }, (_, i) =>
-          i === 0 ? 0 : (out[at + 2 * i - 2] as number),
-        );
-        mesh.solidVertices = Uint32Array.from({ length: n + 1 }, (_, i) =>
-          i === 0 ? 0 : (out[at + 2 * i - 1] as number),
-        );
-      }
-      return mesh;
+    return this.#try('unknown', 'This shape could not be meshed for display.', () => {
+      const make = () => this.#mesh(solid, solids, options);
+      return solids || !this.#store ? make() : this.#store.mesh(solid, options, make);
     });
+  }
+
+  #mesh(solid: ShapeId, solids: readonly number[] | undefined, options: TessellationOptions) {
+    const made = solids ? undefined : this.#adopted.mesh(solid, options);
+    const out =
+      made ??
+      this.#display.read(this.#call, solids ? OPS.detail : OPS.tessellate, [
+        solid,
+        options.linearDeflection,
+        options.angularDeflection,
+        ...(solids ? [solids.length, ...solids] : []),
+      ]);
+    const vertices = out[0] as number;
+    const positions = new Float32Array(out.subarray(1, 1 + 3 * vertices));
+    const normals = new Float32Array(out.subarray(1 + 3 * vertices, 1 + 6 * vertices));
+    let at = 1 + 6 * vertices;
+    const corners = out[at++] as number;
+    const indices = new Uint32Array(out.subarray(at, at + corners));
+    at += corners;
+    const triangleFaces = new Uint32Array(out.subarray(at, at + corners / 3));
+    at += triangleFaces.length;
+    const mesh: Mesh = { positions, normals, indices, triangleFaces };
+    if (at < out.length) {
+      const n = (out.length - at) / 2;
+      mesh.solidTriangles = Uint32Array.from({ length: n + 1 }, (_, i) =>
+        i === 0 ? 0 : (out[at + 2 * i - 2] as number),
+      );
+      mesh.solidVertices = Uint32Array.from({ length: n + 1 }, (_, i) =>
+        i === 0 ? 0 : (out[at + 2 * i - 1] as number),
+      );
+    }
+    return mesh;
   }
 
   extractEdges(solid: ShapeId, options: TessellationOptions = DEFAULT_TESSELLATION) {
@@ -588,40 +631,45 @@ class Bzk {
     solids: readonly number[] | undefined,
     options: TessellationOptions,
   ) {
-    return this.#try('unknown', (): EdgeSet => {
-      const made = solids ? undefined : this.#adopted.edges(solid, options);
-      const out =
-        made ??
-        this.#display.read(this.#call, solids ? OPS.outlines : OPS.edges, [
-          solid,
-          options.linearDeflection,
-          options.angularDeflection,
-          ...(solids ? [solids.length, ...solids] : []),
-        ]);
-      let at = 1;
-      const polylineStarts = new Uint32Array(out[0] as number);
-      let floats = 0;
-      for (let line = 0; line < polylineStarts.length; line++) {
-        polylineStarts[line] = floats;
-        const count = 3 * (out[at++] as number);
-        floats += count;
-        at += count;
-      }
-      const positions = new Float32Array(floats);
-      let from = 1;
-      for (const start of polylineStarts) {
-        const count = 3 * (out[from++] as number);
-        positions.set(out.subarray(from, from + count), start);
-        from += count;
-      }
-      const edges: EdgeSet = { positions, polylineStarts };
-      if (at < out.length) edges.solidLines = new Uint32Array([0, ...out.subarray(at)]);
-      return edges;
+    return this.#try('unknown', 'The edges of this shape could not be drawn.', () => {
+      const make = () => this.#edges(solid, solids, options);
+      return solids || !this.#store ? make() : this.#store.edges(solid, options, make);
     });
   }
 
+  #edges(solid: ShapeId, solids: readonly number[] | undefined, options: TessellationOptions) {
+    const made = solids ? undefined : this.#adopted.edges(solid, options);
+    const out =
+      made ??
+      this.#display.read(this.#call, solids ? OPS.outlines : OPS.edges, [
+        solid,
+        options.linearDeflection,
+        options.angularDeflection,
+        ...(solids ? [solids.length, ...solids] : []),
+      ]);
+    let at = 1;
+    const polylineStarts = new Uint32Array(out[0] as number);
+    let floats = 0;
+    for (let line = 0; line < polylineStarts.length; line++) {
+      polylineStarts[line] = floats;
+      const count = 3 * (out[at++] as number);
+      floats += count;
+      at += count;
+    }
+    const positions = new Float32Array(floats);
+    let from = 1;
+    for (const start of polylineStarts) {
+      const count = 3 * (out[from++] as number);
+      positions.set(out.subarray(from, from + count), start);
+      from += count;
+    }
+    const edges: EdgeSet = { positions, polylineStarts };
+    if (at < out.length) edges.solidLines = new Uint32Array([0, ...out.subarray(at)]);
+    return edges;
+  }
+
   #blend(solid: ShapeId, fillet: boolean, size: number, edges: readonly ShapeId[]) {
-    return this.#try('radius-too-large', () =>
+    return this.#try('radius-too-large', unfit(fillet ? 'round' : 'bevel', size), () =>
       history(this.#call(OPS.blend, [solid, fillet ? 1 : 0, size, edges.length, ...edges])),
     );
   }
@@ -630,7 +678,7 @@ class Bzk {
   }
   chamfer(solid: ShapeId, edges: readonly ShapeId[], distance: number, other?: number) {
     if (other !== undefined && other !== distance) {
-      return this.#try('radius-too-large', () =>
+      return this.#try('radius-too-large', unfit('bevel', distance), () =>
         history(this.#call(OPS.bevel, [solid, distance, other, edges.length, ...edges])),
       );
     }
@@ -638,24 +686,27 @@ class Bzk {
   }
 
   shell(solid: ShapeId, facesToRemove: readonly ShapeId[], thickness: number) {
-    return this.#try('self-intersection', () =>
+    const message =
+      `Hollowing this shape to ${String(thickness)} mm walls failed — the walls would ` +
+      'run into each other. Try a thinner wall.';
+    return this.#try('self-intersection', message, () =>
       history(this.#call(OPS.shell, [solid, thickness, facesToRemove.length, ...facesToRemove])),
     );
   }
 
   offsetFaces(solid: ShapeId, faces: readonly ShapeId[], distance: number) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'These faces could not be pushed out.', () =>
       history(this.#call(OPS.offsetFaces, [solid, faces.length, ...faces, distance])),
     );
   }
   moveParts(solid: ShapeId, parts: readonly ShapeId[], motion: PartMotion) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'This face or edge could not be moved.', () => {
       const picked = this.#call(OPS.pickedFaces, [solid, parts.length, ...parts]);
       return history(this.#call(OPS.moveFaces, [solid, ...faceMoves(picked, motion)]));
     });
   }
   draftFaces(solid: ShapeId, faces: readonly ShapeId[], angle: number, pull: Vec3) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'These faces could not be tilted.', () =>
       shape(
         this.#call(OPS.draftFaces, [
           solid,
@@ -668,21 +719,51 @@ class Bzk {
     );
   }
   removeFaces(solid: ShapeId, faces: readonly ShapeId[]) {
-    return this.#try('invalid-result', () =>
-      history(this.#call(OPS.removeFaces, [solid, faces.length, ...faces])),
+    return this.#try(
+      'invalid-result',
+      'The faces around these cannot close the gap they leave.',
+      () => history(this.#call(OPS.removeFaces, [solid, faces.length, ...faces])),
     );
   }
+  /**
+   * With a store, a file read before comes back from there. Without one the last import is held
+   * in the kernel.
+   */
   importStep(data: string, options: ImportOptions = {}) {
-    if (!options.reuse) return this.#read(OPS.importStep, new TextEncoder().encode(data));
+    const bytes = () => new TextEncoder().encode(data);
+    if (!options.reuse) return this.#read(OPS.importStep, bytes(), 'STEP file');
     const key = options.key ?? keyOf(data);
-    return this.#try('io-failed', () => {
-      if (key === this.#keptKey) return this.#restore();
-      const result = this.#call(OPS.importAndKeep, new TextEncoder().encode(data));
-      this.#keptKey = key;
-      this.#display.keep(result[0] as number);
-      if (!this.#parts.has(key)) this.#parts.set(key, placedParts(data, result.subarray(1)));
-      return shape(result[0] as number);
+    const store = this.#store;
+    return this.#try('io-failed', 'This STEP file could not be read.', async () => {
+      if (store === undefined && key === this.#keptKey) return this.#restore();
+      const kept = await this.#fromStore(key);
+      if (kept !== null) return kept;
+      const result = this.#call(store ? OPS.importWithSources : OPS.importAndKeep, bytes());
+      const id = shape(result[0] as number);
+      const parts = this.#parts.get(key) ?? placedParts(data, result.subarray(1));
+      this.#parts.set(key, parts);
+      if (store) {
+        store.remember(id, key);
+        await store.keepBody(key, this.#call.file(OPS.writeBody, [id]));
+        await store.keepParts(key, parts);
+      } else {
+        this.#keptKey = key;
+        this.#display.keep(id);
+      }
+      return id;
     });
+  }
+  async #fromStore(key: string): Promise<ShapeId | null> {
+    const bytes = await this.#store?.body(key);
+    if (!bytes) return null;
+    try {
+      const id = shape(this.#call(OPS.readPacket, bytes)[0] as number);
+      this.#store?.remember(id, key);
+      return id;
+    } catch (error) {
+      if (error instanceof Refused) return null;
+      throw error;
+    }
   }
   #restore() {
     const id = shape(this.#call(OPS.restore, [])[0] as number);
@@ -690,22 +771,26 @@ class Bzk {
     return id;
   }
   importMesh(stl: Uint8Array) {
-    return this.#read(OPS.importMesh, stl);
+    return this.#read(OPS.importMesh, stl, 'mesh', ' as a shape');
   }
   importIges(data: string) {
-    return this.#read(OPS.importIges, new TextEncoder().encode(data));
+    return this.#read(OPS.importIges, new TextEncoder().encode(data), 'IGES file');
   }
-  #read(op: number, bytes: Uint8Array) {
-    return this.#try('io-failed', () => shape(this.#call(op, bytes)[0] as number));
+  #read(op: number, bytes: Uint8Array, what: string, as = '') {
+    return this.#try('io-failed', `This ${what} could not be read${as}.`, () =>
+      shape(this.#call(op, bytes)[0] as number),
+    );
   }
   exportStep(solid: ShapeId) {
-    return this.#try('io-failed', () =>
+    return this.#try('io-failed', 'This shape could not be written as STEP.', () =>
       new TextDecoder().decode(this.#call.file(OPS.exportStep, [solid])),
     );
   }
   async exportStepFile(solid: ShapeId, parts?: readonly StepPart[]) {
     if (!parts?.length)
-      return this.#try('io-failed', () => this.#call.file(OPS.exportStep, [solid]));
+      return this.#try('io-failed', 'This shape could not be written as STEP.', () =>
+        this.#call.file(OPS.exportStep, [solid]),
+      );
     const groups = await this.solidFaceGroups(solid);
     if (!groups.ok) return groups;
     const lookup = partForFaces(parts);
@@ -717,12 +802,15 @@ class Bzk {
       args.push(part?.colour ?? -1, name.length);
       for (const byte of name) args.push(byte);
     }
-    return this.#try('io-failed', () => this.#call.file(OPS.exportProducts, args));
+    return this.#try('io-failed', 'This shape could not be written as STEP.', () =>
+      this.#call.file(OPS.exportProducts, args),
+    );
   }
 
   dispose(solid: ShapeId) {
     this.#display.dispose(solid);
     this.#adopted.dispose(solid);
+    this.#store?.forget(solid);
     this.#hashOfFace.delete(solid);
     this.#call(OPS.dispose, [solid]);
     return Promise.resolve();
@@ -740,7 +828,7 @@ class Bzk {
     return Promise.resolve();
   }
   splitForMeshing(solid: ShapeId, count: number) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'This shape could not be shared out for meshing.', () => {
       const parts = this.#faceCounts(solid);
       if (parts.length < count) return null;
       return packetsOf(parts, count).map(({ first, end }) => ({
@@ -751,16 +839,12 @@ class Bzk {
     });
   }
   meshPacket(brep: Uint8Array, options: TessellationOptions) {
-    return this.#try('invalid-result', () => {
+    return this.#try('invalid-result', 'This shape could not be meshed for display.', () => {
       const id = shape(this.#call(OPS.readPacket, brep)[0] as number);
       try {
         const args = [id, options.linearDeflection, options.angularDeflection];
         const counts = this.#faceCounts(id);
-        return encodePacket(
-          counts,
-          this.#call(OPS.tessellate, args),
-          this.#call(OPS.edges, args),
-        );
+        return encodePacket(counts, this.#call(OPS.tessellate, args), this.#call(OPS.edges, args));
       } finally {
         this.#call(OPS.dispose, [id]);
       }
@@ -771,7 +855,7 @@ class Bzk {
     packet: { first: number; end: number; meshes: Uint8Array; edges: Uint8Array },
     options: TessellationOptions,
   ) {
-    return this.#try('invalid-result', () =>
+    return this.#try('invalid-result', 'This shape could not be meshed for display.', () =>
       this.#adopted.adopt(solid, this.#faceCounts(solid), packet, options),
     );
   }
@@ -783,26 +867,32 @@ class Bzk {
     return counts;
   }
   importKept(key: string) {
-    return this.#try('io-failed', () => (key === this.#keptKey ? this.#restore() : null));
+    return this.#try('io-failed', 'This STEP file could not be read.', () => {
+      if (this.#store) return this.#fromStore(key);
+      return key === this.#keptKey ? this.#restore() : null;
+    });
   }
-  #lookup(key: string, data?: string) {
-    let parts = this.#parts.get(key);
-    if (parts === undefined && data !== undefined) {
-      const sources = this.#call(OPS.partSources, new TextEncoder().encode(data));
-      parts = placedParts(data, sources);
-      this.#parts.set(key, parts);
+  /** What is known of an import's parts, from the file's text where nothing else tells. */
+  async #lookup(key: string, data?: string): Promise<Parts | undefined> {
+    const known = this.#parts.get(key) ?? (await this.#store?.parts(key));
+    if (known !== undefined || data === undefined) {
+      if (known !== undefined) this.#parts.set(key, known);
+      return known;
     }
+    const parts = placedParts(data, this.#call(OPS.partSources, new TextEncoder().encode(data)));
+    this.#parts.set(key, parts);
+    await this.#store?.keepParts(key, parts);
     return parts;
   }
   importNames(key: string, data?: string) {
-    return this.#try('io-failed', () => {
-      const names = this.#lookup(key, data)?.names;
+    return this.#try('io-failed', 'The part names of this file could not be read.', async () => {
+      const names = (await this.#lookup(key, data))?.names;
       return names ? { names: [...names.names], faces: [...names.faces] } : names;
     });
   }
   importColours(key: string, data?: string) {
-    return this.#try('io-failed', () => {
-      const colours = this.#lookup(key, data)?.colours;
+    return this.#try('io-failed', 'The colours of this file could not be read.', async () => {
+      const colours = (await this.#lookup(key, data))?.colours;
       return colours ? colours.slice() : colours;
     });
   }
@@ -825,6 +915,9 @@ function refuseTheRest(kernel: Bzk): GeometryKernel {
   }) as unknown as GeometryKernel;
 }
 
-export async function createBzkKernel(bytes: BufferSource): Promise<GeometryKernel> {
-  return refuseTheRest(new Bzk(await loadBzk(bytes)));
+export async function createBzkKernel(
+  bytes: BufferSource,
+  options: { store?: ShapeStore | undefined } = {},
+): Promise<GeometryKernel> {
+  return refuseTheRest(new Bzk(await loadBzk(bytes), options.store));
 }

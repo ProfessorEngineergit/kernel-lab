@@ -136,11 +136,11 @@ pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep>
             let mut sec = vec![vec![usize::MAX; n]; ns];
             let mut rail = vec![vec![usize::MAX; n]; steps];
             let mut faces = Vec::new();
-            // A piece no wall uses lies on the axis: one edge for all stations.
+            // A piece no wall uses lies on the axis: one edge for all stations it stays at.
             let on_axis = |j: usize| (0..steps).all(|k| s.wall[k][j].is_none());
             macro_rules! sec_edge {
                 ($k:expr, $j:expr) => {{
-                    let k = if on_axis($j) { 0 } else { $k };
+                    let k = if on_axis($j) && vid[$k][$j] == vid[0][$j] { 0 } else { $k };
                     if sec[k][$j] == usize::MAX {
                         sec[k][$j] = m.edge(&s.sec[k][$j], vid[k][$j], vid[k][($j + 1) % n]);
                     }

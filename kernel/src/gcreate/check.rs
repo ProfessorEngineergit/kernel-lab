@@ -116,7 +116,12 @@ fn closed(g: &GBrep) -> R<()> {
                 }
             }
             (None, [_]) => degenerate[e.v0] += 1,
-            _ => return Err("an edge of the result does not join two faces".into()),
+            _ => {
+                if crate::budget::debug_on() {
+                    eprintln!("edge used {u:?}: {:?} {}..{} {:?} -> {:?}", e.curve.as_ref().map(std::mem::discriminant), e.t0, e.t1, g.verts[e.v0].p, g.verts[e.v1].p);
+                }
+                return Err("an edge of the result does not join two faces".into());
+            }
         }
     }
     if !g.second_fans().is_empty() {

@@ -43,11 +43,7 @@ fn display_buffers(g: &GBrep, m: bzk::tess::Mesh) -> Result<Display, String> {
             }
             corner[k] = slot.1;
         }
-        // Wound counter-clockwise about the outward normal.
-        let (a, b, c) = (d.pos[corner[0] as usize], d.pos[corner[1] as usize], d.pos[corner[2] as usize]);
-        if dot(cross(sub(b, a), sub(c, a)), d.nrm[corner[0] as usize]) < 0.0 {
-            corner.swap(1, 2);
-        }
+        // (The mesh is wound counter-clockwise seen from outside already.)
         d.idx.extend_from_slice(&corner);
     }
     Ok(d)
@@ -61,6 +57,17 @@ pub fn sharp(g: &GBrep, around: &[Vec<usize>], e: usize) -> bool {
 pub fn polyline(g: &GBrep, e: usize, lin: f64, ang: f64) -> Result<Vec<P3>, String> {
     let edge = &g.edges[e];
     let Some(c) = edge.curve.as_ref() else { return Ok(Vec::new()) };
+    let mut points = curve_points(edge, c, lin * bzk::tess::DISPLAY_FINER, ang * bzk::tess::DISPLAY_FINER)?;
+    // It ends where the mesh does, in the corners.
+    let n = points.len();
+    if n > 1 {
+        points[0] = g.verts[edge.v0].p;
+        points[n - 1] = g.verts[edge.v1].p;
+    }
+    Ok(points)
+}
+
+fn curve_points(edge: &GEdge, c: &Curve, lin: f64, ang: f64) -> Result<Vec<P3>, String> {
     let span = edge.t1 - edge.t0;
     let steps = match c {
         Curve::Line { .. } => 1,

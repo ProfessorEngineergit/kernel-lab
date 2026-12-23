@@ -195,3 +195,57 @@ pub fn contact(a: &GBrep, b: &GBrep, tol: f64) -> R<f64> {
     }
     Ok(most)
 }
+
+/// Two corners or middles of edges closer than this are the same one.
+const SAME: f64 = 1e-6;
+
+/// The one edge two faces held by different bodies have in common, by where it runs. It comes
+/// on a copy of the first face alone, so that it is found again in any body with that face.
+pub fn common_edge(a: &(Rc<GBrep>, usize), b: &(Rc<GBrep>, usize)) -> Option<Item> {
+    let (a, b) = (part(&a.0, &[a.1]), part(&b.0, &[b.1]));
+    let near = |p: P3, q: P3| dist(p, q) < SAME;
+    let same = |x: &GEdge, y: &GEdge| {
+        let ([p, q], [r, s]) = ([x.v0, x.v1].map(|v| a.verts[v].p), [y.v0, y.v1].map(|v| b.verts[v].p));
+        x.curve.is_some() && y.curve.is_some() && near(middle(x, &a), middle(y, &b)) && (near(p, r) && near(q, s) || near(p, s) && near(q, r))
+    };
+    let shared: Vec<usize> = (0..a.edges.len()).filter(|&e| b.edges.iter().any(|y| same(&a.edges[e], y))).collect();
+    if let [e] = shared[..] { Some(Item::Edge(Rc::new(a), e)) } else { None }
+}
+
+/// The same for the one corner faces have in common.
+pub fn common_corner(faces: &[(Rc<GBrep>, usize)]) -> Option<Item> {
+    let parts: Vec<GBrep> = faces.iter().map(|(g, f)| part(g, &[*f])).collect();
+    let on = |p: P3, g: &GBrep| g.verts.iter().any(|v| dist(v.p, p) < SAME);
+    let first = parts.first()?;
+    let shared: Vec<usize> = (0..first.verts.len()).filter(|&v| parts.iter().all(|g| on(first.verts[v].p, g))).collect();
+    if let [v] = shared[..] { Some(Item::Vertex(Rc::new(first.clone()), v)) } else { None }
+}
+
+/// How far from flat two faces may meet in a smooth edge (radians).
+const SMOOTH: f64 = 1e-3;
+
+/// Refuses edges none of which has a corner to round or bevel: the seam where a round runs into
+/// a flat face looks like an edge, and no size would help.
+pub fn cornered(ids: &[f64]) -> R<()> {
+    let mut edges = 0;
+    for &id in ids {
+        let Item::Edge(g, e) = get(id)? else { return Ok(()) };
+        let on: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
+        let [a, b] = on[..] else { return Ok(()) };
+        let ed = &g.edges[e];
+        let Some(c) = &ed.curve else { return Ok(()) };
+        for t in [0.2, 0.5, 0.8] {
+            let p = c.at(ed.t0 + t * (ed.t1 - ed.t0));
+            let [n, m] = [a, b].map(|f| {
+                let face = &g.faces[f];
+                let uv = face.surf.invert(p, None);
+                mul(face.surf.normal(uv[0], uv[1]), if face.rev { -1.0 } else { 1.0 })
+            });
+            if !(len(cross(n, m)) < SMOOTH && dot(n, m) > 0.0) {
+                return Ok(());
+            }
+        }
+        edges += 1;
+    }
+    if edges > 0 { Err("smooth edge".into()) } else { Ok(()) }
+}

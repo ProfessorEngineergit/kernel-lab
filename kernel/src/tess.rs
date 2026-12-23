@@ -399,11 +399,16 @@ pub fn tessellate_labeled(b: &GBrep, defl: f64, ang: f64, maxlen: f64, region: O
 #[derive(Clone, Copy, PartialEq)]
 enum Output { Plain, Labeled, Display }
 
+/// What a mesh for display is made with for the deflections asked for: half of each, the
+/// density OCCT's mesher gives for the same request (measured on discs: a rim of 42 instead of
+/// 21 pieces at 0.3 rad, sqrt 2 times the pieces where the sag decides).
+pub const DISPLAY_FINER: f64 = 0.5;
+
 /// Face and UV labels for rendering. Edge provenance and boolean refinement
 /// are not needed by the renderer.
 pub fn tessellate_display(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
     let _budget = crate::budget::guard();
-    mesh(b, defl, ang, Output::Display, f64::INFINITY, None)
+    mesh(b, DISPLAY_FINER * defl, DISPLAY_FINER * ang, Output::Display, f64::INFINITY, None)
 }
 
 /// A box around a face: its edges' samples, grown by how far the surface can bulge past them.

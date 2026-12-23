@@ -30,7 +30,7 @@ fn label(name: &str) -> String {
 
 impl W {
     pub(super) fn product(&mut self, pc: usize, ac: usize, id: &str, name: &str) -> usize {
-        let pr = self.ent(&format!("PRODUCT('{id}','{}','',(#{pc}))", label(name)));
+        let pr = self.ent(&format!("PRODUCT('{}','{}','',(#{pc}))", label(id), label(name)));
         let pdf = self.ent(&format!("PRODUCT_DEFINITION_FORMATION('','',#{pr})"));
         let pdc = self.ent(&format!(
             "PRODUCT_DEFINITION_CONTEXT('part definition',#{ac},'design')"

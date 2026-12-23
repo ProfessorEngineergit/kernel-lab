@@ -1,5 +1,5 @@
 diff --git a/packages/kernel/src/export-parts.ts b/packages/kernel/src/export-parts.ts
-index 731cfd8..e970023 100644
+index 731cfd8..9abafae 100644
 --- a/packages/kernel/src/export-parts.ts
 +++ b/packages/kernel/src/export-parts.ts
 @@ -57,6 +57,19 @@ export function partsByFace(
@@ -22,8 +22,17 @@ index 731cfd8..e970023 100644
  /** The parts as one XCAF document: each a product of its own, with its name and colour. */
  function namedStep(occt: RawKernel, parts: readonly RawHandle[], nameOf: PartName): string {
    const doc = occt.createXCAFDocument();
+@@ -177,7 +190,7 @@ export function exportStlInParts(
+ }
+ 
+ /** One mesh as a binary STL: an 80-byte header, a 32-bit count, then 50 bytes a triangle. */
+-export function stlOf(piece: Piece): Uint8Array {
++export function stlOf(piece: Pick<Piece, 'positions' | 'indices'>): Uint8Array {
+   const triangles = piece.indices.length / 3;
+   const out = new Uint8Array(84 + triangles * 50);
+   const view = new DataView(out.buffer);
 diff --git a/packages/kernel/src/occt-kernel.ts b/packages/kernel/src/occt-kernel.ts
-index bb8486e..f574266 100644
+index bb8486e..1101177 100644
 --- a/packages/kernel/src/occt-kernel.ts
 +++ b/packages/kernel/src/occt-kernel.ts
 @@ -928,8 +928,41 @@ export async function createOcctKernel(
@@ -33,7 +42,7 @@ index bb8486e..f574266 100644
 +  if (process.env.KERNEL === 'bzk') {
 +    const { readFileSync } = (process as any).getBuiltinModule('node:fs');
 +    const { createBzkKernel } = await import('./bzk/bzk-kernel.js');
-+    const k = await createBzkKernel(readFileSync(process.env.BZK_GLUE as string));
++    const k = await createBzkKernel(readFileSync(process.env.BZK_GLUE as string), { store: options.store });
 +    return process.env.KERNEL_REC ? recorded(k) : k;
 +  }
    const occt = await loadOcct(options);

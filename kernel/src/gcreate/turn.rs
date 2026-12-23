@@ -5,7 +5,7 @@ use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::track::Track;
 use super::{Outline, Profile};
-use crate::gbrep::GBrep;
+use crate::gbrep::{GBrep, GEdge};
 use crate::geom::*;
 use std::f64::consts::{PI, TAU};
 
@@ -237,8 +237,9 @@ fn screw(s: Outline, ax: &Axis, ang: f64, rise: f64) -> R<GBrep> {
     if !(ang > 1e-6) {
         return Err("revolve: no angle".into());
     }
-    let s = facing(s, ax, mul(ax.z, rise), false)?;
     let in_plane = dot(s.ax.z, ax.z).abs() < 1e-9 && dot(sub(ax.o, s.ax.o), s.ax.z).abs() < 1e-7;
+    // In a plane through the axis the outline may rest on it.
+    let s = onto_axis(&facing(s, ax, mul(ax.z, rise), in_plane)?, ax);
     let e = { let r = ax.split(s.centre()).1; if len(r) > 1e-6 { unit(r) } else { Ax::new(ax.o, ax.z, None).x } };
     let y = cross(ax.z, e);
     // From the second turn on, the outline must have left its own place: every shifted copy (in the
@@ -273,11 +274,98 @@ fn screw(s: Outline, ax: &Axis, ang: f64, rise: f64) -> R<GBrep> {
     let reach = s.pieces().flat_map(|p| [p.a(), p.mid(), p.b()]).map(|p| len(ax.split(p).1)).fold(0.0, f64::max) * 1.5;
     let track = Track::screw(ax.o, ax.z, e, ang, rise, reach)?;
     let end = Motion { pt: &|p| madd(add(ax.o, rotv(sub(p, ax.o), ax.z, ang)), ax.z, rise * ang), dir: &|d| rotv(d, ax.z, ang) };
-    let g = carried(&s, &[Step { track: &track, frame: Ax { o: ax.o, z: ax.z, x: e, y }, level: false }], &[&end])?;
+    let mut g = carried(&s, &[Step { track: &track, frame: Ax { o: ax.o, z: ax.z, x: e, y }, level: false }], &[&end])?;
+    along_axis(&mut g, ax)?;
     let mo = s.moments();
     let speed = |p: P3| dot(s.ax.z, madd(cross(ax.z, sub(p, ax.o)), ax.z, rise));
     let c = [speed(s.ax.o), dot(s.ax.z, cross(ax.z, s.ax.x)), dot(s.ax.z, cross(ax.z, s.ax.y))];
     finish(g, Expect { volume: Some(ang * (c[0] * mo[0] + c[1] * mo[1] + c[2] * mo[2])), apart: in_plane, off: OFF })
+}
+
+/// The edges along the axis of a screw, each of one face so far (a cap's end or the way of a
+/// corner on the axis), cut at each other's ends and joined in pairs.
+fn along_axis(g: &mut GBrep, ax: &Axis) -> R<()> {
+    let mut count = vec![0; g.edges.len()];
+    g.faces.iter().flat_map(|f| f.wires.iter().flatten()).for_each(|u| count[u.0] += 1);
+    let on = |p: P3| len(ax.split(p).1) <= TOL;
+    let own: Vec<bool> = (0..g.edges.len())
+        .map(|e| {
+            let ed = &g.edges[e];
+            count[e] == 1 && ed.curve.as_ref().is_some_and(|c| [ed.t0, 0.5 * (ed.t0 + ed.t1), ed.t1].iter().all(|&t| on(c.at(t))))
+        })
+        .collect();
+    if !own.contains(&true) {
+        return Ok(());
+    }
+    // The corners on the axis by height, one for each place.
+    let height = |g: &GBrep, v: usize| ax.split(g.verts[v].p).0;
+    let mut at: Vec<usize> = (0..own.len()).filter(|&e| own[e]).flat_map(|e| [g.edges[e].v0, g.edges[e].v1]).collect();
+    at.sort_by(|&a, &b| height(g, a).total_cmp(&height(g, b)));
+    at.dedup();
+    let mut stops: Vec<usize> = Vec::new();
+    let mut same: Vec<usize> = (0..g.verts.len()).collect();
+    for v in at {
+        match stops.last() {
+            Some(&w) if height(g, v) - height(g, w) <= 10.0 * TOL => same[v] = w,
+            _ => stops.push(v),
+        }
+    }
+    g.edges.iter_mut().for_each(|e| (e.v0, e.v1) = (same[e.v0], same[e.v1]));
+    let first = g.edges.len();
+    for w in stops.windows(2) {
+        let l = Piece::line(g.verts[w[0]].p, g.verts[w[1]].p);
+        g.edges.push(GEdge { curve: Some(l.c), t0: l.t0, t1: l.t1, v0: w[0], v1: w[1], tol: TOL, pcs: Vec::new() });
+    }
+    let mut uses = vec![0; g.edges.len()];
+    for f in 0..g.faces.len() {
+        let mut wires = std::mem::take(&mut g.faces[f].wires);
+        for w in &mut wires {
+            let mut out = Vec::new();
+            for &(e, fw) in w.iter() {
+                if e >= first || !own[e] {
+                    out.push((e, fw));
+                    continue;
+                }
+                let ed = g.edges[e].clone();
+                let place = |v: usize| stops.iter().position(|&s| s == v).ok_or("revolve: a corner off the axis");
+                let (i, j) = (place(ed.v0)?, place(ed.v1)?);
+                let (hi, hj) = (height(g, ed.v0), height(g, ed.v1));
+                // Heights grow evenly along such an edge, and so do its parameters on a wall.
+                let pc = ed.pcs.iter().find(|x| x.0 == f).map(|x| (x.1.at(ed.t0), x.1.at(ed.t1)));
+                let up = i < j;
+                let mut parts: Vec<(usize, bool)> = (i.min(j)..i.max(j)).map(|k| (first + k, fw == up)).collect();
+                if up != fw {
+                    parts.reverse();
+                }
+                for &(k, _) in &parts {
+                    uses[k] += 1;
+                    if let Some((a, b)) = pc {
+                        let d = [(b[0] - a[0]) / (hj - hi), (b[1] - a[1]) / (hj - hi)];
+                        let h = height(g, g.edges[k].v0) - hi;
+                        g.edges[k].pcs.push((f, PCurve::Line { o: [a[0] + d[0] * h, a[1] + d[1] * h], d }, None));
+                    }
+                }
+                out.extend(parts);
+            }
+            *w = out;
+        }
+        g.faces[f].wires = wires;
+    }
+    if uses[first..].iter().any(|&n| n != 0 && n != 2) {
+        return Err("revolve: the turns meet along the axis".into());
+    }
+    // Without the edges that were cut.
+    let mut new = vec![usize::MAX; g.edges.len()];
+    let mut kept = Vec::new();
+    for (e, ed) in std::mem::take(&mut g.edges).into_iter().enumerate() {
+        if if e < first { !own[e] } else { uses[e] > 0 } {
+            new[e] = kept.len();
+            kept.push(ed);
+        }
+    }
+    g.edges = kept;
+    g.faces.iter_mut().flat_map(|f| f.wires.iter_mut().flatten()).for_each(|u| u.0 = new[u.0]);
+    Ok(())
 }
 
 /// One step of a motion on a track, and the track's frame at the outline's first station.
@@ -303,6 +391,10 @@ pub(crate) fn on_track(l: &[Piece], st: &Step) -> (Vec<Rail>, Vec<Option<Wall>>)
             let t = p.tangents().0;
             if st.level && p.is_line() && t[2].abs() <= 1e-12 && t[1].abs() > 1e-6 {
                 return Some(plane(q.a(), mul(f.z, -t[1].signum()), sub(q.b(), q.a())));
+            }
+            // On the axis of a screw: only the caps and the walls beside it run there.
+            if !st.level && [p.a(), p.mid(), p.b()].iter().all(|a| a[0].hypot(a[1]) <= TOL) {
+                return None;
             }
             Some(Wall { surf: st.track.wall(p), pcs: Some([iso_v(0.0, 1.0, v0), iso_u(p.t1, 0.0, 1.0), iso_v(0.0, 1.0, v1), iso_u(p.t0, 0.0, 1.0)]) })
         })

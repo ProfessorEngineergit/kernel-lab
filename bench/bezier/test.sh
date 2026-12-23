@@ -13,5 +13,7 @@ if [ -z "${NOBUILD:-}" ]; then
 fi
 mkdir -p "$bezier/packages/kernel/src/bzk"
 cp "$here"/bezier-adapter/packages/kernel/src/bzk/*.ts "$bezier/packages/kernel/src/bzk/"
+# The adapter's own tests look for the kernel where the app ships it.
+mkdir -p "$bezier/vendor/bzk"; cp "$target/wasm32-wasip1/release/bzk_glue.wasm" "$bezier/vendor/bzk/bzk.wasm"
 export BZK_GLUE=$target/wasm32-wasip1/release/bzk_glue.wasm KERNEL=${KERNEL:-bzk}
 cd "$bezier" && npx vitest run "$@"

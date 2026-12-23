@@ -26,6 +26,27 @@ pub struct Store {
     pub file: Vec<u8>,
     pub out: Vec<f64>,
     tags: u32,
+    /// The places of described faces by hash. They stay: a caller may come back to an earlier
+    /// state of a body with the ids it was given then.
+    described: HashMap<u32, usize>,
+    /// Bodies let go of since the last description.
+    gone: Vec<Rc<GBrep>>,
+}
+
+
+impl Store {
+    /// Of a body let go of, keeps only the described faces that are not in a newer one.
+    fn shrink(&mut self, old: &Rc<GBrep>) {
+        let held = |x: &Option<Item>, f: usize| matches!(x, Some(Item::Face(g, k)) if Rc::ptr_eq(g, old) && *k == f);
+        let left: Vec<usize> = (0..old.faces.len()).filter(|&f| self.described.get(&old.faces[f].tag).is_some_and(|&i| held(&self.items[i], f))).collect();
+        if left.is_empty() || left.len() == old.faces.len() {
+            return;
+        }
+        let small = Rc::new(part(old, &left));
+        for (k, &f) in left.iter().enumerate() {
+            self.items[self.described[&old.faces[f].tag]] = Some(Item::Face(small.clone(), k));
+        }
+    }
 }
 
 thread_local! {
@@ -53,6 +74,40 @@ pub fn drop_item(id: usize) {
             *slot = None;
         }
     });
+}
+
+/// The faces of a body, for the caller to hold without disposing of them: a face nothing has
+/// changed gets the id it had in the last description, whatever body it is in now.
+pub fn put_faces(g: &Rc<GBrep>) -> Vec<f64> {
+    with(|s| {
+        let ids = (0..g.faces.len()).map(|f| {
+            let item = Some(Item::Face(g.clone(), f));
+            let id = s.described.entry(g.faces[f].tag).or_insert(s.items.len());
+            // The newest body holding it: older ones need not be kept for it.
+            if *id == s.items.len() { s.items.push(item) } else { s.items[*id] = item }
+            (*id + 1) as f64
+        });
+        let ids = ids.collect();
+        for old in std::mem::take(&mut s.gone) {
+            s.shrink(&old);
+        }
+        ids
+    })
+}
+
+/// Lets go of a shape the caller held. Described faces stay (`put_faces`).
+pub fn dispose(id: usize) {
+    let described = with(|s| match s.items.get(id.wrapping_sub(1)) {
+        Some(Some(Item::Body(g))) => {
+            s.gone.push(g.clone());
+            false
+        }
+        Some(Some(Item::Face(g, f))) => s.described.get(&g.faces[*f].tag).is_some_and(|d| d + 1 == id),
+        _ => false,
+    });
+    if !described {
+        drop_item(id);
+    }
 }
 
 pub fn count() -> usize {
