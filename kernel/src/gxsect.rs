@@ -6955,10 +6955,18 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
             let t = dot(sub(p.o, a.o), p.z) / dot(p.z, a.z);
             return Ok(Meet::Curves(vec![circle(add(a.o, mul(a.z, t)), a.z, Some(a.x), *rr)]));
         }
+        ("plane tangent to a cone", Plane(p), Cone(a, r, al)) | ("plane tangent to a cone", Cone(a, r, al), Plane(p)) => {
+            // The ruling furthest to the plane's side, or furthest against it.
+            let (sn, cs) = al.sin_cos();
+            let out = unit(sub(p.z, mul(a.z, dot(p.z, a.z))));
+            let d = [1.0, -1.0].map(|k| unit(add(mul(a.z, cs), mul(out, k * sn))));
+            let d = if dot(d[0], p.z).abs() < dot(d[1], p.z).abs() { d[0] } else { d[1] };
+            return line(madd(madd(a.o, a.z, -r / al.tan()), d, r / sn), d);
+        }
         ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Ok(Meet::Curves(Vec::new())),
         _ => {}
     }
-    if why == "torus against a surface of revolution" && !crate::budget::env_on!("BZK_NO_COAX_TORUS") {
+    if matches!(why, "torus against a surface of revolution" | "surfaces of revolution touching" | "surfaces of revolution nearly touching") && !crate::budget::env_on!("BZK_NO_COAX_TORUS") {
         if let Some(c) = coaxial_torus(sa, sb, eps)? {
             return Ok(Meet::Curves(c));
         }
@@ -7037,9 +7045,18 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
 fn coaxial_torus(sa: &Surface, sb: &Surface, eps: f64) -> Result<Option<Vec<Curve>>, String> {
     use Surface::*;
     let (ax, rr, r, other) = match (sa, sb) {
-        (Torus(a, rr, r), o) | (o, Torus(a, rr, r)) => (a, *rr, *r, o),
+        (Torus(a, rr, r), o) | (o, Torus(a, rr, r)) => (*a, *rr, *r, o),
+        // A sphere on the axis is one whose circle has its centre there.
+        (Sphere(a, r), o @ (Cyl(b, _) | Cone(b, ..))) | (o @ (Cyl(b, _) | Cone(b, ..)), Sphere(a, r)) => {
+            let q = sub(a.o, b.o);
+            if len(sub(q, mul(b.z, dot(q, b.z)))) > 0.1 * eps {
+                return Ok(None);
+            }
+            (Ax { o: a.o, ..*b }, 0.0, *r, o)
+        }
         _ => return Ok(None),
     };
+    let ax = &ax;
     // In (distance from the axis, height): the torus' circle about (rr, 0).
     let h = |p: P3| dot(sub(p, ax.o), ax.z);
     let near = |d: f64| -> Result<Option<bool>, String> {

@@ -1952,10 +1952,11 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
             return Ok(vec![result]);
         }
     }
-    let with_contact = || {
+    let with_contact = |free: bool| {
+        let _part = free.then(|| crate::budget::part(4000));
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
-        let r = overlay::boolean(a, b, op, boolean_scale(a, b));
+        let r = overlay::boolean(a, b, op, boolean_scale(a, b), free);
         EXACT_MODE.with(|m| m.set(false));
         if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
             eprintln!("boolean overlay: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
@@ -1964,7 +1965,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     };
     // Only that one knows of solids that touch themselves along an edge.
     if doubled_edges(a) || doubled_edges(b) {
-        return with_contact();
+        return with_contact(true);
     }
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
     if !crate::budget::env_on!("BZK_NOEXACT") {
@@ -1984,7 +1985,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
             if !g.iter().any(|x| touches_itself(&x.0, scale)) || touches_itself(a, scale) || touches_itself(b, scale) {
                 return Ok(g);
             }
-            with_contact()
+            with_contact(true)
         });
         match r {
             Ok(g) => return Ok(g),
@@ -2002,7 +2003,11 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         }
     }
     // Then with contact as the ordinary case.
-    match with_contact() {
+    let first = with_contact(false);
+    // Where freeform faces kept it from that: last of all, as it takes its time there.
+    let free_left = matches!(&first, Err(e) if e.contains("not elementary"));
+    let or_contact = |e: String| if free_left { with_contact(true).map_err(|_| e) } else { Err(e) };
+    match first {
         Ok(r) => return Ok(r),
         Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
         _ => {}
@@ -2079,7 +2084,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
                 }
                 // Not a question of resolution: refuse at once.
                 if e.contains("degenerate mesh contact") || e.contains("not handled") || e.contains("no parameter curve") || e.contains("boundaries of a rebuilt face touch") {
-                    return Err(e);
+                    return or_contact(e);
                 }
                 if crate::budget::debug_on() {
                     eprintln!("boolean at {rel}: {e}");
@@ -2088,7 +2093,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
             }
         }
     }
-    Err(last)
+    or_contact(last)
 }
 
 fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {

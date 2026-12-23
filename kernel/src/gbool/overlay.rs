@@ -15,7 +15,7 @@
 //! Places are the same within `eps`. Between that and `GREY` times it nothing is decided: refused.
 
 use super::*;
-use crate::gxsect::{box_of_edge, box_of_face, off_surface, surfaces_meet, FaceDomain, Meet, RayClass};
+use crate::gxsect::{box_of_edge, box_of_face, surfaces_meet, FaceDomain, Meet, RayClass};
 use std::f64::consts::TAU;
 
 const GREY: f64 = 30.0;
@@ -131,6 +131,18 @@ pub(crate) fn near_curve(c: &Curve, t0: f64, t1: f64, p: P3) -> (f64, f64) {
 enum Hits {
     All,
     At(Vec<(f64, bool)>),
+}
+
+/// The signed distance of p from a surface. A freeform one goes on flat beyond its borders: what
+/// lies on it there is on no face.
+fn off_surface(s: &Surface, p: P3) -> Option<f64> {
+    crate::gxsect::off_surface(s, p).or_else(|| {
+        let q = s.invert(p, None);
+        let (d, n) = (sub(p, s.at(q[0], q[1])), s.normal(q[0], q[1]));
+        let l = len(n);
+        let x = if l > 0.0 { dot(d, n) / l } else { len(d) };
+        x.is_finite().then_some(x)
+    })
 }
 
 fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
@@ -348,6 +360,7 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
             let turned = if dot(x.z, y.z) < 0.0 { -v } else { *v };
             dist(tip(x, p, u), tip(y, q, v)) + len(cross(x.z, y.z)) * r + (u - turned).abs() * r
         }
+        (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => return Ok(format!("{a:?}") == format!("{b:?}")),
         _ => return Ok(false),
     };
     if d <= 4.0 * eps {
@@ -360,15 +373,15 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
 }
 
 impl<'a> Overlay<'a> {
-    fn new(a: &'a GBrep, b: &'a GBrep, scale: f64) -> R<Overlay<'a>> {
+    fn new(a: &'a GBrep, b: &'a GBrep, scale: f64, free: bool) -> R<Overlay<'a>> {
         let g = [a, b];
-        for x in g.iter().flat_map(|g| &g.faces) {
-            if off_surface(&x.surf, [0.0; 3]).is_none() {
-                return Err("overlay: a face that is not elementary".into());
-            }
-        }
         let ebox = g.map(|g| g.edges.iter().map(box_of_edge).collect::<Vec<_>>());
         let fbox = g.map(|g| (0..g.faces.len()).map(|f| box_of_face(g, f)).collect::<Vec<_>>());
+        // A freeform face matters only where the other solid may reach it.
+        let reached = |s: usize, f: usize| crate::gxsect::off_surface(&g[s].faces[f].surf, [0.0; 3]).is_none() && fbox[1 - s].iter().any(|x| meets(&fbox[s][f], x, 1e-3 * scale));
+        if (!free || crate::budget::env_on!("BZK_NO_FREE_OVERLAY")) && (0..2).any(|s| (0..g[s].faces.len()).any(|f| reached(s, f))) {
+            return Err("overlay: a face that is not elementary".into());
+        }
         // The accuracy of what can meet the other solid: how far an edge elsewhere lies off its
         // faces does not matter (BZK_NO_LOCAL_TOL: of everything).
         let all = |s: usize| g[s].verts.iter().map(|v| v.tol).chain(g[s].edges.iter().map(|e| e.tol)).fold(0.0, f64::max);
@@ -506,7 +519,7 @@ impl<'a> Overlay<'a> {
                 _ => {}
             }
         }
-        note(|| format!("undecided: faces {fa}/{fb} near {last:?}"));
+        note(|| format!("undecided: faces {fa}/{fb} near {last:?}: {:?} and {:?}, edges {:?} {:?}", a.holds(last), b.holds(last), self.nearest_edge(0, fa, last, self.scale), self.nearest_edge(1, fb, last, self.scale)));
         Err("overlay: a curve along a face's boundary".into())
     }
 
@@ -620,6 +633,37 @@ impl<'a> Overlay<'a> {
         }
     }
 
+    /// Where the two curves of one pair of faces (equal cylinders on crossing axes) cross on an edge
+    /// that runs along one of them: the other one ends there.
+    fn crossed_edges(&mut self) -> R<()> {
+        let round = |s: &Surface| matches!(s, Surface::Cyl(..) | Surface::Cone(..));
+        for fa in 0..self.g[0].faces.len() {
+            for fb in 0..self.g[1].faces.len() {
+                let (ba, bb) = (self.fbox[0][fa], self.fbox[1][fb]);
+                let g = self.g;
+                let (sa, sb) = (&g[0].faces[fa].surf, &g[1].faces[fb].surf);
+                if !round(sa) || !round(sb) || !meets(&ba, &bb, self.eps) || matches!((sa, sb), (Surface::Cyl(_, p), Surface::Cyl(_, q)) if (p - q).abs() > 10.0 * self.eps) {
+                    continue;
+                }
+                if same_surface(sa, sb, mul(add(ba.0, ba.1), 0.5), 0.5 * dist(ba.0, ba.1), self.eps)? {
+                    continue;
+                }
+                let Ok(Meet::Curves(cs)) = surfaces_meet(self.dom(0, fa)?, self.dom(1, fb)?, ba, bb, self.eps, self.scale) else { continue };
+                let [a @ Curve::Ellipse { .. }, b @ Curve::Ellipse { .. }] = cs.as_slice() else { continue };
+                for (t, _) in curves_meet(a, (0.0, TAU), b, (0.0, TAU), self.eps)? {
+                    let p = a.at(t);
+                    let near = [(0, fa), (1, fb)].map(|(s, f)| self.nearest_edge(s, f, p, self.eps).filter(|x| x.0 <= self.eps));
+                    if let [Some(x), Some(y)] = near {
+                        let v = self.shared(p)?;
+                        self.cut(0, x.1, x.2, v);
+                        self.cut(1, y.1, y.2, v);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Corners of each solid on edges of its own: it touches itself there.
     fn own_corners(&mut self) {
         for s in 0..2 {
@@ -665,6 +709,7 @@ impl<'a> Overlay<'a> {
         for s in 0..2 {
             let o = 1 - s;
             for e in 0..self.g[s].edges.len() {
+                crate::budget::check("overlay")?;
                 let ed = &self.g[s].edges[e];
                 let (Some(be), Some(c)) = (self.ebox[s][e], &ed.curve) else { continue };
                 for f in 0..self.g[o].faces.len() {
@@ -879,6 +924,7 @@ impl<'a> Overlay<'a> {
                 if same_surface(sa, sb, c, 0.5 * dist(ba.0, ba.1), self.eps)? {
                     continue;
                 }
+                crate::budget::check("overlay")?;
                 let cand: Vec<usize> = on[0][fa].iter().copied().filter(|v| on[1][fb].binary_search(v).is_ok()).collect();
                 let flat = |s: &Surface| matches!(s, Surface::Plane(_));
                 // Two planes meet in a line, which has no loops.
@@ -1370,14 +1416,16 @@ struct Kept {
     copy: usize,
 }
 
-pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec<BooleanResult>> {
+/// `free`: also where freeform faces are met, which takes longer.
+pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool) -> R<Vec<BooleanResult>> {
     if !on() {
         return Err("overlay: off".into());
     }
-    let mut o = Overlay::new(a, b, scale)?;
+    let mut o = Overlay::new(a, b, scale, free)?;
     o.own_corners();
     o.corners()?;
     o.crossings()?;
+    o.crossed_edges()?;
     o.missed_corners();
     let mut ps = [o.pieces(0)?, o.pieces(1)?];
     o.doubles(&ps);

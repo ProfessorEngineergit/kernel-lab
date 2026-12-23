@@ -39,6 +39,22 @@ pub fn guard() -> Guard {
     Guard { owner }
 }
 
+/// A nearer deadline while it lives, for a way that need not take all the time there is.
+pub struct Part(Option<Instant>);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        DEADLINE.with(|d| d.set(self.0));
+    }
+}
+
+pub fn part(ms: u64) -> Part {
+    let old = DEADLINE.with(|d| d.get());
+    let new = Instant::now() + Duration::from_millis(ms);
+    DEADLINE.with(|d| d.set(Some(old.map_or(new, |t| t.min(new)))));
+    Part(old)
+}
+
 /// Err once the deadline has passed.
 pub fn check(what: &str) -> Result<(), String> {
     match DEADLINE.with(|d| d.get()) {
