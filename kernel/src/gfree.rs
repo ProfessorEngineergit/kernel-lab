@@ -11,6 +11,8 @@
 //! close, where a small pair holds no point although its spheres overlap deeply, or where the
 //! work would grow too large.
 
+mod nodes;
+
 use crate::gbool::{duv, surf_surf, xtangent};
 use crate::geom::*;
 use crate::gxsect::{dbg, Comp};
@@ -970,7 +972,7 @@ pub(crate) fn foot_within(s: &Surface, cover: &FaceCover, p: P3, band: f64) -> O
 /// surfaces share, or next to a curve traced from such a point; one that ends in none of these
 /// refuses. None: refused; Some(None): a surface without such pieces.
 #[allow(clippy::too_many_arguments)]
-fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usize, scale: f64) -> Option<Option<Vec<Comp>>> {
+fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usize, nodes: &mut Nodes, scale: f64) -> Option<Option<Vec<Comp>>> {
     let (Some(pa), Some(pb)) = (&ca.pieces, &cb.pieces) else { return Some(None) };
     let (ba, bb, ta, tb) = (ca.b, cb.b, ca.t, cb.t);
     let hmax = 1e-2 * scale;
@@ -990,6 +992,21 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
     }
     let mut work = 0usize;
     let mut comps: Vec<Comp> = Vec::new();
+    for i in 0..nodes.known.len() {
+        for k in 0..nodes.known[i].rays.len() {
+            if std::mem::replace(&mut nodes.known[i].rays[k].1, true) {
+                continue;
+            }
+            let Some(mut pts) = nodes::leave(sa, sb, &nodes.known[i], k, scale) else { return dbg("a branch lost after a point of contact") };
+            let x = pts.pop().unwrap();
+            let sign = xtangent(sa, sb, x.1, x.2).map_or(0.0, |t| dot(t, nodes.known[i].rays[k].0).signum());
+            match trace_to(sa, sb, ta, tb, x, sign, hmax, None, nodes, scale) {
+                Ok((on, _)) => pts.extend(on),
+                Err(why) => return dbg(why),
+            }
+            comps.push(Comp { pts, closed: false });
+        }
+    }
     // Pairs are split down to the leaf size first; a leaf gives a seed, lies next to a curve
     // already traced, or is split on, down to where the surfaces count as touching.
     let last = 1e-6 * scale;
@@ -1030,6 +1047,9 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                 continue;
             }
             let (qa, qb) = (x.mid(), y.mid());
+            if nodes.known.iter().any(|n| [sa.at(qa[0], qa[1]), sb.at(qb[0], qb[1])].iter().all(|q| dist(*q, n.p) + rx.max(ry) < 0.9 * nodes::REACH * scale)) {
+                continue;
+            }
             let pad = |b: [f64; 4]| [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
             if let Some((ua, ub, p)) = seed(sa, sb, qa, qb, scale) {
                 let here = inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b));
@@ -1040,14 +1060,14 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                 }
                 if here && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !known {
                     let s = (p, ua, ub);
-                    let (fw, closed) = match trace(sa, sb, ta, tb, s, 1.0, hmax, Some(p), scale) {
+                    let (fw, closed) = match trace_to(sa, sb, ta, tb, s, 1.0, hmax, Some(p), nodes, scale) {
                         Ok(r) => r,
                         Err(why) => return dbg(why),
                     };
                     let pts = if closed {
                         fw
                     } else {
-                        let (bw, _) = match trace(sa, sb, ta, tb, s, -1.0, hmax, None, scale) {
+                        let (bw, _) = match trace_to(sa, sb, ta, tb, s, -1.0, hmax, None, nodes, scale) {
                             Ok(r) => r,
                             Err(why) => return dbg(why),
                         };
@@ -1066,6 +1086,7 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                 }
             }
             if rx <= last && ry <= last {
+                nodes.stuck = Some((qa, qb));
                 if dbgv {
                     eprintln!("free touch: {c:?} params {:?} {:?} normals {:?} {:?}", qa, qb, unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
                 }
@@ -1173,13 +1194,16 @@ impl Comp {
 
 /// Two branches that come close: refused. Beyond the faces' boxes (a branch runs on to just
 /// outside them) it does not matter.
-fn branches_clear(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], comps: &[Comp], scale: f64) -> Option<()> {
+fn branches_clear(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], comps: &[Comp], nodes: &[nodes::Node], scale: f64) -> Option<()> {
     let gap = 1e-3 * scale;
     for i in 0..comps.len() {
         for j in i + 1..comps.len() {
             for x in &comps[i].pts {
                 let pad = |b: [f64; 4]| [0.05 * (b[2] - b[0]), 0.05 * (b[3] - b[1])];
                 if !crate::budget::env_on!("BZK_NO_CLEAR_INSIDE") && !(inside(ba, x.1, pad(ba)) && inside(bb, x.2, pad(bb))) {
+                    continue;
+                }
+                if nodes.iter().any(|n| dist(n.p, x.0) < 2e-2 * scale) {
                     continue;
                 }
                 if comps[j].off(x.0) < gap {
@@ -1222,6 +1246,19 @@ const ROUND: usize = 28;
 /// its box (that point included) or the curve returns to `close` (closed: true).
 #[allow(clippy::too_many_arguments)]
 fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2), sign: f64, hmax: f64, close: Option<P3>, scale: f64) -> Result<(Vec<(P3, P2, P2)>, bool), &'static str> {
+    trace_to(sa, sb, ba, bb, x, sign, hmax, close, &mut Nodes::default(), scale)
+}
+
+/// Points in which the surfaces touch, as far as known; where following a curve got stuck.
+#[derive(Default)]
+struct Nodes {
+    known: Vec<nodes::Node>,
+    stuck: Option<(P2, P2)>,
+}
+
+/// `trace`, which ends at a point in which the surfaces touch as well.
+#[allow(clippy::too_many_arguments)]
+fn trace_to(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2), sign: f64, hmax: f64, close: Option<P3>, nodes: &mut Nodes, scale: f64) -> Result<(Vec<(P3, P2, P2)>, bool), &'static str> {
     let mut out = vec![x];
     let mut h = hmax;
     let mut t = xtangent(sa, sb, x.1, x.2).ok_or("surfaces tangent at a seed")?;
@@ -1230,6 +1267,21 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
     let limit = 4e3 * scale;
     loop {
         let (p, ua, ub) = *out.last().unwrap();
+        let mut least = 0.05;
+        if !nodes.known.is_empty() {
+            if let Some((i, k)) = nodes::ahead(&nodes.known, p, t, scale) {
+                let n = &mut nodes.known[i];
+                out.extend(nodes::arrive(sa, sb, n, (p, ua, ub), scale).ok_or("a branch lost before a point of contact")?);
+                n.rays[k].1 = true;
+                return Ok((out, false));
+            }
+            // Slowly near one, where the surfaces are nearly tangent.
+            let d = nodes.known.iter().map(|n| dist(n.p, p)).fold(f64::INFINITY, f64::min);
+            h = h.min((0.3 * d).max(0.2 * nodes::REACH * scale));
+            if d < 0.1 * scale {
+                least = 1e-3;
+            }
+        }
         if let Some(c) = close {
             let d = sub(c, p);
             if out.len() > ROUND && len(d) <= 1.2 * h && dot(d, t) > 0.5 * len(d) {
@@ -1239,6 +1291,9 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
                 // The last piece turns too much for one step.
                 h = 0.5 * len(d);
             }
+        }
+        if h < 1e-6 * scale {
+            nodes.stuck = Some((ua, ub));
         }
         if travelled > limit || out.len() > 200_000 {
             return Err("a freeform intersection too long to trace");
@@ -1263,7 +1318,8 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
                 // Near tangency the curve is ill-conditioned: refused.
                 let (na, nb) = (unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
                 let sn = len(cross(na, nb));
-                if sn < 0.05 {
+                if sn < least {
+                    nodes.stuck = Some((qa, qb));
                     return Err("freeform surfaces nearly tangent along their intersection");
                 }
                 // Where two branches pass each other closely the surfaces are nearly parallel, and
@@ -1333,11 +1389,29 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
     let _ = tau;
     let (ba, bb, ta, tb) = (ca.b, cb.b, ca.t, cb.t);
     if hull_ssi_on() {
-        if let Some(comps) = hull_ssi(sa, sb, ca, cb, if first { 20_000 } else { 200_000 }, scale)? {
+        let mut nodes = Nodes::default();
+        let cap = if first { 20_000 } else { 200_000 };
+        let with_nodes = !first && crate::gxsect::NODES.with(|x| x.get()) && !crate::budget::env_on!("BZK_NO_CONTACT_NODES");
+        let mut found = hull_ssi(sa, sb, ca, cb, cap, &mut nodes, scale);
+        // Once more from each point of contact in whose way it was.
+        while found.is_none() && with_nodes && nodes.known.len() < 16 {
+            let Some((qa, qb)) = nodes.stuck.take() else { break };
+            let Some(n) = nodes::node(sa, sb, qa, qb, scale) else { break };
+            if nodes.known.iter().any(|m| dist(m.p, n.p) < nodes::REACH * scale) {
+                break;
+            }
+            if crate::budget::debug_on() {
+                eprintln!("surfaces touch at {:?}, branches along {:?}", n.p, n.rays);
+            }
+            nodes.known.push(n);
+            nodes.known.iter_mut().for_each(|n| n.rays.iter_mut().for_each(|r| r.1 = false));
+            found = hull_ssi(sa, sb, ca, cb, cap, &mut nodes, scale);
+        }
+        if let Some(comps) = found? {
             if first && !comps.is_empty() && (ca.seam || cb.seam) {
                 return dbg("a closed surface without a period");
             }
-            branches_clear(sa, sb, ba, bb, &comps, scale)?;
+            branches_clear(sa, sb, ba, bb, &comps, &nodes.known, scale)?;
             return Some(comps);
         }
         if crate::budget::debug_on() {
@@ -1434,7 +1508,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
             return dbg("a freeform seed off every traced branch");
         }
     }
-    branches_clear(sa, sb, ba, bb, &comps, scale)?;
+    branches_clear(sa, sb, ba, bb, &comps, &[], scale)?;
     if crate::budget::debug_on() {
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }

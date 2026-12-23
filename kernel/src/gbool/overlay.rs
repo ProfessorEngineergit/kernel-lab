@@ -105,6 +105,33 @@ fn note(s: impl Fn() -> String) {
     }
 }
 
+/// The sine of the angle between two surfaces at a point.
+fn flatness(sa: &Surface, sb: &Surface, q: P3) -> f64 {
+    let m = |s: &Surface| {
+        let uv = s.invert(q, None);
+        unit(s.normal(uv[0], uv[1]))
+    };
+    len(cross(m(sa), m(sb)))
+}
+
+/// Whether a branch that ends a little before a point in which the surfaces touch goes on to it:
+/// following it stops where they are too flat to each other.
+fn runs_into(sa: &Surface, sb: &Surface, c: &crate::gxsect::Comp, last: bool, p: P3, scale: f64) -> bool {
+    let n = c.pts.len();
+    if n < 3 || crate::budget::env_on!("BZK_NO_RUNS_INTO") {
+        return false;
+    }
+    let (e, before) = if last { (c.pts[n - 1].0, c.pts[n - 2].0) } else { (c.pts[0].0, c.pts[1].0) };
+    let gap = sub(p, e);
+    let l = len(gap);
+    if l > 1e-3 * scale {
+        return false;
+    }
+    // Straight on, and as flat as it gets there only.
+    let on = unit(sub(e, before));
+    dot(on, gap) > 0.98 * l && flatness(sa, sb, p) < 1e-6 && flatness(sa, sb, e) < 0.05
+}
+
 /// Distance from p to the part [t0, t1] of a curve, and where.
 pub(crate) fn near_curve(c: &Curve, t0: f64, t1: f64, p: P3) -> (f64, f64) {
     let mut t = c.project(p, None);
@@ -200,20 +227,22 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
         }
         0.5 * (a + b)
     };
-    // The least distance between samples on one side.
-    let lowest = |mut a: f64, mut b: f64| {
+    // Where the curve comes nearest between samples on one side (`up`: the positive one), or goes
+    // furthest through.
+    let lowest = |up: bool, mut a: f64, mut b: f64| {
+        let f = |t: f64| if up { f(t) } else { -f(t) };
         let r = 0.618_033_988_749_894_9;
         let (mut x, mut y) = (b - r * (b - a), a + r * (b - a));
-        let (mut fx, mut fy) = (f(x).abs(), f(y).abs());
+        let (mut fx, mut fy) = (f(x), f(y));
         for _ in 0..80 {
             if fx < fy {
                 (b, y, fy) = (y, x, fx);
                 x = b - r * (b - a);
-                fx = f(x).abs();
+                fx = f(x);
             } else {
                 (a, x, fx) = (x, y, fy);
                 y = a + r * (b - a);
-                fy = f(y).abs();
+                fy = f(y);
             }
         }
         // Where it is level, which tells the place better than the least value does.
@@ -229,6 +258,24 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
             }
             t -= d;
         }
+        // Flatter than a parabola there (a curve touching the line in which two surfaces touch):
+        // the middle between two places of the same height tells it better than the bottom.
+        let h = 1e-3 * w;
+        if t - 8.0 * h >= t0 && t + 8.0 * h <= t1 && !crate::budget::env_on!("BZK_NO_FLAT_TOUCH") {
+            let rise = |h: f64| f(t - h) + f(t + h) - 2.0 * f(t);
+            if rise(h) > 0.0 && rise(2.0 * h) > 10.0 * rise(h) {
+                let level = f(t) + 0.5 * rise(4.0 * h);
+                let reach = |dir: f64| {
+                    let (mut a, mut b) = (0.0, 8.0 * h);
+                    for _ in 0..60 {
+                        let m = 0.5 * (a + b);
+                        if f(t + dir * m) < level { a = m } else { b = m }
+                    }
+                    a
+                };
+                t += 0.5 * (reach(1.0) - reach(-1.0));
+            }
+        }
         t
     };
     let mut out = Vec::new();
@@ -241,7 +288,13 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
         } else if j > i + 1 {
             let k = (i + 1..j).min_by(|&p, &q| fs[p].abs().partial_cmp(&fs[q].abs()).unwrap()).unwrap();
             let (l, h) = (k.saturating_sub(1), (k + 1).min(ts.len() - 1));
-            let t = if l < k && k < h { lowest(ts[l], ts[h]) } else { ts[k] };
+            let up = fs[i] > 0.0;
+            let t = if l < k && k < h { lowest(up, ts[l], ts[h]) } else { ts[k] };
+            if (if up { f(t) } else { -f(t) }) < -eps {
+                out.push((root(ts[i], t), false));
+                out.push((root(t, ts[j]), false));
+                continue;
+            }
             out.push((if f(t).abs() <= eps { t } else { ts[k] }, true));
         }
     }
@@ -259,7 +312,7 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
             if !same(if a == ts[i] { h } else { l }) {
                 continue;
             }
-            let t = lowest(a, b);
+            let t = lowest(fs[i] > 0.0, a, b);
             if g(t) < -eps {
                 out.push((root(a, t), false));
                 out.push((root(t, b), false));
@@ -267,7 +320,7 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
                 out.push((t, true));
             }
         }
-        let t = lowest(ts[l], ts[h]);
+        let t = lowest(fs[i] > 0.0, ts[l], ts[h]);
         if same(l) && same(h) && g(t).abs() <= eps {
             out.push((t, true));
         }
@@ -902,6 +955,14 @@ impl<'a> Overlay<'a> {
                         // The face's cut there would need an edge of its own.
                         let here = x.round[s].get(&x.first[s][i]);
                         if !here.map_or(&[ps[s][i].e][..], |r| &r[..]).iter().any(|&e| x.ef[s][e].iter().any(|y| y.0 == f[s])) && !matches!(ps[s][i].along, Along::Face(o) if o == f[1 - s]) {
+                            // Unless it does not run in the face at all: the edge bounds others there.
+                            if !x.in_both(f[0], f[1], &mut PLACES.iter().map(|q| Ok(c.at(t0 + (t1 - t0) * q))))? {
+                                return Ok(true);
+                            }
+                            note(|| {
+                                let on: Vec<_> = x.ef[s][ps[s][i].e].iter().map(|y| (y.0, &x.g[s].faces[y.0].surf)).collect();
+                                format!("touching itself: solid {s} edge {} {:?} -> {:?} of faces {on:?} along the cut of {f:?}, {:?} and {:?}", ps[s][i].e, x.v[v0].p, x.v[v1].p, x.g[0].faces[f[0]].surf, x.g[1].faces[f[1]].surf)
+                            });
                             return Err("overlay: a solid touches itself along a cut".into());
                         }
                         return Ok(true);
@@ -1060,6 +1121,7 @@ impl<'a> Overlay<'a> {
         for &v in &cand {
             let p = self.v[v].p;
             let mut best = (f64::INFINITY, 0, 0.0, 0.0);
+            let mut each = vec![(f64::INFINITY, 0.0); cs.len()];
             for (i, c) in cs.iter().enumerate() {
                 let m = c.pts.len();
                 for k in 0..if c.closed { m } else { m - 1 } {
@@ -1068,6 +1130,9 @@ impl<'a> Overlay<'a> {
                     let l = dot(d, d);
                     let t = if l > 0.0 { (dot(sub(p, x), d) / l).clamp(0.0, 1.0) } else { 0.0 };
                     let r = dist(add(x, mul(d, t)), p);
+                    if r < each[i].0 {
+                        each[i] = (r, k as f64 + t);
+                    }
                     if r < best.0 {
                         best = (r, i, k as f64 + t, l.sqrt());
                     }
@@ -1082,10 +1147,11 @@ impl<'a> Overlay<'a> {
                 return Err("overlay: a vertex off the curve in which its faces meet".into());
             }
             // A branch is given in parts where it leaves the box of parameters or crosses another:
-            // the vertex can be the end of several.
+            // the vertex can be the end of several. Where the surfaces touch, two go through it.
+            let crossing = flatness(sa, sb, p) < 1e-6 && !crate::budget::env_on!("BZK_NO_CROSSING_BRANCHES");
             for (i, c) in cs.iter().enumerate() {
-                let near = |k: usize| !c.closed && dist(c.pts[k].0, p) <= self.slack(sa, sb, p);
                 let last = c.pts.len() - 1;
+                let near = |k: usize| !c.closed && (dist(c.pts[k].0, p) <= self.slack(sa, sb, p) || runs_into(sa, sb, c, k == last, p, scale));
                 if near(0) {
                     at[i].push((0.0, v));
                 }
@@ -1094,6 +1160,8 @@ impl<'a> Overlay<'a> {
                 }
                 if i == best.1 && !near(0) && !near(last) {
                     at[i].push((best.2, v));
+                } else if crossing && !near(0) && !near(last) && each[i].0 <= 10.0 * self.eps {
+                    at[i].push((each[i].1, v));
                 }
             }
         }

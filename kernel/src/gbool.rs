@@ -730,7 +730,7 @@ fn solve3(m: [[f64; 3]; 3], r: P3) -> Option<P3> {
     Some([x, y, z])
 }
 
-fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+pub(crate) fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
     for c in 0..4 {
         let mut piv = c;
         for r in c + 1..4 {
@@ -3599,6 +3599,9 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             wid = wid.max(pb.iter().map(|&q| dist(p, q)).fold(f64::INFINITY, f64::min));
         }
         if wid < 10.0 * ea.tol.max(eb.tol) {
+            if crate::budget::debug_on() {
+                eprintln!("sliver {wid:e} wide on {surf:?}: edges with tolerance {:e} and {:e}, {:?} from {:?} to {:?}, {:?}", ea.tol, eb.tol, ca, ca.at(ea.t0), ca.at(ea.t1), cb);
+            }
             return Err("boolean: a sliver face within its edges' tolerance".into());
         }
     }
