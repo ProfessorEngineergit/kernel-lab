@@ -1393,9 +1393,18 @@ impl<'a> FDom<'a> {
                 uv[1] = vmin + (uv[1] - vmin).rem_euclid(TAU);
             }
         }
-        let ks: &[f64] = if self.period.is_some() { &[0.0, -1.0, 1.0] } else { &[0.0] };
+        // Every turn the boundary's parameters reach: a thread's face runs over many, and may lie
+        // several turns off the point's own.
+        let mut ks: Vec<f64> = if self.period.is_some() { vec![0.0, -1.0, 1.0] } else { vec![0.0] };
+        if let (Some(w), false) = (self.period, crate::budget::env_on!("BZK_NO_FAR_TURNS")) {
+            let (lo, hi) = self.ubox.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, x| (m.0.min(x.3[0]), m.1.max(x.3[2])));
+            if lo <= hi && hi - lo < 1e4 * w {
+                let (a, b) = (((lo - uv[0]) / w).ceil() as i64, ((hi - uv[0]) / w).floor() as i64);
+                ks.extend((a..=b).filter(|k| k.abs() > 1).map(|k| k as f64));
+            }
+        }
         let mut first = None;
-        for &k in ks {
+        for k in ks {
             let q = [uv[0] + k * self.period.unwrap_or(0.0), uv[1]];
             // Parity of crossings of the ray from q towards +u (the rule of point_in), over the
             // runs whose box the ray meets.
@@ -3777,12 +3786,25 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                 if crate::budget::debug_on() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
                     if crate::budget::env_on!("BZK_DEBUG_POLY") {
-                        eprintln!("poly b: {:?}", db.polys);
+                        eprintln!("poly a: {:?}\npoly b: {:?}", da.polys, db.polys);
+                        for (sd, f) in [(0usize, fa), (1, fb)] {
+                            for &(e, fw) in solids[sd].faces[f].wires.iter().flatten() {
+                                let ed = &solids[sd].edges[e];
+                                eprintln!("bounds: side {sd} face {f} edge {e} {fw} {:?} -> {:?} mid {:?} tol {:e} {:?}", solids[sd].verts[ed.v0].p, solids[sd].verts[ed.v1].p, ed.curve.as_ref().map(|c| c.at(0.5 * (ed.t0 + ed.t1))), ed.tol, ed.curve.as_ref().map(std::mem::discriminant));
+                            }
+                        }
                     }
                     for (nm, dm) in [("a", da), ("b", db)] {
                         eprintln!("unpaired dom {nm}: {:?}", dm.polys.iter().map(|q| (q.len(), q.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, x| [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[0]), b[3].max(x[1])]))).collect::<Vec<_>>());
                     }
                     eprintln!("unpaired: pair {fa}/{fb} closed {} span {span}: {:?}", c.closed, (0..n).map(|i| (list[i].0, evs[list[i].1].side, evs[list[i].1].edge, used[i], want(list[i].1), evs[list[i].1].p)).collect::<Vec<_>>());
+                    let ch = |d: &FDom, s: &Surface, t: f64| match at(t).and_then(|x| d.classify(s, x.0, margin)) { Some((true, _)) => 'x', Some(_) => '.', None => '?' };
+                    for (nm, d, s) in [("a", da, sa), ("b", db, sb)] {
+                        eprintln!("  along {nm}: {}", (0..=120).map(|k| ch(d, s, span * k as f64 / 120.0)).collect::<String>());
+                    }
+                    for (k, e) in evs.iter().enumerate() {
+                        eprintln!("  crossing {k}: side {} edge {} at {:?}, on the branch {}", e.side, e.edge, e.p, list.iter().any(|x| x.1 == k));
+                    }
                     for i in 0..mi {
                         let (t0, _) = list[i];
                         let t1 = if c.closed && i + 1 == n { list[0].0 + span } else { list[(i + 1) % n].0 };
