@@ -3742,6 +3742,18 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     arcs.push(XArc { fa, fb, curve: Curve::Line { p: [0.0; 3], d: [1.0, 0.0, 0.0] }, t0: 0.0, t1: 0.0, ends: Some((k0, k1)), samples: Some(xs), hint });
                 }
             }
+            let want = |k: usize| {
+                let e = &evs[k];
+                if e.side == 2 {
+                    // A crossing of two curves: both pieces of each curve end there.
+                    return 2u8;
+                }
+                if e.side == 3 {
+                    return 1u8;
+                }
+                let f = if e.side == 0 { fa } else { fb };
+                solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
+            };
             if !c.closed {
                 // Before the first and after the last crossing the branch is outside a face.
                 // A branch cut where it leaves a face ends at that face's boundary: there the
@@ -3751,7 +3763,11 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                         continue;
                     }
                     let (ta, tb) = if se < sm { (se, 2.0 * sm - se) } else { (2.0 * sm - se, se) };
-                    if piece_in(&|t| at(t).map(|x| x.0), ta, tb).or_else(|| dbg("a branch end near a face boundary"))? {
+                    // Undecided (the branch runs on beside the boundary): outside where the piece
+                    // on the crossing's other side is the one inside.
+                    let ends = |i: usize| evs[list[i].1].side < 2 && want(list[i].1) == 1 && used[i] == 1 && !crate::budget::env_on!("BZK_NO_END_BY_PAIR");
+                    let known = if se < sm { ends(0) } else { ends(n - 1) };
+                    if piece_in(&|t| at(t).map(|x| x.0), ta, tb).or(if known { Some(false) } else { None }).or_else(|| dbg("a branch end near a face boundary"))? {
                         if crate::budget::debug_on() {
                             let q = at(se)?.0;
                             for (s, f) in [(0usize, fa), (1, fb)] {
@@ -3770,18 +3786,6 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     }
                 }
             }
-            let want = |k: usize| {
-                let e = &evs[k];
-                if e.side == 2 {
-                    // A crossing of two curves: both pieces of each curve end there.
-                    return 2u8;
-                }
-                if e.side == 3 {
-                    return 1u8;
-                }
-                let f = if e.side == 0 { fa } else { fb };
-                solids[e.side as usize].faces[f].wires.iter().flatten().filter(|x| x.0 == e.edge).count() as u8
-            };
             if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
                 if crate::budget::debug_on() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
