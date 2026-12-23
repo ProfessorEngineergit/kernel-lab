@@ -1368,6 +1368,17 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
                 dir = unit(tm);
             }
             let Some((ua, ub, p)) = surf_surf(fa, fb, ga, gb, g, dir, scale) else {
+                // At an end where the surfaces touch but for a rounding of the file they need not meet at
+                // all: the piece as it is, where it keeps within the tolerance of both.
+                let keeps = |s: f64| {
+                    let q = hermite3(a.p, a.d, b.p, b.d, h, s);
+                    let qa = hermite2(a.ua, duv(fa, a.ua, a.d), b.ua, duv(fa, b.ua, b.d), h, s);
+                    let qb = hermite2(a.ub, duv(fb, a.ub, a.d), b.ub, duv(fb, b.ub, b.d), h, s);
+                    dist(fa.at(qa[0], qa[1]), q).max(dist(fb.at(qb[0], qb[1]), q)) <= tol
+                };
+                if (i == 0 || i + 2 == xs.len()) && (1..8).all(|k| keeps(k as f64 / 8.0)) && !crate::budget::env_on!("BZK_NO_TOUCH_END") {
+                    continue;
+                }
                 if crate::budget::debug_on() {
                     eprintln!("lost: piece {i}/{} h {h:e} a {:?} {:?} {:?} b {:?} {:?} {:?} fa {fa:?} fb {fb:?}", xs.len(), a.p, a.ua, a.ub, b.p, b.ua, b.ub);
                 }
@@ -1440,7 +1451,16 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
             refit.insert(i + k, false);
         }
     }
-    let ts = params(&xs);
+    Ok(edge_through(fa, fb, &xs, n_in))
+}
+
+/// The edge through samples with their tangents, as cubic pieces, with its largest distance from
+/// both surfaces.
+pub(crate) fn edge_through(fa: &Surface, fb: &Surface, xs: &[XS], n_in: usize) -> XEdge {
+    let mut ts = vec![0.0];
+    for w in xs.windows(2) {
+        ts.push(ts.last().unwrap() + dist(w[0].p, w[1].p));
+    }
     let n = xs.len() - 1;
     if crate::budget::env_on!("BZK_EDGESTAT") {
         eprintln!("build_edge: {n_in} samples in, {n} pieces, length {:.4}, surfaces {:?} / {:?}", ts[n], std::mem::discriminant(fa), std::mem::discriminant(fb));
@@ -1484,7 +1504,7 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
     bp.push(p3[3 * n]);
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
     let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
-    Ok(XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev })
+    XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev }
 }
 
 // ------------------------------------------------------------------ point in solid

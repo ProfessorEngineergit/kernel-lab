@@ -1,7 +1,7 @@
 /**
  * Runs every case on one driver, checks each result and appends one JSON line per case.
  *
- *   node src/run.ts --driver occt-wasm [--filter regex] [--source constructed|nist|abc]
+ *   node src/run.ts --driver occt-wasm [--filter regex] [--ids file] [--source constructed|nist|abc]
  *                   [--out results/x.jsonl] [--reps 5] [--budget 1000] [--timeout 60000] [--resume]
  *
  * --resume keeps the rows already in the output file (of the same build) and runs the rest.
@@ -19,6 +19,7 @@ const { values: args } = parseArgs({
   options: {
     driver: { type: 'string', default: 'occt-wasm' },
     filter: { type: 'string' },
+    ids: { type: 'string' },
     source: { type: 'string' },
     category: { type: 'string' },
     out: { type: 'string' },
@@ -40,6 +41,10 @@ writeFileSync(out, kept.map((l) => l + '\n').join(''));
 
 let cases: Case[] = await allCases();
 if (args.filter) cases = cases.filter((c) => new RegExp(args.filter!).test(c.id));
+if (args.ids) {
+  const ids = new Set(readFileSync(args.ids, 'utf8').split(/\s+/));
+  cases = cases.filter((c) => ids.has(c.id));
+}
 if (args.source) cases = cases.filter((c) => c.source === args.source);
 if (args.category) cases = cases.filter((c) => c.category === args.category);
 

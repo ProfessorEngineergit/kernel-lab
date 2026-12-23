@@ -144,7 +144,11 @@ fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
     }
     let (scale, tol) = sizes(g);
     let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
-    crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true)).or(r)
+    let w = crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true));
+    if let (Err(e), true) = (&w, debug()) {
+        eprintln!("over slight turns: {e}");
+    }
+    w.or(r)
 }
 
 fn wide_turns() -> bool {
@@ -839,10 +843,13 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
         for (e, fw) in uses_e {
             let re = &out.edges[e];
             let c = re.curve.as_ref().unwrap();
+            // Edges that meet a little beside their faces' common line put the blend beside its lines.
+            let mut off = 0.0f64;
             let pc = match &surf {
                 Surface::Plane(_) => PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] },
                 s => {
-                    let pc = crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, None).0;
+                    let (pc, dev) = crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, None);
+                    off = dev;
                     // The blend spans u in [0, pi]: keep its boundary there, off the seam's far side.
                     let mid = pc.at(0.5 * (re.t0 + re.t1))[0];
                     if mid > 1.5 * std::f64::consts::PI {
@@ -861,6 +868,15 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
             if let Surface::Plane(ax) = &surf {
                 let dev = [re.t0, re.t1].map(|t| dot(sub(c.at(t), ax.o), ax.z).abs()).into_iter().fold(0.0, f64::max);
                 out.edges[e].tol = out.edges[e].tol.max(1.5 * dev);
+            }
+            if off > out.edges[e].tol {
+                if off > 100.0 * tol {
+                    return Err("blend: an edge lies beside its faces' common line".into());
+                }
+                out.edges[e].tol = 1.5 * off;
+                for v in [v0, v1] {
+                    out.verts[v].tol = out.verts[v].tol.max(1.5 * off);
+                }
             }
             uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
         }
@@ -1237,7 +1253,7 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
                 let on = |s: &Surface| format!("{s:?}").chars().take(150).collect::<String>();
                 eprintln!("end cut at {l} of {q0:?} to {q1:?}, along {w0} to {w1}: x {x} off {:e} rate {:e}, {} with {}", f(x), (f(x + h) - f(x - h)) / (2.0 * h), on(blend), on(gs));
             }
-            return Err("blend: the blend surface does not cross the end face cleanly".into());
+            return along_wall(blend, pt, (w0, w1), gs, h0, scale).ok_or_else(|| "blend: the blend surface does not cross the end face cleanly".into());
         }
         w = x;
         pts.push(pt(l, x));
@@ -1254,11 +1270,88 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
         let along = sub(pts[(k + 1).min(pts.len() - 1)], pts[k.saturating_sub(1)]);
         let t = cross(blend.normal(ua[0], ua[1]), gs.normal(ub[0], ub[1]));
         let lt = len(t);
-        let d = if lt < 1e-12 { unit(along) } else if dot(t, along) < 0.0 { mul(t, -1.0 / lt) } else { mul(t, 1.0 / lt) };
+        let d = if lt < 1e-9 { touch_tangent(blend, ua, gs, ub, along).unwrap_or(unit(along)) } else if dot(t, along) < 0.0 { mul(t, -1.0 / lt) } else { mul(t, 1.0 / lt) };
         xs.push(XS { p, ua, ub, d });
     }
     let tol = 1e-7_f64.max(1e-10 * scale);
     crate::gbool::build_edge(blend, gs, xs, tol, scale).map_err(|e| format!("blend: {e}"))
+}
+
+/// The end of a blend that runs into its wall without a bend (an older round of the same size): between
+/// the ends of both contact lines the two are one surface, and any line across serves. None
+/// where they part by more than ten tolerances there; the edge's own tolerance covers the rest.
+fn along_wall(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), gs: &Surface, h0: P2, scale: f64) -> Option<crate::gbool::XEdge> {
+    if std::env::var_os("BZK_NO_BLEND_ALONG_WALL").is_some() {
+        return None;
+    }
+    let tol = 1e-7_f64.max(1e-10 * scale);
+    let at = |l: f64| pt(l, w0 + (w1 - w0) * l);
+    let mut n = 16;
+    while n <= 1024 {
+        let (mut ha, mut hb) = (blend.invert(at(0.0), None), h0);
+        let xs: Vec<crate::gbool::XS> = (0..=n)
+            .map(|k| {
+                let l = k as f64 / n as f64;
+                let p = at(l);
+                ha = blend.invert(p, Some(ha));
+                hb = gs.invert(p, Some(hb));
+                let e = 1e-5;
+                crate::gbool::XS { p, ua: ha, ub: hb, d: unit(sub(at(l + e), at(l - e))) }
+            })
+            .collect();
+        let off = xs.iter().map(|x| dist(gs.at(x.ub[0], x.ub[1]), x.p)).fold(0.0, f64::max);
+        if off > 10.0 * tol {
+            if debug() {
+                eprintln!("end along the wall: {off:e} beside it");
+            }
+            return None;
+        }
+        let e = crate::gbool::edge_through(blend, gs, &xs, xs.len());
+        // Cubic pieces fine enough that the distance between the surfaces is all that is left.
+        if e.dev <= tol.max(1.01 * off) {
+            return Some(e);
+        }
+        n *= 2;
+    }
+    None
+}
+
+/// The direction in which two surfaces that touch at a point go on meeting, nearest to `along`: there
+/// their normal curvatures agree. None where they agree in no direction.
+fn touch_tangent(a: &Surface, ua: P2, b: &Surface, ub: P2, along: P3) -> Option<P3> {
+    if std::env::var_os("BZK_NO_TOUCH_TANGENT").is_some() {
+        return None;
+    }
+    let n = unit(a.normal(ua[0], ua[1]));
+    let e = unit(sub(along, mul(n, dot(along, n))));
+    let f = cross(n, e);
+    // The change of the normal along t, by differences: [t.e, t.f] parts for both surfaces.
+    let bend = |s: &Surface, uv: P2, t: P3| -> Option<P3> {
+        let (_, su, sv) = s.d1(uv[0], uv[1]);
+        let (g11, g12, g22, r1, r2) = (dot(su, su), dot(su, sv), dot(sv, sv), dot(t, su), dot(t, sv));
+        let det = g11 * g22 - g12 * g12;
+        if !(det > 1e-24 * g11 * g22) {
+            return None;
+        }
+        let d = [(r1 * g22 - r2 * g12) / det, (r2 * g11 - r1 * g12) / det];
+        let h = 1e-4 / (d[0].abs().max(d[1].abs())).max(1e-300);
+        let at = |x: f64| unit(s.normal(uv[0] + x * d[0], uv[1] + x * d[1]));
+        let sg = if dot(unit(s.normal(uv[0], uv[1])), n) < 0.0 { -1.0 } else { 1.0 };
+        Some(mul(sub(at(h), at(-h)), 0.5 * sg / h))
+    };
+    let (e1, e2) = (sub(bend(a, ua, e)?, bend(b, ub, e)?), sub(bend(a, ua, f)?, bend(b, ub, f)?));
+    // q(x) = A + 2 B x + C x^2 for the direction e + x f.
+    let (qa, qb, qc) = (dot(e1, e), 0.5 * (dot(e1, f) + dot(e2, e)), dot(e2, f));
+    let size = qa.abs().max(qb.abs()).max(qc.abs());
+    let disc = qb * qb - qa * qc;
+    if !(size > 1e-9) || disc < 1e-8 * size * size {
+        return None;
+    }
+    let r = disc.sqrt();
+    let q = -(qb + r.copysign(qb));
+    // The two roots q / C and A / q; the smaller one lies nearer to `along`.
+    let x = [(q, qc), (qa, q)].into_iter().filter(|x| x.1.abs() > 1e-12 * size).map(|x| x.0 / x.1).min_by(|x, y| x.abs().total_cmp(&y.abs()))?;
+    Some(unit(add(e, mul(f, x))))
 }
 
 fn en_point(ends: &[End], k: usize, i: usize) -> P3 {

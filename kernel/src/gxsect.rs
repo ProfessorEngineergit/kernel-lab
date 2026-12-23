@@ -730,6 +730,12 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
         }
         return dbg("an edge ends on the other surface");
     }
+    // A line parallel to a cylinder keeps its distance: with both ends clear of it, it misses it.
+    if let (Curve::Line { d, .. }, Surface::Cyl(a, _)) = (c, s) {
+        if len(cross(*d, a.z)) * (t1 - t0).abs() < tau && (gs[0] < 0.0) == (gs[n] < 0.0) && !crate::budget::env_on!("BZK_NO_LINE_TOUCH") {
+            return Some(Vec::new());
+        }
+    }
     if gs.iter().all(|x| x.abs() < ttol.min(1e3 * tau)) {
         return dbg("an edge lies on the other surface");
     }
@@ -872,7 +878,13 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
                 // Left to the caller, which knows the face: a touch outside it is no contact.
                 // Only an isolated touch (the edge clear of the surface at the neighbouring
                 // samples); an edge along the surface is refused here.
-                if touch_face_on() && gs[i0].abs() > ttol && gs[i1].abs() > ttol {
+                // A line that is not along a cylinder leaves it on both sides of the touch, however close
+                // the edge's end is.
+                let alone = match (c, s) {
+                    (Curve::Line { d, .. }, Surface::Cyl(a, _)) => !crate::budget::env_on!("BZK_NO_LINE_TOUCH") && len(cross(*d, a.z)) > 1e-2 * len(*d),
+                    _ => false,
+                };
+                if touch_face_on() && (alone || gs[i0].abs() > ttol && gs[i1].abs() > ttol) {
                     let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
@@ -6566,7 +6578,11 @@ impl<'a> RayClass<'a> {
                                 continue;
                             }
                         }
-                        return None; // on the surface
+                        // Close to a round face, and still clearly off it (beside the line where a
+                        // contact plane is tangent to it): the root counts as any other.
+                        if matches!(s, Surface::Plane(_)) || implicit(s, p).is_none_or(|x| x.abs() < 10.0 * tau) || crate::budget::env_on!("BZK_NO_NEAR_ROUND") {
+                            return None; // on the surface
+                        }
                     }
                     if t < 0.0 {
                         continue;
