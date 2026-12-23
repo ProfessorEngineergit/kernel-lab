@@ -121,24 +121,51 @@ fn walls_that_change_sides_at_a_vertex() {
     check(&g, -10., 1., inner, 2 * g.faces.len() - 1 + 2);
 }
 
+/// The integral over a..b, on points that crowd at both ends.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 100_000;
+    let at = |k: usize| (k as f64 + 0.5) / n as f64;
+    (0..n).map(at).map(|u| f(a + (b - a) * u * u * (3. - 2. * u)) * 6. * u * (1. - u)).sum::<f64>() * (b - a) / n as f64
+}
+
 #[test]
-fn walls_that_pass_through_each_other_are_refused() {
-    // The floor under a blind hole is thinner than both walls; no two boundaries cross.
+fn walls_that_pass_through_each_other_leave_the_hollow_between_them() {
+    let holds = |g: &GBrep, open: usize, hollow: f64, what: &str| {
+        let (v, want) = (volume(&shell(g, &[open], 1.).unwrap()).unwrap(), volume(g).unwrap() - hollow);
+        assert!((v - want).abs() < 1e-8 * want, "{what}: {v} instead of {want}");
+    };
+    let round = |s: f64| (1. - s * s).max(0.).sqrt();
+    // The floor under a blind hole is thinner than both walls; no two boundaries cross. The hole's
+    // grown floor sinks into the wall opposite.
     let plate = block([-10., -10., 0.], [10., 10., 10.]);
-    for (floor, ok) in [(2.5, true), (1.5, false), (0.5, false)] {
+    for floor in [2.5_f64, 1.5, 0.5] {
         let g = op(&plate, &cylinder_brep([0., 0., floor], Z, X, 3., 20.), BoolOp::Cut);
-        assert_eq!(shell(&g, &[face_at(&g, 0, 10.)], 1.).is_ok(), ok, "floor {floor}");
+        let below = (floor - 1.).clamp(0., 1.);
+        let bore = 16. * PI * (9. - floor.max(1.)) + PI * integral(0., below, |s| (3. + round(s)).powi(2));
+        holds(&g, face_at(&g, 0, 10.), 19. * 18. * 8. - bore, &format!("floor {floor}"));
     }
-    // Two square pockets with a rib between them.
-    for (rib, ok) in [(2.5, true), (1.9, false), (1.0, false)] {
+    // Two square pockets with a rib between them: grown by r they share a strip and two half lenses.
+    for rib in [2.5, 1.9, 1.0] {
         let g = op(&plate, &block([-6., -3., 5.], [-0.5 * rib, 3., 15.]), BoolOp::Cut);
         let g = op(&g, &block([0.5 * rib, -3., 5.], [6., 3., 15.]), BoolOp::Cut);
-        assert_eq!(shell(&g, &[face_at(&g, 2, 0.)], 1.).is_ok(), ok, "rib {rib}");
+        let (h, l) = (0.5 * rib, 6. - 0.5 * rib);
+        let area = |r: f64| {
+            let one = 6. * l + 2. * r * (l + 6.) + PI * r * r;
+            let e = (r * r - h * h).max(0.).sqrt();
+            let both = if r > h { 12. * (r - h) + 2. * (r * r * (e / r).asin() - h * e) } else { 0. };
+            2. * one - both
+        };
+        // So far below their floors the two grown pockets part.
+        let part = round(h.min(1.));
+        let under = integral(0., part, |s| area(round(s))) + integral(part, 1., |s| area(round(s)));
+        holds(&g, face_at(&g, 2, 0.), 18. * 18. * 9. - 4. * area(1.) - under, &format!("rib {rib}"));
     }
-    // A boss no wider than its walls.
-    for (width, ok) in [(2.2, true), (1.8, false)] {
+    // A boss; where it is no wider than its walls the hollow only rises to a ridge under it.
+    for width in [2.2_f64, 1.8] {
         let g = op(&plate, &block([-0.5 * width, -3., 10.], [0.5 * width, 3., 15.]), BoolOp::Fuse);
-        assert_eq!(shell(&g, &[face_at(&g, 2, 0.)], 1.).is_ok(), ok, "boss {width}");
+        let ridge = integral(0., (0.5 * width).min(1.), |s| (1. - round(s)) * (2. * width + 12. - 8. * s));
+        let hollow = 18. * 18. * 9. + ridge + (width - 2.).max(0.) * 4. * 5.;
+        holds(&g, face_at(&g, 2, 0.), hollow, &format!("boss {width}"));
     }
 }
 

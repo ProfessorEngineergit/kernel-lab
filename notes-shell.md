@@ -51,6 +51,11 @@ and refuses 6 (2016, 3904, dev2 0130, 1631, 1844, 2369). 89 volumes agree within
 dev2 2517, 3102) differ by 1e-6 to 5e-6. The cause is taken to be the tips of drilled holes: the
 ordinary way leaves the moved cone pointed, the new one rounds it with radius t.
 
+Two older tests asserted that such parts are refused (a bore whose grown wall meets the outer one; a
+thin floor, a thin rib, a narrow boss). They are solved now. Each was first compared with its closed
+form (largest difference 5e-11 relative), then the assertion was replaced by that volume. Walls that
+exactly touch, and parts with nothing left, are still asserted to be refused.
+
 ## Learned
 
 - 1008 was a valid solid at first, but the benchmark found crossing triangles. The pipe's seam ran
