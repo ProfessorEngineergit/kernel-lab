@@ -1012,14 +1012,14 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                 let ((na, wa), (nb, wb)) = (normals(sa, x.b, x.mid()), normals(sb, y.b, y.mid()));
                 len(cross(na, nb)) > 1.5 * (wa + wb)
             };
-            let near = |comps: &[Comp]| cross_all && comps.iter().any(|k| poly_dist(&k.pts, c) < 0.75 * (rx + ry) + 0.01 * hmax);
+            let near = |comps: &[Comp]| cross_all && comps.iter().any(|k| k.off(c) < 0.75 * (rx + ry) + 0.01 * hmax);
             if near(&comps) {
                 continue;
             }
             let (qa, qb) = (x.mid(), y.mid());
             let pad = |b: [f64; 4]| [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
             if let Some((ua, ub, p)) = seed(sa, sb, qa, qb, scale) {
-                if inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b)) && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !comps.iter().any(|k| poly_dist(&k.pts, p) < 0.05 * hmax) {
+                if inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b)) && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !comps.iter().any(|k| k.off(p) < 0.05 * hmax) {
                     let s = (p, ua, ub);
                     let (fw, closed) = match trace(sa, sb, ta, tb, s, 1.0, hmax, Some(p), scale) {
                         Ok(r) => r,
@@ -1073,13 +1073,31 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
     Some(Some(comps))
 }
 
+impl Comp {
+    /// Distance of p from the branch's polyline, the closing segment of a round included.
+    fn off(&self, p: P3) -> f64 {
+        let d = poly_dist(&self.pts, p);
+        match (self.closed, self.pts.first(), self.pts.last()) {
+            (true, Some(a), Some(b)) if !crate::budget::env_on!("BZK_NO_ROUND_OFF") => d.min(poly_dist(&[*b, *a], p)),
+            _ => d,
+        }
+    }
+}
+
 /// Two branches that come close: refused.
-fn branches_clear(comps: &[Comp], scale: f64) -> Option<()> {
+fn branches_clear(sa: &Surface, sb: &Surface, comps: &[Comp], scale: f64) -> Option<()> {
     let gap = 1e-3 * scale;
     for i in 0..comps.len() {
         for j in i + 1..comps.len() {
             for x in &comps[i].pts {
-                if poly_dist(&comps[j].pts, x.0) < gap {
+                if comps[j].off(x.0) < gap {
+                    if crate::budget::debug_on() {
+                        let m = comps[i].pts.iter().map(|x| (comps[j].off(x.0), x.0)).fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a });
+                        eprintln!("branches {i} ({} points) and {j} ({} points) {:e} apart at {:?}, size {scale}", comps[i].pts.len(), comps[j].pts.len(), m.0, m.1);
+                        for c in [&comps[i], &comps[j]] {
+                            eprintln!("  closed {} : {:?}", c.closed, c.pts.iter().map(|x| (x.0.map(|v| (v * 1e4).round() / 1e4), x.1, x.2, dot(unit(sa.normal(x.1[0], x.1[1])), unit(sb.normal(x.2[0], x.2[1]))))).collect::<Vec<_>>());
+                        }
+                    }
                     return dbg("two freeform branches nearly meet");
                 }
             }
@@ -1123,7 +1141,11 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
         if let Some(c) = close {
             let d = sub(c, p);
             if out.len() > ROUND && len(d) <= 1.2 * h && dot(d, t) > 0.5 * len(d) {
-                return Ok((out, true));
+                if dot(d, t) >= 0.98 * len(d) || crate::budget::env_on!("BZK_NO_ROUND_OFF") {
+                    return Ok((out, true));
+                }
+                // The last piece turns too much for one step.
+                h = 0.5 * len(d);
             }
         }
         if travelled > limit || out.len() > 200_000 {
@@ -1148,8 +1170,26 @@ fn trace(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, P2)
             Some((q, qa, qb, tn, cl)) => {
                 // Near tangency the curve is ill-conditioned: refused.
                 let (na, nb) = (unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
-                if len(cross(na, nb)) < 0.05 {
+                let sn = len(cross(na, nb));
+                if sn < 0.05 {
                     return Err("freeform surfaces nearly tangent along their intersection");
+                }
+                // Where two branches pass each other closely the surfaces are nearly parallel, and
+                // a step can land on the other branch going the same way: the curve half way
+                // must run along too.
+                if sn < 0.6 && !crate::budget::env_on!("BZK_NO_HALF_STEP") {
+                    let m = |a: P2, b: P2| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+                    let ch = sub(q, p);
+                    let along = surf_surf(sa, sb, m(ua, qa), m(ub, qb), mul(add(p, q), 0.5), unit(ch), scale).is_some_and(|(xa, xb, x)| {
+                        dist(x, mul(add(p, q), 0.5)) <= 0.05 * cl && xtangent(sa, sb, xa, xb).is_some_and(|w| dot(w, ch).abs() >= 0.98 * cl)
+                    });
+                    if !along {
+                        h *= 0.5;
+                        if h < 1e-7 * scale {
+                            return Err("tracing a freeform intersection stalled");
+                        }
+                        continue;
+                    }
                 }
                 // Past the start within this step: closed, the points up to p are the round.
                 if let Some(c) = close {
@@ -1205,7 +1245,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
             if first && !comps.is_empty() && (ca.seam || cb.seam) {
                 return dbg("a closed surface without a period");
             }
-            branches_clear(&comps, scale)?;
+            branches_clear(sa, sb, &comps, scale)?;
             return Some(comps);
         }
         if crate::budget::debug_on() {
@@ -1275,7 +1315,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
     }
     let mut comps: Vec<Comp> = Vec::new();
     for &s in &seeds {
-        if comps.iter().any(|c| poly_dist(&c.pts, s.0) < 0.5 * hmax) {
+        if comps.iter().any(|c| c.off(s.0) < 0.5 * hmax) {
             continue;
         }
         let (fw, closed) = match trace(sa, sb, ta, tb, s, 1.0, hmax, Some(s.0), scale) {
@@ -1298,11 +1338,11 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
     }
     // Every seed on some branch (else a branch was lost).
     for s in &seeds {
-        if !comps.iter().any(|c| poly_dist(&c.pts, s.0) < 0.5 * hmax) {
+        if !comps.iter().any(|c| c.off(s.0) < 0.5 * hmax) {
             return dbg("a freeform seed off every traced branch");
         }
     }
-    branches_clear(&comps, scale)?;
+    branches_clear(sa, sb, &comps, scale)?;
     if crate::budget::debug_on() {
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }
