@@ -5498,17 +5498,31 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         }
         return Some(join_comps(all, 1e-9 * scale.max(1.0)));
     }
-    let ds: Vec<f64> = co.iter().map(|&(a, b, c)| if linear { 1.0 } else { b * b - 4.0 * a * c }).collect();
+    let mut ds: Vec<f64> = co.iter().map(|&(a, b, c)| if linear { 1.0 } else { b * b - 4.0 * a * c }).collect();
     // Scale of the discriminant, for the touching test.
     let dscale = ds.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(1e-300);
-    for i in 1..n {
-        if !linear && ds[i].abs() <= ds[i - 1].abs() && ds[i].abs() <= ds[i + 1].abs() && (ds[i - 1] > 0.0) == (ds[i] > 0.0) && (ds[i + 1] > 0.0) == (ds[i] > 0.0) && ds[i].abs() < 1e-3 * dscale {
+    if nodes_on {
+        // A sample right on a touching place, zero but for rounding: as its neighbours.
+        for i in 1..n {
+            if ds[i].abs() <= 1e-13 * dscale && (ds[i - 1] > 0.0) == (ds[i + 1] > 0.0) {
+                ds[i] = 1e-300f64.copysign(ds[i - 1]);
+            }
+        }
+    }
+    // For touching places also the last interval at either end: one more sample beyond it.
+    let ends = nodes_on && !full && !linear && urange.is_none();
+    let step = (u1 - u0) / n as f64;
+    let at = |i: usize| if i == 0 { us[0] - step } else if i == n + 2 { us[n] + step } else { us[i - 1] };
+    let val = |i: usize| if i == 0 || i == n + 2 { disc(at(i)) } else { ds[i - 1] };
+    for i in if ends { 1..n + 2 } else { 2..n + 1 } {
+        let (dl, dm, dr) = (val(i - 1), val(i), val(i + 1));
+        if !linear && dm.abs() <= dl.abs() && dm.abs() <= dr.abs() && (dl > 0.0) == (dm > 0.0) && (dr > 0.0) == (dm > 0.0) && dm.abs() < 1e-3 * dscale {
             // A small local extreme of |disc| between samples: located by golden section (disc is
             // an exact trigonometric polynomial here). A sign change the samples missed, or a
             // value near zero (a ruling touching rb), is refused; else the roots stay apart.
-            let pos = ds[i] > 0.0;
+            let pos = dm > 0.0;
             let g = 0.5 * (5f64.sqrt() - 1.0);
-            let (mut x0, mut x1) = (us[i - 1], us[i + 1]);
+            let (mut x0, mut x1) = (at(i - 1), at(i + 1));
             let mut xa = x1 - g * (x1 - x0);
             let mut xb = x0 + g * (x1 - x0);
             let (mut fa, mut fb) = (disc(xa).abs(), disc(xb).abs());
@@ -5531,6 +5545,9 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 }
             }
             let xm = 0.5 * (x0 + x1);
+            if ends && (xm < u0 || xm > u1) {
+                continue;
+            }
             let dm = disc(xm);
             if (dm > 0.0) != pos || [xa, xb].iter().any(|&x| (disc(x) > 0.0) != pos) || dm.abs() < 1e-8 * dscale {
                 // Where the ruling touches (the double root) is far beyond the face's v range,
@@ -5550,7 +5567,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                         let (a, b, c) = coef(u);
                         2.0 * b * e(&fourier[1]) - 4.0 * (e(&fourier[0]) * c + a * e(&fourier[2]))
                     };
-                    let (mut x0, mut x1) = (us[i - 1], us[i + 1]);
+                    let (mut x0, mut x1) = (at(i - 1), at(i + 1));
                     let up = slope(x1) > 0.0;
                     if (slope(x0) > 0.0) != up {
                         while x1 - x0 > 1e-15 * (1.0 + x0.abs()) {
