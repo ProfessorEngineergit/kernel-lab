@@ -10,6 +10,17 @@ No production path may invoke OCCT, including file readers and mesh generation.
 Use public OCCT and FreeCAD sources to understand semantics and difficult inputs.
 Record the revision and design choice for each comparison. Implement independently.
 
+## Bar for shipping in Bezier (owner, 2026-12-23)
+
+bzk goes into Bezier when modelling with it just works: nobody should have to think about which operation the kernel can do.
+A switch back to OCCT may stay in the settings, but must not be needed. In numbers:
+- unseen models: at least 99 % of what OCCT solves, in every category, and next to no wrong results;
+- all 65 methods of the `Kernel` interface answer for the inputs Bezier gives them, none with an empty result;
+- Bezier's own test suite and real part histories pass with bzk alone.
+The web role also does the connectors. The settings page, the results page and posts are the owner's.
+At the end: `BENCHMARKS.md`, one table per category (speed native and WebAssembly, solved, wrong, machine, versions, how to repeat it),
+measured on an idle machine and fit to be quoted. Only against OCCT, never against Parasolid.
+
 ## Work order
 
 Take the first actionable item. When blocked, record the precise obstacle and the
