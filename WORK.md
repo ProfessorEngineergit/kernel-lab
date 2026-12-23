@@ -135,7 +135,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | R1an | local | done | Reuse native parent maps across whole-piece selections. |
 | E1w | local | active at f0b8160 | Check merged pulls, open shells and unequal chamfers on STEP stacks. |
 | F1x1 | local | active at 2169727 | Apply openings and unequal bevels to multiple selected STEP solids. |
-| A1handoff | local | active at d2b64c4 | Package the Bezier adapter and bridge for standalone use. |
+| A1handoff | local | done | Copy current Bezier adapter, Rust bridge and build script with original CAD paths. |
 
 Update only your row. Mark active with the base commit before editing.
 Push the claim, then push a focused change with a one-line result or blocker.

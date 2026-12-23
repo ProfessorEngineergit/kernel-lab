@@ -1,0 +1,774 @@
+/**
+ * Bezier's `Kernel` over the bzk kernel, with no other kernel behind it: what bzk cannot do is
+ * refused, so the step that asked for it is taken back. Local branch only, while bzk is
+ * unfinished.
+ */
+
+import { CONTACT_TOLERANCE } from '../contacts.js';
+import { err, type KernelError, type KernelErrorCode, type KernelResult, ok } from '../errors.js';
+import { partForFaces, stlOf } from '../export-parts.js';
+import type {
+  GeometryKernel,
+  ImportOptions,
+  Profile,
+  ProfileSegment,
+  StepPart,
+} from '../kernel.js';
+import type { DrawingDirection } from '../projection.js';
+import { drawingBasis } from '../projection.js';
+import { keyOf } from '../shape-store.js';
+import type {
+  EdgeSet,
+  EvolutionData,
+  FaceHash,
+  Mesh,
+  PartMotion,
+  ShapeFacts,
+  ShapeId,
+  ShapeWithHistory,
+  TessellationOptions,
+  Vec3,
+} from '../types.js';
+import { DEFAULT_TESSELLATION } from '../types.js';
+import { Display } from './display.js';
+import { polylines, projection } from './drawing.js';
+import { type Call, loadBzk, Refused } from './load.js';
+import { planeMoves } from './move.js';
+import { placedParts } from './parts.js';
+
+const SURFACES = [
+  'plane',
+  'cylinder',
+  'cone',
+  'sphere',
+  'torus',
+  'bspline',
+  'extrusion',
+  'revolution',
+];
+
+const OPS = {
+  count: 0,
+  extrude: 1,
+  taper: 51,
+  boolean: 2,
+  translate: 3,
+  tessellate: 4,
+  edges: 5,
+  faces: 6,
+  hashes: 7,
+  bounds: 8,
+  mass: 9,
+  subShapes: 10,
+  facePlane: 11,
+  measureFaces: 12,
+  dispose: 13,
+  blend: 14,
+  bevel: 52,
+  shell: 15,
+  sharedEdge: 16,
+  importStep: 17,
+  importAndKeep: 53,
+  restore: 54,
+  forget: 55,
+  partSources: 56,
+  importMesh: 51,
+  exportStep: 57,
+  exportProducts: 58,
+  duplicate: 19,
+  compound: 20,
+  solidFaces: 21,
+  partition: 22,
+  sharedVertex: 23,
+  rotate: 24,
+  extrudeFace: 25,
+  split: 26,
+  mirror: 27,
+  scale: 28,
+  revolve: 29,
+  measure: 30,
+  cylinder: 31,
+  contact: 32,
+  offsetFaces: 33,
+  pickedPlanes: 49,
+  movePlanes: 50,
+  draftFaces: 35,
+  removeFaces: 36,
+  detail: 37,
+  outlines: 38,
+  nearby: 39,
+  resize: 40,
+  loft: 41,
+  sweep: 42,
+  flat: 43,
+  section: 44,
+  band: 45,
+  project: 46,
+  horizontal: 47,
+  wrap: 48,
+} as const;
+
+const xyz = (v: Vec3) => [v.x, v.y, v.z];
+const vec = (a: Float64Array, i: number): Vec3 => ({
+  x: a[i] as number,
+  y: a[i + 1] as number,
+  z: a[i + 2] as number,
+});
+const shape = (n: number) => n as ShapeId;
+
+function refusal(code: KernelErrorCode, error: unknown): KernelResult<never> {
+  if (!(error instanceof Refused)) throw error;
+  return err(code, `The bzk kernel: ${error.message}.`);
+}
+
+function encodeSegment(segment: ProfileSegment): number[] {
+  switch (segment.kind) {
+    case 'line':
+      return [0, segment.start.x, segment.start.y, segment.end.x, segment.end.y];
+    case 'arc':
+      return [
+        1,
+        segment.start.x,
+        segment.start.y,
+        segment.mid.x,
+        segment.mid.y,
+        segment.end.x,
+        segment.end.y,
+      ];
+    case 'circle':
+      return [2, segment.center.x, segment.center.y, segment.radius];
+    case 'ellipse':
+      return [
+        3,
+        segment.center.x,
+        segment.center.y,
+        segment.major.x,
+        segment.major.y,
+        segment.minor,
+        segment.from ?? 0,
+        segment.sweep ?? 2 * Math.PI,
+      ];
+    case 'spline': {
+      const poles = segment.poles;
+      if (poles.length < 4 || (poles.length - 1) % 3) throw new Refused('invalid cubic spline');
+      return [4, poles.length, ...poles.flatMap((p) => [p.x, p.y])];
+    }
+  }
+}
+
+function encodeProfile(profile: Profile, distance: number): number[] {
+  return [
+    ...xyz(profile.origin),
+    ...xyz(profile.normal),
+    ...xyz(profile.xDirection),
+    distance,
+    profile.loops.length,
+    ...profile.loops.flatMap((loop) => [loop.length, ...loop.flatMap(encodeSegment)]),
+  ];
+}
+
+/** Reads [new id, modified, generated, deleted] as the boolean and blend calls return it. */
+function history(out: Float64Array): ShapeWithHistory {
+  let at = 1;
+  const next = () => out[at++] as number;
+  const list = () => Array.from({ length: next() }, () => next() as FaceHash);
+  const modified = Array.from({ length: next() }, () => ({ from: next() as FaceHash, to: list() }));
+  const evolution: EvolutionData = {
+    modified,
+    generated: list(),
+    deleted: list(),
+    unchanged: [],
+  };
+  return { shape: shape(out[0] as number), evolution };
+}
+
+class Bzk {
+  readonly #call: Call;
+  // The WASM instance retains one immutable body independently of live handles.
+  #keptKey: string | undefined;
+  readonly #parts = new Map<string, ReturnType<typeof placedParts>>();
+  readonly #display = new Display();
+  /** Hashes of the face handles given out, for calls that take faces and need hashes. */
+  readonly #hashOfFace = new Map<number, FaceHash>();
+
+  constructor(call: Call) {
+    this.#call = call;
+  }
+
+  #try<T>(code: KernelErrorCode, run: () => T): Promise<KernelResult<T>> {
+    try {
+      return Promise.resolve(ok(run()));
+    } catch (error) {
+      return Promise.resolve(refusal(code, error));
+    }
+  }
+
+  extrude(profile: Profile, distance: number, taper?: number) {
+    return this.#try('open-profile', () => {
+      if (taper !== undefined && taper !== 0) {
+        const args = [...encodeProfile(profile, distance), taper];
+        return shape(this.#call(OPS.taper, args)[0] as number);
+      }
+      return shape(this.#call(OPS.extrude, encodeProfile(profile, distance))[0] as number);
+    });
+  }
+
+  loft(profiles: readonly Profile[], _ruled = false) {
+    return this.#try('open-profile', () => {
+      if (profiles.length !== 2) throw new Refused('expected two sections');
+      return shape(
+        this.#call(
+          OPS.loft,
+          profiles.flatMap((p) => encodeProfile(p, 0)),
+        )[0] as number,
+      );
+    });
+  }
+  sweep(profile: Profile, path: Profile) {
+    return this.#try('open-profile', () =>
+      shape(
+        this.#call(OPS.sweep, [
+          ...encodeProfile(profile, 0),
+          ...encodeProfile(path, 0),
+        ])[0] as number,
+      ),
+    );
+  }
+  revolve(profile: Profile, origin: Vec3, axis: Vec3, angle: number, pitch = 0) {
+    return this.#try('open-profile', () => {
+      if (pitch !== 0) throw new Refused('helical sweeps need a different surface');
+      const args = [...encodeProfile(profile, angle), ...xyz(origin), ...xyz(axis)];
+      return shape(this.#call(OPS.revolve, args)[0] as number);
+    });
+  }
+
+  extrudeFace(face: ShapeId, distance: number) {
+    return this.#try('invalid-result', () =>
+      shape(this.#call(OPS.extrudeFace, [face, distance])[0] as number),
+    );
+  }
+
+  #boolean(kind: 'fuse' | 'cut' | 'intersect', a: ShapeId, b: ShapeId, merge = false) {
+    const code = { fuse: 0, cut: 1, intersect: 2 }[kind];
+    return this.#try('boolean-failed', () =>
+      history(this.#call(OPS.boolean, [code, a, b, Number(merge)])),
+    );
+  }
+
+  fuse(a: ShapeId, b: ShapeId, options?: { merge?: boolean }) {
+    return this.#boolean('fuse', a, b, options?.merge);
+  }
+  cut(target: ShapeId, tool: ShapeId) {
+    return this.#boolean('cut', target, tool);
+  }
+  intersect(a: ShapeId, b: ShapeId) {
+    return this.#boolean('intersect', a, b);
+  }
+  combine(kind: 'fuse' | 'cut' | 'intersect', target: ShapeId, tool: ShapeId) {
+    return this.#boolean(kind, target, tool);
+  }
+
+  splitByPlane(solid: ShapeId, origin: Vec3, normal: Vec3) {
+    return this.#try('boolean-failed', () =>
+      history(this.#call(OPS.split, [solid, ...xyz(origin), ...xyz(normal)])),
+    );
+  }
+
+  mirror(solid: ShapeId, point: Vec3, normal: Vec3) {
+    return this.#try('invalid-result', () =>
+      history(this.#call(OPS.mirror, [solid, ...xyz(point), ...xyz(normal)])),
+    );
+  }
+
+  scale(solid: ShapeId, center: Vec3, factor: number | Vec3) {
+    const by = typeof factor === 'number' ? [factor, factor, factor] : xyz(factor);
+    return this.#try('invalid-result', () =>
+      history(this.#call(OPS.scale, [solid, ...xyz(center), ...by])),
+    );
+  }
+
+  async exportStl(solid: ShapeId, options?: TessellationOptions) {
+    const mesh = await this.tessellate(solid, options);
+    return mesh.ok ? ok(stlOf(mesh.value)) : mesh;
+  }
+
+  translate(solid: ShapeId, by: Vec3) {
+    return this.#try('unknown', () => history(this.#call(OPS.translate, [solid, ...xyz(by)])));
+  }
+  rotate(solid: ShapeId, origin: Vec3, axis: Vec3, angle: number) {
+    return this.#try('unknown', () =>
+      history(this.#call(OPS.rotate, [solid, ...xyz(origin), ...xyz(axis), angle])),
+    );
+  }
+
+  duplicate(solid: ShapeId) {
+    return this.#try('unknown', () => shape(this.#call(OPS.duplicate, [solid])[0] as number));
+  }
+  compound(original: ShapeId, copy: ShapeId) {
+    return this.#try('unknown', () => history(this.#call(OPS.compound, [original, copy])));
+  }
+
+  solidFaceGroups(solid: ShapeId) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.solidFaces, [solid]);
+      let at = 1;
+      return Array.from({ length: out[0] as number }, () => {
+        const count = out[at++] as number;
+        const faces = Array.from(out.subarray(at, at + count)) as FaceHash[];
+        at += count;
+        return faces;
+      });
+    });
+  }
+
+  partitionByHashes(solid: ShapeId, faces: readonly FaceHash[]) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.partition, [solid, faces.length, ...faces]);
+      const selected = shape(out[0] as number);
+      const remainder = out[1] ? shape(out[1]) : null;
+      if (!remainder) return { selected, remainder };
+      const origins: [FaceHash, FaceHash][] = [];
+      for (let i = 2; i < out.length; i += 2) {
+        const next = out[i] as FaceHash;
+        const previous = out[i + 1] as FaceHash;
+        origins.push([next, previous]);
+      }
+      return { selected, remainder, origins };
+    });
+  }
+  partition(solid: ShapeId, faces: readonly ShapeId[]) {
+    const hashes = faces.map((face) => this.#hashOfFace.get(face) as FaceHash);
+    return this.partitionByHashes(solid, hashes);
+  }
+
+  subShapes(solid: ShapeId, type: 'face' | 'edge' | 'vertex') {
+    return this.#try('unknown', () => {
+      const kind = { face: 0, edge: 1, vertex: 2 }[type];
+      const ids = Array.from(this.#call(OPS.subShapes, [solid, kind]), shape);
+      if (type === 'face') {
+        const hashes = this.#call(OPS.hashes, [solid]);
+        for (const [i, id] of ids.entries()) this.#hashOfFace.set(id, hashes[i] as FaceHash);
+      }
+      return ids;
+    });
+  }
+
+  describeFaces(solid: ShapeId) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.faces, [solid]);
+      return Array.from({ length: out[0] as number }, (_, i) => {
+        const id = shape(out[1 + 3 * i] as number);
+        const hash = out[2 + 3 * i] as FaceHash;
+        this.#hashOfFace.set(id, hash);
+        return { id, hash, surfaceType: SURFACES[out[3 + 3 * i] as number] as string };
+      });
+    });
+  }
+
+  faceHashes(solid: ShapeId) {
+    return this.#try('unknown', () => Array.from(this.#call(OPS.hashes, [solid])) as FaceHash[]);
+  }
+
+  measureFaces(faces: readonly ShapeId[]) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.measureFaces, [faces.length, ...faces]);
+      return faces.map((_, i) => ({ area: out[4 * i] as number, centre: vec(out, 4 * i + 1) }));
+    });
+  }
+
+  massProperties(solid: ShapeId) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.mass, [solid]);
+      return { volume: out[0] as number, area: out[1] as number, centre: vec(out, 2) };
+    });
+  }
+
+  bounds(solid: ShapeId) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.bounds, [solid]);
+      return { min: vec(out, 0), max: vec(out, 3) };
+    });
+  }
+
+  measureShape(id: ShapeId) {
+    return this.#try('invalid-result', (): ShapeFacts => {
+      const a = this.#call(OPS.measure, [id]);
+      const radius = a[3] || null;
+      if (a[0] === 0)
+        return {
+          kind: 'face',
+          surface: SURFACES[a[1] as number] as string,
+          area: a[2] as number,
+          radius,
+          centre: vec(a, 4),
+          normal: a[1] === 0 ? vec(a, 7) : null,
+        };
+      return {
+        kind: 'edge',
+        curve: a[1] === 0 ? 'line' : 'circle',
+        length: a[2] as number,
+        radius,
+        closed: a[4] === 1,
+        start: vec(a, 5),
+        end: vec(a, 8),
+        centre: radius ? vec(a, 11) : null,
+      };
+    });
+  }
+
+  resizeCylinder(solid: ShapeId, face: ShapeId, radius: number) {
+    return this.#try('invalid-result', () =>
+      history(this.#call(OPS.resize, [solid, face, radius])),
+    );
+  }
+
+  wrapTool(face: ShapeId, profile: Profile, depth: number) {
+    return this.#try('invalid-result', () =>
+      shape(this.#call(OPS.wrap, [face, ...encodeProfile(profile, depth)])[0] as number),
+    );
+  }
+  rimBand(face: ShapeId, width: number, distance: number) {
+    return this.#try('invalid-result', () =>
+      shape(this.#call(OPS.band, [face, width, distance])[0] as number),
+    );
+  }
+  faceCylinder(face: ShapeId) {
+    return this.#try('invalid-result', () => {
+      const a = this.#call(OPS.cylinder, [face]);
+      return a.length
+        ? {
+            radius: a[0] as number,
+            height: a[1] as number,
+            inward: a[2] === 1,
+            origin: vec(a, 3),
+            axis: vec(a, 6),
+            radial: vec(a, 9),
+          }
+        : null;
+    });
+  }
+
+  contact(a: ShapeId, b: ShapeId) {
+    return this.#try('invalid-result', (): 'apart' | 'touching' | 'overlapping' => {
+      const state = this.#call(OPS.contact, [a, b, CONTACT_TOLERANCE])[0];
+      return state === 0 ? 'apart' : state === 1 ? 'touching' : 'overlapping';
+    });
+  }
+
+  contactsNear(body: ShapeId, near: ShapeId, limit: number) {
+    return this.#try('invalid-result', () => {
+      const pairs = this.#call(OPS.nearby, [body, near, limit, CONTACT_TOLERANCE]);
+      if (pairs[0] === -1) return null;
+      const found: { face: FaceHash; contact: 'touching' | 'overlapping' }[] = [];
+      for (let i = 0; i < pairs.length; i += 2)
+        found.push({
+          face: pairs[i] as FaceHash,
+          contact: pairs[i + 1] === 1 ? 'touching' : 'overlapping',
+        });
+      return found;
+    });
+  }
+
+  flatOutlines(solid: ShapeId) {
+    return this.#try('invalid-result', () => {
+      const a = this.#call(OPS.flat, [solid]);
+      const faces = [];
+      let i = 0;
+      while (i < a.length) {
+        const origin = vec(a, i),
+          normal = vec(a, i + 3);
+        i += 6;
+        const loops = Array.from({ length: a[i++] as number }, () =>
+          Array.from({ length: a[i++] as number }, () => {
+            const p = vec(a, i);
+            i += 3;
+            return p;
+          }),
+        );
+        faces.push({ origin, normal, loops });
+      }
+      return faces;
+    });
+  }
+  sectionByPlane(solid: ShapeId, plane: { origin: Vec3; normal: Vec3; xDirection: Vec3 }) {
+    return this.#try('invalid-result', () => {
+      const a = this.#call(OPS.section, [solid, ...xyz(plane.origin), ...xyz(plane.normal)]);
+      return polylines(a);
+    });
+  }
+  projectDrawing(solid: ShapeId, direction: DrawingDirection) {
+    return this.#try('invalid-result', () => {
+      const frame = drawingBasis(direction);
+      return projection(direction, frame, this.#call(OPS.project, [solid, ...xyz(frame.toViewer)]));
+    });
+  }
+  sectionDrawing(solid: ShapeId, fraction: number) {
+    return this.#try('invalid-result', () => ({
+      direction: 'section' as const,
+      hidden: [],
+      visible: polylines(this.#call(OPS.horizontal, [solid, fraction])).map((line) =>
+        line.filter((_, i) => i % 3 !== 2),
+      ),
+    }));
+  }
+  facePlane(face: ShapeId) {
+    return this.#try('unknown', () => {
+      const out = this.#call(OPS.facePlane, [face]);
+      return { origin: vec(out, 0), normal: vec(out, 3) };
+    });
+  }
+
+  sharedEdge(a: ShapeId, b: ShapeId) {
+    return this.#try('unknown', () => {
+      const id = this.#call(OPS.sharedEdge, [a, b])[0] as number;
+      return id ? shape(id) : null;
+    });
+  }
+  sharedVertex(faces: readonly ShapeId[]) {
+    return this.#try('unknown', () => {
+      const id = this.#call(OPS.sharedVertex, [faces.length, ...faces])[0] as number;
+      return id ? shape(id) : null;
+    });
+  }
+
+  tessellate(solid: ShapeId, options: TessellationOptions = DEFAULT_TESSELLATION) {
+    return this.tessellateSolids(solid, undefined, options);
+  }
+
+  tessellateSolids(
+    solid: ShapeId,
+    solids: readonly number[] | undefined,
+    options: TessellationOptions,
+  ) {
+    return this.#try('unknown', (): Mesh => {
+      const out = this.#display.read(this.#call, solids ? OPS.detail : OPS.tessellate, [
+        solid,
+        options.linearDeflection,
+        options.angularDeflection,
+        ...(solids ? [solids.length, ...solids] : []),
+      ]);
+      const vertices = out[0] as number;
+      const positions = new Float32Array(out.subarray(1, 1 + 3 * vertices));
+      const normals = new Float32Array(out.subarray(1 + 3 * vertices, 1 + 6 * vertices));
+      let at = 1 + 6 * vertices;
+      const corners = out[at++] as number;
+      const indices = new Uint32Array(out.subarray(at, at + corners));
+      at += corners;
+      const triangleFaces = new Uint32Array(out.subarray(at, at + corners / 3));
+      at += triangleFaces.length;
+      const mesh: Mesh = { positions, normals, indices, triangleFaces };
+      if (at < out.length) {
+        const n = (out.length - at) / 2;
+        mesh.solidTriangles = Uint32Array.from({ length: n + 1 }, (_, i) =>
+          i === 0 ? 0 : (out[at + 2 * i - 2] as number),
+        );
+        mesh.solidVertices = Uint32Array.from({ length: n + 1 }, (_, i) =>
+          i === 0 ? 0 : (out[at + 2 * i - 1] as number),
+        );
+      }
+      return mesh;
+    });
+  }
+
+  extractEdges(solid: ShapeId, options: TessellationOptions = DEFAULT_TESSELLATION) {
+    return this.extractSolidEdges(solid, undefined, options);
+  }
+
+  extractSolidEdges(
+    solid: ShapeId,
+    solids: readonly number[] | undefined,
+    options: TessellationOptions,
+  ) {
+    return this.#try('unknown', (): EdgeSet => {
+      const out = this.#display.read(this.#call, solids ? OPS.outlines : OPS.edges, [
+        solid,
+        options.linearDeflection,
+        options.angularDeflection,
+        ...(solids ? [solids.length, ...solids] : []),
+      ]);
+      let at = 1;
+      const polylineStarts = new Uint32Array(out[0] as number);
+      let floats = 0;
+      for (let line = 0; line < polylineStarts.length; line++) {
+        polylineStarts[line] = floats;
+        const count = 3 * (out[at++] as number);
+        floats += count;
+        at += count;
+      }
+      const positions = new Float32Array(floats);
+      let from = 1;
+      for (const start of polylineStarts) {
+        const count = 3 * (out[from++] as number);
+        positions.set(out.subarray(from, from + count), start);
+        from += count;
+      }
+      const edges: EdgeSet = { positions, polylineStarts };
+      if (at < out.length) edges.solidLines = new Uint32Array([0, ...out.subarray(at)]);
+      return edges;
+    });
+  }
+
+  #blend(solid: ShapeId, fillet: boolean, size: number, edges: readonly ShapeId[]) {
+    return this.#try('blend-failed', () =>
+      history(this.#call(OPS.blend, [solid, fillet ? 1 : 0, size, edges.length, ...edges])),
+    );
+  }
+  fillet(solid: ShapeId, edges: readonly ShapeId[], radius: number) {
+    return this.#blend(solid, true, radius, edges);
+  }
+  chamfer(solid: ShapeId, edges: readonly ShapeId[], distance: number, other?: number) {
+    if (other !== undefined && other !== distance) {
+      return this.#try('blend-failed', () =>
+        history(this.#call(OPS.bevel, [solid, distance, other, edges.length, ...edges])),
+      );
+    }
+    return this.#blend(solid, false, distance, edges);
+  }
+
+  shell(solid: ShapeId, facesToRemove: readonly ShapeId[], thickness: number) {
+    return this.#try('self-intersection', () =>
+      history(this.#call(OPS.shell, [solid, thickness, facesToRemove.length, ...facesToRemove])),
+    );
+  }
+
+  offsetFaces(solid: ShapeId, faces: readonly ShapeId[], distance: number) {
+    return this.#try('invalid-result', () =>
+      history(this.#call(OPS.offsetFaces, [solid, faces.length, ...faces, distance])),
+    );
+  }
+  moveParts(solid: ShapeId, parts: readonly ShapeId[], motion: PartMotion) {
+    return this.#try('invalid-result', () => {
+      const picked = this.#call(OPS.pickedPlanes, [solid, parts.length, ...parts]);
+      return history(this.#call(OPS.movePlanes, [solid, ...planeMoves(picked, motion)]));
+    });
+  }
+  draftFaces(solid: ShapeId, faces: readonly ShapeId[], angle: number, pull: Vec3) {
+    return this.#try('invalid-result', () =>
+      shape(
+        this.#call(OPS.draftFaces, [
+          solid,
+          faces.length,
+          ...faces,
+          angle,
+          ...xyz(pull),
+        ])[0] as number,
+      ),
+    );
+  }
+  removeFaces(solid: ShapeId, faces: readonly ShapeId[]) {
+    return this.#try('invalid-result', () =>
+      history(this.#call(OPS.removeFaces, [solid, faces.length, ...faces])),
+    );
+  }
+  importStep(data: string, options: ImportOptions = {}) {
+    if (!options.reuse) return this.#read(OPS.importStep, new TextEncoder().encode(data));
+    const key = options.key ?? keyOf(data);
+    return this.#try('io-failed', () => {
+      if (key === this.#keptKey) return this.#restore();
+      const result = this.#call(OPS.importAndKeep, new TextEncoder().encode(data));
+      this.#keptKey = key;
+      this.#display.keep(result[0] as number);
+      if (!this.#parts.has(key)) this.#parts.set(key, placedParts(data, result.subarray(1)));
+      return shape(result[0] as number);
+    });
+  }
+  #restore() {
+    const id = shape(this.#call(OPS.restore, [])[0] as number);
+    this.#display.restore(id);
+    return id;
+  }
+  importMesh(stl: Uint8Array) {
+    return this.#read(OPS.importMesh, stl);
+  }
+  #read(op: number, bytes: Uint8Array) {
+    return this.#try('io-failed', () => shape(this.#call(op, bytes)[0] as number));
+  }
+  exportStep(solid: ShapeId) {
+    return this.#try('io-failed', () =>
+      new TextDecoder().decode(this.#call.file(OPS.exportStep, [solid])),
+    );
+  }
+  async exportStepFile(solid: ShapeId, parts?: readonly StepPart[]) {
+    if (!parts?.length)
+      return this.#try('io-failed', () => this.#call.file(OPS.exportStep, [solid]));
+    const groups = await this.solidFaceGroups(solid);
+    if (!groups.ok) return groups;
+    const lookup = partForFaces(parts);
+    const encoder = new TextEncoder();
+    const args: number[] = [solid];
+    for (const faces of groups.value) {
+      const part = lookup(faces);
+      const name = encoder.encode(part?.name ?? '');
+      args.push(part?.colour ?? -1, name.length);
+      for (const byte of name) args.push(byte);
+    }
+    return this.#try('io-failed', () => this.#call.file(OPS.exportProducts, args));
+  }
+
+  dispose(solid: ShapeId) {
+    this.#display.dispose(solid);
+    this.#hashOfFace.delete(solid);
+    this.#call(OPS.dispose, [solid]);
+    return Promise.resolve();
+  }
+  liveShapeCount() {
+    return Promise.resolve(this.#call(OPS.count, [])[0] as number);
+  }
+  flushStore() {
+    this.#parts.clear();
+    if (this.#keptKey !== undefined) {
+      this.#call(OPS.forget, []);
+      this.#keptKey = undefined;
+    }
+    this.#display.dispose();
+    return Promise.resolve();
+  }
+  splitForMeshing() {
+    return Promise.resolve(ok(null));
+  }
+  importKept(key: string) {
+    return this.#try('io-failed', () => (key === this.#keptKey ? this.#restore() : null));
+  }
+  #lookup(key: string, data?: string) {
+    let parts = this.#parts.get(key);
+    if (parts === undefined && data !== undefined) {
+      const sources = this.#call(OPS.partSources, new TextEncoder().encode(data));
+      parts = placedParts(data, sources);
+      this.#parts.set(key, parts);
+    }
+    return parts;
+  }
+  importNames(key: string, data?: string) {
+    return this.#try('io-failed', () => {
+      const names = this.#lookup(key, data)?.names;
+      return names ? { names: [...names.names], faces: [...names.faces] } : names;
+    });
+  }
+  importColours(key: string, data?: string) {
+    return this.#try('io-failed', () => {
+      const colours = this.#lookup(key, data)?.colours;
+      return colours ? colours.slice() : colours;
+    });
+  }
+}
+
+/** Every call of the interface bzk has no answer to yet is refused by name. */
+function refuseTheRest(kernel: Bzk): GeometryKernel {
+  return new Proxy(kernel, {
+    get(target, name) {
+      // Not a promise, or `await createBzkKernel()` would call it.
+      if (name === 'then') return undefined;
+      const own = (target as unknown as Record<string | symbol, unknown>)[name];
+      if (typeof own === 'function') return own.bind(target);
+      const refused: KernelError = {
+        code: 'unknown',
+        message: `The bzk kernel cannot do this yet (${String(name)}).`,
+      };
+      return () => Promise.resolve({ ok: false, error: refused });
+    },
+  }) as unknown as GeometryKernel;
+}
+
+export async function createBzkKernel(bytes: BufferSource): Promise<GeometryKernel> {
+  return refuseTheRest(new Bzk(await loadBzk(bytes)));
+}
