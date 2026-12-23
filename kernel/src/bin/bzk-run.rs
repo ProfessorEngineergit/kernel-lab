@@ -634,7 +634,7 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "tessellate" => match s(t.int()?)? {
             Shape::G(g) => {
                 let (lin, ang) = (t.num()?, t.num()?);
-                let m = bzk::tess::tessellate(g, lin, ang).map_err(Fail::Error)?;
+                let m = bzk::tess::tessellate_dense(g, lin, ang).map_err(Fail::Error)?;
                 MESH.with(|x| *x.borrow_mut() = Some(m));
                 Ok(Shape::G(g.clone()))
             }
@@ -650,11 +650,12 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             _ => Err(Fail::Unsupported("STEP export of this shape kind".into())),
         },
-        "import" => {
+        "import" | "importIges" => {
             let f = t.word()?;
             let path = format!("{}/{}", CORPUS.get().map(|s| s.as_str()).unwrap_or("."), f);
             let bytes = std::fs::read(&path).map_err(|e| Fail::Error(format!("{path}: {e}")))?;
-            Ok(Shape::G(bzk::stepin::import(&bytes).map_err(Fail::Unsupported)?))
+            let read = if op == "import" { bzk::stepin::import } else { bzk::stepin::import_iges };
+            Ok(Shape::G(read(&bytes).map_err(Fail::Unsupported)?))
         }
         "cylinder" => {
             let (base, axis, r, h) = (t.p3()?, unit(t.p3()?), t.num()?, t.num()?);

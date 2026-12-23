@@ -13,18 +13,7 @@ fn midpoint(entity: &str) -> R<P3> {
         #5={entity};ENDSEC;"
     );
     let file = step::parse(source.as_bytes())?;
-    let im = Imp {
-        f: &file,
-        len: 1.,
-        ang: 1.,
-        b: GBrep::default(),
-        verts: FxMap::default(),
-        edges: FxMap::default(),
-        pcs: FxMap::default(),
-        vuv: FxMap::default(),
-        tol: 1e-7,
-        healed: false,
-    };
+    let im = Imp::new(&file, 1., 1., 1e-7);
     let e = file.get(5).unwrap();
     if e.has("B_SPLINE_CURVE_WITH_KNOTS") {
         Ok(im.nurbs_curve(e)?.at(0.5))

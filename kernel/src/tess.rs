@@ -377,6 +377,17 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
     mesh(b, defl, ang, Output::Plain, f64::INFINITY, None)
 }
 
+/// As `tessellate`; where the boundary's sampling is too coarse for a narrow face, its edges are
+/// sampled more densely, as for the mesh for display.
+pub fn tessellate_dense(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
+    tessellate(b, defl, ang).or_else(|e| if e.contains("crosses itself") && dense_on() { tessellate_display(b, defl, ang) } else { Err(e) })
+}
+
+fn dense_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_DENSE_TESS").is_none())
+}
+
 /// The mesh with face, parameter and edge labels, for booleans: on curved faces triangles are
 /// also kept short (at most `maxlen`, and at most a few times the curvature step), so that the
 /// mesh's crossings with another mesh follow the true intersection closely.
@@ -492,6 +503,20 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Opt
                 }
             }
             r => return r,
+        }
+    }
+}
+
+/// For debugging: which chords of a face's boundary cross.
+fn print_crossings(polys: &[Vec<(P2, u32)>], fi: usize) {
+    let segs: Vec<(P2, P2)> = polys.iter().flat_map(|p| (0..p.len()).map(move |i| (p[i].0, p[(i + 1) % p.len()].0))).collect();
+    let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for i in 0..segs.len() {
+        for j in 0..i {
+            let ((a, b), (c, d)) = (segs[i], segs[j]);
+            if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
+                eprintln!("face {fi} of {} chords: {i} {a:?} {b:?} crosses {j} {c:?} {d:?}", segs.len());
+            }
         }
     }
 }
@@ -1036,6 +1061,9 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             cdt = Cdt::try_bulk_load_cdt(verts, edges, |_| conflict = true).map_err(|e| format!("tessellate: {e:?}"))?;
             if conflict || cdt.num_vertices() != nv {
                 *bad = Some(fi);
+                if crate::budget::env_on!("BZK_DEBUG_TESS") {
+                    print_crossings(&polys, fi);
+                }
                 return Err("tessellate: boundary crosses itself in parameter space".into());
             }
         } else {
@@ -1074,6 +1102,9 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                     let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
                     if a != b2 && !cdt.can_add_constraint(a, b2) {
                         *bad = Some(fi);
+                        if crate::budget::env_on!("BZK_DEBUG_TESS") {
+                            print_crossings(&polys, fi);
+                        }
                         return Err("tessellate: boundary crosses itself in parameter space".into());
                     }
                     if a != b2 {
