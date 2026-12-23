@@ -4336,3 +4336,47 @@ exactly touch, and parts with nothing left, are still asserted to be refused.
 - The file is not read at all: 0785, 2293, 2326, 2710, 3475, 4058, dev2 0790, 1042, 2146, 2834, 2928,
   3691, 3911.
 - NIST models: ctc_01, ctc_03, ftc_06, ftc_07, ftc_08, ftc_10. Not looked at for the new way.
+
+## 2026-12-23: Booleans where everything touches (overlay)
+
+Idea: treat contact as the ordinary case instead of refusing it. Parts from sketches on a grid share planes,
+corners, edges and tangent lines all the time; the exact section and the mesh way both refuse there.
+`gbool/overlay.rs`: vertices of both solids are identified first, every edge is cut into pieces at vertices, edges
+and faces of the other, sections are found between the resulting vertices, and each face keeps the pieces whose
+sides lie as the operation asks. Nothing is perturbed. Elementary surfaces only.
+
+Test: `bench/tools/fuzz/grid_fuzz.py`, random part histories (extrusions, boxes, cylinders on a coarse grid, up to
+four booleans). Every result goes through BRepCheck, a sampled volume and a balance of volumes
+(cut + intersect = whole, fuse + intersect = both).
+
+| state | steps | refused | invalid |
+|---|---|---|---|
+| before the overlay | about 600 | about 30 % | - |
+| first overlay (seeds 31-34) | 636 | 5 | 2 |
+| with nodes and cusps (51-54) | 665 | 2 | 2 |
+| now (61-64) | 720 | 2 | 1, solved since |
+
+OCCT is wrong in some of these too: in three of the differing cases (31-46-0, 31-109-2, 32-9-3) sampling and
+balance side with bzk, so a difference alone is no error.
+
+What it took, each found by a failing case:
+- Surfaces far from the origin of their frame (a cylinder whose axis point is 5e5 away): rulings lose digits.
+  The frame is moved to the face. All three turned copies of dev2 2196 became valid.
+- Curves of two equal or touching cylinders cross themselves: nodes. A discriminant that is zero up to rounding on
+  a sample takes its neighbours' sign, and nodes are searched one step beyond the face's ends.
+- Cusps (two faces tangent along an edge): the order round the edge is decided by the faces' directions a
+  small finite way off, that is by curvature.
+- Solids that touch themselves along an edge or in a vertex: one copy of the edge per wedge of material, one
+  copy of the vertex per fan. Where other faces touch the inside of a face along an edge, the face is parted
+  there if that separates it. Circles that only touch another edge of a flat face get a corner there: OCCT
+  calls a boundary that meets itself without a vertex self-intersecting.
+- The 2D way for prisms kept polygon vertices at flat crossings (off by 2e-3): exact now, or refused when the
+  256-gon cannot decide.
+
+Still refused, seven of the collected programs: walls of thickness zero along a line (13-18-1, 54-69-2, 34-50-3,
+52-95-4), a cylinder tangent to a plane that ends on it (62-17-5), an input corner 1e-9 off after a planar step
+(1-37-3), a corner nearly on a face (21-75-3), nearly equal planes (64-42-4).
+
+Also: a split whose plane touches a spherical hollow in one point is built (dev2 2562 split-mid-z, 9.6 ms, OCCT
+120 ms). This was refused before as a thickness of zero in a point; the convention is now the same as in the
+overlay, a solid may touch itself.

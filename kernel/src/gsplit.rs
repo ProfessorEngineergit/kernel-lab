@@ -399,9 +399,9 @@ fn touches(t: f64, range: (f64, f64)) -> bool {
 }
 
 /// The side a spherical face lies on whose pole touches the plane, when the touch cuts nothing: the
-/// face does not reach that pole, or has it at a corner with other faces, or holds it inside with the
-/// material in the ball (there the plane meets the solid in that one point; round a hollow the cut
-/// would touch itself).
+/// face does not reach that pole, or has it at a corner with other faces, or holds it inside (there
+/// the plane meets a ball's solid in that one point, and the cut round a hollow touches the hollow
+/// in it).
 fn ball_touch(g: &GBrep, fi: usize, pl: &Pl, tau: f64, vr: (f64, f64)) -> Option<i8> {
     let f = &g.faces[fi];
     let Surface::Sphere(ax, r) = &f.surf else { return None };
@@ -421,11 +421,10 @@ fn ball_touch(g: &GBrep, fi: usize, pl: &Pl, tau: f64, vr: (f64, f64)) -> Option
         return Some(side);
     }
     let pole = add(ax.o, mul(ax.z, if top { *r } else { -r }));
-    let shared = |v: usize| g.faces.iter().enumerate().any(|(k, x)| k != fi && x.wires.iter().flatten().any(|u| g.edges[u.0].v0 == v || g.edges[u.0].v1 == v));
     let mut at = (0..g.verts.len()).filter(|&v| dist(g.verts[v].p, pole) <= 1e3 * tau);
-    let v = at.next()?;
+    at.next()?;
     // Where other faces meet it at the pole, the cut there is theirs.
-    (at.next().is_none() && (!f.rev || shared(v))).then_some(side)
+    at.next().is_none().then_some(side)
 }
 
 /// Zero set of h on a face's surface; `ur`, `vr` are the face's parameter ranges (from its
