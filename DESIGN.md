@@ -374,3 +374,21 @@ material, one copy of the vertex per fan of faces. The next boolean gets such a 
 Order of the ways: short cuts for prisms and turned solids, the exact section, the overlay, the exact section with
 freeform faces, the mesh-guided boolean. Risk: the overlay's cost grows with the number of face pairs that nearly
 meet, and inputs whose edges lie off their faces by more than the identification distance are refused.
+
+## Face edits and blends without a global mesh (2026-12-23)
+
+**Is the edited solid sound?** Moving, drafting or removing a face changes a few faces; the rest stay as they were. The new
+solid is sound if no changed face meets another one except along their common edges. That was asked of a mesh
+of everything. Now it is asked of pairs, cheapest proof first (`gapart.rs`): boxes; a plane of either face's own frame
+with all of one face on one side and all of the other beyond it; the inside of a cylinder; nested radii for parallel
+cylinders and coaxial cones; a torus by its parameter patch. The extents are exact for lines, arcs and patches of
+spheres and tori, so each proof holds without a tolerance on a mesh. Only pairs with no proof are meshed, the two
+faces alone. A missing proof never accepts anything, it only costs time.
+
+**Concave edges by the complement.** A blend of a concave edge adds material exactly where the blend of the same edge
+on the complement (the solid turned inside out) takes it away. `gfillet::blend_inner` turns the faces round, runs the
+convex method and turns the result back, so runs, corners and ends have one implementation.
+
+**What a run is.** A blend goes on over every edge that continues it smoothly between faces that continue its two faces,
+and ends where another sharp edge joins. The benchmark now holds both kernels to this definition.
+
