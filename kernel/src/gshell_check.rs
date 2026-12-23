@@ -45,13 +45,12 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
         for w in &f.wires {
             let ends: Vec<Option<[P2; 2]>> = w
                 .iter()
-                .enumerate()
-                .map(|(k, &(e, fw))| {
+                .map(|&(e, fw)| {
                     let ed = &out.edges[e];
                     let (_, pc, pc2) = ed.pcs.iter().find(|x| x.0 == fi)?;
-                    // The backward use of a seam has the second curve.
-                    let seam = w.iter().enumerate().any(|(j, u)| j != k && u.0 == e);
-                    let pc = if seam && !fw { pc2.as_ref().unwrap_or(pc) } else { pc };
+                    // A backward use has the second curve where there is one, also on a seam that parts
+                    // two faces.
+                    let pc = if fw { pc } else { pc2.as_ref().unwrap_or(pc) };
                     Some(if fw { [pc.at(ed.t0), pc.at(ed.t1)] } else { [pc.at(ed.t1), pc.at(ed.t0)] })
                 })
                 .collect();

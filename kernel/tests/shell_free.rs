@@ -115,9 +115,20 @@ fn spline_rounds_get_thinner_with_the_wall() {
 }
 
 #[test]
-fn a_spline_round_that_folds_is_refused() {
+fn a_wall_thicker_than_a_spline_round_uses_it_up() {
+    // Moved by more than its radius the round folds over; the walls beside it meet in an edge.
     let g = block();
-    assert!(shell(&g, &[face(&g, Z, 0.)], 3.5).is_err());
+    let r = shell(&g, &[face(&g, Z, 0.)], 3.5).unwrap();
+    assert_eq!(r.faces.iter().filter(|f| matches!(f.surf, Surface::Nurbs(_))).count(), 2);
+    let mut r = r;
+    for f in 0..r.faces.len() {
+        let Surface::Nurbs(s) = r.faces[f].surf.clone() else { continue };
+        let side = s.at(s.ku.domain().0, s.kv.domain().0)[1].signum();
+        resurface(&mut r, f, Surface::Cyl(Ax { o: [0., 7. * side, 7.], z: X, x: Y, y: Z }, 3.));
+    }
+    let want = 20. * 2. * (7. * 10. + 3. * 7. + 0.25 * PI * 9.) - 13. * 13. * 6.5;
+    let v = volume(&r).unwrap();
+    assert!((v - want).abs() < 1e-7 * want, "{v} != {want}");
 }
 
 #[test]
