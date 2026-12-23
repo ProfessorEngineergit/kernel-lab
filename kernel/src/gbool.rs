@@ -2497,6 +2497,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             c.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
             for w in c.windows(2) {
                 if w[0].3 != w[1].2 {
+                    if crate::budget::debug_on() {
+                        eprintln!("crossings of side {s} edge {e}: {:?}", evv.values().filter(|x| x.side as usize == s && x.edge == e).map(|x| (x.t, x.face, x.p)).collect::<Vec<_>>());
+                    }
                     return Err("boolean: edge crossings do not alternate".into());
                 }
             }

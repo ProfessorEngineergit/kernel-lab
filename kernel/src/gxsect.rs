@@ -588,9 +588,23 @@ fn fast_roots() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_FAST_ROOTS").is_none())
 }
 
-fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, hull: Option<&crate::gfree::Hull>, etol: [f64; 2]) -> Option<Vec<f64>> {
+fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, cover: Option<&crate::gfree::FaceCover>, hull: Option<&crate::gfree::Hull>, etol: [f64; 2]) -> Option<Vec<f64>> {
     ROOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TOUCH_T.with(|x| x.borrow_mut().clear());
+    // A parametric surface: by enclosure, which misses no crossing. The signed distance below
+    // is one to a foot point that may jump between two parts of the surface.
+    if let Some(cv) = cover {
+        let near = |t: f64| crate::gfree::comes_near(s, cv, c.at(t), 1e3 * tau).unwrap_or(true);
+        if near(t0) || near(t1) {
+            return dbg("an edge ends on the other surface");
+        }
+        if let Some(hits) = crate::gfree::curve_hits(c, t0, t1, s, cv, scale) {
+            if hits.iter().any(|(t, uv)| dot(unit(c.d1(*t).1), unit(s.normal(uv[0], uv[1]))).abs() < 1e-4) {
+                return dbg("an edge crosses the other surface at a grazing angle");
+            }
+            return Some(hits.into_iter().map(|x| x.0).collect());
+        }
+    }
     // A parametric surface has no implicit function: the signed distance to its foot point
     // instead (projection, continued from the last foot), without the Lipschitz shortcut (a
     // foot that is only a local nearest point would not bound the distance), sampled densely
@@ -997,6 +1011,8 @@ fn circle_dom() -> bool {
 
 /// A face's boundary, sampled finely, for point-in-face tests.
 struct FDom<'a> {
+    /// The surface's enclosing pieces over the face's parameters, once needed.
+    cover: std::cell::OnceCell<Option<Box<crate::gfree::FaceCover>>>,
     /// Where the face comes from, and how finely to sample it when a point is too close to
     /// this (coarser) boundary to decide: the finer domain is made then, once.
     src: Option<(&'a GBrep, usize, f64)>,
@@ -1172,7 +1188,7 @@ fn face_dom_m<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>, measure:
             k = e;
         }
     }
-    Some(FDom { src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), tight: std::cell::OnceCell::new(), dev, polys, pts, period, pbox, ubox })
+    Some(FDom { cover: Default::default(), src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), tight: std::cell::OnceCell::new(), dev, polys, pts, period, pbox, ubox })
 }
 
 impl<'a> FDom<'a> {
@@ -1189,12 +1205,22 @@ impl<'a> FDom<'a> {
     /// coarse boundary when p is clear of it, else on the fine one.
     fn classify(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
         if self.src.is_none() {
-            return self.classify_here(s, p, margin);
+            return self.classify_here(s, p, margin, None);
         }
-        if let Some(r) = self.classify_here(s, p, margin + self.band) {
+        let cv = self.cover(s);
+        if let Some(r) = self.classify_here(s, p, margin + self.band, cv) {
             return Some(r);
         }
-        self.finest()?.classify_here(s, p, margin)
+        self.finest()?.classify_here(s, p, margin, cv)
+    }
+
+    /// The enclosures of a parametric surface over the face, made once, and how far off it a
+    /// point may lie.
+    fn cover(&self, s: &Surface) -> Option<(&crate::gfree::FaceCover, f64)> {
+        if crate::gfree::elementary(s) || !foot_cover_on() {
+            return None;
+        }
+        self.cover.get_or_init(|| uv_box(s, self, self.band, self.band / 8e-4).map(|(bx, tx)| Box::new(crate::gfree::FaceCover::new(s, bx, tx)))).as_deref().map(|c| (c, 12.5 * self.band))
     }
 
     /// As classify, with a margin set by the face's own accuracy instead of the size: the
@@ -1218,7 +1244,8 @@ impl<'a> FDom<'a> {
             Some((Box::new(d), m))
         });
         let (d, m) = t.as_ref()?;
-        d.classify_here(s, p, *m).or_else(|| if edge_side_on() { self.classify_edge(s, p, scale).map(|i| (i, d.classify_here(s, p, 0.0).map_or_else(|| s.invert(p, None), |x| x.1))) } else { None })
+        let cv = self.cover(s);
+        d.classify_here(s, p, *m, cv).or_else(|| if edge_side_on() { self.classify_edge(s, p, scale).map(|i| (i, d.classify_here(s, p, 0.0, cv).map_or_else(|| s.invert(p, None), |x| x.1))) } else { None })
     }
 
     /// Whether a point p of the surface next to the face's boundary lies in the face: by the side
@@ -1297,7 +1324,7 @@ impl<'a> FDom<'a> {
         Some((x > 0.0) == fwd)
     }
 
-    fn classify_here(&self, s: &Surface, p: P3, margin: f64) -> Option<(bool, P2)> {
+    fn classify_here(&self, s: &Surface, p: P3, margin: f64, cover: Option<(&crate::gfree::FaceCover, f64)>) -> Option<(bool, P2)> {
         for &(wi, k0, k1, b) in &self.pbox {
             if (0..3).any(|d| p[d] < b[d] - margin || p[d] > b[d + 3] + margin) {
                 continue;
@@ -1313,7 +1340,13 @@ impl<'a> FDom<'a> {
                 }
             }
         }
-        let mut uv = s.invert(p, None);
+        let mut uv = cover
+            .and_then(|(c, wide)| {
+                let near = margin.max(0.25 * self.band);
+                // A branch traced on past the surface's border lies off it: farther out then.
+                crate::gfree::foot_within(s, c, p, near).or_else(|| crate::gfree::foot_within(s, c, p, wide.max(4.0 * near)))
+            })
+            .map_or_else(|| s.invert(p, None), |x| x.0);
         // A point of a spline surface continued beyond its borders: its nearest point is on a
         // border, away from it. An inner nearest point away from it is a failed inversion.
         // (A turned or swept open spline ends at its domain just so.)
@@ -3255,16 +3288,21 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     // A parametric surface: balls covering it over the face's parameter box
                     // (made once per face), for the same test and to skip the edge outright.
                     let mut hull: Option<&crate::gfree::Hull> = None;
+                    let mut cover: Option<std::rc::Rc<crate::gfree::FaceCover>> = None;
                     if !away && implicit(osurf, [0.0; 3]).is_none() {
                         let hk = (1 - s, of);
-                        if !hulls.contains_key(&hk) {
-                            if doms[1 - s as usize][of].is_none() {
-                                doms[1 - s as usize][of] = Some(face_dom(og, of, cdefl, Some(ddefl))?);
-                            }
+                        if doms[1 - s as usize][of].is_none() {
+                            doms[1 - s as usize][of] = Some(face_dom(og, of, cdefl, Some(ddefl))?);
+                        }
+                        if curve_hits_on() {
+                            let dm = doms[1 - s as usize][of].as_ref().unwrap();
+                            cover = covers.entry(hk).or_insert_with(|| uv_box(osurf, dm, 4.0 * cdefl, scale).map(|(bx, tx)| std::rc::Rc::new(crate::gfree::FaceCover::new(osurf, bx, tx)))).clone().filter(|c| c.settled());
+                        }
+                        if cover.is_none() && !hulls.contains_key(&hk) {
                             let h = face_hull(osurf, doms[1 - s as usize][of].as_ref().unwrap(), cdefl, scale);
                             hulls.insert(hk, h);
                         }
-                        hull = hulls[&hk].as_ref();
+                        hull = hulls.get(&hk).and_then(|h| h.as_ref());
                         if let (Some(h), Some((lo, hi))) = (hull, ebox) {
                             if h.dist_lb(mul(add(lo, hi), 0.5)) > 0.5 * dist(lo, hi) * (1.0 + 1e-9) + 1e5 * tau {
                                 away = true;
@@ -3288,7 +3326,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             }
                             if same_side_on() && (lo > 10.0 * tau || hi < -10.0 * tau) { 0.0 } else { vtol }
                         });
-                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, hull, vtol) else {
+                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, scale, cover.as_deref(), hull, vtol) else {
                             if crate::budget::debug_on() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
                             }
@@ -4187,6 +4225,20 @@ fn uv_box(sf: &Surface, dm: &FDom, wpad: f64, scale: f64) -> Option<([f64; 4], [
         }
     }
     Some((bx, tx))
+}
+
+/// Crossings of an edge and a parametric face by enclosure (BZK_NO_CURVE_HITS: by the sign of
+/// the distance to a foot point).
+fn curve_hits_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CURVE_HITS").is_none())
+}
+
+/// Points on a parametric face found by its enclosures, not from a grid over the whole surface
+/// (BZK_NO_FOOT_COVER: always the grid).
+fn foot_cover_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_FOOT_COVER").is_none())
 }
 
 fn turn_seg_on() -> bool {
@@ -6287,7 +6339,7 @@ impl<'a> RayClass<'a> {
                         continue;
                     }
                     let line = Curve::Line { p, d };
-                    let Some(roots) = edge_roots(&line, t0, t1, s, tau, None, [0.0; 2]) else { continue 'dir };
+                    let Some(roots) = edge_roots(&line, t0, t1, s, tau, self.scale, None, None, [0.0; 2]) else { continue 'dir };
                     for t in roots.into_iter().chain(TOUCH_T.with(|x| x.borrow().clone()).into_iter().map(|t| -t)) {
                         match dom.classify(s, line.at(t.abs()), margin) {
                             Some((false, _)) => {}
