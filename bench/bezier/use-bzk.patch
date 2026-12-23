@@ -1,3 +1,16 @@
+diff --git a/e2e/modeling/measure-picks.spec.ts b/e2e/modeling/measure-picks.spec.ts
+index 64cce6c..717c679 100644
+--- a/e2e/modeling/measure-picks.spec.ts
++++ b/e2e/modeling/measure-picks.spec.ts
+@@ -18,6 +18,8 @@ async function roundedBox(page: Page) {
+   await page.locator('.edge-gizmo__value--input').fill('2');
+   await page.locator('.edge-gizmo__value--input').press('Enter');
+   await expect(page.locator('html[data-busy]')).toHaveCount(0);
++  // The round is ready about 100 ms after Enter with bzk; an Escape that soon leaves the part picked.
++  await page.waitForTimeout(500);
+   await page.keyboard.press('Escape');
+   await railButton(page, 'Measure').click();
+   const panel = page.getByRole('complementary', { name: 'Measurements' });
 diff --git a/packages/core/src/features/revolve.test.ts b/packages/core/src/features/revolve.test.ts
 index 85bdbfa..564dcc0 100644
 --- a/packages/core/src/features/revolve.test.ts
@@ -46,23 +59,24 @@ index 731cfd8..9abafae 100644
    const out = new Uint8Array(84 + triangles * 50);
    const view = new DataView(out.buffer);
 diff --git a/packages/kernel/src/occt-kernel.ts b/packages/kernel/src/occt-kernel.ts
-index bb8486e..1101177 100644
+index bb8486e..350c655 100644
 --- a/packages/kernel/src/occt-kernel.ts
 +++ b/packages/kernel/src/occt-kernel.ts
-@@ -928,8 +928,41 @@ export async function createOcctKernel(
+@@ -928,8 +928,42 @@ export async function createOcctKernel(
      stream?: (piece: MeshPiece) => void;
    } = {},
  ): Promise<GeometryKernel> {
-+  if (process.env.KERNEL === 'bzk') {
++  const env = (globalThis as any).process?.env ?? {};
++  if (env.KERNEL === 'bzk') {
 +    const { readFileSync } = (process as any).getBuiltinModule('node:fs');
 +    const { createBzkKernel } = await import('./bzk/bzk-kernel.js');
-+    const k = await createBzkKernel(readFileSync(process.env.BZK_GLUE as string), { store: options.store });
-+    return process.env.KERNEL_REC ? recorded(k) : k;
++    const k = await createBzkKernel(readFileSync(env.BZK_GLUE as string), { store: options.store });
++    return env.KERNEL_REC ? recorded(k) : k;
 +  }
    const occt = await loadOcct(options);
 -  return new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
 +  const made = new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
-+  return process.env.KERNEL_REC ? recorded(made) : made;
++  return env.KERNEL_REC ? recorded(made) : made;
 +}
 +
 +/** Local measurement only: one line per call (method, whether it succeeded, time, short arguments). */
@@ -201,6 +215,37 @@ index ac1a44b..91de93f 100644
  /** What a face is made of, for telling which picked parts lie on it and how far it reaches. */
  interface FaceParts {
    face: Handle;
+diff --git a/packages/kernel/src/worker/entry.ts b/packages/kernel/src/worker/entry.ts
+index 15d88f1..30de005 100644
+--- a/packages/kernel/src/worker/entry.ts
++++ b/packages/kernel/src/worker/entry.ts
+@@ -41,7 +41,26 @@ function alive(budgetMs?: number): void {
+   scope.postMessage(budgetMs === undefined ? { kind: 'alive' } : { kind: 'alive', budgetMs });
+ }
+ 
++/** `VITE_KERNEL=bzk`; the same server at occt.localhost runs OCCT, to compare. */
++const BZK =
++  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_KERNEL === 'bzk' &&
++  !globalThis.location.hostname.startsWith('occt.');
++
++async function loadBzkKernel(): Promise<GeometryKernel> {
++  const { createBzkKernel } = await import('../bzk/bzk-kernel.js');
++  const file = await fetch(new URL('../../../../vendor/bzk/bzk.wasm', import.meta.url));
++  if (!file.ok) throw new Error(`the kernel could not be loaded (${String(file.status)})`);
++  return createBzkKernel(await file.arrayBuffer(), { store: opfsShapeStore() });
++}
++
+ function load(wasmUrl?: string): Promise<GeometryKernel> {
++  if (BZK) {
++    loading ??= loadBzkKernel().then((created) => {
++      kernel = created;
++      return created;
++    });
++    return loading;
++  }
+   const store = opfsShapeStore();
+   loading ??= createOcctKernel({
+     ...(wasmUrl === undefined ? {} : { wasmUrl }),
 diff --git a/packages/renderer/src/bvh.ts b/packages/renderer/src/bvh.ts
 index 3c4e18a..811b76e 100644
 --- a/packages/renderer/src/bvh.ts
@@ -221,3 +266,21 @@ index 3c4e18a..811b76e 100644
  
      let depth = 0;
      stack[depth++] = 0;
+diff --git a/playwright.lab.config.ts b/playwright.lab.config.ts
+new file mode 100644
+index 0000000..718fede
+--- /dev/null
++++ b/playwright.lab.config.ts
+@@ -0,0 +1,12 @@
++import base from './playwright.config';
++
++/** The same tests, in the browser that is already here. */
++export default {
++  ...base,
++  use: {
++    ...base.use,
++    trace: 'off' as const,
++    ...(process.env.E2E_BASE ? { baseURL: process.env.E2E_BASE } : {}),
++    launchOptions: { executablePath: process.env.CHROMIUM ?? '/opt/pw-browsers/chromium' },
++  },
++};

@@ -8,7 +8,10 @@ import { NO_COLOUR } from '../step-colors.js';
 import type { EdgeSet, Mesh, TessellationOptions } from '../types.js';
 
 /** Change it with the byte format of a body (`native/bzk-glue/src/packet.rs`) or of a mesh. */
-const FORMAT = 'bzk-1';
+const FORMAT = 'bzk-2';
+
+/** The display of a single solid made in less than this, in milliseconds, is not worth a file. */
+const WORTH_KEEPING = 30;
 
 export interface Parts {
   names: ImportNames | null;
@@ -72,8 +75,8 @@ export class KeptImports {
   }
 
   async parts(key: string): Promise<Parts | undefined> {
-    const names = await this.#read(`${key}-${FORMAT}-names`);
-    const colours = await this.#read(`${key}-${FORMAT}-colours`);
+    const names = await this.#read(`${key}-${FORMAT}-names-1`);
+    const colours = await this.#read(`${key}-${FORMAT}-colours-1`);
     if (!names || !colours || colours.byteLength % 4) return undefined;
     const read = new Uint32Array(colours.slice().buffer);
     return {
@@ -84,10 +87,10 @@ export class KeptImports {
 
   async keepParts(key: string, parts: Parts) {
     const names = new TextEncoder().encode(JSON.stringify(parts.names));
-    await this.#write(`${key}-${FORMAT}-names`, names);
+    await this.#write(`${key}-${FORMAT}-names-1`, names);
     // One face without a colour stands for none: an entry cannot be empty.
     const colours = parts.colours ?? Uint32Array.of(NO_COLOUR);
-    await this.#write(`${key}-${FORMAT}-colours`, bytesOf(colours));
+    await this.#write(`${key}-${FORMAT}-colours-1`, bytesOf(colours));
   }
 
   /** The mesh of an import from the store, or made now and stored. */
@@ -105,6 +108,7 @@ export class KeptImports {
         mesh.solidTriangles ?? new Uint32Array(),
         mesh.solidVertices ?? new Uint32Array(),
       ],
+      (mesh) => (mesh.solidTriangles?.length ?? 0) > 2,
       6,
       ([p, n, i, f, t, v]) => {
         const mesh: Mesh = {
@@ -127,6 +131,7 @@ export class KeptImports {
       options,
       make,
       (edges) => [edges.positions, edges.polylineStarts, edges.solidLines ?? new Uint32Array()],
+      (edges) => (edges.solidLines?.length ?? 0) > 2,
       3,
       ([p, s, l]) => {
         const edges: EdgeSet = {
@@ -145,6 +150,7 @@ export class KeptImports {
     options: TessellationOptions,
     make: () => T,
     split: (value: T) => Numbers[],
+    several: (value: T) => boolean,
     count: number,
     join: (parts: ArrayBuffer[]) => T,
   ): Promise<T> {
@@ -155,8 +161,10 @@ export class KeptImports {
     const kept = await this.#read(key);
     const parts = kept && unpack(kept, count);
     if (parts) return join(parts);
+    const start = performance.now();
     const made = make();
-    if (!this.#written.has(key)) {
+    const worth = several(made) || performance.now() - start >= WORTH_KEEPING;
+    if (worth && !this.#written.has(key)) {
       this.#written.add(key);
       // Copied before the caller hands its arrays on to another thread.
       void this.#write(key, pack(split(made)));

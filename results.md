@@ -5147,3 +5147,36 @@ The bridge has its own narrow revolve, loft and sweep; the kernel's general ones
 - Remaining groups: threads against a shank, pipe corners between line and arc, gear outlines with
   a zero end derivative, profile edges on the axis of a screw motion, some blends, STEP names and
   colours, the stored-shape option.
+
+### 2026-12-23: Bezier's whole suite with bzk alone
+
+Bezier (public main 784182a): **1912 of 1912 tests pass with bzk in place of OCCT, nothing behind it** (first run 1718 of 1923, then 1874, 1907).
+The adapter's own tests: 123 of 123. Honest notes on the tests:
+- One of Bezier's tests was changed (`bench/bezier/use-bzk.patch`): a 60 mm tall profile revolved twice with a pitch of 30 mm overlaps itself. bzk refuses that on
+  purpose, OCCT builds a body that runs through itself. The test's pitch is 70 now.
+- One fix in Bezier itself, in the same patch: `renderer/src/bvh.ts` loses a box when a ray along an axis lies in the plane of one of its sides (0 * Infinity). It
+  shows with bzk because its disc has a vertex at the centre; it can happen with any mesh.
+- Adapter tests that expected a refusal where the old bridge could not build something now check the geometry (volume, area, against OCCT or a formula).
+
+What it took, in the kernel:
+- Meshes for display followed the rules of the meshes for booleans (rows of short triangles). Now by display rules.
+- Empty results: a cut that removes everything and a touching common are answers, not failures. Taken only when points just under every face and the volumes agree.
+- Outlines: an arc and its tangent may leave a shared corner together (a cusp, gap ~ s^2); this was read as touching.
+- Spline walls that wind more than once stay splines on import (threads: 6 faces after a round trip, before refused).
+- Loose flat faces can be imported; a wall ruled anew keeps the side it faced (moving parts); a band along a rim must stay inside the wall.
+In the adapter: names of parts through combined placement entities, a product named only SOLID gives way to its parent.
+
+### 2026-12-23: strips for faces straight along one direction
+
+A cylinder, cone or extrusion whose boundary is one lower and one upper line, both forward in u, needs no points of its own: the points of the two lines are joined in the
+order of u. No side of such a triangle can cross a line. Before, rows across the rulings (up to 16) and a constrained triangulation.
+- A rounded D-shaped block: 1786 -> 954 triangles (OCCT 906). Mesh category 1.5x (dev), 1.6x (dev2), 2.0x (dev3) as fast as before.
+- First version without a limit on the slope of the lines: 8 meshes crossed themselves (steep trim lines have their points close together in u; the triangles fanning out
+  leave the surface right beside the line). With level lines or point over point: none. Mitres up to 45 degrees: under test.
+
+### 2026-12-23: Bezier in a real browser
+
+`VITE_KERNEL=bzk` runs bzk in the app's worker (patch above); the same server at occt.localhost runs OCCT. Bezier's 554 browser tests are the check for the app itself.
+Found by it: imports of one small solid stored their display needlessly. A round is ready about 130 ms after Enter instead of 450 ms with OCCT; one test presses Escape
+before the app has finished selecting and needed a pause.
+

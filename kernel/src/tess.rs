@@ -757,60 +757,92 @@ fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usi
     true
 }
 
-// A rectangular extrusion with identical samples along both rims can
-// use the chords as a strip. Check the whole boundary before emitting
-// anything. Trimmed walls and subdivided rulings use the general mesh.
-fn ellipse_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, labels: bool) -> bool {
-    let Surface::Extrusion(c, dir) = &f.surf else { return false };
-    let Curve::Ellipse { ax, .. } = &**c else { return false };
-    if p.len() < 4 || p.len() % 2 != 0 || dot(ax.z, *dir).abs() < 1.0 - 1e-12 {
+/// A face straight along v whose boundary is one lower and one upper line, each forward in u: their
+/// points are joined in the order of u, without points of its own. A triangle's sides then span no
+/// more of u than the boundary's steps, so they stay as close to the surface, and no side can cross
+/// a line that lies below or above all of it.
+fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, ang: f64, uvs: bool) -> bool {
+    let widest = match &f.surf {
+        Surface::Cyl(_, r) => arc_step(*r, defl, ang),
+        Surface::Cone(_, r, al) => arc_step(p.iter().map(|q| (r + q.0[1] * al.sin()).abs()).fold(0.0, f64::max), defl, ang),
+        Surface::Extrusion(..) => f64::INFINITY,
+        _ => return false,
+    };
+    let n = p.len();
+    if n < 3 {
         return false;
     }
-    let n = p.len() / 2;
-    let (lo, hi) = (p[0].0[1], p[n].0[1]);
-    if hi <= lo {
+    let (lo, hi) = p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.0[0]), b.max(q.0[0])));
+    let eps = 1e-9 * (hi - lo);
+    let turn: f64 = (0..n).map(|k| (p[k].0, p[(k + 1) % n].0)).map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum();
+    // Counterclockwise, from the lower of the points at the left end.
+    let at = |k: usize| if turn > 0.0 { p[k % n] } else { p[n - 1 - k % n] };
+    let left = |k: usize| at(k).0[0] <= lo + eps;
+    let right = |k: usize| at(k).0[0] >= hi - eps;
+    if (0..n).filter(|&k| left(k)).count() > 2 || (0..n).filter(|&k| right(k)).count() > 2 {
         return false;
     }
-    let mut shortest = hi - lo;
-    let mut gap = 0.0_f64;
-    let mut sag = 0.0_f64;
-    for i in 0..n {
-        let ((a, j), (b, k)) = (p[i], p[p.len() - 1 - i]);
-        if a[0] != b[0] || a[1] != lo || b[1] != hi || j == k {
-            return false;
-        }
-        let q = f.surf.at(a[0], lo);
-        gap = gap.max(dist(q, m.pos[j as usize])).max(dist(f.surf.at(b[0], hi), m.pos[k as usize]));
-        if i > 0 {
-            let u = p[i - 1].0[0];
-            if a[0] <= u || a[0] - u > std::f64::consts::FRAC_PI_2
-                || p[i - 1].1 == j || p[p.len() - i].1 == k
-            {
+    let Some(start) = (0..n).find(|&k| left(k) && !left(k + 1)) else { return false };
+    let q: Vec<(P2, u32)> = (start..=start + n).map(at).collect();
+    let Some(r0) = (0..n).find(|&k| right(start + k)) else { return false };
+    let r1 = if right(start + r0 + 1) { r0 + 1 } else { r0 };
+    let below = &q[..=r0];
+    let mut above: Vec<(P2, u32)> = q[r1..if left(start + n - 1) { n } else { n + 1 }].to_vec();
+    above.reverse();
+    let above = &above[..];
+    // Lines that climb no more than a mitre does, or point over point: the points of a steeper one
+    // are close together in u, and the triangles fanning out from them leave the surface beside it.
+    let gentle = |line: &[(P2, u32)]| line.windows(2).all(|w| (w[1].0[1] - w[0].0[1]).abs() <= 0.72 * dist(m.pos[w[0].1 as usize], m.pos[w[1].1 as usize]));
+    let paired = below.len() == above.len() && below.iter().zip(above).all(|(a, b)| (a.0[0] - b.0[0]).abs() <= eps);
+    if !paired && !(gentle(below) && gentle(above)) {
+        return false;
+    }
+    for line in [below, above] {
+        for w in line.windows(2) {
+            let du = w[1].0[0] - w[0].0[0];
+            if !(du > 0.0 && du <= 1.01 * widest) {
                 return false;
             }
-            // On a short ellipse arc the maximum sag is at the parameter
-            // midpoint. Translation along the ruling preserves this bound.
-            let mid = f.surf.at((u + a[0]) * 0.5, lo);
-            let prev = f.surf.at(u, lo);
-            shortest = shortest.min(dist(prev, q));
-            sag = sag.max(seg_point_dist(prev, q, mid));
+            if matches!(f.surf, Surface::Extrusion(..)) {
+                let mid = f.surf.at(0.5 * (w[0].0[0] + w[1].0[0]), 0.5 * (w[0].0[1] + w[1].0[1]));
+                if seg_point_dist(m.pos[w[0].1 as usize], m.pos[w[1].1 as usize], mid) > defl {
+                    return false;
+                }
+            }
         }
     }
-    if shortest <= 0.0 || gap > 1e-8 * shortest || sag + gap > defl {
+    // The lower line is below the upper one at every point of either.
+    let height = |line: &[(P2, u32)], u: f64| {
+        let k = line.partition_point(|x| x.0[0] < u).clamp(1, line.len() - 1);
+        let (a, b) = (line[k - 1].0, line[k].0);
+        a[1] + (b[1] - a[1]) * ((u - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0)
+    };
+    let inner = |x: &&(P2, u32)| x.0[0] > lo + eps && x.0[0] < hi - eps;
+    if below.iter().filter(inner).any(|x| height(above, x.0[0]) <= x.0[1]) || above.iter().filter(inner).any(|x| height(below, x.0[0]) >= x.0[1])
+        || below[0].0[1] > above[0].0[1] || below[below.len() - 1].0[1] > above[above.len() - 1].0[1]
+    {
         return false;
     }
-    for i in 1..n {
-        let j = p.len() - 1 - i;
-        for mut tri in [[p[i - 1], p[i], p[j]], [p[i - 1], p[j], p[j + 1]]] {
-            if f.rev {
-                tri.swap(1, 2);
-            }
-            m.idx.extend(tri.map(|v| v.1));
-            if labels {
-                m.tri_uv.push(tri.map(|v| v.0));
-            }
-            m.tri_face.push(fi as u32);
+    let (mut i, mut j) = (0, 0);
+    while i + 1 < below.len() || j + 1 < above.len() {
+        let mut t = if j + 1 == above.len() || i + 1 < below.len() && below[i + 1].0[0] <= above[j + 1].0[0] {
+            i += 1;
+            [below[i - 1], below[i], above[j]]
+        } else {
+            j += 1;
+            [below[i], above[j], above[j - 1]]
+        };
+        if t[0].1 == t[1].1 || t[1].1 == t[2].1 || t[2].1 == t[0].1 {
+            continue;
         }
+        if f.rev {
+            t.swap(1, 2);
+        }
+        m.idx.extend(t.map(|v| v.1));
+        if uvs {
+            m.tri_uv.push(t.map(|v| v.0));
+        }
+        m.tri_face.push(fi as u32);
     }
     true
 }
@@ -1038,7 +1070,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             continue;
         }
         if polys.len() == 1 && maxlen.is_infinite() && region.is_none() && spots.is_empty()
-            && ellipse_strip(&mut m, &polys[0], f, fi, defl, uvs)
+            && output != Output::Labeled && ruled_strip(&mut m, &polys[0], f, fi, defl, ang, uvs)
         {
             continue;
         }
