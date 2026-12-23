@@ -4641,3 +4641,315 @@ After import, shell is the weak spot.
   result for the same case, which passed, is open at another deflection.
 - The finer meshes come from native BRepMesh in place of OCCT's WebAssembly: abc/2 fuse-turned-copy took
   minutes there, 2 and 15 s now. Self-intersections are only counted where the topology is right.
+
+# 2026-12-23: work on models not seen before, four logs
+
+## Booleans, splits, holes
+
+Material: the third development set (dev3) and variations of the corpus programs on every
+development model (other plane positions and directions, random turns up to 60 degrees, quarter
+turns about a main axis, shifted copies, holes along each axis with other radii and places). The
+variations found most of what follows: a model that passes its own cases fails close by them.
+
+#### What changed
+
+Each item can be switched off by the variable in brackets.
+
+1. **Edge against freeform face by enclosure** [BZK_NO_CURVE_HITS]. The crossings of an edge with a
+   spline surface were the sign changes of the signed distance to the nearest point, sampled. On a
+   surface whose nearest point jumps (threads, rounded profiles) a crossing was missed. Now the
+   curve and the surface are split into enclosed pieces; a pair is dropped when its boxes are apart,
+   counted once when the pair is proven to meet exactly once, else split on.
+   abc/3948 cut-12-holes.
+2. **Nearest point on a freeform face by enclosure** [BZK_NO_FOOT_COVER]. The grid search over the
+   whole surface took the neighbouring turn of a thread for the nearest one. dev2/790 cut-12-holes.
+3. **Every turn the boundary reaches** [BZK_NO_FAR_TURNS]. A point's angle was compared with a
+   face's boundary only as it is and one turn to either side. A helical strip on a cylinder can have
+   parameters many turns away: every point was then outside it, crossings did not pair, and the mesh
+   path took over or failed. This was the largest single cause on threaded parts (abc/785 five
+   variations, dev2/790, dev3/2765 in part).
+4. **Rounds counted once** [BZK_NO_ROUND_OFF]. The distance to a traced closed branch left out the
+   piece from its last sample to its first; seeds found there traced the same round again and the
+   copies "nearly met". The closing piece now counts, and it must be as straight as other steps.
+5. **No step onto a near branch** [BZK_NO_HALF_STEP]. Where two branches pass each other closely the
+   tracer could step across to the other one going the same way. Where the surfaces are nearly
+   parallel the curve half way must now run along with the step, else the step is halved.
+6. **A pair of pieces is settled only by a curve that runs through it** [BZK_NO_CURVE_THROUGH]. It
+   counted as settled when a traced curve passed within its size; a second branch closer than that
+   (the turns of two threads) was lost and showed up as "a crossing off the intersection curves".
+   Whole turns of closed surfaces are taken into account.
+7. **Near branches matter only inside the faces' boxes** [BZK_NO_CLEAR_INSIDE].
+8. **Branch end beside a boundary** [BZK_NO_END_BY_PAIR]. A branch that runs on within the margin of
+   the boundary it has just left could not be placed. If the crossing's other side is inside, this
+   side is outside.
+9. **Two crossings within rounding are a touch** [BZK_NO_TOUCH_PAIR]. An edge tangent to a plane
+   (the end of an ellipse's axis, a wall tangent to a bore) gave two crossings some 1e-8 apart and
+   was refused as grazing. dev3/3424 pocket-in-face, dev3/1824 boss-on-face and pocket-in-face.
+10. **Edge tolerance covers its parameter curves between samples** [BZK_NO_WIDER_TOL]. A new edge's
+    tolerance is measured at samples; the final check samples elsewhere and refused deviations of
+    1e-7 to 1e-6. Up to 1e-6 (and 1e-7 of the size) the tolerance is now raised to what was measured.
+11. **Dome split along its seam** [BZK_NO_SEAM_ON_CUT]. A plane through the pole of a sphere or the
+    apex of a cone that also holds the face's seam: the sides around the pole were not worked out
+    because the plane meets the pole's edge at its ends.
+12. **Accuracy asked where it matters** [BZK_NO_LOCAL_TOL]. The overlay refuses solids whose edges
+    lie too far off their faces; it now looks only at edges that can meet the other solid. No corpus
+    case turned on this alone.
+13. **Plane through the pole of a sphere at an angle** [BZK_NO_POLE_BRANCHES]. The section comes to
+    the pole twice, at two angles; both branches were given to one vertex and refused as a branch
+    point. Each now goes to the change of side at its own angle. dev2/2562 split-oblique.
+
+#### Learned
+
+- Exact paths fail closed: every item above first showed as a refusal in the exact section, then
+  either as a slow success of the mesh path or as an unrelated message from it. The first line to
+  read is the exact section's, not the final one.
+- A test that only checks the volume does not notice a lost exact path: the coil test in
+  `kernel/tests/step_turns.rs` passes without item 3 through the mesh path, and fails without it
+  only with BZK_EXACT_ONLY=1.
+- Volumes of the pieces of an imprecise solid differ from the whole by 1e-5 and more (abc/1255,
+  abc/3904, dev2/900). OCCT's pieces differ by the same amounts: it is the input's gaps.
+
+#### Not solved
+
+- A plane through the point a spline surface is drawn together to (dev2/1042 at mid x), a spline
+  surface that touches itself on the plane (dev2/1672 at mid x).
+- Two edges that cross within 1e-5 at size 500 (abc/2862 turned by one of the random angles).
+- Splits refused because the solid's own gaps move the volume by more than 1e-6 (abc/4211,
+  dev2/2684, dev2/790 at other planes).
+- dev3/152, 682, 1159, 2391 fuse-turned-copy: valid solids by BRepCheck whose sliver faces the
+  checker's mesh does not close; OCCT's results fail the same check. dev3/2543: BRepCheck's test of
+  a void, as described in results.md.
+
+## Shells
+
+Sets: abc/nist and dev2 (203 shells), dev3 (91). "By its walls" is the second way of a shell
+(gshell_hollow.rs), tried where the moved faces lose the solid's edges.
+
+#### One wall per surface, ends of curves by corner, points of contact (kept)
+- Faces that lie on one surface (a floor parted by a groove, a hole's wall in two halves) make one
+  wall. Before, their walls met "along" each other and no curve was found, or two walls each had
+  half a boundary. Switch: BZK_NO_SHELL_ONE_WALL.
+- Where two walls touch in a point their intersection is two lines crossing there. The grid that the
+  curve is traced on joins them up in any way, so the lines are taken apart near the point and each
+  is led to it (gshell_meet::at_nodes). Switch: BZK_NO_SHELL_TOUCH.
+- The seam of a closed rib lies at the start of the opened face's own edge, not at angle 0: at
+  angle 0 it met another wall's corner on dev2/00000170.
+- New: abc/00001832, abc/00001876.
+- Learned: a curve's trace has to be limited to the part of the turn the other wall's box covers; a
+  small ball against a big cylinder otherwise falls between the grid's lines.
+
+#### Free-form walls (kept)
+- A wall is a surface plus what it stands for ("core"): the wall's distance to a point is the
+  core's distance to that point less t. For a moved free-form face the core is the face's own
+  surface, for a pipe round an edge that is neither line nor circle it is the edge. So the fitted
+  offset is used only as a surface to draw on, never to decide what is near.
+- Curves are traced on the elementary wall's grid by the change of sign of that distance; where a
+  foot leaps from one part of the face to another the line is cut.
+- Free-form faces may lose their edges to other walls, except where they go all the way round.
+- Smooth edges between a free-form face and its neighbour, and edges off their faces, set the
+  accuracy asked of corners; above 2e-3 t the shell is refused.
+- The inner edges' tolerance is measured with the final parameter curves (gshell_free::measure),
+  at up to 1000 places; 64 missed a peak of 1e-7 on abc/00001703 and BRepCheck refused the solid.
+- New: abc/00001703, dev2/00001263, dev2/00004146, dev3/00001392, dev3/00002444, dev3/00003516.
+- Opt-out: BZK_NO_SHELL_FREE_WALL.
+
+#### A wire's check used the wrong parameter curve (kept)
+- On a face that ends at its cylinder's seam, with another face of the same cylinder beyond it, the
+  backward use of the seam has the edge's second curve (as everywhere else in the kernel). The
+  shell's own check took the first and called a sound face open. Found by a constructed part, a
+  half round hole with a slanting end.
+
+#### What the checks say
+- Beyond the benchmark's own checks, for each new case: every sampled point of the inner faces is t
+  from the nearest kept face or on a rib, and random points in the solid are wall exactly where a kept
+  face is nearer than t (3000 each). On dev2/00004146 seven of 3000 points are hollow though a kept
+  face is nearer: they lie past a smooth edge to the opened face, where by our rule the wall ends
+  straight across the edge.
+
+## Blends and face edits
+
+#### Runs are followed whole or refused
+
+Idea: `blend_outer` tried the chain with its tangent continuation first and, where that failed, a chain over
+the picked edges alone. The second one ended runs in the middle of a smooth edge, in silence. Now the
+second one is only used where the first says that nothing continues ("no run continues").
+Off: `BZK_NO_BLEND_WHOLE_RUNS`.
+
+A run goes on over an edge that turns by less than 0.08 degrees (the turn is mitred), and ends before an edge
+that turns by more. Between 1e-5 and 0.1 rad it was refused before. OCCT carries on up to 0.1 rad: dev2/3614
+turns by 1.6 to 1.9 degrees, five times in a row. Mitring all of them works too (fillet 18705.98, OCCT
+18706.42), but there is no reason to call a corner of 1.9 degrees smooth and one of 6 not; the bench draws
+the line at 0.08 degrees as well.
+
+#### Blends along any smooth edge (`gfillet_chain/free.rs`)
+
+Idea: the ball that touches both faces, by Newton steps, at any point of the edge: distance to both faces -r, centre
+in the plane across the edge. Its contacts and the arc's middle point, fitted by cubics on spans halved where
+they need it, give the blend as a spline surface. Faces of any kind, edges of any kind. Chamfers: the points
+of either face at the given distance from the edge in the plane across it. Off: `BZK_NO_BLEND_FREE`.
+
+- Uniform spans did not converge where an edge joins two curvatures; halving only the spans that miss does.
+- The general inversion of a surface leaves out the curvature. At a distance near the radius of curvature it
+  creeps (a ball of 2 outside an ellipse with radius 2.7: 1e-4 off after 30 steps), and no ball was found. Newton
+  steps with second derivatives from differences finish it (`foot`).
+- A short edge between two cylinders (abc/1832) needs its blend to go on by the edge's full length to
+  reach the end's wall: the limit was one length, now two. The model is still refused, at a later step.
+
+#### Ends
+
+- A wall tangent to the blended side (`wall_corner`, off: `BZK_NO_BLEND_TANGENT_WALL`): the contact line only
+  touches the wall's surface, so the crossing is taken from their common edge. dev2/2196, dev3/3516.
+- End faces that are splines: distance by foot point (`Level`) in place of an implicit form. abc/746.
+- Two parts of one cone or cylinder that touch in the end vertex only (countersink over a hexagon socket): they
+  join along the ruling through the vertex. Off: `BZK_NO_BLEND_ONE_SURFACE`. abc/3331, 3475.
+- Walls that could close an end from either side: the one that meets the other face in an edge it has
+  already, else the nearer one. Off: `BZK_NO_BLEND_NEAR_WALL`.
+- A wall that meets the other face in that face's own edge (pyramid pockets, dev3/2391): the piece of the edge
+  changes sides. Before, the edge was laid twice and the result invalid. Off: `BZK_NO_BLEND_WALL_LINE`.
+- A curved wall that meets the other face in a curve no edge has (dev2/1225): the curve is solved in planes
+  across its chord. Off: `BZK_NO_BLEND_WALL_CURVE`.
+- An edge between end faces that leaves the corner outwards and comes back far away no longer counts as
+  crossed there.
+- Files with edges up to 2e-5 off their faces: accepted at an end up to 1.5 times the file's own deviation and
+  1e-3 of the blend. Off: `BZK_NO_BLEND_FILE_SLACK`. abc/3331, abc/3815, dev2/3820.
+- The direct construction wrote contact lines with the general tolerance even where the file's edge lies further
+  off its faces (dev3/1298, 1.7e-7): now with the measured one.
+
+abc/3475 fillet-in and chamfer-in are now solved, valid, and add 0.0054 as they should (0.0055 expected), but count as
+wrong: the file's import has volume 116.94 here and 116.00 in OCCT, which the expected range starts from.
+The same holds for dev2/2146, 2834, 3911 and dev3/260, whose imports differ too; these were counted wrong before.
+
+#### Face edits (gedit.rs)
+
+- **Spline faces that move (abc/00004211, both directions).** The new edge between a moved plane and a
+  spline face was fitted from too few points. Now it is traced: in planes across the old edge a Newton
+  solve for the point on both surfaces, each from its neighbour's, then the adaptive cubic fit
+  (`free::traced`, off: BZK_NO_EDIT_TRACE). What it took, in this order:
+  - The start: the old edge is off the moved surface by the whole offset, and Newton does not bridge that
+    beside a wavy surface. The surface comes back in 16 steps.
+  - The feet must be followed from point to point. A search from scratch found another foot.
+  - An edge of a spline face crosses the moved face several times, and Newton leapt to a far crossing
+    (z right, y off by 2600): the nearest sign change first, then Newton (off: BZK_NO_EDIT_NEAREST).
+  - Continuing the last cubic piece past the face's end turns back after a while (offset-out lost the
+    surface there). Second attempt with the face continued straight along its tangents. Volume
+    2680886.36 against OCCT's 2680886.32.
+- **Corners of more than three faces.** Three cases were refused as "a corner comes apart":
+  - Both neighbours are parts of one plane, cylinder or cone (abc 268, 3331, dev2 3911): the new edge is a
+    line of that surface.
+  - The two neighbours never meet in the moved face, and the face between them goes on past the corner
+    looking the other way (dev2 3220: a rib's underside that ends in the moved face's edge). Our volume there is
+    area x d less the rib's wedge, exactly; OCCT's is 3.1 larger. Off: BZK_NO_EDIT_CORNERS.
+  - Still refused: neighbours that would first have to leave a third face (abc 2464, 4135, dev2 2025, 2834).
+- **Removing a bore that led to a hollow** (dev3 3391) left one shell of two closed pieces, which BRepCheck
+  calls not connected. Pieces become shells of their own; `hollows` then checks that one encloses the
+  others, two separate lumps are refused.
+
+#### Import volumes
+
+abc 3475, dev3 2765 and 3462, 778, 260, dev2 2146, 2834, 3911, abc 785: our import has another volume than OCCT's
+(3475: 116.939 against 116.000; 2765: 316.688 against 316.952). Every blend and edit on these is then outside
+the expected range although it adds or takes away what it should. With more of them solved, more are
+counted as wrong: offset-out of 3475, 2765 and 3462, the inner blends of 3475 and 3462. The import is where to look.
+dev3 1069 and 1556 import as invalid solids.
+
+#### A radius that changes along the edge
+
+- Between flat faces the blend is a part of a cone (`vary.rs`, as before). Now also in concave edges, and along
+  arcs of circles and lines beside curved faces by the rolling ball of `free.rs`: with radius r(x) the
+  centre c moves by c', found from the same three equations as c. The ball touches the blend in the circle
+  square to c' through the contacts, its centre at c - c' r r'/|c'|^2.
+- The first version was wrong where an arc is made of two pieces (a cylinder's seam ends in it): the section
+  there was drawn about the ball's centre with the nominal radius. The test's 0.2 % did not see it for one
+  pair of radii; BRepCheck did. The tests now also hold every edge against its faces, and the volume
+  to 2e-4 plus the mesh's own error.
+- Half a disc's rim, radii 3 to 0.5: 22.874509 taken away, 22.874447 by direct integration of what no ball
+  reaches, the same for 0.5 to 3, valid.
+- Refused: all round a closed edge, edges that share a vertex, and runs over pieces of different curvature.
+  There the centres' pace jumps and with it the tilt of the circles: a linear radius leaves a gap.
+- Program operation: `filletLinear shape n (point on the edge, point next to one end, radius there, radius at the
+  other end)...`
+
+## STEP and IGES import, display meshes
+
+#### STEP files the kernel was not tuned on (dev3, 100 models)
+
+Causes of the refused or invalid imports and what was done, with the switch that turns it off:
+
+- **Offset surfaces** (1244). `offset.rs`: exact for the elementary surfaces, planes moved, everything else a C1 fit of
+  the moved surface, checked between the fit's own points.
+- **Faces open on a closed surface** (3174, 1430, 1556, 1069; `BZK_NO_CUT_OPEN`). `open.rs`: a loop round the surface
+  without a partner and without a pole, a loop over the end of a closed spline surface, and faces that are "the rest"
+  of a sphere or torus. The surface is started elsewhere or the face cut along a parameter line into regions.
+  1556's volume was wrong by 74 of 24212 for this reason (two cylinder faces turned inside out).
+- **An edge over the end of a closed curve that is not in periodic form** (dev2/1373): the curve is started again at
+  the edge's vertex, instead of running past its knots.
+- **The file's own seam is kept** (3040 after a round trip). A band's seam was set anew in the widest free gap between
+  vertices. There it cut rims in two, 1e-3 off the face, and the parts no longer closed. Now the seam the file has is
+  used if every loop round the surface has a vertex on it. `BZK_NO_HELD_SEAM`.
+- **Wires that miss closing in the parameter plane** (2667, 3276, nist_ctc_05; `BZK_NO_JOIN`). Third attempt, after
+  the file as given and after healing, and only when the parameter plane was the first complaint: ends of neighbouring
+  parameter curves are joined halfway if the gap is no larger than what the edges miss their faces and vertices by.
+  - First version made ctc_05 invalid: a small shift at an end of an uneven surface is a large one (0.036) in the
+    middle. So the distance is measured again after the shift and must stay near what it was; ctc_05 is valid now.
+  - 2667 was then invalid by an edge 1.37e-7 off with a tolerance of 1.08e-7: the deviation has to be measured
+    between the knots of the edge in this reading too, as after healing.
+- **Healing where faces do not quite meet** (3276; `BZK_NO_HEAL_TENTH`). Its edges are 6e-3 off, its faces miss each
+  other by 2e-4. The common curve may now stay off the faces by a tenth of the file's own error. The closure limit is
+  unchanged and decides in the end (6e-6 of the box; the file as given fails it, the healed one passes).
+- **A parameter curve thrown away for a corner** (3276; `BZK_NO_COARSE_PC`). An edge beside its face that runs past the
+  surface's end has a corner in its projection. The fixed limit of 1e-5 on the fit is now also judged against the
+  edge's own distance (a hundredth of it).
+- **Meshes: "boundary crosses itself in parameter space"** (578, 2765; `BZK_NO_DENSE_TESS`). The denser sampling the
+  display mesh has is used where the plain one fails.
+
+Still refused: 2076 and ctc_02 (closure beyond the limit), 3985 (wrong knot multiplicity; OCCT gets no solid either).
+
+#### References that are not errors of the kernel
+
+The volume of nine dev3 round trips differs from the case's reference by 1e-6 to 8e-3 of it. The largest distance between an edge
+and its parameter curve in OCCT's import of the file, and in ours (tools/pcdist):
+
+| model | OCCT | ours | | model | OCCT | ours |
+|---|---|---|---|---|---|---|
+| 260 | 2.7e-4 | 3.4e-8 | | 3276 | 1.0e-2 | 2.3e-4 |
+| 778 | 2.6e-3 | 1.2e-7 | | 3462 | 4.0e-3 | 7.6e-7 |
+| 1244 | 1.0e-3 | 1.1e-7 | | 3886 | 9.3e-4 | 1.8e-6 |
+| 2765 | 4.1e-3 | 9.9e-8 | | 3935 | 3.6e-2 | 2.4e-6 |
+| 3174 | 5.0e-3 | 1.0e-7 | | 3424 | 1.0e-4 | 8.7e-6 |
+
+The reference follows OCCT's parameter curves, ours lie on the edges after healing. For 3174 the reference is also off by the default
+integration (432992.807; OCCT's tight integration of its own import gives 432996.418, ours 432996.422); for 1244 OCCT
+gives 5089.87 to 5090.05 depending on how it reads the same file, ours is 5089.956. They stay counted as wrong.
+1602: BRepMesh cannot mesh a flat ring 2.8e-3 wide at radius 2.5, whose two circles start on opposite sides (the
+file has them so); the import is right and its display mesh closed.
+
+#### Other ways to write the same STEP geometry
+
+`tests/step_variants.rs`: hand-written files with entities that the 300 corpus files do not use, each against a volume in
+closed form and after a round trip. New: parabolas and hyperbolas as edges and as profiles of swept walls, polylines,
+quasi-uniform, uniform and Bezier curves and surfaces (written without knots), polygonal faces (`POLY_LOOP`, faceted
+solids), rectangular trimmed surfaces, tori that reach over their axis, a whole sphere and torus bounded by a point,
+a bore through a ball at any angle to its axis, closed splines with a corner, several `DATA` sections and `DATA;` inside a
+string. A knot vector whose end already has some of its multiplicity went out of bounds in the clamping (2076
+panicked; found by the regression, unit test added). Not read: composite curves as edges, half-space and CSG solids.
+
+#### Display meshes counted wrong (22 on abc/nist and dev2)
+
+For each: the largest distance between an edge and its parameter curve (400 points an edge, tools/pcdist), in OCCT's import and
+in ours.
+
+| models | OCCT | ours |
+|---|---|---|
+| 2293, 2464, 2710 | 2.4e-2, 7.1e-4, 6.8e-4 | 2.0e-4, 3.4e-4, 6.3e-8 |
+| ftc_07, 785, 1486 | 3.1e-2, 3.8e-3, 1.1e-2 | 5.9e-3, 2.9e-4, 7.3e-6 |
+| 2326, 3475, 4058 | 5.0e-3, 4.0e-3, 8.1e-3 | 9.8e-8, 7.6e-7, 7.0e-8 |
+| dev2 790, 1373, 2146 | 3.2e-3, 9.5e-4, 3.9e-3 | 1.6e-4, 2.2e-4, 9.3e-8 |
+| dev2 2416, 2834, 2928 | 6.7e-4, 1.8e-3, 4.1e-1 | 5.3e-4, 3.4e-4, 3.7e-6 |
+| dev2 3102, 3299, 3691 | 2.7e-3, 5.9e-4, 7.4e-4 | 2.5e-11, 5.9e-4, 4.2e-6 |
+| dev2 3911, 3955, 4146 | 1.2e-2, 2.6e-2, 8.5e-4 | 1.8e-4, 9.5e-8, 4.1e-5 |
+| dev2 900 | 1e-11 | 1e-11 |
+
+The reference is the volume OCCT integrates along its own parameter curves, so where those stray from the edges it is the
+less exact of the two. No mesh error of the kernel among them. 900 is an error of the measure: both imports are exact, but
+the tight integration gives 32363 and 32367 for a solid of 32549 (default integration 32549.2 for both, a mesh of the
+result converges to it: 32543.5 at 0.01, 32548.4 at 0.002), while it states an error of 1e-15.
