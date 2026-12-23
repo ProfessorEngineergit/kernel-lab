@@ -190,6 +190,8 @@ fn triangles_cross(a: &[P3; 3], b: &[P3; 3], eps: f64) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) enum Closure {
     Import,
+    /// With its poor edges recomputed: what is still open is where the file's own faces miss each other.
+    Healed,
     Split,
 }
 
@@ -200,7 +202,7 @@ pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<P3, String> {
         total = add(total, area);
         if exceeds && closure_error(g, shell, 128, mode).1 {
             let op = match mode {
-                Closure::Import => "STEP",
+                Closure::Import | Closure::Healed => "STEP",
                 Closure::Split => "split",
             };
             return Err(format!("{op}: shell closure exceeds tolerance"));
@@ -288,6 +290,7 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
                 1
             } else if suspect(e) { samples } else { 8 };
             let mut last = None;
+            let before = area;
             for k in 0..=n {
                 let t = ed.t0 + (ed.t1 - ed.t0) * (k as f64 / n as f64);
                 let p = c.at(t);
@@ -313,11 +316,14 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
                 }
                 last = Some((p, delta));
             }
+            if samples > 32 && std::env::var_os("BZK_DEBUG_HEAL").is_some() && dist(area, before) > 1e-5 {
+                eprintln!("closure: face {i} edge {e} tol {:e} adds {:?}", ed.tol, sub(area, before));
+            }
         }
     }
     let [x, y, z] = sub(hi, lo);
     let shift = match mode {
-        Closure::Import => len(area) * dist(lo, hi),
+        Closure::Import | Closure::Healed => len(area) * dist(lo, hi),
         // A thin slice can have a very large diagonal relative to its
         // thickness. Use the actual worst corner of its box, rather than
         // a reference point outside the box along the area vector.
@@ -327,7 +333,7 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
     // here only what is open by much more is refused.
     let limit = match mode {
         Closure::Import => 6e-6,
-        Closure::Split => 2e-5,
+        Closure::Healed | Closure::Split => 2e-5,
     };
     if std::env::var_os("BZK_DEBUG_HEAL").is_some() && shift > 1e-7 * x * y * z {
         eprintln!("closure: open by {:e} of the box, limit {limit:e}, area {area:?}, box {:?}", shift / (x * y * z), [x, y, z]);

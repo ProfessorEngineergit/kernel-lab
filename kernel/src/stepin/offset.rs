@@ -170,12 +170,15 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
         k.distinct().0.into_iter().filter(|x| *x >= a && *x <= b).collect()
     };
     let (mut us, mut vs) = (lines(&s.ku), lines(&s.kv));
-    if us.len() < 2 || vs.len() < 2 || !smooth(s, d) {
-        // Where the normal jumps no single surface is the offset.
+    if us.len() < 2 || vs.len() < 2 {
         return None;
     }
     let size = dist(s.at(u0, v0), s.at(u1, v1)).max(dist(s.at(u0, v1), s.at(u1, v0))).max(dist(s.at(u0, v0), s.at(0.5 * (u0 + u1), 0.5 * (v0 + v1))));
     let tol = (1e-9 * size).max(2e-8);
+    if !smooth(s, d, (3.0 * tol).max(1e-7)) {
+        // Where the normal jumps no single surface is the offset.
+        return None;
+    }
     let (hu, hv) = (1e-5 * lu, 1e-5 * lv);
     // Slope at x in the cell to the given side, by the three-point formula within the cell.
     let slope = |g: &dyn Fn(f64) -> Option<P3>, x: f64, h: f64| -> Option<P3> {
@@ -220,7 +223,8 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
                 }
                 out.push(w[1]);
             }
-            if out.len() > 300 {
+            // A strip may need many lines one way when it has few the other.
+            if out.len() * other.len() > 90_000 || out.len() > 3000 {
                 return None;
             }
             if dir == 0 { us = out } else { vs = out }
@@ -286,8 +290,8 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
     Some(out)
 }
 
-/// Whether the normal of s does not jump at its knots by more than the tolerance allows.
-fn smooth(s: &NurbsS, d: f64) -> bool {
+/// Whether the offset by d of s does not tear at its knots by more than tol.
+fn smooth(s: &NurbsS, d: f64, tol: f64) -> bool {
     for dir in 0..2 {
         let (own, other) = if dir == 0 { (&s.ku, &s.kv) } else { (&s.kv, &s.ku) };
         let ((a, b), (c, e)) = (own.domain(), other.domain());
@@ -299,7 +303,7 @@ fn smooth(s: &NurbsS, d: f64) -> bool {
                     unit(cross(su, sv))
                 };
                 let h = 1e-9 * (b - a);
-                if d.abs() * dist(n(k - h), n(k + h)) > 1e-7 {
+                if d.abs() * dist(n(k - h), n(k + h)) > tol {
                     return false;
                 }
             }

@@ -1,0 +1,14 @@
+[
+ {
+  "id": "dev4/00003155",
+  "why": "input fails checks (only the import case kept): mesh not closed"
+ },
+ {
+  "id": "dev4/00003583",
+  "why": "no point on the face"
+ },
+ {
+  "id": "dev4/00004394",
+  "why": "input fails checks (only the import case kept): BRepCheck: invalid; mesh not closed; mesh volume 530431.6001791138 far from B-rep volume 1267367.2283968907"
+ }
+]

@@ -761,7 +761,12 @@ fn cylinder_grid(m: &mut Mesh, p: &[(P2, u32)], bb: [f64; 4], f: &GFace, fi: usi
 /// points are joined in the order of u, without points of its own. A triangle's sides then span no
 /// more of u than the boundary's steps, so they stay as close to the surface, and no side can cross
 /// a line that lies below or above all of it.
-fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, ang: f64, uvs: bool) -> bool {
+/// A boolean's mesh takes such long triangles only on an elliptical wall, point over point.
+fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, ang: f64, output: Output) -> bool {
+    let labels = output == Output::Labeled;
+    if labels && !matches!(&f.surf, Surface::Extrusion(c, _) if matches!(**c, Curve::Ellipse { .. })) {
+        return false;
+    }
     let widest = match &f.surf {
         Surface::Cyl(_, r) => arc_step(*r, defl, ang),
         Surface::Cone(_, r, al) => arc_step(p.iter().map(|q| (r + q.0[1] * al.sin()).abs()).fold(0.0, f64::max), defl, ang),
@@ -796,7 +801,7 @@ fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, a
     let paired = below.len() == above.len() && below.iter().zip(above).all(|(a, b)| (a.0[0] - b.0[0]).abs() <= eps);
     // Where the lines meet in a point the face runs out beside its neighbour, too close for long triangles.
     let pointed = below[0].1 == above[0].1 || below[below.len() - 1].1 == above[above.len() - 1].1;
-    if !paired && (pointed || !gentle(below) || !gentle(above)) {
+    if !paired && (labels || pointed || !gentle(below) || !gentle(above)) {
         return false;
     }
     for line in [below, above] {
@@ -841,7 +846,7 @@ fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, a
             t.swap(1, 2);
         }
         m.idx.extend(t.map(|v| v.1));
-        if uvs {
+        if output != Output::Plain {
             m.tri_uv.push(t.map(|v| v.0));
         }
         m.tri_face.push(fi as u32);
@@ -1072,7 +1077,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             continue;
         }
         if polys.len() == 1 && maxlen.is_infinite() && region.is_none() && spots.is_empty()
-            && output != Output::Labeled && ruled_strip(&mut m, &polys[0], f, fi, defl, ang, uvs)
+            && ruled_strip(&mut m, &polys[0], f, fi, defl, ang, output)
         {
             continue;
         }

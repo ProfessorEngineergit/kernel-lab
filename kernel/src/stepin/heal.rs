@@ -19,6 +19,11 @@ fn tenth_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_HEAL_TENTH").is_none())
 }
 
+fn coarsest_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_HEAL_COARSEST").is_none())
+}
+
 fn debug() -> bool {
     std::env::var_os("BZK_DEBUG_HEAL").is_some()
 }
@@ -222,7 +227,7 @@ impl Imp<'_> {
             let most = match c {
                 Curve::Nurbs(_) => f64::INFINITY,
                 Curve::Line { .. } => (1e-4 * p.len).min(1e-3),
-                Curve::Circle { .. } | Curve::Ellipse { .. } => 1e-5,
+                Curve::Circle { .. } | Curve::Ellipse { .. } => (1e-4 * p.len).clamp(1e-5, 1e-3),
             };
             if p.off > most.max(CLEAN) {
                 if debug() {
@@ -231,6 +236,8 @@ impl Imp<'_> {
                 return fail("a line or arc contradicts its faces");
             }
         }
+        // How coarse the file is: an edge close to its faces by chance is no better known than the others.
+        let coarsest = if coarsest_on() { poor.iter().flatten().map(|p| p.err).fold(0.0, f64::max) } else { 0.0 };
         // Vertices of poor edges.
         let nv = self.b.verts.len();
         let mut allow = vec![0.0f64; nv];
@@ -315,7 +322,7 @@ impl Imp<'_> {
                 }
             }
             let (fa, fb) = (pr.faces[0], pr.faces[1]);
-            let reach = 3.0 * pr.err.max(allow[ed.v0]).max(allow[ed.v1]) + CLEAN;
+            let reach = (3.0 * pr.err.max(allow[ed.v0]).max(allow[ed.v1]) + CLEAN).max(coarsest);
             let (Some(ha), Some(hb)) = (self.foot_curve(e, fa), self.foot_curve(e, fb)) else { return fail("no start on a face") };
             match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach, pr.err) {
                 Ok((c, t0, t1)) => {

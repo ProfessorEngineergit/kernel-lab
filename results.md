@@ -5170,7 +5170,8 @@ In the adapter: names of parts through combined placement entities, a product na
 
 A cylinder, cone or extrusion whose boundary is one lower and one upper line, both forward in u, needs no points of its own: the points of the two lines are joined in the
 order of u. No side of such a triangle can cross a line. Before, rows across the rulings (up to 16) and a constrained triangulation.
-- A rounded D-shaped block: 1786 -> 954 triangles (OCCT 906). Mesh category 1.5x (dev), 1.6x (dev2), 2.0x (dev3) as fast as before.
+- A rounded D-shaped block at 0.05 mm and 0.15 rad: 1576 -> 636 triangles (OCCT 2074). (First noted as 1786 -> 954 and OCCT 906: those were edges, a slip of the counting
+  script.) Mesh category 1.5x (dev), 1.6x (dev2), 2.0x (dev3) as fast as before.
 - First version without a limit on the slope of the lines: 8 meshes crossed themselves (steep trim lines have their points close together in u; the triangles fanning out
   leave the surface right beside the line). With level lines or point over point: none.
 - Lines that climb up to 45 degrees (mitred corners) are allowed too, except where the two lines meet in a point (dev3 3174 crossed itself there). All 300 mesh cases: no
@@ -5189,3 +5190,27 @@ Result of the browser suite with bzk alone (554 tests, one long run beside other
 - Which kernel ran was asked of the worker itself: localhost loads only bzk.wasm, occt.localhost only occt-wasm.wasm.
 The whole browser suite has not been run with OCCT, only these ten. Bezier's unit suite again with the rebuilt bridge: 1912 of 1912, adapter 123 of 123.
 
+### 2026-12-23: a fourth development set (dev4), import of all its models
+
+100 more ABC models (`corpus/fetch.py --dev4`, `corpus/dev4-manifest.json`), no file shared with the other sets.
+The first import refused 4 and made 1 invalid solid; now 100 of 100 are valid by BRepCheck, with no bad edge in a display mesh.
+
+- 3028, 3785: edges off their faces, healing gave up too early. A file's worst edge now sets how far the others may be
+  moved (`coarsest`), and a healed shell may stay open by 2e-5 of the box instead of 6e-6.
+- 4024: arcs may leave their face by 1e-4 of their length (1e-5 to 1e-3), before a flat 1e-5.
+- 4394: an offset surface tears by 1.4e-7 at a knot, on a face of 129 mm; the limit now follows the surface's size. OCCT's own
+  volume of this file has an error estimate of 1e100; ours (497411.3) agrees with its display mesh (496389.1 at 0.05 mm).
+- 3702: a loop that touches itself in a vertex was one wire, which counts as crossing itself. Taken apart into loops
+  (`split_touching`), as OCCT does; same volume as OCCT (4819.05).
+- Tried for ctc_02 (still refused): the file's worst error also for corners and their faces. The next edge then
+  fails (faces 3.6e-4 apart along it). Taken back.
+
+Lost and found again:
+
+- dev3 3276 boss and pocket (pass -> refused since the ruled spline route): that route also returned branches far from the other
+  face, whose ends lie in the contact plane. Branches that come nowhere near the other face are dropped. 24 and 31 ms, valid.
+- The strip for elliptical walls in a boolean's mesh had been lost with the general strips (10462 instead of 432 triangles), found by
+  `tests/ellipse_mesh.rs`. Back.
+- `tests/blend_linear.rs` measured a blend's volume by a mesh of 1e-4; with strips the mesh uses all of that (farthest 1.00e-4) and
+  the measure was off by 5e-3. The volume converges to the expected one (15.1600 against 15.1602 at 3e-6). Measured at 1e-5 now,
+  with a tighter limit (5e-4 + 2e-5 V instead of 1e-3 + 2e-4 V).

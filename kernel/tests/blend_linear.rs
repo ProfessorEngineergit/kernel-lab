@@ -172,7 +172,12 @@ fn a_changing_radius_up_to_round_walls() {
 }
 
 fn meshed(g: &GBrep) -> f64 {
-    let m = tessellate(g, 1e-4, 0.02).unwrap();
+    meshed_at(g, 1e-4)
+}
+
+/// The volume from a mesh that keeps d from the faces.
+fn meshed_at(g: &GBrep, d: f64) -> f64 {
+    let m = tessellate(g, d, 0.02).unwrap();
     let p = |i: u32| m.pos[i as usize];
     m.idx.chunks_exact(3).map(|t| { let (a, b, c) = (p(t[0]), p(t[1]), p(t[2])); dot(a, cross(b, c)) / 6. }).sum()
 }
@@ -235,10 +240,10 @@ fn a_changing_radius_round_an_arc() {
             let f = blend_linear(&g, &[e]).unwrap();
             closed(&f);
             // The blend's face is a spline: the volume from a fine mesh.
-            let got = side * (meshed(&f) - meshed(&g));
+            let got = side * (meshed_at(&f, 1e-5) - meshed_at(&g, 1e-5));
             let want = out_of_reach_round(rad, side, r);
-            // The mesh keeps 1e-4 from the faces.
-            assert!((got - want).abs() < 1e-3 + 2e-4 * want, "{boss} {r:?}: {got} {want}");
+            // Both meshes keep 1e-5 from the faces, all on one side of the wall.
+            assert!((got - want).abs() < 5e-4 + 2e-5 * want, "{boss} {r:?}: {got} {want}");
             if r[0] == r[1] {
                 let one = volume(&blend(&g, &[e.0], r[0], true).unwrap()).unwrap();
                 assert!((one - v).abs() - want < 1e-4 * want, "{one} {want}");

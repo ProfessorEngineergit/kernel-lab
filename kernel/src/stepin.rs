@@ -1989,6 +1989,8 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
             }
             if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) {
                 im.fix_singular(fi, &mut wires);
+            } else if std::env::var_os("BZK_NO_SPLIT_TOUCH").is_none() {
+                wires = wires.into_iter().flat_map(|w| im.split_touching(w)).collect();
             }
             if !periodic && matches!(im.b.faces[fi].surf, Surface::Nurbs(_)) && std::env::var_os("BZK_NO_SPLINE_POLE").is_none() {
                 im.fix_spline_poles(fi, &mut wires);
@@ -2214,7 +2216,8 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
     if used.iter().any(|u| !u) && std::env::var_os("BZK_NO_IMPORT_COMPACT").is_none() {
         crate::gfillet::compact(&mut im.b);
     }
-    crate::gcheck::check_closure(&im.b, crate::gcheck::Closure::Import)?;
+    let mode = if im.healed { crate::gcheck::Closure::Healed } else { crate::gcheck::Closure::Import };
+    crate::gcheck::check_closure(&im.b, mode)?;
     Ok(im.b)
 }
 
@@ -2294,6 +2297,33 @@ impl Imp<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Imp<'_> {
+    /// A loop that passes through a vertex more than once, taken apart into loops that do not:
+    /// one loop touching itself counts as crossing itself, two loops touching do not. Loops with
+    /// a slit (an edge used both ways) stay as they are.
+    fn split_touching(&self, w: Vec<(usize, bool)>) -> Vec<Vec<(usize, bool)>> {
+        let start = |u: &(usize, bool)| {
+            let e = &self.b.edges[u.0];
+            if u.1 { e.v0 } else { e.v1 }
+        };
+        let mut seen = FxMap::default();
+        let slit = w.iter().any(|u| seen.insert(u.0, ()).is_some());
+        let mut at = FxMap::default();
+        if slit || !w.iter().any(|u| at.insert(start(u), ()).is_some()) {
+            return vec![w];
+        }
+        let (mut out, mut open): (Vec<Vec<(usize, bool)>>, Vec<(usize, bool)>) = (Vec::new(), Vec::new());
+        for u in w {
+            if let Some(k) = open.iter().position(|o| start(o) == start(&u)) {
+                out.push(open.split_off(k));
+            }
+            open.push(u);
+        }
+        out.push(open);
+        out
     }
 }
 

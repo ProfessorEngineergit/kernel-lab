@@ -3154,6 +3154,15 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                         let b = *uvboxes.borrow_mut().entry((s, f)).or_insert_with(|| uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale));
                         let Some((_, tx)) = b else { continue };
                         if let Some(mut cs) = crate::gruled::ruled_free_ssi(sf, os, tx, scale) {
+                            // Found over the spline face's whole box: a branch that comes nowhere
+                            // near the other face is no part of the section.
+                            if !crate::budget::env_on!("BZK_NO_RULED_NEAR") {
+                                let ob = &boxes[1 - s as usize][[fa, fb][1 - s as usize]];
+                                cs.retain(|c| c.pts.windows(2).any(|w| {
+                                    let pad = 0.05 * dist(w[0].0, w[1].0) + wpad + 1e4 * tau;
+                                    (0..3).all(|k| w[0].0[k].min(w[1].0[k]) - pad <= ob.1[k] && w[0].0[k].max(w[1].0[k]) + pad >= ob.0[k])
+                                }));
+                            }
                             if s == 1 {
                                 cs.iter_mut().flat_map(|c| &mut c.pts).for_each(|x| std::mem::swap(&mut x.1, &mut x.2));
                             }
