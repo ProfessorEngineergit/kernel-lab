@@ -143,17 +143,28 @@ pub(crate) fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
 /// Blends convex edges. A run ends where the edge turns by more than 0.08 degrees; where no end can be made
 /// there, because the faces beside it turn as little, it goes on over it (off: BZK_NO_BLEND_WIDE_TURNS).
 fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
-    let r = blend_ending(g, edges, size, fillet);
+    let r = blend_ending(g, edges, size, fillet).and_then(|h| forward(g, h));
     if r.is_ok() || !wide_turns() {
         return r;
     }
     let (scale, tol) = sizes(g);
     let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
-    let w = crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true));
+    let w = crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true)).and_then(|h| forward(g, h));
     if let (Err(e), true) = (&w, debug()) {
         eprintln!("over slight turns: {e}");
     }
     w.or(r)
+}
+
+/// A blend as long as an edge that runs into it, or longer, leaves that edge running backwards.
+fn forward(g: &GBrep, mut h: GBrep) -> R<GBrep> {
+    let back = |g: &GBrep| g.edges.iter().any(|e| e.curve.is_some() && e.t0 >= e.t1);
+    if back(&h) && !back(g) && !crate::budget::env_on!("BZK_NO_BLEND_FORWARD") {
+        return Err("blend: the blend uses up a side edge".into());
+    }
+    // Its border may just reach another boundary.
+    crate::gbool::corners_where_touching(&mut h, sizes(g).0);
+    Ok(h)
 }
 
 /// Those, and where something is in the way, round it (gfillet_cut.rs).

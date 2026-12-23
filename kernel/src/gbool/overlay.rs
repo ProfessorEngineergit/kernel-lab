@@ -1823,6 +1823,29 @@ fn touches(out: &mut GBrep, parts: &mut [Vec<usize>], es: &[usize], eps: f64, sc
     }
 }
 
+/// Makes a corner where edges of one flat face only touch.
+pub(crate) fn corners_where_touching(g: &mut GBrep, scale: f64) {
+    if crate::budget::env_on!("BZK_NO_TOUCH_CORNERS") || !touches_itself(g, scale) {
+        return;
+    }
+    let mut parts: Vec<Vec<usize>> = (0..g.edges.len()).map(|e| vec![e]).collect();
+    for f in 0..g.faces.len() {
+        if matches!(g.faces[f].surf, Surface::Plane(_)) {
+            let mut es: Vec<usize> = g.faces[f].wires.iter().flatten().map(|u| u.0).filter(|&e| g.edges[e].curve.is_some()).collect();
+            es.sort_unstable();
+            es.dedup();
+            touches(g, &mut parts, &es, 1e-7, scale);
+        }
+    }
+    for w in g.faces.iter_mut().flat_map(|f| &mut f.wires) {
+        *w = w.iter().flat_map(|&(e, fw)| {
+            let mut p: Vec<(usize, bool)> = parts[e].iter().map(|&x| (x, fw)).collect();
+            if !fw { p.reverse() }
+            p
+        }).collect();
+    }
+}
+
 /// Whether a flat face's boundary touches itself where a circle meets a line or another circle
 /// without a corner of either there.
 pub(crate) fn touches_itself(g: &GBrep, scale: f64) -> bool {
