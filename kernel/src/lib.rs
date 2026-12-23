@@ -13,6 +13,7 @@ pub mod gmass;
 pub mod gfree;
 pub mod gedit;
 mod gextend;
+mod gapart;
 pub mod gfillet;
 mod gfillet_chain;
 mod gfillet_sweep;

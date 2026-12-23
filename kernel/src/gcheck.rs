@@ -14,43 +14,47 @@ use crate::geom::*;
 /// Whether a face from operand 0 and one from operand 1 cross, on a mesh of deflection `defl`.
 /// `forig` gives each result face's operand and face there.
 pub fn operand_faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64) -> Result<bool, String> {
-    faces_cross(out, forig, defl, &|_, _| false)
+    let ends = |k: usize| (0..forig.len()).filter(|&f| forig[f].0 == k).collect::<Vec<_>>();
+    pairs_cross(out, &near_pairs(out, &ends(0), &ends(1), 1e-3 * defl), defl)
 }
 
-/// The same, leaving out pairs of faces known not to cross (`clear`).
-pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clear: &dyn Fn(usize, usize) -> bool) -> Result<bool, String> {
-    // Only faces whose boxes meet a box of the other operand's faces can cross: mesh those.
-    let fb: Vec<(P3, P3)> = (0..out.faces.len()).map(|f| crate::tess::face_box(out, f)).collect();
-    let near = |i: usize, j: usize| (0..3).all(|k| fb[i].0[k] <= fb[j].1[k] && fb[j].0[k] <= fb[i].1[k]);
-    // A face whose box is not finite is kept, and kept out of the tree.
-    let fin: Vec<bool> = fb.iter().map(|b| b.0.iter().chain(b.1.iter()).all(|x| x.is_finite())).collect();
-    let tb = Bvh::new(&fb, |f| forig[f].0 == 1 && fin[f]);
-    let mut keep: Vec<bool> = fin.iter().map(|&x| !x).collect();
+/// The pairs of a face in `a` and one in `b` that may run through each other.
+pub(crate) fn near_pairs(out: &GBrep, a: &[usize], b: &[usize], tol: f64) -> Vec<(usize, usize)> {
+    let ap = crate::gapart::Apart::new(out, tol);
+    // Faces of unknown extent are paired with all.
+    let all = ([f64::NEG_INFINITY; 3], [f64::INFINITY; 3]);
+    let boxes = |s: &[usize]| -> Vec<(P3, P3)> { s.iter().map(|&f| ap.hull(f).map_or(all, |h| h.bounds())).collect() };
+    let (ba, bb) = (boxes(a), boxes(b));
+    let known = |x: &(P3, P3)| x.0.iter().chain(x.1.iter()).all(|x| x.is_finite());
+    let tree = Bvh::new(&bb, |k| known(&bb[k]));
+    let mut pairs = Vec::new();
     let mut cand: Vec<u32> = Vec::new();
-    for f in 0..out.faces.len() {
-        if forig[f].0 != 0 || !fin[f] {
-            continue;
-        }
+    for (i, &f) in a.iter().enumerate() {
         cand.clear();
-        tb.query(fb[f].0, fb[f].1, &mut cand);
-        for &g in &cand {
-            if near(f, g as usize) && !clear(f, g as usize) {
-                keep[f] = true;
-                keep[g as usize] = true;
-            }
+        if known(&ba[i]) {
+            tree.query(ba[i].0, ba[i].1, &mut cand);
+            cand.extend((0..b.len() as u32).filter(|&k| !known(&bb[k as usize])));
+        } else {
+            cand.extend(0..b.len() as u32);
         }
+        pairs.extend(cand.iter().map(|&k| b[k as usize]).filter(|&g| g != f && !ap.apart(f, g)).map(|g| (f, g)));
     }
-    if !keep.iter().any(|&k| k) {
+    pairs
+}
+
+/// Whether any of these pairs of faces cross, on a mesh of deflection `defl`.
+pub(crate) fn pairs_cross(out: &GBrep, pairs: &[(usize, usize)], defl: f64) -> Result<bool, String> {
+    if pairs.is_empty() {
         return Ok(false);
     }
+    let mut keep = vec![false; out.faces.len()];
+    pairs.iter().for_each(|&(a, b)| (keep[a], keep[b]) = (true, true));
     let mut sub_b = GBrep { verts: out.verts.clone(), edges: out.edges.clone(), faces: Vec::new(), shells: Vec::new(), solids: Vec::new() };
     let mut new_of = vec![usize::MAX; out.faces.len()];
-    let mut sub_orig: Vec<(usize, usize)> = Vec::new();
     for f in 0..out.faces.len() {
         if keep[f] {
             new_of[f] = sub_b.faces.len();
             sub_b.faces.push(out.faces[f].clone());
-            sub_orig.push(forig[f]);
         }
     }
     for e in sub_b.edges.iter_mut() {
@@ -59,7 +63,16 @@ pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clea
             x.0 = new_of[x.0];
         }
     }
-    let forig = &sub_orig[..];
+    let n = sub_b.faces.len();
+    let mut asked = vec![false; n * n];
+    let mut first = vec![false; n];
+    let mut second = vec![false; n];
+    for &(a, b) in pairs {
+        let (a, b) = (new_of[a], new_of[b]);
+        asked[a * n + b] = true;
+        first[a] = true;
+        second[b] = true;
+    }
     let m = crate::tess::tessellate_labeled(&sub_b, defl, 0.5, f64::INFINITY, None)?;
     let nt = m.idx.len() / 3;
     if m.tri_face.len() != nt {
@@ -78,7 +91,7 @@ pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clea
         .collect();
     let tri = |t: usize| [m.pos[m.idx[3 * t] as usize], m.pos[m.idx[3 * t + 1] as usize], m.pos[m.idx[3 * t + 2] as usize]];
     let wtri = |t: usize| [wid[m.idx[3 * t] as usize], wid[m.idx[3 * t + 1] as usize], wid[m.idx[3 * t + 2] as usize]];
-    let side = |t: usize| forig.get(m.tri_face[t] as usize).map(|x| x.0);
+    let face = |t: usize| m.tri_face[t] as usize;
     let mut boxes: Vec<(P3, P3)> = Vec::with_capacity(nt);
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -99,10 +112,10 @@ pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clea
         boxes.push((l, h));
     }
     let eps = 1e-9 * dist(lo, hi);
-    let tree = Bvh::new(&boxes, |t| side(t) == Some(0));
+    let tree = Bvh::new(&boxes, |t| first[face(t)]);
     let mut cand: Vec<u32> = Vec::new();
     for tb in 0..nt {
-        if side(tb) != Some(1) {
+        if !second[face(tb)] {
             continue;
         }
         let (l, h) = boxes[tb];
@@ -114,6 +127,9 @@ pub(crate) fn faces_cross(out: &GBrep, forig: &[(usize, usize)], defl: f64, clea
         let wb = wtri(tb);
         let qb = tri(tb);
         for &ta in &cand {
+            if !asked[face(ta as usize) * n + face(tb)] {
+                continue;
+            }
             let wa = wtri(ta as usize);
             if wa.iter().any(|x| wb.contains(x)) {
                 continue;
