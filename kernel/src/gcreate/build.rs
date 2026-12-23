@@ -102,7 +102,7 @@ impl Made {
             }
             out.push(w.into_iter().map(|u| (u.0, u.1)).collect());
         }
-        self.g.faces.push(GFace { surf, rev, wires: out, tol: TOL });
+        self.g.faces.push(GFace { surf, rev, wires: out, tol: TOL, tag: 0 });
         Ok(fi)
     }
 }

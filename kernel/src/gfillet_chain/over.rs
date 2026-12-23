@@ -320,7 +320,7 @@ impl Ctx {
             let mut w: Vec<(usize, bool)> = near.iter().rev().map(|&(e, fw)| (e, !fw)).collect();
             w.push((mid, !fw));
             let fc = &self.g.faces[f];
-            let nf = GFace { surf: fc.surf.clone(), rev: !fc.rev, wires: vec![w], tol: fc.tol };
+            let nf = GFace { surf: fc.surf.clone(), rev: !fc.rev, wires: vec![w], tol: fc.tol, tag: fc.tag };
             self.g.faces.push(nf);
             let n = self.g.faces.len() - 1;
             let sh = self.g.shells.iter().position(|x| x.contains(&f)).ok_or("blend: a face without a shell")?;

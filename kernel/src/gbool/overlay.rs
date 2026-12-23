@@ -331,7 +331,7 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
 }
 
 /// Whether two elementary surfaces are the same one over a box (centre c, half diagonal r).
-fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) -> R<bool> {
+pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) -> R<bool> {
     use Surface::*;
     let axis_gap = |x: &Ax, y: &Ax| {
         let turn = len(cross(x.z, y.z)) * r;
@@ -1703,7 +1703,8 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                 }
             }
         }
-        for _ in faces_from_uses(&mut out, &f.surf, f.rev ^ (s == 1 && op == BoolOp::Cut), f.tol, &uses, scale)? {
+        for nf in faces_from_uses(&mut out, &f.surf, f.rev ^ (s == 1 && op == BoolOp::Cut), f.tol, &uses, scale)? {
+            out.faces[nf].tag = f.tag;
             from.push((s, fi));
         }
         i = j;

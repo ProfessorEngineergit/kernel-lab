@@ -2075,7 +2075,10 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                 continue;
             }
             let faces = faces_from_uses(&mut part.out, &f.surf, f.rev, f.tol, &uses, scale)?;
-            part.origins.extend(faces.into_iter().map(|_| Some(fi)));
+            for nf in faces {
+                part.out.faces[nf].tag = f.tag;
+                part.origins.push(Some(fi));
+            }
         }
     }
 

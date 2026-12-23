@@ -23,13 +23,15 @@ export function projection(
     const dot = (v: Vec3) => v.x * world.x + v.y * world.y + v.z * world.z;
     vertices.push({ world, point: [dot(right), dot(up)], depth: dot(toViewer) });
   }
-  const visible: number[][] = [],
-    hidden: number[][] = [];
-  while (i < a.length) {
-    const p = vertices[a[i++] as number],
-      q = vertices[a[i++] as number];
-    if (!p || !q) throw new Error('Missing projection vertex');
-    (a[i++] ? visible : hidden).push([...p.point, ...q.point]);
-  }
-  return { direction, vertices, visible, hidden };
+  const seen = a[i++] as number;
+  const flat = polylines(a.subarray(i)).map((line) => {
+    const out: number[] = [];
+    for (let k = 0; k + 2 < line.length; k += 3) {
+      const [x, y, z] = [line[k] as number, line[k + 1] as number, line[k + 2] as number];
+      const dot = (v: Vec3) => v.x * x + v.y * y + v.z * z;
+      out.push(dot(right), dot(up));
+    }
+    return out;
+  });
+  return { direction, vertices, visible: flat.slice(0, seen), hidden: flat.slice(seen) };
 }

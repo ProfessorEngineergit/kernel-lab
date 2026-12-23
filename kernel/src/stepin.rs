@@ -1862,7 +1862,7 @@ fn load_shells(im: &mut Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<Faces> {
                     }
                 }
             }
-            im.b.faces.push(GFace { surf, rev, wires, tol: 1e-7 });
+            im.b.faces.push(GFace { surf, rev, wires, tol: 1e-7, tag: 0 });
             let fi = im.b.faces.len() - 1;
             face_ids.push((fi, vloops));
         }

@@ -392,6 +392,200 @@ fn rough_term(g: &GBrep, fi: usize, o: P3) -> Option<f64> {
     Some(if f.rev { -sum } else { sum })
 }
 
+/// What a face, or a solid's faces together, measure: area with its first moment, and the volume
+/// under the faces (its divergence integral about the origin) with its first moment.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Props {
+    pub area: f64,
+    pub area_moment: P3,
+    pub volume: f64,
+    pub volume_moment: P3,
+}
+
+impl Props {
+    fn of(a: &[f64; 8]) -> Props {
+        Props { area: a[0], area_moment: [a[1], a[2], a[3]], volume: a[4], volume_moment: [a[5], a[6], a[7]] }
+    }
+    pub fn plus(&self, b: &Props) -> Props {
+        let add = |p: P3, q: P3| [p[0] + q[0], p[1] + q[1], p[2] + q[2]];
+        Props { area: self.area + b.area, area_moment: add(self.area_moment, b.area_moment), volume: self.volume + b.volume, volume_moment: add(self.volume_moment, b.volume_moment) }
+    }
+    pub fn face_centre(&self) -> P3 { self.area_moment.map(|x| x / self.area) }
+    pub fn centre(&self) -> P3 { self.volume_moment.map(|x| x / self.volume) }
+}
+
+type Eight = [f64; 8];
+
+fn gauss8(ts: &[f64], f: &dyn Fn(f64) -> Eight) -> Eight {
+    let mut sum = [0.0; 8];
+    for w in ts.windows(2) {
+        let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+        for i in 0..8 {
+            let x = f(m + h * GL_X[i]);
+            for k in 0..8 {
+                sum[k] += GL_W[i] * h * x[k];
+            }
+        }
+    }
+    sum
+}
+
+/// Properties of a face of any kind, about the origin of coordinates, by quadrature on the exact
+/// surface over the exact trims (Green's theorem, the inner integral by quadrature as well). None for a face
+/// without parameter curves.
+pub fn face_props(g: &GBrep, fi: usize) -> Option<Props> {
+    let f = &g.faces[fi];
+    let s = &f.surf;
+    let ax = if let Surface::Plane(ax) = s { Some(*ax) } else { None };
+    // Each use: its place in the parameters and its speed there.
+    type Use<'a> = (Box<dyn Fn(f64) -> (P2, P2) + 'a>, f64, f64, bool, Vec<f64>, f64);
+    let mut uses: Vec<Use> = Vec::new();
+    for &(e, fw) in f.wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let (a, b) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+        if !(b > a) {
+            continue;
+        }
+        if let Some(ax) = ax {
+            let c = ed.curve.as_ref()?;
+            let (knots, step) = match c {
+                Curve::Line { .. } => (Vec::new(), f64::INFINITY),
+                Curve::Circle { .. } | Curve::Ellipse { .. } => (Vec::new(), PI / 8.0),
+                Curve::Nurbs(n) => (n.kn.distinct().0, f64::INFINITY),
+            };
+            let at = move |t: f64| {
+                let (p, d) = c.d1(t);
+                let q = sub(p, ax.o);
+                ([dot(q, ax.x), dot(q, ax.y)], [dot(d, ax.x), dot(d, ax.y)])
+            };
+            uses.push((Box::new(at), a, b, fw, knots, step));
+        } else {
+            let x = ed.pcs.iter().find(|x| x.0 == fi)?;
+            let pc = if fw { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) };
+            let (knots, step) = match pc {
+                PCurve::Line { .. } => (Vec::new(), f64::INFINITY),
+                PCurve::Trig { .. } => (Vec::new(), PI / 8.0),
+                PCurve::Spline { knots, .. } => (knots.clone(), f64::INFINITY),
+            };
+            uses.push((Box::new(move |t| (pc.at(t), pc_d(pc, t))), a, b, fw, knots, step));
+        }
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for u in &uses {
+        for i in 0..=8 {
+            let q = u.0(u.1 + (u.2 - u.1) * i as f64 / 8.0).0;
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+    }
+    if !(hi[0] > lo[0] && hi[1] > lo[1]) {
+        return None;
+    }
+    let sg = if f.rev { -1.0 } else { 1.0 };
+    let at = |u: f64, v: f64| -> Eight {
+        let (p, su, sv) = s.d1(u, v);
+        let n = cross(su, sv);
+        let da = dot(n, n).sqrt();
+        [da, p[0] * da, p[1] * da, p[2] * da, sg * dot(p, n) / 3.0, sg * p[0] * p[0] * n[0] / 2.0, sg * p[1] * p[1] * n[1] / 2.0, sg * p[2] * p[2] * n[2] / 2.0]
+    };
+    let cut = |k: usize| -> Vec<f64> {
+        let turn = || pieces(lo[k], hi[k], &[], PI / 6.0);
+        // Knot spans halved: the length of the normal is no polynomial.
+        let spline = |kn: &crate::geom::Knots| {
+            let ks = pieces(lo[k], hi[k], &kn.distinct().0, f64::INFINITY);
+            let mut out = vec![ks[0]];
+            ks.windows(2).for_each(|w| out.extend([0.5 * (w[0] + w[1]), w[1]]));
+            out
+        };
+        let of = |c: &Curve| match c {
+            Curve::Line { .. } => vec![lo[k], hi[k]],
+            Curve::Circle { .. } | Curve::Ellipse { .. } => turn(),
+            Curve::Nurbs(n) => spline(&n.kn),
+        };
+        match (s, k) {
+            (Surface::Plane(_), _) => vec![lo[k], hi[k]],
+            (Surface::Nurbs(n), 0) => spline(&n.ku),
+            (Surface::Nurbs(n), _) => spline(&n.kv),
+            (Surface::Extrusion(c, _), 0) => of(c),
+            (Surface::Revolution(c, ..), 1) => of(c),
+            (Surface::Extrusion(..) | Surface::Cyl(..) | Surface::Cone(..), 1) => vec![lo[k], hi[k]],
+            _ => turn(),
+        }
+    };
+    let cuts = [cut(0), cut(1)];
+    let k = if cuts[0].len() <= cuts[1].len() { 0 } else { 1 };
+    // Up to q along the inner parameter, from the last cut before it.
+    let inner = |q: P2| -> Eight {
+        let mut ts: Vec<f64> = cuts[k].iter().copied().filter(|&x| x < q[k]).collect();
+        if ts.is_empty() {
+            ts.push(lo[k]);
+        }
+        ts.push(q[k]);
+        gauss8(&ts, &|x| if k == 0 { at(x, q[1]) } else { at(q[0], x) })
+    };
+    let mut sum = [0.0; 8];
+    for (pc, a, b, fw, knots, step) in &uses {
+        let (qa, qb) = (pc(*a).0, pc(*b).0);
+        // Along the inner direction the trim contributes nothing.
+        if knots.is_empty() && step.is_infinite() && (qa[1 - k] - qb[1 - k]).abs() <= 1e-15 * (hi[1 - k] - lo[1 - k]) {
+            continue;
+        }
+        // Cut where the trim passes from one piece of the surface to the next.
+        let mut br = knots.clone();
+        for j in 0..2 {
+            for &c in cuts[j].iter().filter(|&&c| (c > qa[j]) != (c > qb[j])) {
+                let (mut l, mut h) = (*a, *b);
+                for _ in 0..60 {
+                    let m = 0.5 * (l + h);
+                    if (pc(m).0[j] > c) == (qa[j] > c) { l = m } else { h = m }
+                }
+                br.push(0.5 * (l + h));
+            }
+        }
+        br.sort_by(|x, y| x.total_cmp(y));
+        br.dedup_by(|x, y| (*x - *y).abs() < 1e-13 * (b - a));
+        let x = gauss8(&pieces(*a, *b, &br, *step), &|t| {
+            let (q, d) = pc(t);
+            inner(q).map(|y| y * d[1 - k])
+        });
+        let sign = if *fw { 1.0 } else { -1.0 };
+        for j in 0..8 {
+            sum[j] += sign * x[j];
+        }
+    }
+    if k == 1 {
+        sum = sum.map(|x| -x);
+    }
+    sum.iter().all(|x| x.is_finite()).then(|| Props::of(&sum))
+}
+
+/// The length of a curve between two parameters.
+pub fn arc_length(c: &Curve, t0: f64, t1: f64) -> f64 {
+    let (a, b) = (t0.min(t1), t0.max(t1));
+    let knots = if let Curve::Nurbs(n) = c { n.kn.distinct().0 } else { Vec::new() };
+    let run = |n: usize| {
+        let ks = pieces(a, b, &knots, if knots.is_empty() { PI / 8.0 } else { f64::INFINITY });
+        let ts: Vec<f64> = ks.windows(2).flat_map(|w| (0..n).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / n as f64)).chain([b]).collect();
+        gauss8(&ts, &|t| { let d = c.d1(t).1; [dot(d, d).sqrt(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] })[0]
+    };
+    let mut l = run(1);
+    for n in [2, 4, 8, 16] {
+        let m = run(n);
+        if (m - l).abs() <= 1e-12 * m {
+            return m;
+        }
+        l = m;
+    }
+    l
+}
+
+/// All faces together: the solid's area and volume with their moments.
+pub fn props(g: &GBrep) -> Option<Props> {
+    (0..g.faces.len()).try_fold(Props::default(), |m, f| Some(m.plus(&face_props(g, f)?)))
+}
+
 /// Volume and the absolute value of every face term (a scale for how exact the sum can be).
 pub fn volume_with_scale(g: &GBrep) -> Option<(f64, f64)> {
     let (mut s, mut a) = (0.0, 0.0);
@@ -405,3 +599,27 @@ pub fn volume_with_scale(g: &GBrep) -> Option<(f64, f64)> {
 
 #[allow(dead_code)]
 fn _p3(_: P3) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Ax;
+
+    #[test]
+    fn measures_round_solids() {
+        let c = [3.0, -2.0, 5.0];
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-10 * b.abs().max(1.0), "{a} {b}");
+        let p = props(&crate::gprim::sphere_brep(c, [0.0, 0.6, 0.8], [1.0, 0.0, 0.0], 2.0)).unwrap();
+        near(p.volume, 4.0 / 3.0 * PI * 8.0);
+        near(p.area, 16.0 * PI);
+        (0..3).for_each(|k| near(p.centre()[k], c[k]));
+        let p = props(&crate::gprim::cylinder_brep(c, [0.0, 0.6, 0.8], [1.0, 0.0, 0.0], 2.0, 7.0)).unwrap();
+        near(p.volume, 28.0 * PI);
+        near(p.area, 36.0 * PI);
+        near(p.centre()[2], 5.0 + 3.5 * 0.8);
+        let p = props(&crate::gprim::torus_brep(Ax::new(c, [0.0, 0.0, 1.0], None), 5.0, 1.5)).unwrap();
+        near(p.volume, 2.0 * PI * PI * 5.0 * 2.25);
+        near(p.area, 4.0 * PI * PI * 7.5);
+        (0..3).for_each(|k| near(p.centre()[k], c[k]));
+    }
+}

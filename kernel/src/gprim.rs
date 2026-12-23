@@ -42,7 +42,7 @@ pub fn box_brep(o: P3, ex: P3, ey: P3, ez: P3, l: [f64; 3]) -> GBrep {
             w.push((e, a == key.0));
         }
         let x = unit(sub(g.verts[c[1]].p, g.verts[c[0]].p));
-        g.faces.push(GFace { surf: Surface::Plane(Ax::new(g.verts[c[0]].p, n, Some(x))), rev: false, wires: vec![w], tol: TOL });
+        g.faces.push(GFace { surf: Surface::Plane(Ax::new(g.verts[c[0]].p, n, Some(x))), rev: false, wires: vec![w], tol: TOL, tag: 0 });
     }
     g.shells.push((0..6).collect());
     g.solids.push(vec![0]);
@@ -72,10 +72,10 @@ pub fn cylinder_brep(base: P3, axis: P3, x: P3, r: f64, h: f64) -> GBrep {
         pcs: vec![(0, PCurve::Line { o: [tau, 0.0], d: [0.0, 1.0] }, Some(PCurve::Line { o: [0.0, 0.0], d: [0.0, 1.0] }))],
     });
     // Lateral face: rectangle [0, 2π] x [0, h], counter-clockwise.
-    g.faces.push(GFace { surf: Surface::Cyl(ax, r), rev: false, wires: vec![vec![(0, true), (2, true), (1, false), (2, false)]], tol: TOL });
+    g.faces.push(GFace { surf: Surface::Cyl(ax, r), rev: false, wires: vec![vec![(0, true), (2, true), (1, false), (2, false)]], tol: TOL, tag: 0 });
     // Bottom disc faces -axis (the circle reversed), top disc faces +axis.
-    g.faces.push(GFace { surf: Surface::Plane(Ax::new(base, mul(ax.z, -1.0), Some(ax.x))), rev: false, wires: vec![vec![(0, false)]], tol: TOL });
-    g.faces.push(GFace { surf: Surface::Plane(Ax::new(top, ax.z, Some(ax.x))), rev: false, wires: vec![vec![(1, true)]], tol: TOL });
+    g.faces.push(GFace { surf: Surface::Plane(Ax::new(base, mul(ax.z, -1.0), Some(ax.x))), rev: false, wires: vec![vec![(0, false)]], tol: TOL, tag: 0 });
+    g.faces.push(GFace { surf: Surface::Plane(Ax::new(top, ax.z, Some(ax.x))), rev: false, wires: vec![vec![(1, true)]], tol: TOL, tag: 0 });
     g.shells.push(vec![0, 1, 2]);
     g.solids.push(vec![0]);
     g
@@ -105,7 +105,7 @@ pub fn sphere_brep(c: P3, z: P3, x: P3, r: f64) -> GBrep {
     // Poles: degenerate edges along u.
     g.edges.push(GEdge { curve: None, t0: 0.0, t1: tau, v0: 0, v1: 0, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, -h], d: [1.0, 0.0] }, None)] });
     g.edges.push(GEdge { curve: None, t0: 0.0, t1: tau, v0: 1, v1: 1, tol: TOL, pcs: vec![(0, PCurve::Line { o: [0.0, h], d: [1.0, 0.0] }, None)] });
-    g.faces.push(GFace { surf: Surface::Sphere(ax, r), rev: false, wires: vec![vec![(1, true), (0, true), (2, false), (0, false)]], tol: TOL });
+    g.faces.push(GFace { surf: Surface::Sphere(ax, r), rev: false, wires: vec![vec![(1, true), (0, true), (2, false), (0, false)]], tol: TOL, tag: 0 });
     g.shells.push(vec![0]);
     g.solids.push(vec![0]);
     g
@@ -115,6 +115,13 @@ pub fn sphere_brep(c: P3, z: P3, x: P3, r: f64) -> GBrep {
 pub fn merge(a: &GBrep, b: &GBrep) -> GBrep {
     let mut g = a.clone();
     append(&mut g, b, None);
+    g
+}
+
+/// Many B-reps in one, in order.
+pub fn merge_all<'a>(parts: impl IntoIterator<Item = &'a GBrep>) -> GBrep {
+    let mut g = GBrep::default();
+    parts.into_iter().for_each(|p| append(&mut g, p, None));
     g
 }
 
@@ -202,7 +209,7 @@ pub fn from_poly(s: &crate::poly::Solid) -> GBrep {
         }
         let l0 = &f.loops[0];
         let x = unit(sub(l0[1], l0[0]));
-        g.faces.push(GFace { surf: Surface::Plane(Ax::new(l0[0], f.n, Some(x))), rev: false, wires, tol: TOL });
+        g.faces.push(GFace { surf: Surface::Plane(Ax::new(l0[0], f.n, Some(x))), rev: false, wires, tol: TOL, tag: 0 });
     }
     g.shells.push((0..g.faces.len()).collect());
     g.solids.push(vec![0]);
@@ -238,6 +245,7 @@ pub fn torus_brep(ax: Ax, major: f64, minor: f64) -> GBrep {
         rev: false,
         wires: vec![vec![(0, true), (1, true), (0, false), (1, false)]],
         tol,
+        tag: 0,
     });
     g.shells.push(vec![0]);
     g.solids.push(vec![0]);

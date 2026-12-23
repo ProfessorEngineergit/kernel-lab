@@ -11,7 +11,7 @@
 mod aligned;
 mod contact;
 mod overlay;
-pub(crate) use overlay::{assemble_touching, near_curve, split_touching_edges, touches_itself};
+pub(crate) use overlay::{assemble_touching, near_curve, same_surface, split_touching_edges, touches_itself};
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -2832,7 +2832,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                     }
                     ws.push(wv);
                 }
-                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol });
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol, tag: f.tag });
                 if crate::budget::debug2_on() {
                     eprintln!("solid {s} face {fi} -> result face {nf} (unchanged)");
                 }
@@ -2991,6 +2991,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 continue;
             }
             for nf in faces_from_uses(&mut out, &f.surf, f.rev ^ flip, f.tol, &uses, scale)? {
+                out.faces[nf].tag = f.tag;
                 if crate::budget::debug2_on() {
                     eprintln!("solid {s} face {fi} -> result face {nf}");
                 }
@@ -3714,7 +3715,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
             ws.push(wv);
         }
-        out.faces.push(GFace { surf: surf.clone(), rev, wires: ws, tol: ftol });
+        out.faces.push(GFace { surf: surf.clone(), rev, wires: ws, tol: ftol, tag: 0 });
         made.push(nf);
     }
     Ok(made)

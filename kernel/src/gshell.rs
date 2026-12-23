@@ -1627,6 +1627,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             imap[fi] = out.faces.len();
             let mut nf = f.clone();
             nf.rev = !nf.rev;
+            nf.tag = 0;
             for w in nf.wires.iter_mut() {
                 for u in w.iter_mut() {
                     u.0 += neg;
@@ -1706,7 +1707,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
                     let (e, fw) = iw[(a + j) % n];
                     lp.push((e + neg, !fw));
                 }
-                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp], tol: f.tol };
+                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp], tol: f.tol, tag: f.tag };
                 let mut polys_of = out.clone();
                 for &(e, src) in [(pa, w[a].0), (pb, w[b].0)].iter() {
                     polys_of.edges[e].pcs = g.edges[src].pcs.clone();
@@ -1729,7 +1730,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
         }
         let ko = outs[0];
         if whole(ko) {
-        let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol };
+        let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol, tag: f.tag };
         let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {
             eprintln!("rim: clear {} areas {:e} {:e}; open face wires {}", wires_clear(&polys_main), area(&polys_main[0]), area(&polys_main[1]), f.wires.len());
@@ -1747,7 +1748,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
         out.faces.push(main);
         }
         for k in (0..f.wires.len()).filter(|&k| k != ko && whole(k)) {
-            let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol };
+            let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol, tag: f.tag };
             let pr = wire_polys(&out, &ring, dev);
             if !wires_clear(&pr) || area(&pr[0]) <= 0.0 || area(&pr[1]) >= 0.0 || !poly_in(&pr[0], pr[1][0]) {
                 return Err("shell: a ring round a hole of an opened face is not a ring".into());

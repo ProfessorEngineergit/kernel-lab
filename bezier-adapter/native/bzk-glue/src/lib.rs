@@ -1,105 +1,54 @@
 //! The calls Bezier makes, with numeric arguments or file bytes and a numeric result.
 //! Shapes stay here between calls and are named by id.
 
-mod bounds;
-mod by_part;
+mod combine;
 mod cubic_outline;
-mod stl;
-mod edit;
-mod sections;
-mod extrude;
-mod transform;
-mod revolve;
-mod history;
+mod evolve;
+mod facts;
+mod general;
+mod lines;
 mod mesh;
-mod measure;
+mod moves;
+mod packet;
+mod stl;
+pub mod store;
 
 use bzk::gbool::BoolOp;
 use bzk::gbrep::*;
 use bzk::geom::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use evolve::{beside, moved, settle};
+use facts::push3;
 use std::rc::Rc;
+use store::*;
 
-/// Face hashes are body serial times this plus the face index.
-const SPAN: f64 = 1_000_000.0;
-
-#[derive(Clone)]
-enum Item {
-    Body(Rc<GBrep>, u64),
-    Partition(Rc<GBrep>, u64, Rc<ParentPicks>),
-    Pull(Rc<GBrep>, u64, u64, usize, f64),
-    Face(Rc<GBrep>, u64, usize),
-    Edge(Rc<GBrep>, u64, usize),
-    Vertex(Rc<GBrep>, u64, usize),
-}
-
-#[derive(Default)]
-struct Store {
-    items: Vec<Option<Item>>,
-    kept: Option<Rc<GBrep>>,
-    file: Vec<u8>,
-    serial: u64,
-    out: Vec<f64>,
-}
-
-thread_local! {
-    static STORE: RefCell<Store> = RefCell::new(Store::default());
-}
-
-fn put(item: Item) -> f64 {
-    STORE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.items.push(Some(item));
-        s.items.len() as f64
-    })
-}
-
-fn next_serial() -> u64 {
-    STORE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.serial += 1;
-        s.serial
-    })
-}
-
-fn new_body(g: GBrep) -> (f64, u64) {
-    let serial = next_serial();
-    (put(Item::Body(Rc::new(g), serial)), serial)
-}
-
-fn get(id: f64) -> Result<Item, String> {
-    STORE.with(|s| {
-        s.borrow()
-            .items
-            .get((id as usize).wrapping_sub(1))
-            .and_then(|x| x.clone())
-            .ok_or_else(|| "that shape no longer exists".to_string())
-    })
-}
-
-fn body(id: f64) -> Result<(Rc<GBrep>, u64), String> {
-    match get(id)? {
-        Item::Body(g, s) | Item::Partition(g, s, _) | Item::Pull(g, s, ..) => Ok((g, s)),
-        _ => Err("not a solid".into()),
-    }
-}
-
-struct In<'a> {
+pub struct In<'a> {
     v: &'a [f64],
     i: usize,
 }
 
 impl In<'_> {
-    fn num(&mut self) -> Result<f64, String> {
+    fn num(&mut self) -> R<f64> {
         let x = self.v.get(self.i).copied().ok_or("short call")?;
         self.i += 1;
         Ok(x)
     }
-    fn count(&mut self) -> Result<usize, String> {
-        Ok(self.num()? as usize)
+    fn count(&mut self) -> R<usize> { Ok(self.num()? as usize) }
+    fn p3(&mut self) -> R<P3> { Ok([self.num()?, self.num()?, self.num()?]) }
+    fn p2(&mut self) -> R<[f64; 2]> { Ok([self.num()?, self.num()?]) }
+    fn list(&mut self) -> R<Vec<f64>> { (0..self.count()?).map(|_| self.num()).collect() }
+    /// A direction, made a unit long.
+    fn dir(&mut self) -> R<P3> {
+        let v = self.p3()?;
+        if !(len(v) > 1e-12 && len(v).is_finite()) {
+            return Err("a direction without a length".into());
+        }
+        Ok(unit(v))
     }
-    fn step_part(&mut self) -> Result<bzk::stepout::StepPart, String> {
+    fn place(&mut self) -> R<P3> {
+        let p = self.p3()?;
+        if p.iter().all(|v| v.is_finite()) { Ok(p) } else { Err("a place that is not finite".into()) }
+    }
+    fn step_part(&mut self) -> R<bzk::stepout::StepPart> {
         let rgb = self.num()?;
         let colour = if rgb == -1. {
             None
@@ -109,636 +58,274 @@ impl In<'_> {
         } else {
             return Err("invalid STEP colour".into());
         };
-        let n = self.count()?;
-        let bytes = self.v[self.i..].get(..n).ok_or("short STEP name")?;
-        self.i += n;
-        let name = String::from_utf8(bytes.iter().map(|&v| v as u8).collect())
-            .map_err(|_| "invalid STEP name")?;
+        let name = String::from_utf8(self.list()?.into_iter().map(|v| v as u8).collect()).map_err(|_| "invalid STEP name")?;
         Ok(bzk::stepout::StepPart { name, colour })
     }
-    fn p3(&mut self) -> Result<P3, String> {
-        Ok([self.num()?, self.num()?, self.num()?])
-    }
-    fn p2(&mut self) -> Result<[f64; 2], String> {
-        Ok([self.num()?, self.num()?])
-    }
 }
 
-fn push3(out: &mut Vec<f64>, p: P3) {
-    out.extend_from_slice(&p);
+/// Fits a motion to a body, refusing one that leaves the range of numbers.
+fn rigid(g: &GBrep, m: Motion) -> R<GBrep> {
+    let r = g.moved(&m);
+    if r.verts.iter().flat_map(|v| v.p).all(|x| x.is_finite()) { Ok(r) } else { Err("coordinate overflow".into()) }
 }
 
-fn evolution(out: &mut Vec<f64>, h: history::History) {
-    out.push(h.modified.len() as f64);
-    for (from, to) in h.modified {
-        out.push(from);
-        out.push(to.len() as f64);
-        out.extend(to);
-    }
-    out.push(h.generated.len() as f64);
-    out.extend(h.generated);
-    out.push(h.deleted.len() as f64);
-    out.extend(h.deleted);
-}
-
-/// The source of a new wall or cap is the feature, so it has no parent.
-fn single_history(out: &mut Vec<f64>, g: GBrep, serial: u64, count: usize, parents: Vec<Option<usize>>) -> Result<(), String> {
-    if parents.len() != g.faces.len() { return Err("missing face history".into()); }
-    let parents: Vec<_> = parents.into_iter().map(|f| f.map(|i| (0, i))).collect();
-    let (id, next) = new_body(g);
-    out.push(id);
-    evolution(out, history::traced(&[(serial, count)], &parents, next));
-    Ok(())
-}
-
-fn read_profile(i: &mut In) -> Result<(P3, P3, P3, f64, Vec<Vec<extrude::Seg>>), String> {
-    let start = i.i;
-    let (origin, normal, x) = (i.p3()?, i.p3()?, i.p3()?);
-    let distance = i.num()?;
-    let mut loops = Vec::new();
-    for _ in 0..i.count()? {
-        let mut segs = Vec::new();
-        for _ in 0..i.count()? {
-            segs.push(match i.count()? {
-                0 => extrude::Seg::Line { a: i.p2()?, b: i.p2()? },
-                1 => extrude::Seg::arc_through(i.p2()?, i.p2()?, i.p2()?)?,
-                2 => extrude::Seg::Circle { c: i.p2()?, r: i.num()? },
-                3 => extrude::Seg::ellipse(i.p2()?, i.p2()?, i.num()?, i.num()?, i.num()?)?,
-                4 => {
-                    let points = (0..i.count()?).map(|_| i.p2()).collect::<Result<Vec<_>,_>>()?;
-                    for p in points.windows(4).step_by(3) {
-                        segs.push(extrude::Seg::Cubic([p[0],p[1],p[2],p[3]]));
-                    }
-                    continue;
-                }
-                _ => return Err("unknown profile curve".into()),
-            });
-        }
-        loops.push(segs);
-    }
-    if !i.v[start..i.i].iter().all(|v| v.is_finite()) {
-        return Err("non-finite profile input".into());
-    }
-    Ok((origin, normal, x, distance, loops))
-}
-
-fn surface_kind(s: &Surface) -> f64 {
-    match s {
-        Surface::Plane(_) => 0.0,
-        Surface::Cyl(..) => 1.0,
-        Surface::Cone(..) => 2.0,
-        Surface::Sphere(..) => 3.0,
-        Surface::Torus(..) => 4.0,
-        Surface::Nurbs(_) => 5.0,
-        Surface::Extrusion(..) => 6.0,
-        Surface::Revolution(..) => 7.0,
-    }
-}
-
-/// Area, area-weighted centre and signed volume with its centre, from a mesh.
-struct Moments {
-    area: f64,
-    centre: P3,
-    volume: f64,
-    body_centre: P3,
-}
-
-fn moments(d: &mesh::Display, face: Option<usize>) -> Moments {
-    let (mut area, mut volume) = (0.0, 0.0);
-    let (mut c, mut vc) = ([0.0; 3], [0.0; 3]);
-    for t in 0..d.face.len() {
-        if face.is_some_and(|f| d.face[t] as usize != f) {
-            continue;
-        }
-        let p: Vec<P3> = (0..3).map(|k| d.pos[d.idx[3 * t + k] as usize]).collect();
-        let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-        let a = 0.5 * dot(n, n).sqrt();
-        let mid = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
-        area += a;
-        c = add(c, mul(mid, a));
-        let v = dot(p[0], cross(p[1], p[2])) / 6.0;
-        volume += v;
-        vc = add(vc, mul(add(add(p[0], p[1]), p[2]), v / 4.0));
-    }
-    Moments {
-        area,
-        centre: if area > 0.0 { mul(c, 1.0 / area) } else { c },
-        volume,
-        body_centre: if volume.abs() > 1e-12 { mul(vc, 1.0 / volume) } else { c },
-    }
-}
-
-/// The faces of `g` as a solid of its own, everything renumbered.
-fn subset(g: &GBrep, keep: &[usize]) -> GBrep {
-    subset_with_picks(g, keep, 0).0
-}
-
-// Partitioning renumbers both faces and edges. A pick from the parent is
-// valid only on the piece that actually copied that entity.
-struct ParentPicks {
-    serial: u64,
-    faces: HashMap<usize, usize>,
-    edges: HashMap<usize, usize>,
-}
-
-fn local_pick(id: f64, serial: u64, owner: u64, index: usize, edge: bool) -> Result<usize, String> {
-    if serial == owner {
-        return Ok(index);
-    }
-    if let Item::Partition(_, _, picks) = get(id)? {
-        if picks.serial == owner {
-            let map = if edge { &picks.edges } else { &picks.faces };
-            if let Some(&local) = map.get(&index) {
-                return Ok(local);
-            }
-        }
-    }
-    Err(if edge { "an edge of another shape" } else { "a face of another shape" }.into())
-}
-
-fn subset_with_picks(g: &GBrep, keep: &[usize], serial: u64) -> (GBrep, ParentPicks) {
-    let mut out = GBrep::default();
-    let mut faces: HashMap<usize, usize> = HashMap::new();
-    for (i, &f) in keep.iter().enumerate() {
-        faces.insert(f, i);
-    }
-    let mut edges: HashMap<usize, usize> = HashMap::new();
-    let mut verts: HashMap<usize, usize> = HashMap::new();
-    for &f in keep {
-        let mut face = g.faces[f].clone();
-        for u in face.wires.iter_mut().flatten() {
-            let old = u.0;
-            u.0 = *edges.entry(old).or_insert_with(|| {
-                let mut e = g.edges[old].clone();
-                for v in [&mut e.v0, &mut e.v1] {
-                    let was = *v;
-                    *v = *verts.entry(was).or_insert_with(|| {
-                        out.verts.push(g.verts[was].clone());
-                        out.verts.len() - 1
-                    });
-                }
-                e.pcs.retain(|p| faces.contains_key(&p.0));
-                for p in e.pcs.iter_mut() {
-                    p.0 = faces[&p.0];
-                }
-                out.edges.push(e);
-                out.edges.len() - 1
-            });
-        }
-        out.faces.push(face);
-    }
-    out.shells.push((0..out.faces.len()).collect());
-    out.solids.push(vec![0]);
-    (out, ParentPicks { serial, faces, edges })
-}
-
-fn solid_faces(g: &GBrep) -> Vec<Vec<usize>> {
-    g.solids
-        .iter()
-        .map(|shells| shells.iter().flat_map(|&s| g.shells[s].iter().copied()).collect())
-        .collect()
-}
-
-fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> Result<(), String> {
+fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
     match op {
-        0 => {
-            let n = STORE.with(|s| s.borrow().items.iter().filter(|x| x.is_some()).count());
-            out.push(n as f64);
-        }
-        1 => {
-            let (origin, normal, x, distance, loops) = read_profile(i)?;
-            let g = extrude::extrude(origin, normal, x, distance, loops)?;
-            out.push(new_body(g).0);
-        }
+        0 => out.push(count() as f64),
+        1 | 29 | 41 | 42 | 51 => out.push(new_body(general::create(op, i)?)),
         2 => {
-            let kind = match i.count()? {
-                0 => BoolOp::Fuse,
-                1 => BoolOp::Cut,
-                _ => BoolOp::Common,
-            };
-            let target = i.num()?;
-            let (a, sa) = body(target)?;
-            let tool = i.num()?;
-            if let Item::Pull(_, _, source, face, distance) = get(tool)? {
-                if matches!(kind, BoolOp::Fuse) {
-                    if i.num()? != 0.0 {
-                        let face = local_pick(target, sa, source, face, false)?;
-                        let g = extrude::extend(&a, face, distance)?;
-                        let parents = (0..a.faces.len()).map(|i| (i != face).then_some(i)).collect();
-                        single_history(out, g, sa, a.faces.len(), parents)?;
-                        return Ok(());
-                    }
-                }
-            }
-            let (b, sb) = body(tool)?;
-            if matches!(kind, BoolOp::Fuse) {
-                for (body, plug, left, right) in [(&a, &b, sa, sb), (&b, &a, sb, sa)] {
-                    if let Some(join) = measure::overlap(body, plug) {
-                        let (id, serial) = new_body(join.shape);
-                        let mut history = history::traced(
-                            &[(left, body.faces.len()), (right, plug.faces.len())],
-                            &join.parents, serial,
-                        );
-                        // The annular overlap on the end cap belongs to both inputs.
-                        for (source, children) in &mut history.modified {
-                            if *source == right as f64 * SPAN + join.plug_end as f64 {
-                                children.push(serial as f64 * SPAN + join.shared as f64);
-                            }
-                        }
-                        out.push(id);
-                        evolution(out, history);
-                        return Ok(());
-                    }
-                }
-            }
-            let (g, origins) = if let Some(joined) = matches!(kind, BoolOp::Fuse).then(|| measure::rim_contact(&a, &b)).flatten() {
-                let parents = (0..a.faces.len()).map(|f| (0, f))
-                    .chain((0..b.faces.len()).map(|f| (1, f))).collect();
-                (joined, parents)
-            } else {
-                bzk::gbool::boolean_with_origins(&a, &b, kind)?
-            };
-            if g.faces.is_empty() {
-                return Err("nothing would be left".into());
-            }
-            let (id, serial) = new_body(g);
-            out.push(id);
-            let parents: Vec<_> = origins.into_iter().map(Some).collect();
-            evolution(out, history::traced(&[(sa, a.faces.len()), (sb, b.faces.len())], &parents, serial));
+            let kind = [BoolOp::Fuse, BoolOp::Cut, BoolOp::Common].into_iter().nth(i.count()?).ok_or("unknown boolean")?;
+            let (a, b) = (body(i.num()?)?, body(i.num()?)?);
+            let (merge, follow) = (i.num()? != 0.0, i.num()? != 0.0);
+            settle(out, &[(&a, true), (&b, follow)], combine::combine(&a, &b, kind, merge)?);
         }
         3 => {
-            let (a, sa) = body(i.num()?)?;
-            let by = i.p3()?;
-            if !by.iter().all(|v| v.is_finite()) { return Err("invalid translation".into()); }
-            let g = transform::rigid(&a, Motion { pt: &|q| add(q, by), dir: &|d| d })?;
-            with_history_in_order(out, &a, sa, g);
+            let g = body(i.num()?)?;
+            let by = i.place()?;
+            moved(out, &g, rigid(&g, Motion { pt: &|q| add(q, by), dir: &|d| d })?);
         }
         4 | 5 | 37 | 38 => mesh::display(op, i, out)?,
         6 => {
-            let (g, serial) = body(i.num()?)?;
+            let g = body(i.num()?)?;
             out.push(g.faces.len() as f64);
             for f in 0..g.faces.len() {
-                out.push(put(Item::Face(g.clone(), serial, f)));
-                out.push(serial as f64 * SPAN + f as f64);
-                out.push(surface_kind(&g.faces[f].surf));
+                out.extend([put(Item::Face(g.clone(), f)), f64::from(g.faces[f].tag), facts::surface_kind(&g.faces[f].surf)]);
             }
         }
-        7 => {
-            let (g, serial) = body(i.num()?)?;
-            out.extend((0..g.faces.len()).map(|f| serial as f64 * SPAN + f as f64));
-        }
+        7 => out.extend(body(i.num()?)?.faces.iter().map(|f| f64::from(f.tag))),
         8 => {
-            let (g, _) = body(i.num()?)?;
-            if let Some((lo, hi)) = bounds::analytic(&g) {
-                push3(out, lo);
-                push3(out, hi);
-                return Ok(());
+            let b = facts::extent(&get(i.num()?)?);
+            if !b.full() {
+                return Err("an empty shape".into());
             }
-            let d = mesh::triangles(&g, 0.02, 0.2)?;
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for p in &d.pos {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                    hi[k] = hi[k].max(p[k]);
-                }
-            }
-            push3(out, lo);
-            push3(out, hi);
+            push3(out, b.lo);
+            push3(out, b.hi);
         }
         9 => {
-            let (g, _) = body(i.num()?)?;
-            if let Some((volume, area, centre)) = measure::sweep_mass(&g) {
-                out.extend([volume, area]);
-                push3(out, centre);
-                return Ok(());
-            }
-            let m = moments(&mesh::triangles(&g, 0.005, 0.1)?, None);
-            out.push(bzk::gmass::volume(&g).map(f64::abs).unwrap_or(m.volume.abs()));
-            out.push(m.area);
-            push3(out, m.body_centre);
+            let g = body(i.num()?)?;
+            let p = facts::of_all(&g)?;
+            let solid = !g.solids.is_empty() && p.volume.abs() > 1e-12;
+            out.extend([if solid { p.volume } else { 0.0 }, p.area]);
+            push3(out, if solid { p.centre() } else { p.face_centre() });
         }
-        10 => {
-            let (g, serial) = body(i.num()?)?;
-            let ids: Vec<f64> = match i.count()? {
-                0 => (0..g.faces.len()).map(|f| put(Item::Face(g.clone(), serial, f))).collect(),
-                1 => {
-                    let around = mesh::edge_faces(&g);
-                    (0..g.edges.len()).filter(|&e| mesh::sharp(&g, &around, e)).map(|e| put(Item::Edge(g.clone(), serial, e))).collect()
-                }
-                _ => (0..g.verts.len()).map(|v| put(Item::Vertex(g.clone(), serial, v))).collect(),
-            };
-            out.extend(ids);
-        }
+        10 => sub_shapes(get(i.num()?)?, i.count()?, out),
         11 => {
-            let Item::Face(g, _, f) = get(i.num()?)? else { return Err("not a face".into()) };
-            let face = &g.faces[f];
-            let Surface::Plane(a) = &face.surf else { return Err("that face is not flat".into()) };
-            let centre = match measure::properties(&g, f) {
-                Some((_, p)) => p,
-                None => moments(&mesh::triangles(&g, 0.02, 0.2)?, Some(f)).centre,
-            };
-            push3(out, centre);
-            push3(out, mul(a.z, if face.rev { -1.0 } else { 1.0 }));
+            let (g, f) = face(i.num()?)?;
+            let n = facts::flat(&g, f).ok_or("that face is not flat")?;
+            push3(out, facts::of_face(&g, f)?.face_centre());
+            push3(out, n);
         }
         12 => {
-            let n = i.count()?;
-            let mut meshed: Option<(*const GBrep, mesh::Display)> = None;
-            for _ in 0..n {
-                let Item::Face(g, _, f) = get(i.num()?)? else { return Err("not a face".into()) };
-                if let Some((area, centre)) = measure::properties(&g, f) {
-                    out.push(area);
-                    push3(out, centre);
-                    continue;
-                }
-                if meshed.as_ref().is_none_or(|m| m.0 != Rc::as_ptr(&g)) {
-                    meshed = Some((Rc::as_ptr(&g), mesh::triangles(&g, 0.02, 0.2)?));
-                }
-                let m = moments(&meshed.as_ref().unwrap().1, Some(f));
-                out.push(m.area);
-                push3(out, m.centre);
+            for id in i.list()? {
+                let (g, f) = face(id)?;
+                let p = facts::of_face(&g, f)?;
+                out.push(p.area);
+                push3(out, p.face_centre());
             }
         }
-        13 => {
-            let id = i.count()?;
-            STORE.with(|s| {
-                if let Some(slot) = s.borrow_mut().items.get_mut(id.wrapping_sub(1)) {
-                    *slot = None;
-                }
-            });
-        }
-        14 | 52 => {
+        13 => drop_item(i.count()?),
+        14 => {
             let target = i.num()?;
-            let (g, serial) = body(target)?;
-            let fillet = op == 14 && i.count()? == 1;
-            let size = i.num()?;
-            let other = if op == 52 { Some(i.num()?) } else { None };
-            let mut edges = Vec::new();
-            for _ in 0..i.count()? {
-                let Item::Edge(_, s, e) = get(i.num()?)? else { return Err("not an edge".into()) };
-                edges.push(local_pick(target, serial, s, e, true)?);
-            }
-            if let Some(other) = other {
-                let (r, parents) = by_part::apply(&g, &edges, true, |part, picks| {
-                    edit::bevel(part, picks, size, other)
-                })?;
-                return single_history(out, r, serial, g.faces.len(), parents);
-            }
-            let r = bzk::gfillet::blend(&g, &edges, size, fillet)?;
-            // blend edits faces in place and appends the blend and corner faces.
-            let parents = (0..r.faces.len()).map(|i| (i < g.faces.len()).then_some(i)).collect();
-            single_history(out, r, serial, g.faces.len(), parents)?;
+            let (fillet, size) = (i.count()? == 1, i.num()?);
+            general::edit(target, &i.list()?, out, |g, e| bzk::gfillet::blend(g, e, size, fillet))?;
+        }
+        52 => {
+            let target = i.num()?;
+            let (first, second) = (i.num()?, i.num()?);
+            general::edit(target, &i.list()?, out, |g, e| {
+                let around = sides(g);
+                let on: Vec<(usize, usize)> = e.iter().map(|&e| (e, around[e][0])).collect();
+                bzk::gfillet::chamfer(g, &on, first, bzk::gfillet::Other::Leg(second))
+            })?;
         }
         15 => {
             let target = i.num()?;
-            let (g, serial) = body(target)?;
             let t = i.num()?;
-            let mut open = Vec::new();
-            for _ in 0..i.count()? {
-                let Item::Face(_, s, f) = get(i.num()?)? else { return Err("not a face".into()) };
-                open.push(local_pick(target, serial, s, f, false)?);
-            }
-            let (r, parents) = by_part::apply(&g, &open, false, |part, picks| {
-                by_part::shell(part, picks, t)
-            })?;
-            single_history(out, r, serial, g.faces.len(), parents)?;
+            general::edit(target, &i.list()?, out, |g, f| bzk::gshell::shell(g, f, t))?;
         }
         16 => {
-            let (Item::Face(g, sa, fa), Item::Face(_, sb, fb)) = (get(i.num()?)?, get(i.num()?)?) else { return Err("not faces".into()) };
-            let around = mesh::edge_faces(&g);
-            let shared: Vec<usize> = (0..g.edges.len())
-                .filter(|&e| sa == sb && fa != fb && around[e].contains(&fa) && around[e].contains(&fb))
-                .collect();
-            out.push(if shared.len() == 1 { put(Item::Edge(g.clone(), sa, shared[0])) } else { 0.0 });
+            let (a, b) = (face(i.num()?)?, face(i.num()?)?);
+            let fb = if Rc::ptr_eq(&a.0, &b.0) { Some(b.1) } else { by_hash(&a.0).get(&b.0.faces[b.1].tag).copied() };
+            let around = sides(&a.0);
+            let shared: Vec<usize> = (0..around.len()).filter(|&e| fb.is_some_and(|f| f != a.1 && around[e].contains(&a.1) && around[e].contains(&f))).collect();
+            out.push(if let [e] = shared[..] { put(Item::Edge(a.0.clone(), e)) } else { 0.0 });
         }
-        19 => {
-            let (g, _) = body(i.num()?)?;
-            out.push(new_body((*g).clone()).0);
-        }
-        20 => {
-            let (a, sa) = body(i.num()?)?;
-            let copy = i.num()?;
-            if matches!(get(copy)?, Item::Pull(..)) {
-                return Err("cannot share the pulled face between solids".into());
-            }
-            let (b, sb) = body(copy)?;
-            let g = bzk::gprim::merge(&a, &b);
-            let (id, serial) = new_body(g);
-            out.push(id);
-            let base = serial as f64 * SPAN;
-            let na = a.faces.len();
-            let modified = (0..na)
-                .map(|f| (sa as f64 * SPAN + f as f64, vec![base + f as f64]))
-                .chain((0..b.faces.len()).map(|f| (sb as f64 * SPAN + f as f64, vec![base + (na + f) as f64])))
-                .collect();
-            evolution(out, history::History { modified, generated: Vec::new(), deleted: Vec::new() });
-        }
+        19 => out.push(new_body((*body(i.num()?)?).clone())),
+        20 => beside(out, &*body(i.num()?)?, &*body(i.num()?)?),
         21 => {
-            let (g, serial) = body(i.num()?)?;
+            let g = body(i.num()?)?;
             let groups = solid_faces(&g);
             out.push(groups.len() as f64);
             for faces in groups {
                 out.push(faces.len() as f64);
-                out.extend(faces.into_iter().map(|f| serial as f64 * SPAN + f as f64));
+                out.extend(faces.into_iter().map(|f| f64::from(g.faces[f].tag)));
             }
         }
         22 => {
-            let target = i.num()?;
-            let (g, serial) = body(target)?;
-            let mut wanted = std::collections::HashSet::new();
-            for _ in 0..i.count()? {
-                let hash = i.num()?;
-                if !hash.is_finite() || hash.fract() != 0.0 || hash < SPAN {
-                    return Err("invalid face hash".into());
-                }
-                let owner = (hash / SPAN) as u64;
-                let index = (hash % SPAN) as usize;
-                let local = local_pick(target, serial, owner, index, false)?;
-                if local >= g.faces.len() {
-                    return Err("a face of another body".into());
-                }
-                wanted.insert(local);
+            let g = body(i.num()?)?;
+            let known = by_hash(&g);
+            let wanted: Vec<usize> = i.list()?.into_iter().map(|h| known.get(&(h as u32)).copied().ok_or("a face of another shape")).collect::<Result<_, _>>()?;
+            let has = |s: &usize| g.solids[*s].iter().any(|&sh| g.shells[sh].iter().any(|f| wanted.contains(f)));
+            let (chosen, rest): (Vec<usize>, Vec<usize>) = (0..g.solids.len()).partition(has);
+            if chosen.is_empty() {
+                return Err("no solid selected".into());
             }
-            let (chosen, rest): (Vec<_>, Vec<_>) = g.solids.iter().partition(|shells| {
-                shells.iter().any(|&s| g.shells[s].iter().any(|f| wanted.contains(f)))
-            });
-            if chosen.is_empty() { return Err("no solid selected".into()); }
             if rest.is_empty() {
-                // A preview owns a separate handle, but uses the original
-                // edge picks and face hashes until it commits the edit.
-                let selected = match get(target)? {
-                    part @ Item::Partition(..) => part,
-                    _ => Item::Body(g, serial),
-                };
-                out.extend([put(selected), 0.0]);
-                return Ok(());
+                out.extend([put(Item::Body(g)), 0.0]);
+            } else {
+                out.extend([chosen, rest].map(|p| put(Item::Body(Rc::new(solids(&g, &p))))));
             }
-            let mut origins = Vec::with_capacity(g.faces.len() * 2);
-            for part in [chosen, rest] {
-                let faces: Vec<_> = part.iter().flat_map(|shells| shells.iter())
-                    .flat_map(|&s| g.shells[s].iter().copied()).collect();
-                let (mut piece, picks) = subset_with_picks(&g, &faces, serial);
-                // Keep each void shell attached to its own outer shell.
-                let mut at = 0;
-                piece.shells.clear();
-                piece.solids.clear();
-                for shells in part {
-                    let first = piece.shells.len();
-                    for &s in shells {
-                        let end = at + g.shells[s].len();
-                        piece.shells.push((at..end).collect());
-                        at = end;
-                    }
-                    piece.solids.push((first..piece.shells.len()).collect());
-                }
-                let next = next_serial();
-                let id = put(Item::Partition(Rc::new(piece), next, Rc::new(picks)));
-                out.push(id);
-                for (to, from) in faces.into_iter().enumerate() {
-                    origins.extend([next as f64 * SPAN + to as f64, serial as f64 * SPAN + from as f64]);
-                }
-            }
-            out.extend(origins);
         }
         23 => {
-            let n = i.count()?;
-            let mut common: Option<Vec<usize>> = None;
-            let mut owner: Option<(Rc<GBrep>, u64)> = None;
-            for _ in 0..n {
-                let Item::Face(g, s, f) = get(i.num()?)? else { return Err("not a face".into()) };
-                // Vertex indices are local to the owning body, even for coincident copies.
-                if owner.as_ref().is_some_and(|(_, serial)| *serial != s) {
-                    out.push(0.0);
-                    return Ok(());
-                }
-                let mut here: Vec<usize> = g.faces[f].wires.iter().flatten().flat_map(|&(e, _)| [g.edges[e].v0, g.edges[e].v1]).collect();
-                here.sort_unstable();
-                here.dedup();
-                common = Some(match common {
-                    None => here,
-                    Some(c) => c.into_iter().filter(|v| here.contains(v)).collect(),
-                });
-                owner = Some((g, s));
-            }
-            match (common.as_deref(), owner) {
-                (Some([v]), Some((g, s))) => out.push(put(Item::Vertex(g, s, *v))),
-                _ => out.push(0.0),
-            }
+            let faces = i.list()?.into_iter().map(face).collect::<R<Vec<_>>>()?;
+            let Some((g, _)) = faces.first().cloned() else { return Err("no faces".into()) };
+            let known = by_hash(&g);
+            let on = |f: usize, v: usize| g.faces[f].wires.iter().flatten().any(|u| [g.edges[u.0].v0, g.edges[u.0].v1].contains(&v));
+            let here: Option<Vec<usize>> = faces.iter().map(|(h, f)| if Rc::ptr_eq(h, &g) { Some(*f) } else { known.get(&h.faces[*f].tag).copied() }).collect();
+            let common: Vec<usize> = here.map_or(Vec::new(), |fs| (0..g.verts.len()).filter(|&v| fs.iter().all(|&f| on(f, v))).collect());
+            out.push(if let [v] = common[..] { put(Item::Vertex(g, v)) } else { 0.0 });
         }
         24 => {
-            let (a, sa) = body(i.num()?)?;
-            let (o, axis, angle) = (i.p3()?, transform::axis(i.p3()?)?, i.num()?);
-            if !angle.is_finite() || !o.iter().all(|v| v.is_finite()) {
+            let g = body(i.num()?)?;
+            let (o, axis, angle) = (i.place()?, i.dir()?, i.num()?);
+            if !angle.is_finite() {
                 return Err("invalid rotation".into());
             }
             let (s, c) = angle.sin_cos();
-            let turn = move |v: P3| {
-                add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c)))
-            };
-            let g = transform::rigid(&a, Motion { pt: &|q| add(o, turn(sub(q, o))), dir: &turn })?;
-            with_history_in_order(out, &a, sa, g);
+            let turn = move |v: P3| add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c)));
+            moved(out, &g, rigid(&g, Motion { pt: &|q| add(o, turn(sub(q, o))), dir: &turn })?);
         }
         25 => {
-            let Item::Face(g, source, f) = get(i.num()?)? else { return Err("not a face".into()) };
-            let distance = i.num()?;
-            let tool = extrude::pull(&g, f, distance)?;
-            out.push(put(Item::Pull(Rc::new(tool), next_serial(), source, f, distance)));
+            let (g, f) = face(i.num()?)?;
+            out.push(new_body(bzk::gcreate::extrude_face(&g, f, i.num()?)?));
         }
         26 => {
-            let (g, serial) = body(i.num()?)?;
-            let (o, n) = (i.p3()?, transform::axis(i.p3()?)?);
-            if !o.iter().all(|v| v.is_finite()) { return Err("invalid plane".into()); }
-            let (a, b, origins) = bzk::gsplit::split_with_origins(&g, o, n)?;
-            if a.solids.is_empty() || b.solids.is_empty() {
-                return Err("plane misses body".into());
-            }
-            single_history(out, bzk::gprim::merge(&a, &b), serial, g.faces.len(), origins)?;
+            let g = body(i.num()?)?;
+            let (o, n) = (i.place()?, i.dir()?);
+            settle(out, &[(&g, true)], general::split(&g, o, n)?);
         }
-        27 | 28 => {
-            let (g, serial) = body(i.num()?)?;
-            let (o, v) = (i.p3()?, i.p3()?);
-            let result = if op == 27 {
-                transform::transform(&g, o, [1.0; 3], Some(transform::axis(v)?))?
-            } else {
-                transform::transform(&g, o, v, None)?
-            };
-            with_history_in_order(out, &g, serial, result);
+        27 => {
+            let g = body(i.num()?)?;
+            moved(out, &g, bzk::gmirror::mirror(&g, i.place()?, i.dir()?)?);
         }
-        29 => {
-            let (origin, normal, x, angle, loops) = read_profile(i)?;
-            let frame = transform::profile_frame(origin, normal, x)?;
-            let (o, axis) = (i.p3()?, transform::axis(i.p3()?)?);
-            if !o.iter().all(|v| v.is_finite()) { return Err("invalid axis origin".into()); }
-            out.push(new_body(revolve::turn(frame, loops, o, axis, angle)?).0);
+        28 => {
+            let g = body(i.num()?)?;
+            moved(out, &g, bzk::gmirror::scale(&g, i.place()?, i.place()?)?);
         }
-        30 => match get(i.num()?)? {
-            Item::Face(g, _, f) => measure::face(&g, f, out)?,
-            Item::Edge(g, _, e) => measure::edge(&g, e, out)?,
-            _ => return Err("expected a face or edge".into()),
-        },
+        30 => facts::measure(get(i.num()?)?, out)?,
         31 => {
-            let Item::Face(g, _, f) = get(i.num()?)? else { return Err("not a face".into()) };
-            if let Some(w) = measure::wall(&g, f) { w.write(out); }
+            let (g, f) = face(i.num()?)?;
+            if let Some(w) = facts::wall(&g, f) {
+                w.write(out);
+            }
         }
-        32 => {
-            let ((a, _), (b, _)) = (body(i.num()?)?, body(i.num()?)?);
-            out.push(measure::contact(&a, &b, i.num()?)?);
+        32 => out.push(facts::contact(&*body(i.num()?)?, &*body(i.num()?)?, i.num()?)?),
+        33 => {
+            let target = i.num()?;
+            let (faces, d) = (i.list()?, i.num()?);
+            general::edit(target, &faces, out, |g, f| bzk::gedit::edit(g, f, bzk::gedit::Edit::Offset(d)))?;
         }
-        33..=36 => edit::run(op, i, out)?,
-        39 => measure::nearby(i, out)?,
-        40 => edit::resize(i, out)?,
-        41 => out.push(new_body(sections::loft(i)?).0),
-        42 => out.push(new_body(sections::sweep(i)?).0),
-        43 => sections::outlines(&body(i.num()?)?.0, out)?,
-        44 => sections::section(&body(i.num()?)?.0, i.p3()?, i.p3()?, out)?,
+        35 => {
+            let target = i.num()?;
+            let (faces, angle, z) = (i.list()?, i.num()?, i.dir()?);
+            let low = body(target)?.verts.iter().map(|v| dot(v.p, z)).fold(f64::INFINITY, f64::min);
+            general::edit(target, &faces, out, |g, f| bzk::gedit::edit(g, f, bzk::gedit::Edit::Draft(z, low, angle)))?;
+        }
+        36 => {
+            let target = i.num()?;
+            general::edit(target, &i.list()?, out, bzk::gedit::remove)?;
+        }
+        39 => facts::nearby(&body(i.num()?)?, &body(i.num()?)?, i.count()?, i.num()?, out)?,
+        40 => moves::resize(i, out)?,
+        43 => lines::outlines(&*body(i.num()?)?, out)?,
+        44 => lines::cut(&*body(i.num()?)?, i.place()?, i.dir()?, out)?,
         45 => {
-            let Item::Face(g, _, f) = get(i.num()?)? else { return Err("not a face".into()) };
-            out.push(new_body(sections::band(&g, f, i.num()?, i.num()?)?).0);
+            let (g, f) = face(i.num()?)?;
+            out.push(new_body(bzk::gcreate::along_rim(&g, f, i.num()?, i.num()?)?));
         }
-        46 => sections::project(&body(i.num()?)?.0, i.p3()?, out)?,
-        47 => sections::horizontal(&body(i.num()?)?.0, i.num()?, out)?,
+        46 => lines::project(&*body(i.num()?)?, i.dir()?, out)?,
+        47 => lines::level(&*body(i.num()?)?, i.num()?, out)?,
         48 => {
-            let Item::Face(g, _, f) = get(i.num()?)? else { return Err("not a face".into()) };
-            let wall = measure::wall(&g,f).ok_or("expected a full cylinder")?;
-            let (o,n,x,d,loops) = read_profile(i)?;
-            let frame = transform::profile_frame(o, n, x)?;
-            out.push(new_body(revolve::wrap(wall,frame,loops,d)?).0);
+            let (g, f) = face(i.num()?)?;
+            let Surface::Cyl(ax, r) = &g.faces[f].surf else { return Err("wrap goes onto a round face: pick a cylindrical one".into()) };
+            let (lo, hi) = facts::reach(&g, f, ax.o, ax.z);
+            let (p, depth) = general::sketch(i)?;
+            out.push(new_body(bzk::gcreate::round_tool(madd(ax.o, ax.z, lo), ax.z, hi - lo, *r, &p, depth)?));
         }
-        49 => edit::picked_planes(i, out)?,
-        50 => edit::move_planes(i, out)?,
-        51 => out.push(new_body(sections::taper(i)?).0),
-        54 => {
-            let g = STORE.with(|s| s.borrow().kept.clone()).ok_or("no kept import")?;
-            out.push(put(Item::Body(g, next_serial())));
+        49 => {
+            let g = body(i.num()?)?;
+            let p = picks(&g, &i.list()?)?;
+            moves::picked(&g, &p, out);
         }
-        55 => STORE.with(|s| s.borrow_mut().kept = None),
+        50 => moves::move_faces(i, out)?,
+        54 => out.push(put(Item::Body(with(|s| s.kept.clone()).ok_or("no kept import")?))),
+        55 => with(|s| s.kept = None),
         57 | 58 => {
-            let (g, _) = body(i.num()?)?;
-            let bytes = if op == 57 {
+            let g = body(i.num()?)?;
+            let text = if op == 57 {
                 bzk::stepout::export(&g)
             } else {
-                let parts = g.solids.iter().map(|_| i.step_part()).collect::<Result<Vec<_>, _>>()?;
+                let parts = g.solids.iter().map(|_| i.step_part()).collect::<R<Vec<_>>>()?;
                 if i.i != i.v.len() {
                     return Err("unexpected extra STEP products".into());
                 }
                 bzk::stepout::export_parts(&g, &parts)?
-            }.into_bytes();
-            // The caller copies the file before releasing it. Only the span uses numbers.
-            out.extend([bytes.as_ptr() as usize as f64, bytes.len() as f64]);
-            STORE.with(|s| s.borrow_mut().file = bytes);
+            };
+            file(text.into_bytes(), out);
+        }
+        60 => {
+            let g = body(i.num()?)?;
+            let (from, to) = (i.count()?, i.count()?);
+            if from >= to || to > g.solids.len() {
+                return Err("no such solids".into());
+            }
+            file(packet::write(&solids(&g, &(from..to).collect::<Vec<_>>())), out);
         }
         _ => return Err("unknown call".into()),
     }
     Ok(())
 }
 
-/// A moved copy keeps its faces in order.
-fn with_history_in_order(out: &mut Vec<f64>, from: &GBrep, serial: u64, g: GBrep) {
-    let n = from.faces.len();
-    let (id, next) = new_body(g);
-    out.push(id);
-    let modified = (0..n).map(|f| (serial as f64 * SPAN + f as f64, vec![next as f64 * SPAN + f as f64])).collect();
-    evolution(out, history::History { modified, generated: Vec::new(), deleted: Vec::new() });
+/// Leaves a file for the caller to copy. Only the span uses numbers.
+fn file(bytes: Vec<u8>, out: &mut Vec<f64>) {
+    out.extend([bytes.as_ptr() as usize as f64, bytes.len() as f64]);
+    with(|s| s.file = bytes);
+}
+
+fn solid_faces(g: &GBrep) -> Vec<Vec<usize>> {
+    g.solids.iter().map(|shells| shells.iter().flat_map(|&s| g.shells[s].iter().copied()).collect()).collect()
+}
+
+/// The faces (0), edges (1), corners (2) or solids (3) of a shape.
+fn sub_shapes(item: Item, kind: usize, out: &mut Vec<f64>) {
+    let (g, of) = match item {
+        Item::Body(g) => (g, None),
+        Item::Face(g, f) => (g, Some(f)),
+        Item::Edge(g, e) => {
+            if kind == 2 {
+                let ed = &g.edges[e];
+                let ends = if ed.v0 == ed.v1 { vec![ed.v0] } else { vec![ed.v0, ed.v1] };
+                out.extend(ends.into_iter().map(|v| put(Item::Vertex(g.clone(), v))));
+            }
+            return;
+        }
+        Item::Vertex(..) => return,
+    };
+    let on = |e: usize| of.is_none_or(|f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e));
+    match kind {
+        0 => (0..g.faces.len()).filter(|&f| of.is_none_or(|x| x == f)).for_each(|f| out.push(put(Item::Face(g.clone(), f)))),
+        1 => {
+            let around = sides(&g);
+            (0..g.edges.len()).filter(|&e| on(e) && mesh::sharp(&g, &around, e)).for_each(|e| out.push(put(Item::Edge(g.clone(), e))));
+        }
+        2 => {
+            let of_it = |v: usize| of.is_none() || (0..g.edges.len()).any(|e| on(e) && [g.edges[e].v0, g.edges[e].v1].contains(&v));
+            (0..g.verts.len()).filter(|&v| of_it(v)).for_each(|v| out.push(put(Item::Vertex(g.clone(), v))));
+        }
+        _ if of.is_some() => {}
+        _ if g.solids.len() == 1 => out.push(put(Item::Body(g))),
+        _ => (0..g.solids.len()).for_each(|s| out.push(put(Item::Body(Rc::new(solids(&g, &[s])))))),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -761,7 +348,7 @@ pub extern "C" fn bz_call(op: u32, ptr: *mut f64, n: usize) -> *const f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn bz_release_file() {
-    STORE.with(|s| s.borrow_mut().file = Vec::new());
+    with(|s| s.file = Vec::new());
 }
 
 /// File input uses one byte per element. The caller fills the entire
@@ -778,11 +365,12 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, n)) };
     let mut out = vec![0.0, 0.0];
     if matches!(op, 53 | 56) {
-        let result = bzk::stepin::import_with_sources(&bytes).map(|(g, sources)| {
-            let g = Rc::new(g);
+        let result = bzk::stepin::import_with_sources(&bytes).map(|(mut g, sources)| {
             if op == 53 {
-                STORE.with(|s| s.borrow_mut().kept = Some(g.clone()));
-                out.push(put(Item::Body(g.clone(), next_serial())));
+                name_all(&mut g);
+                let g = Rc::new(g.clone());
+                with(|s| s.kept = Some(g.clone()));
+                out.push(put(Item::Body(g)));
             }
             for (id, shells) in sources.iter().zip(&g.solids) {
                 let faces: usize = shells.iter().map(|&s| g.shells[s].len()).sum();
@@ -794,19 +382,20 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
     let result = match op {
         17 => bzk::stepin::import(&bytes),
         51 => stl::read(&bytes),
+        59 => bzk::stepin::import_iges(&bytes),
+        61 => packet::read(&bytes),
         _ => Err("unknown file type".into()),
     };
-    finish(result.map(|g| out.push(new_body(g).0)), out)
+    finish(result.map(|g| out.push(new_body(g))), out)
 }
 
-fn finish(result: Result<(), String>, mut out: Vec<f64>) -> *const f64 {
+fn finish(result: R<()>, mut out: Vec<f64>) -> *const f64 {
     if let Err(message) = result {
         out = vec![0.0, 1.0];
         out.extend(message.chars().map(|c| c as u32 as f64));
     }
     out[0] = (out.len() - 1) as f64;
-    STORE.with(|s| {
-        let mut s = s.borrow_mut();
+    with(|s| {
         s.out = out;
         s.out.as_ptr()
     })

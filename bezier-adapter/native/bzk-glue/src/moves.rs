@@ -1,0 +1,201 @@
+//! Faces taken along by a motion, their neighbours following, and walls of holes and rods made
+//! wider or narrower.
+
+use crate::combine::{combine, unified};
+use crate::evolve::{settle, Traced};
+use crate::facts::*;
+use crate::store::*;
+use crate::In;
+use bzk::gbool::BoolOp;
+use bzk::gbrep::*;
+use bzk::gedit::Edit;
+use bzk::geom::*;
+use bzk::gprim::cylinder_brep;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Every face with something picked on it: its index, whether it is flat, whether it was picked
+/// itself, its normal, points along its boundary, and points of what is picked on it.
+pub fn picked(g: &Rc<GBrep>, p: &Picks, out: &mut Vec<f64>) {
+    let along = |e: usize| {
+        let ed = &g.edges[e];
+        (0..=8).map(move |k| ed.curve.as_ref().map_or(g.verts[ed.v0].p, |c| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0)))
+    };
+    for (fi, f) in g.faces.iter().enumerate() {
+        let itself = p.faces.contains(&fi);
+        let (mut outline, mut on) = (Vec::new(), Vec::new());
+        for &(e, _) in f.wires.iter().flatten() {
+            outline.extend(along(e));
+            if p.edges.contains(&e) {
+                on.extend(along(e));
+            }
+        }
+        for &v in &p.verts {
+            if f.wires.iter().flatten().any(|u| [g.edges[u.0].v0, g.edges[u.0].v1].contains(&v)) {
+                on.push(g.verts[v].p);
+            }
+        }
+        if !itself && on.is_empty() {
+            continue;
+        }
+        out.extend([fi as f64, f64::from(flat(g, fi).is_some()), f64::from(itself)]);
+        push3(out, flat(g, fi).unwrap_or([0.0, 0.0, 1.0]));
+        for ps in [outline, on] {
+            out.push(ps.len() as f64);
+            ps.into_iter().for_each(|q| push3(out, q));
+        }
+    }
+}
+
+/// Where a face goes: moved as a whole, or ruled between two segments.
+#[derive(Clone)]
+enum To {
+    Moved([f64; 12]),
+    Ruled([P3; 4]),
+}
+
+impl To {
+    fn surface(&self, s: &Surface) -> Surface {
+        match self {
+            To::Moved(m) => {
+                let dir = |v: P3| -> P3 { std::array::from_fn(|i| m[4 * i] * v[0] + m[4 * i + 1] * v[1] + m[4 * i + 2] * v[2]) };
+                s.moved(&Motion { pt: &|p| { let d = dir(p); std::array::from_fn(|i| d[i] + m[4 * i + 3]) }, dir: &dir })
+            }
+            To::Ruled([a, b, c, d]) => {
+                // Longer and wider than the wall: its neighbours may reach past the segments.
+                let past = |p: P3, q: P3| (madd(p, sub(q, p), -0.5), madd(p, sub(q, p), 1.5));
+                let ((a, b), (c, d)) = (past(*a, *b), past(*c, *d));
+                let ((a, c), (b, d)) = (past(a, c), past(b, d));
+                let n = unit(cross(sub(b, a), sub(c, a)));
+                if dot(sub(d, a), n).abs() < 1e-9 {
+                    return Surface::Plane(Ax::new(a, n, None));
+                }
+                let k = Knots::from_mults(1, &[0.0, 1.0], &[2, 2]);
+                let w = [a, c, b, d].map(|p| [p[0], p[1], p[2], 1.0]).to_vec();
+                Surface::Nurbs(Box::new(NurbsS::new(k.clone(), k, w, false, 1e-8)))
+            }
+        }
+    }
+}
+
+type Moves = BTreeMap<usize, To>;
+
+/// Runs an edit of numbered faces on each solid that has some of them. The faces' numbers are in
+/// their tags, from 1.
+fn on_solids(g: &GBrep, which: &[usize], run: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+    let mut parts = Vec::new();
+    for s in 0..g.solids.len().max(1) {
+        let part = if g.solids.len() > 1 { solids(g, &[s]) } else { g.clone() };
+        let here: Vec<usize> = (0..part.faces.len()).filter(|&f| which.contains(&(part.faces[f].tag as usize - 1))).collect();
+        parts.push(if here.is_empty() { part } else { run(&part, &here)? });
+    }
+    Ok(if parts.len() == 1 { parts.pop().unwrap() } else { bzk::gprim::merge_all(&parts) })
+}
+
+fn go(g: &GBrep, m: &Moves) -> R<GBrep> {
+    let which: Vec<usize> = m.keys().copied().collect();
+    on_solids(g, &which, &|part, here| {
+        // A face that slides in itself has nowhere to go.
+        let to = here.iter().map(|&f| { let face = &part.faces[f]; m[&(face.tag as usize - 1)].surface(&face.surf) }).collect::<Vec<_>>();
+        let on = |a: &Surface, b: &Surface| matches!((a, b), (Surface::Plane(a), Surface::Plane(b)) if len(cross(a.z, b.z)) < 1e-12 && dot(sub(a.o, b.o), a.z).abs() < 1e-9);
+        let (fs, to): (Vec<usize>, Vec<Surface>) = here.iter().copied().zip(to).filter(|(f, s)| !on(&part.faces[*f].surf, s)).unzip();
+        if fs.is_empty() { Ok(part.clone()) } else { bzk::gedit::edit(part, &fs, Edit::Onto(to)) }
+    })
+}
+
+/// With the curved faces that run smoothly into a moved one, and into each other.
+fn with_smooth(g: &GBrep, m: &Moves) -> Moves {
+    let around = sides(g);
+    let mut out = m.clone();
+    let mut todo: Vec<usize> = m.keys().copied().collect();
+    while let Some(f) = todo.pop() {
+        let to = out[&f].clone();
+        if matches!(to, To::Ruled(_)) {
+            continue;
+        }
+        for &(e, _) in g.faces[f].wires.iter().flatten() {
+            let p = middle(&g.edges[e], g);
+            for &o in &around[e] {
+                let normal = |f: usize| { let s = &g.faces[f].surf; let q = s.invert(p, None); unit(s.normal(q[0], q[1])) };
+                if !out.contains_key(&o) && flat(g, o).is_none() && len(cross(normal(f), normal(o))) < 1e-6 {
+                    out.insert(o, to.clone());
+                    todo.push(o);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The motions of a call, and the move done: with the roundings beside, without them, or with a
+/// small face in the way taken off first.
+pub fn move_faces(i: &mut In, out: &mut Vec<f64>) -> R<()> {
+    let was = body(i.num()?)?;
+    let mut m = Moves::new();
+    for _ in 0..i.count()? {
+        let f = i.count()?;
+        if f >= was.faces.len() {
+            return Err("no such face".into());
+        }
+        let to = match i.count()? {
+            0 => { let mut a = [0.0; 12]; for x in &mut a { *x = i.num()? } To::Moved(a) }
+            _ => To::Ruled([i.p3()?, i.p3()?, i.p3()?, i.p3()?]),
+        };
+        m.insert(f, to);
+    }
+    if m.is_empty() {
+        return Err("this move changes nothing".into());
+    }
+    let g = crate::general::numbered(&was);
+    let all = with_smooth(&g, &m);
+    let r = go(&g, &all).or_else(|e| if all.len() > m.len() { go(&g, &m) } else { Err(e) });
+    let r = r.or_else(|e| {
+        let area = |f: usize| of_face(&g, f).map_or(f64::INFINITY, |p| p.area);
+        let around = sides(&g);
+        let mut small: Vec<(f64, usize)> = Vec::new();
+        for &f in m.keys() {
+            let own = area(f);
+            for o in g.faces[f].wires.iter().flatten().flat_map(|u| around[u.0].iter().copied()) {
+                let a = area(o);
+                if !m.contains_key(&o) && a < own && !small.iter().any(|x| x.1 == o) {
+                    small.push((a, o));
+                }
+            }
+        }
+        small.sort_by(|a, b| a.0.total_cmp(&b.0));
+        small.iter().take(4).find_map(|&(_, o)| go(&on_solids(&g, &[o], &|p, f| bzk::gedit::remove(p, f)).ok()?, &m).ok()).ok_or(e)
+    })?;
+    crate::general::finish(out, &was, r);
+    Ok(())
+}
+
+/// A round wall at another radius.
+pub fn resize(i: &mut In, out: &mut Vec<f64>) -> R<()> {
+    let was = body(i.num()?)?;
+    let f = *picks(&was, &[i.num()?])?.faces.first().ok_or("expected a face")?;
+    let r = i.num()?;
+    let w = wall(&was, f).filter(|_| r > 0.0 && r.is_finite()).ok_or("select a complete cylindrical wall and a positive radius")?;
+    if (r - w.radius).abs() < 1e-7 {
+        settle(out, &[(&was, true)], Traced::all(&was, 0));
+        return Ok(());
+    }
+    let d = if w.inward { w.radius - r } else { r - w.radius };
+    let g = crate::general::numbered(&was);
+    if let Ok(g) = on_solids(&g, &[f], &|p, f| bzk::gedit::edit(p, f, Edit::Offset(d))) {
+        crate::general::finish(out, &was, g);
+        return Ok(());
+    }
+    // Where the wall runs into another face: a sleeve added or taken away.
+    let rod = |r: f64| cylinder_brep(w.origin, w.axis, w.radial, r, w.height);
+    let sleeve = bzk::gbool::boolean(&rod(r.max(w.radius)), &cylinder_brep(madd(w.origin, w.axis, -w.height), w.axis, w.radial, r.min(w.radius), 3.0 * w.height), BoolOp::Cut)?;
+    let kind = if w.inward == (r > w.radius) { BoolOp::Cut } else { BoolOp::Fuse };
+    let mut t = unified(combine(&was, &sleeve, kind, false)?);
+    let new: Vec<usize> = (0..t.g.faces.len())
+        .filter(|&k| wall(&t.g, k).is_some_and(|x| (x.radius - r).abs() < 1e-6 && x.inward == w.inward && len(cross(x.axis, w.axis)) < 1e-6 && len(cross(sub(x.origin, w.origin), w.axis)) < 1e-6))
+        .collect();
+    let &[k] = new.as_slice() else { return Err("the resized wall would merge with another boundary".into()) };
+    t.from.iter_mut().for_each(|p| p.retain(|x| *x != (0, f)));
+    t.from[k] = vec![(0, f)];
+    settle(out, &[(&was, true), (&sleeve, false)], t);
+    Ok(())
+}

@@ -10,8 +10,10 @@
 
 mod build;
 mod check;
+mod face;
 mod loft;
 mod seg;
+pub(crate) use seg::{conic, conic_parts};
 mod sweep;
 mod taper;
 mod track;
@@ -22,6 +24,7 @@ use crate::geom::*;
 use seg::{Piece, R, TOL};
 
 pub use loft::loft;
+pub use face::{along_rim, extrude_face, round_tool};
 pub use sweep::sweep;
 pub use taper::taper;
 pub use turn::revolve;

@@ -1,3 +1,27 @@
+diff --git a/packages/kernel/src/export-parts.ts b/packages/kernel/src/export-parts.ts
+index 731cfd8..e970023 100644
+--- a/packages/kernel/src/export-parts.ts
++++ b/packages/kernel/src/export-parts.ts
+@@ -57,6 +57,19 @@ export function partsByFace(
+   };
+ }
+ 
++/** The part a solid belongs to, by the hashes of its faces. */
++export function partForFaces(parts: readonly StepPart[]) {
++  const byFace = new Map<number, StepPart>();
++  for (const part of parts) for (const face of part.faces) byFace.set(face, part);
++  return (faces: readonly number[]): StepPart | null => {
++    for (const face of faces) {
++      const part = byFace.get(face);
++      if (part !== undefined) return part;
++    }
++    return null;
++  };
++}
++
+ /** The parts as one XCAF document: each a product of its own, with its name and colour. */
+ function namedStep(occt: RawKernel, parts: readonly RawHandle[], nameOf: PartName): string {
+   const doc = occt.createXCAFDocument();
 diff --git a/packages/kernel/src/occt-kernel.ts b/packages/kernel/src/occt-kernel.ts
 index bb8486e..f574266 100644
 --- a/packages/kernel/src/occt-kernel.ts
@@ -45,3 +69,146 @@ index bb8486e..f574266 100644
  }
  
  export type { OcctLoadOptions } from './wasm.js';
+diff --git a/packages/kernel/src/projection.ts b/packages/kernel/src/projection.ts
+index 70bf6d6..a273ade 100644
+--- a/packages/kernel/src/projection.ts
++++ b/packages/kernel/src/projection.ts
+@@ -13,6 +13,24 @@ export interface DrawingProjection {
+   vertices?: { point: [number, number]; world: Vec3; depth: number }[];
+ }
+ 
++export function drawingBasis(direction: DrawingDirection) {
++  const r3 = Math.sqrt(3);
++  const r2 = Math.sqrt(2);
++  const v = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
++  const [toViewer, right] = {
++    front: [v(0, -1, 0), v(1, 0, 0)],
++    top: [v(0, 0, 1), v(1, 0, 0)],
++    right: [v(1, 0, 0), v(0, 1, 0)],
++    isometric: [v(1 / r3, -1 / r3, 1 / r3), v(1 / r2, 1 / r2, 0)],
++  }[direction] as [Vec3, Vec3];
++  const up = v(
++    toViewer.y * right.z - toViewer.z * right.y,
++    toViewer.z * right.x - toViewer.x * right.z,
++    toViewer.x * right.y - toViewer.y * right.x,
++  );
++  return { toViewer, right, up };
++}
++
+ export function projectBrep(
+   kernel: Awaited<ReturnType<typeof loadOcct>>,
+   shape: ReturnType<Awaited<ReturnType<typeof loadOcct>>['makeBox']>,
+diff --git a/packages/kernel/src/step-colors.ts b/packages/kernel/src/step-colors.ts
+index 4fde5e2..195f441 100644
+--- a/packages/kernel/src/step-colors.ts
++++ b/packages/kernel/src/step-colors.ts
+@@ -135,8 +135,20 @@ function stringAt(body: string, nth: number): string | undefined {
+   return undefined;
+ }
+ 
++type SolidVisitor = (
++  id: number,
++  name: string | null,
++  colour: number,
++  faces: readonly number[],
++) => void;
++
++/** Every brep of the file by its entity number, with its name and colours. */
++export function visitStepSolids(text: string, visit: SolidVisitor): void {
++  parseStepParts(text, visit);
++}
++
+ /** The file's colours and the names it gives its parts. */
+-export function parseStepParts(text: string): StepParts {
++export function parseStepParts(text: string, visit?: SolidVisitor): StepParts {
+   const rgb = new Map<number, number>();
+   const styles = new Map<number, number[]>();
+   const styled: { styles: number[]; item: number }[] = [];
+@@ -349,6 +361,7 @@ export function parseStepParts(text: string): StepParts {
+       refs.map((shell) => itemColour.get(shell)).find((c) => c !== undefined);
+     const perFace = faces.map((face) => itemColour.get(face) ?? NO_COLOUR);
+     const hasFaces = perFace.some((colour) => colour !== NO_COLOUR);
++    visit?.(brep, partOf.get(brep) ?? null, solid ?? NO_COLOUR, perFace);
+     const listed = inOrder.get(signature) ?? [];
+     listed.push({ solid: solid ?? NO_COLOUR, faces: hasFaces ? perFace : null });
+     inOrder.set(signature, listed);
+diff --git a/packages/kernel/src/tweak-geometry.ts b/packages/kernel/src/tweak-geometry.ts
+index cc50ecb..5d18c24 100644
+--- a/packages/kernel/src/tweak-geometry.ts
++++ b/packages/kernel/src/tweak-geometry.ts
+@@ -3,7 +3,7 @@
+  * row-major 3×4 matrices, the form the kernel reads (`tweak-parts.ts`).
+  */
+ import { Refused } from './occt-support.js';
+-import type { Vec3 } from './types.js';
++import type { PartMotion, Vec3 } from './types.js';
+ 
+ /** Row-major 3×4: rotation, then translation. What the kernel reads per face. */
+ export type Matrix = readonly number[];
+@@ -124,12 +124,12 @@ export function tiltOf(
+   return turnAbout(add(line.at, mul(across, reach)), cross(across, normal), angle);
+ }
+ 
+-function apply(m: Matrix, p: Vec3): Vec3 {
++export function apply(m: Matrix, p: Vec3, direction = false): Vec3 {
+   const at = (i: number) => m[i] ?? 0;
+   return {
+-    x: at(0) * p.x + at(1) * p.y + at(2) * p.z + at(3),
+-    y: at(4) * p.x + at(5) * p.y + at(6) * p.z + at(7),
+-    z: at(8) * p.x + at(9) * p.y + at(10) * p.z + at(11),
++    x: at(0) * p.x + at(1) * p.y + at(2) * p.z + (direction ? 0 : at(3)),
++    y: at(4) * p.x + at(5) * p.y + at(6) * p.z + (direction ? 0 : at(7)),
++    z: at(8) * p.x + at(9) * p.y + at(10) * p.z + (direction ? 0 : at(11)),
+   };
+ }
+ 
+@@ -176,3 +176,12 @@ export function twistOf(
+   const [q0, q1] = [apply(whole, p0), apply(whole, p1)];
+   return [...IDENTITY, f0.x, f0.y, f0.z, f1.x, f1.y, f1.z, q0.x, q0.y, q0.z, q1.x, q1.y, q1.z];
+ }
++
++export function motionOf(motion: PartMotion): Matrix {
++  const { turn } = motion;
++  const turned =
++    turn && Math.abs(turn.angle) > NONE && length(turn.axis) > NONE
++      ? turnAbout(turn.origin, turn.axis, turn.angle)
++      : IDENTITY;
++  return compose(slide(motion.by), turned);
++}
+diff --git a/packages/kernel/src/tweak-parts.ts b/packages/kernel/src/tweak-parts.ts
+index ac1a44b..91de93f 100644
+--- a/packages/kernel/src/tweak-parts.ts
++++ b/packages/kernel/src/tweak-parts.ts
+@@ -14,15 +14,13 @@
+  */
+ import { Refused } from './occt-support.js';
+ import {
+-  compose,
+   cross,
+   IDENTITY,
+   length,
+   type Matrix,
+   NONE,
+-  slide,
++  motionOf,
+   tiltOf,
+-  turnAbout,
+   twistOf,
+   unit,
+ } from './tweak-geometry.js';
+@@ -34,15 +32,6 @@ type RawKernel = Awaited<ReturnType<typeof loadOcct>>;
+ type Handle = ReturnType<RawKernel['makeBox']>;
+ type Evolution = ReturnType<RawKernel['cutWithHistory']>;
+ 
+-function motionOf(motion: PartMotion): Matrix {
+-  const { turn } = motion;
+-  const turned =
+-    turn && Math.abs(turn.angle) > NONE && length(turn.axis) > NONE
+-      ? turnAbout(turn.origin, turn.axis, turn.angle)
+-      : IDENTITY;
+-  return compose(slide(motion.by), turned);
+-}
+-
+ /** What a face is made of, for telling which picked parts lie on it and how far it reaches. */
+ interface FaceParts {
+   face: Handle;

@@ -25,6 +25,8 @@ pub enum Edit {
     /// Unit pull direction, height of the neutral plane along it, angle in radians: walls lean
     /// in along the pull for positive angles.
     Draft(P3, f64, f64),
+    /// Each face onto a surface of its own, near enough for its neighbours to follow.
+    Onto(Vec<Surface>),
 }
 
 fn no<T>(what: &str) -> R<T> {
@@ -171,12 +173,12 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
     let g = &g;
     let mut surfs: Vec<Surface> = g.faces.iter().map(|f| f.surf.clone()).collect();
     let mut shift = vec![0.0; g.faces.len()];
-    for &fi in faces {
+    for (k, &fi) in faces.iter().enumerate() {
         let f = &g.faces[fi];
         let p = on_face(g, f)?;
         let n = n_out(f, p, None);
-        surfs[fi] = match *edit {
-            Edit::Offset(d) => {
+        surfs[fi] = match edit {
+            &Edit::Offset(d) => {
                 shift[fi] = d;
                 if sdist(&f.surf, p).is_none() {
                     return no("a face of this kind cannot be moved yet");
@@ -189,14 +191,26 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
                 };
                 offset_surface(&f.surf, p, n, d, 1e-7 * sz.scale, span, 1e-10 * sz.scale).map_err(|e| e.replace("shell:", "face edit:"))?
             }
-            Edit::Draft(z, h, a) => leaning(&f.surf, p, n, z, h, a)?,
+            &Edit::Draft(z, h, a) => leaning(&f.surf, p, n, z, h, a)?,
+            Edit::Onto(to) => {
+                let s = to.get(k).ok_or("face edit: a face without a place to go")?;
+                let uv = s.invert(p, None);
+                shift[fi] = dot(sub(s.at(uv[0], uv[1]), p), n);
+                s.clone()
+            }
         };
     }
     // Faces and edges beside the moved ones may have to go on past their ends.
     let mut h = g.clone();
-    let by = match *edit {
+    let by = match edit {
         Edit::Offset(d) => 4.0 * d.abs(),
         Edit::Draft(.., a) => sz.scale * a.tan().abs(),
+        // How far the faces' corners have to go.
+        Edit::Onto(_) => faces.iter().flat_map(|&f| g.faces[f].wires.iter().flatten().map(move |u| (f, u.0))).fold(sz.tol, |m, (f, e)| {
+            let p = g.verts[g.edges[e].v0].p;
+            let uv = surfs[f].invert(p, None);
+            m.max(4.0 * dist(p, surfs[f].at(uv[0], uv[1])))
+        }),
     };
     let mut near = vec![false; g.verts.len()];
     for &(e, _) in faces.iter().flat_map(|&f| g.faces[f].wires.iter().flatten()) {
@@ -226,7 +240,7 @@ fn edited(g: &GBrep, faces: &[usize], edit: &Edit, past: Past) -> R<GBrep> {
         shift.push(0.0);
     }
     let h = refit(h, &surfs, faces, &shift, &longer, &set, &fresh, &sz)?;
-    let grows = if let Edit::Offset(d) = *edit { d } else { 0.0 };
+    let grows = if let &Edit::Offset(d) = edit { d } else { 0.0 };
     sound(g, h, &was, grows, &sz)
 }
 
@@ -575,6 +589,38 @@ fn meridian(s: &Surface, p: P3) -> Option<(P3, P3)> {
     (len(n) > 1e-9 * len(w).max(1e-300)).then(|| (a.o, unit(n)))
 }
 
+/// The edge between two faces that run smoothly into each other and move out alike: the old one
+/// moved straight out, where that is a line or a circle on both.
+fn smooth(old: &GBrep, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], c: &Curve, ed: &GEdge, tol: f64) -> Option<Curve> {
+    if (d[0] - d[1]).abs() > tol {
+        return None;
+    }
+    let at = |k: usize| {
+        let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0);
+        let n = f.map(|f| n_out(&old.faces[f], p, None));
+        (len(cross(n[0], n[1])) < 1e-6 && dot(n[0], n[1]) > 0.0).then(|| madd(p, n[0], d[0]))
+    };
+    let ps = (0..=8).map(at).collect::<Option<Vec<P3>>>()?;
+    let r = match c {
+        Curve::Line { d, .. } => Curve::Line { p: ps[0], d: *d },
+        Curve::Circle { ax, .. } => {
+            let h = dot(sub(ps[0], ax.o), ax.z);
+            let o = madd(ax.o, ax.z, h);
+            Curve::Circle { ax: Ax { o, ..*ax }, r: dist(ps[0], o) }
+        }
+        _ => return None,
+    };
+    let on = |p: P3| {
+        let miss = match &r {
+            Curve::Line { p: o, d } => len(cross(sub(p, *o), *d)),
+            Curve::Circle { ax, r } => { let q = ax.local(p); (q[0].hypot(q[1]) - r).hypot(q[2]) }
+            _ => f64::INFINITY,
+        };
+        miss <= tol && s.iter().all(|s| sdist(s, p).is_some_and(|x| x.abs() <= tol))
+    };
+    ps.iter().all(|&p| on(p)).then_some(r)
+}
+
 /// `h` has the solid's connections after the edit and, for its corners and edges, the old places;
 /// `surfs` its new surfaces. Solves the corners and edges beside the faces `changed` again, and
 /// those at the corners `set` (with their new places) and the edges `fresh`. `shift` is how far
@@ -707,6 +753,12 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
         }
         let sum = faces.iter().filter(|&&f| shift[f] != 0.0).fold(p, |q, &f| madd(q, n_out(&h.faces[f], p, None), shift[f]));
         let hit = [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8));
+        // Where faces run smoothly into each other their surfaces do not fix the corner: it goes
+        // straight out with them, if that is on every face.
+        let hit = hit.or_else(|| {
+            let out = |f: usize| madd(p, n_out(&h.faces[f], p, None), shift[f]);
+            faces.iter().filter(|&&f| shift[f] != 0.0).map(|&f| out(f)).find(|&q| faces.iter().all(|&f| sdist(&surfs[f], q).is_some_and(|d| d.abs() <= tol))).map(|q| (q, 1.0))
+        });
         let Some((q, _)) = hit else {
             debug(|| {
                 let on: Vec<f64> = faces.iter().map(|&f| sdist(&h.faces[f].surf, p).unwrap_or(f64::NAN)).collect();
@@ -772,6 +824,9 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
                 (c, a, b, tol)
             } else if let Some((c, l)) = straight(&surfs[fa], ends, tol).filter(|_| one_surface() && fresh.contains(&e) && same(&surfs[fa], &surfs[fb])) {
                 (c, 0.0, l, tol)
+            } else if let Some(c) = smooth(&old, [fa, fb], [&surfs[fa], &surfs[fb]], [shift[fa], shift[fb]], c, &ed, tol) {
+                let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
+                (c, a, b, tol)
             } else if let Some(c) = section(&surfs[fa], &surfs[fb], c, &ed, ends, reach, sz)? {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 // An arc that shrank past nothing would come out as the rest of its circle.
@@ -1258,7 +1313,7 @@ fn plug(g: &GBrep, patch: &[usize], rs: &[Run], ways: &[Option<bool>], sz: &Size
         for (k, w) in rest.into_iter().enumerate() {
             let wire: Vec<(usize, bool)> = w.iter().rev().map(|&(e, fw)| (e, !fw)).collect();
             let old = &g.faces[fi];
-            let face = GFace { surf: old.surf.clone(), rev: !old.rev, wires: vec![wire], tol: old.tol };
+            let face = GFace { surf: old.surf.clone(), rev: !old.rev, wires: vec![wire], tol: old.tol, tag: old.tag };
             if k == 0 {
                 h.faces[fi] = face;
                 continue;

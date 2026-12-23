@@ -33,6 +33,9 @@ pub struct GFace {
     /// counter-clockwise in parameter space).
     pub wires: Vec<Vec<(usize, bool)>>,
     pub tol: f64,
+    /// Whatever the caller marked the face with before an operation; its pieces keep it, faces the
+    /// operation makes have 0. Nothing in the kernel reads it.
+    pub tag: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -256,6 +259,61 @@ impl GBrep {
         }
         g
     }
+}
+
+/// The given faces as a shell and solid of their own, in that order, with what they use.
+pub fn part(g: &GBrep, faces: &[usize]) -> GBrep {
+    part_from(g, faces).0
+}
+
+/// The same, and for every edge the one it was.
+pub fn part_from(g: &GBrep, faces: &[usize]) -> (GBrep, Vec<usize>) {
+    let mut were = Vec::new();
+    let mut out = GBrep::default();
+    let place: crate::fxhash::FxMap<usize, usize> = faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    let mut edges: crate::fxhash::FxMap<usize, usize> = Default::default();
+    let mut verts: crate::fxhash::FxMap<usize, usize> = Default::default();
+    for &f in faces {
+        let mut face = g.faces[f].clone();
+        for u in face.wires.iter_mut().flatten() {
+            let old = u.0;
+            u.0 = *edges.entry(old).or_insert_with(|| {
+                let o = &g.edges[old];
+                let mut e = GEdge { curve: o.curve.clone(), pcs: Vec::new(), ..*o };
+                for v in [&mut e.v0, &mut e.v1] {
+                    *v = *verts.entry(*v).or_insert_with(|| {
+                        out.verts.push(g.verts[*v].clone());
+                        out.verts.len() - 1
+                    });
+                }
+                e.pcs = o.pcs.iter().filter_map(|x| Some((*place.get(&x.0)?, x.1.clone(), x.2.clone()))).collect();
+                out.edges.push(e);
+                were.push(old);
+                out.edges.len() - 1
+            });
+        }
+        out.faces.push(face);
+    }
+    out.shells.push((0..out.faces.len()).collect());
+    out.solids.push(vec![0]);
+    (out, were)
+}
+
+/// Some of the solids of a body, each with its hollows.
+pub fn solids(g: &GBrep, which: &[usize]) -> GBrep {
+    solids_from(g, which).0
+}
+
+/// The same, and for every face and every edge the one it was.
+pub fn solids_from(g: &GBrep, which: &[usize]) -> (GBrep, Vec<usize>, Vec<usize>) {
+    let shells: Vec<usize> = which.iter().flat_map(|&s| g.solids[s].iter().copied()).collect();
+    let faces: Vec<usize> = shells.iter().flat_map(|&s| g.shells[s].iter().copied()).collect();
+    let (mut out, edges) = part_from(g, &faces);
+    let mut at = 0;
+    out.shells = shells.iter().map(|&s| { let from = at; at += g.shells[s].len(); (from..at).collect() }).collect();
+    let mut at = 0;
+    out.solids = which.iter().map(|&s| { let from = at; at += g.solids[s].len(); (from..at).collect() }).collect();
+    (out, faces, edges)
 }
 
 fn w_ax(s: &mut String, a: &Ax) {

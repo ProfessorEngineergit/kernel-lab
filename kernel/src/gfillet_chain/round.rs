@@ -96,7 +96,7 @@ impl Ctx {
             (vec![(seam, true), (l1, true), (seam, false), (l0, false)], (nf, at(0.0), Some(at(TAU))))
         };
         ed.pcs = vec![pcs];
-        self.g.faces.push(GFace { surf, rev: *rev, wires: vec![wire], tol: self.tol });
+        self.g.faces.push(GFace { surf, rev: *rev, wires: vec![wire], tol: self.tol, tag: 0 });
         let sh = self.g.shells.iter().position(|x| x.contains(&s.f[0])).ok_or("blend: a face without a shell")?;
         self.g.shells[sh].push(nf);
         Ok(Some(nf))

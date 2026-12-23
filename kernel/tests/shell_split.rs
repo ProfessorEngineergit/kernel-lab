@@ -29,7 +29,7 @@ fn pyramid(base: &[P2], h: f64) -> GBrep {
         }
         let x = unit(sub(p[l[1]], p[l[0]]));
         let z = unit(cross(x, sub(p[l[2]], p[l[1]])));
-        faces.push(GFace { surf: Surface::Plane(Ax { o: p[l[0]], z, x, y: cross(z, x) }), rev: false, wires: vec![w], tol: 1e-7 });
+        faces.push(GFace { tag: 0, surf: Surface::Plane(Ax { o: p[l[0]], z, x, y: cross(z, x) }), rev: false, wires: vec![w], tol: 1e-7 });
     }
     let shells = vec![(0..faces.len()).collect()];
     GBrep { verts: p.into_iter().map(|p| GVert { p, tol: 1e-7 }).collect(), edges, faces, shells, solids: vec![vec![0]] }

@@ -53,17 +53,6 @@ fn display_buffers(g: &GBrep, m: bzk::tess::Mesh) -> Result<Display, String> {
     Ok(d)
 }
 
-/// The faces on each side of every edge.
-pub fn edge_faces(g: &GBrep) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new(); g.edges.len()];
-    for (fi, f) in g.faces.iter().enumerate() {
-        for &(e, _) in f.wires.iter().flatten() {
-            out[e].push(fi);
-        }
-    }
-    out
-}
-
 /// An edge worth drawing and picking: it has a curve and two different faces (not a seam).
 pub fn sharp(g: &GBrep, around: &[Vec<usize>], e: usize) -> bool {
     g.edges[e].curve.is_some() && !(around[e].len() == 2 && around[e][0] == around[e][1])
@@ -213,7 +202,7 @@ fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
 
 /// Keep face numbers in the parent mesh even for a single selected part.
 pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<(), String> {
-    let (g, _) = super::body(i.num()?)?;
+    let g = super::body(i.num()?)?;
     let (lin, ang) = (i.num()?, i.num()?);
     if !lin.is_finite() || lin <= 0. || !ang.is_finite() || ang <= 0. {
         return Err("invalid display deflection".into());
@@ -274,7 +263,7 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
         let body = if whole {
             g.as_ref()
         } else {
-            part = super::subset(&g, faces);
+            part = bzk::gbrep::part(&g, faces);
             &part
         };
         if triangles_only {
@@ -291,7 +280,7 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
                 .extend(d.face.into_iter().map(|f| faces[f as usize] as u32));
             runs.extend([all.face.len() as f64, all.pos.len() as f64]);
         } else {
-            let around = edge_faces(body);
+            let around = super::sides(body);
             for e in 0..body.edges.len() {
                 if sharp(body, &around, e) {
                     lines.push(polyline(body, e, lin, ang)?);

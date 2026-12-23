@@ -151,7 +151,7 @@ impl Imp<'_> {
                 w.iter_mut().for_each(|u| u.1 = !u.1);
             }
         }
-        self.b.faces.push(GFace { surf: s.surf.clone(), rev: false, wires, tol: 1e-7 });
+        self.b.faces.push(GFace { surf: s.surf.clone(), rev: false, wires, tol: 1e-7, tag: 0 });
         self.b.faces.len() - 1
     }
 

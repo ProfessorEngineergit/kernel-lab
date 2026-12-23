@@ -582,7 +582,7 @@ impl CBrep {
                 .iter()
                 .map(|l| if mirror { l.iter().rev().map(|&(e, f)| (e, !f)).collect() } else { l.clone() })
                 .collect();
-            g.faces.push(GFace { surf: sf, rev: mirror, wires, tol: TOL });
+            g.faces.push(GFace { surf: sf, rev: mirror, wires, tol: TOL, tag: 0 });
         }
         // An edge joins two faces: where parts of the solid touch along one, each has its own.
         crate::gbool::split_touching_edges(&mut g)?;

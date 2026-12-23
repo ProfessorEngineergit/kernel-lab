@@ -3480,6 +3480,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
             }
             for (gi, c) in general.iter().enumerate() {
                 let (d, t) = poly_param(c, p);
+                let (d, t) = by_parameters(c, p, (d, t), 1e-3 * scale, &evs[k], [(sa, &solids[0], fa), (sb, &solids[1], fb)]);
                 if best.map_or(true, |x| d < x.0) {
                     second = second.min(best.map_or(f64::INFINITY, |x| x.0));
                     best = Some((d, nc + gi, t));
@@ -3762,6 +3763,18 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     if dist(at(se)?.0, evs[k].p) < 1e-4 * scale {
                         continue;
                     }
+                    // Traced on past a spline surface's border: outside the face, also where the
+                    // surface continued lies over the face itself (the next turn of a thread).
+                    let past = |s: u8, f: usize, sf: &Surface, uv: P2| {
+                        matches!(sf, Surface::Nurbs(_)) && covers.get(&(s, f)).and_then(|c| c.as_ref()).is_some_and(|c| {
+                            let w = [1e-3 * (c.b[2] - c.b[0]), 1e-3 * (c.b[3] - c.b[1])];
+                            (0..2).any(|d| [sf.uperiod(), sf.vperiod()][d].is_none() && (uv[d] < c.b[d] - w[d] || uv[d] > c.b[d + 2] + w[d]))
+                        })
+                    };
+                    let e = at(se)?;
+                    if past(0, fa, sa, e.1) || past(1, fb, sb, e.2) {
+                        continue;
+                    }
                     let (ta, tb) = if se < sm { (se, 2.0 * sm - se) } else { (2.0 * sm - se, se) };
                     // Undecided (the branch runs on beside the boundary): outside where the piece
                     // on the crossing's other side is the one inside.
@@ -3779,7 +3792,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                     }
                                 }
                             }
-                            eprintln!("  end params {:?}", at(se).map(|x| (x.1, x.2)));
+                            eprintln!("  end params {:?} asked {ta}..{tb} crossings {:?}", at(se).map(|x| (x.1, x.2)), list.iter().map(|&(t, k)| (t, evs[k].side, evs[k].edge, evs[k].p, at(t).map(|x| (x.1, x.2)))).collect::<Vec<_>>());
+                            for k in 0..=8 { let t = ta + (tb - ta) * k as f64 / 8.0; let x = at(t).unwrap(); eprintln!("   at {t}: {:?} {:?} inside {:?}", x.1, x.2, inside_both(x.0)); }
+                            eprintln!("  all crossings {:?}", evs.iter().map(|e| (e.side, e.edge, e.p)).collect::<Vec<_>>());
                             eprintln!("open end: pair {fa}/{fb} {sa:?} {sb:?} end {:?} first crossing {:?} span {span}", at(se)?.0, evs[k].p);
                         }
                         return dbg("an open branch ends inside both faces");
@@ -6152,6 +6167,45 @@ fn poly_param(c: &Comp, p: P3) -> (f64, f64) {
         }
     }
     best
+}
+
+/// The branch may pass a point more than once (a thread's flank continued past its border lies over
+/// its next turn): the place where its parameters are those of the crossing on its own edge.
+fn by_parameters(c: &Comp, p: P3, first: (f64, f64), near: f64, ev: &XEv, on: [(&Surface, &GBrep, usize); 2]) -> (f64, f64) {
+    if ev.side > 1 || ev.edge == usize::MAX || first.0 > near {
+        return first;
+    }
+    let (sf, g, f) = on[ev.side as usize];
+    if !matches!(sf, Surface::Nurbs(_)) {
+        return first;
+    }
+    let Some((_, a, b)) = g.edges[ev.edge].pcs.iter().find(|x| x.0 == f) else { return first };
+    let own: Vec<P2> = std::iter::once(a).chain(b).map(|x| x.at(ev.t)).collect();
+    let m = c.pts.len();
+    let segs = if c.closed { m } else { m.saturating_sub(1) };
+    let mut best = (f64::INFINITY, first);
+    for i in 0..segs {
+        let (x, y) = (&c.pts[i], &c.pts[(i + 1) % m]);
+        let ab = sub(y.0, x.0);
+        let l2 = dot(ab, ab);
+        let t = if l2 > 0.0 { (dot(sub(p, x.0), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = dist(p, add(x.0, mul(ab, t)));
+        if d > near {
+            continue;
+        }
+        let (u, v) = if ev.side == 0 { (x.1, y.1) } else { (x.2, y.2) };
+        let q = [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t];
+        let (_, su, sv) = sf.d1(own[0][0], own[0][1]);
+        for o in &own {
+            let part = |k: usize, w: Option<f64>| { let x = q[k] - o[k]; w.map_or(x, |w| x - w * (x / w).round()) };
+            let off = part(0, sf.uperiod()).abs() * len(su) + part(1, sf.vperiod()).abs() * len(sv);
+            // Neighbouring segments of one passage: the nearer one.
+            if off + d < best.0 - 1e-9 {
+                best = (off + d, (d, i as f64 + t));
+            }
+        }
+    }
+    best.1
 }
 
 /// Points no ray decides are put against a mesh of the solid (BZK_NO_MESH_CLASS: refused).

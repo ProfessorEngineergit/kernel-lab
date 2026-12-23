@@ -255,6 +255,7 @@ pub(crate) fn blend(g: &GBrep, edge: usize, size: f64, round: bool) -> Result<GB
         rev,
         wires: vec![vec![lo, (join, true), hi, (join, false)]],
         tol: TOL,
+        tag: 0,
     });
     out.shells[0].push(f);
     out.fix_tolerances();

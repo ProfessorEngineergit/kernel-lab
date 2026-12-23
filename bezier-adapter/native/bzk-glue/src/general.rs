@@ -1,0 +1,126 @@
+//! Solids from sketches and edits of whole solids, by the kernel's general constructions.
+use crate::evolve::{settle, Traced};
+use crate::store::*;
+use crate::In;
+use bzk::gbrep::*;
+use bzk::gcreate::{self, Profile, Seg2};
+use bzk::geom::*;
+
+/// A sketch as the calls send it, and the number that goes with it (a height, an angle).
+pub(super) fn sketch(i: &mut In) -> Result<(Profile, f64), String> {
+    let start = i.i;
+    let (o, n, x, by) = (i.p3()?, i.p3()?, i.p3()?, i.num()?);
+    let mut loops = Vec::new();
+    for _ in 0..i.count()? {
+        let mut segs = Vec::new();
+        for _ in 0..i.count()? {
+            segs.push(match i.count()? {
+                0 => Seg2::Line { a: i.p2()?, b: i.p2()? },
+                1 => Seg2::Arc { a: i.p2()?, m: i.p2()?, b: i.p2()? },
+                2 => Seg2::Circle { c: i.p2()?, r: i.num()? },
+                3 => {
+                    let (c, major, minor, from, sweep) = (i.p2()?, i.p2()?, i.num()?, i.num()?, i.num()?);
+                    let whole = (sweep.abs() - std::f64::consts::TAU).abs() < 1e-12;
+                    Seg2::Ellipse { c, major, minor, arc: (!whole).then_some((from, sweep)) }
+                }
+                4 => {
+                    let n = i.count()?;
+                    Seg2::Spline { poles: (0..n).map(|_| i.p2()).collect::<Result<_, _>>()? }
+                }
+                _ => return Err("unknown profile curve".into()),
+            });
+        }
+        loops.push(segs);
+    }
+    if !i.v[start..i.i].iter().all(|v| v.is_finite()) {
+        return Err("non-finite profile input".into());
+    }
+    Ok((Profile { o, n, x, loops }, by))
+}
+
+pub(super) fn create(op: u32, i: &mut In) -> Result<GBrep, String> {
+    let (p, by) = sketch(i)?;
+    match op {
+        1 => gcreate::extrude(&p, by),
+        51 => gcreate::taper(&p, by, i.num()?.to_radians()),
+        29 => gcreate::revolve(&p, i.p3()?, i.p3()?, by, i.num()?),
+        42 => gcreate::sweep(&p, &sketch(i)?.0),
+        // The number with the first section says whether the sides are ruled.
+        _ => {
+            let mut all = vec![p];
+            while i.i < i.v.len() {
+                all.push(sketch(i)?.0);
+            }
+            gcreate::loft(&all, by != 0.0)
+        }
+    }
+}
+
+/// The solid with its faces numbered from 1, to tell where the result's faces come from.
+pub(super) fn numbered(g: &GBrep) -> GBrep {
+    let mut g = g.clone();
+    for (k, f) in g.faces.iter_mut().enumerate() {
+        f.tag = k as u32 + 1;
+    }
+    g
+}
+
+/// Keeps the result of an edit of the numbered solid `was`.
+pub(super) fn finish(out: &mut Vec<f64>, was: &GBrep, r: GBrep) {
+    let from = r.faces.iter().map(|f| (f.tag as usize).checked_sub(1).map(|f| (0, f)).into_iter().collect()).collect();
+    settle(out, &[(was, true)], Traced { g: r, from });
+}
+
+/// Runs an edit on each solid it has picks on, leaving the others as they are, and writes the
+/// result with its history. The picks are edges or faces.
+pub(super) fn edit(target: f64, ids: &[f64], out: &mut Vec<f64>, run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<(), String> {
+    let g = body(target)?;
+    let p = picks(&g, ids)?;
+    if p.faces.is_empty() == p.edges.is_empty() || !p.verts.is_empty() {
+        return Err("expected faces or edges".into());
+    }
+    let marked = numbered(&g);
+    let on_edges = p.faces.is_empty();
+    let wanted = if on_edges { &p.edges } else { &p.faces };
+    let r = if g.solids.len() == 1 {
+        run(&marked, wanted)?
+    } else {
+        let mut parts = Vec::new();
+        for s in 0..g.solids.len() {
+            let (part, faces, edges) = solids_from(&marked, &[s]);
+            let was = if on_edges { edges } else { faces };
+            let here: Vec<usize> = (0..was.len()).filter(|&k| wanted.contains(&was[k])).collect();
+            parts.push(if here.is_empty() { part } else { run(&part, &here)? });
+        }
+        bzk::gprim::merge_all(&parts)
+    };
+    finish(out, &g, r);
+    Ok(())
+}
+
+/// Every solid the plane goes through as the pieces on its two sides.
+pub(super) fn split(g: &GBrep, o: P3, n: P3) -> Result<Traced, String> {
+    let mut parts = Vec::new();
+    let mut hit = false;
+    for s in 0..g.solids.len() {
+        let one = Traced::some(g, &[s], 0);
+        let b = bzk::gextent::bounds(&one.g);
+        let far = |up: bool| dot(sub(std::array::from_fn(|k| if (n[k] > 0.0) == up { b.hi[k] } else { b.lo[k] }), o), n);
+        if far(true) < 1e-7 || far(false) > -1e-7 {
+            parts.push(one);
+            continue;
+        }
+        let (x, y, origins) = bzk::gsplit::split_with_origins(&one.g, o, n)?;
+        if x.solids.is_empty() || y.solids.is_empty() {
+            parts.push(one);
+            continue;
+        }
+        hit = true;
+        let from = origins.into_iter().map(|f| f.map_or(Vec::new(), |f| one.from[f].clone())).collect();
+        parts.push(Traced { g: bzk::gprim::merge(&x, &y), from });
+    }
+    if !hit {
+        return Err("the plane misses the body".into());
+    }
+    Ok(Traced::join(parts))
+}

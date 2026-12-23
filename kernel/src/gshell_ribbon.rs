@@ -217,7 +217,7 @@ pub(crate) fn build(cx: &Ctx, ig: &mut GBrep, ribbons: &[Ribbon]) -> R<Vec<usize
             w.iter_mut().for_each(|u| u.1 = !u.1);
         }
         let fi = ig.faces.len();
-        ig.faces.push(GFace { surf: surf.clone(), rev, wires: vec![w.clone()], tol: cx.tol });
+        ig.faces.push(GFace { surf: surf.clone(), rev, wires: vec![w.clone()], tol: cx.tol, tag: 0 });
         out.push(top);
         if matches!(surf, Surface::Plane(_)) {
             if side[0] == side[1] {

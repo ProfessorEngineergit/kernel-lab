@@ -5133,3 +5133,17 @@ runs Bezier's suite (public main 784182a) with bzk in place of OCCT, nothing beh
 74 revolving anything but a rectangle along the axis (all screws), 35 functions of a newer Bezier the adapter expects (visitStepSolids, motionOf,
 drawingBasis, partForFaces), 12 lofts and sweeps beyond two circles or a straight spine, 9 washers with four solids, the rest one to eight each.
 The bridge has its own narrow revolve, loft and sweep; the kernel's general ones (`gcreate`) are not wired yet.
+
+### Bezier bridge rewritten on the general B-rep (2026-12-23)
+- Idea: one store of bodies, faces and edges with tags that survive every operation, instead of
+  special code per simple shape. New kernel modules: one-sided faces, mass properties, mirroring,
+  joining coplanar faces, extents, contact, outlines, moving faces onto a target.
+- Measured with Bezier's own suite, bzk alone (OCCT passes all 1923): 1874 pass, 49 fail
+  (before: 1783/140, first run 1718/205).
+- Corpus: the run against the previous build is unfinished; the first 575/377/253 cases that both
+  solve in dev/dev2/dev3 show no lost case and one gained (dev3 578 tessellate).
+- In progress and not yet checked on the corpus: crossings are placed on a traced branch by their
+  surface parameters where a thread's flank, continued past its border, passes a point twice.
+- Remaining groups: threads against a shank, pipe corners between line and arc, gear outlines with
+  a zero end derivative, profile edges on the axis of a screw motion, some blends, STEP names and
+  colours, the stored-shape option.

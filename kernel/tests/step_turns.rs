@@ -94,7 +94,7 @@ fn coil(turns: f64) -> GBrep {
         faces.push((Surface::Plane(Ax::new(g.verts[id(e, 0, 0)].p, [n * a.sin(), -n * a.cos(), 0.0], None)), false, w));
     }
     for (surf, rev, w) in faces {
-        g.faces.push(GFace { surf, rev, wires: vec![w], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev, wires: vec![w], tol: 1e-7 });
     }
     g.shells.push((0..6).collect());
     g.solids.push(vec![0]);
@@ -174,7 +174,7 @@ fn a_face_over_the_seam_of_a_closed_spline_surface() {
         (plane([0.; 3], [0., 0., -1.]), vec![(0, false), (1, true)]),
         (plane([0., 0., 5.], [0., 0., 1.]), vec![(2, true), (3, false)]),
     ] {
-        g.faces.push(GFace { surf, rev: false, wires: vec![w], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w], tol: 1e-7 });
     }
     g.shells.push((0..4).collect());
     g.solids.push(vec![0]);
@@ -192,8 +192,8 @@ fn a_closed_spline_cap_with_one_loop_closes_over_its_pole() {
     g.verts.push(GVert { p: [2., 0., 0.], tol: 1e-7 });
     let ax = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
     g.edges.push(GEdge { curve: Some(Curve::Circle { ax, r: 2.0 }), t0: 0.0, t1: TAU, v0: 0, v1: 0, tol: 1e-7, pcs: vec![] });
-    g.faces.push(GFace { surf: cap, rev: false, wires: vec![vec![(0, true)]], tol: 1e-7 });
-    g.faces.push(GFace { surf: Surface::Plane(Ax::new([0.; 3], [0., 0., -1.], None)), rev: false, wires: vec![vec![(0, false)]], tol: 1e-7 });
+    g.faces.push(GFace { tag: 0, surf: cap, rev: false, wires: vec![vec![(0, true)]], tol: 1e-7 });
+    g.faces.push(GFace { tag: 0, surf: Surface::Plane(Ax::new([0.; 3], [0., 0., -1.], None)), rev: false, wires: vec![vec![(0, false)]], tol: 1e-7 });
     g.shells.push(vec![0, 1]);
     g.solids.push(vec![0]);
     let r = stepin::import(stepout::export(&g).as_bytes()).unwrap();

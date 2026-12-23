@@ -33,7 +33,7 @@ fn edges_run_over_the_start_of_a_closed_spline_curve() {
         (Surface::Plane(ax(0., -1.)), vec![vec![(0, false)]]),
         (Surface::Plane(ax(5., 1.)), vec![vec![(1, true), (2, true)]]),
     ] {
-        g.faces.push(GFace { surf, rev: false, wires, tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires, tol: 1e-7 });
     }
     g.shells.push(vec![0, 1, 2]);
     g.solids.push(vec![0]);

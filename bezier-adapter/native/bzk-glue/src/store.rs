@@ -1,0 +1,160 @@
+//! The shapes held between calls, named by id. A face carries its hash (`GFace::tag`), which it
+//! keeps for as long as nothing changes it, also in another body.
+
+use bzk::gbrep::*;
+use bzk::geom::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub type R<T> = Result<T, String>;
+
+/// A body, or a part of one.
+#[derive(Clone)]
+pub enum Item {
+    Body(Rc<GBrep>),
+    Face(Rc<GBrep>, usize),
+    Edge(Rc<GBrep>, usize),
+    Vertex(Rc<GBrep>, usize),
+}
+
+#[derive(Default)]
+pub struct Store {
+    items: Vec<Option<Item>>,
+    /// The last import, kept for the next time it is asked for.
+    pub kept: Option<Rc<GBrep>>,
+    pub file: Vec<u8>,
+    pub out: Vec<f64>,
+    tags: u32,
+}
+
+thread_local! {
+    static STORE: RefCell<Store> = RefCell::new(Store::default());
+}
+
+pub fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
+    STORE.with(|s| f(&mut s.borrow_mut()))
+}
+
+pub fn put(item: Item) -> f64 {
+    with(|s| {
+        s.items.push(Some(item));
+        s.items.len() as f64
+    })
+}
+
+pub fn get(id: f64) -> R<Item> {
+    with(|s| s.items.get((id as usize).wrapping_sub(1)).and_then(|x| x.clone())).ok_or_else(|| "that shape no longer exists".to_string())
+}
+
+pub fn drop_item(id: usize) {
+    with(|s| {
+        if let Some(slot) = s.items.get_mut(id.wrapping_sub(1)) {
+            *slot = None;
+        }
+    });
+}
+
+pub fn count() -> usize {
+    with(|s| s.items.iter().filter(|x| x.is_some()).count())
+}
+
+pub fn new_tag() -> u32 {
+    with(|s| {
+        s.tags += 1;
+        s.tags
+    })
+}
+
+/// Gives every face a hash of its own.
+pub fn name_all(g: &mut GBrep) {
+    g.faces.iter_mut().for_each(|f| f.tag = new_tag());
+}
+
+/// Keeps a body all of whose faces are new.
+pub fn new_body(mut g: GBrep) -> f64 {
+    name_all(&mut g);
+    put(Item::Body(Rc::new(g)))
+}
+
+/// A body; a face stands for itself alone.
+pub fn body(id: f64) -> R<Rc<GBrep>> {
+    match get(id)? {
+        Item::Body(g) => Ok(g),
+        Item::Face(g, f) => Ok(Rc::new(part(&g, &[f]))),
+        _ => Err("expected a solid or a face".into()),
+    }
+}
+
+pub fn face(id: f64) -> R<(Rc<GBrep>, usize)> {
+    match get(id)? {
+        Item::Face(g, f) => Ok((g, f)),
+        Item::Body(g) if g.faces.len() == 1 => Ok((g, 0)),
+        _ => Err("expected a face".into()),
+    }
+}
+
+/// The faces on each side of every edge.
+pub fn sides(g: &GBrep) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new(); g.edges.len()];
+    for (fi, f) in g.faces.iter().enumerate() {
+        f.wires.iter().flatten().for_each(|&(e, _)| out[e].push(fi));
+    }
+    out
+}
+
+pub fn middle(e: &GEdge, g: &GBrep) -> P3 {
+    e.curve.as_ref().map_or(g.verts[e.v0].p, |c| c.at(0.5 * (e.t0 + e.t1)))
+}
+
+/// The faces of a body by their hashes.
+pub fn by_hash(g: &GBrep) -> HashMap<u32, usize> {
+    g.faces.iter().enumerate().map(|(i, f)| (f.tag, i)).collect()
+}
+
+/// What the picked parts are in a body: they may have been picked on another one that shares
+/// these faces with it.
+#[derive(Default)]
+pub struct Picks {
+    pub faces: Vec<usize>,
+    pub edges: Vec<usize>,
+    pub verts: Vec<usize>,
+}
+
+pub fn picks(g: &Rc<GBrep>, ids: &[f64]) -> R<Picks> {
+    let mut out = Picks::default();
+    let known = std::cell::OnceCell::new();
+    let here = |tag: u32| known.get_or_init(|| by_hash(g)).get(&tag).copied();
+    let around = std::cell::OnceCell::new();
+    for &id in ids {
+        match get(id)? {
+            Item::Face(h, f) => out.faces.push(if Rc::ptr_eq(&h, g) { f } else { here(h.faces[f].tag).ok_or("a face of another shape")? }),
+            Item::Edge(h, e) if Rc::ptr_eq(&h, g) => out.edges.push(e),
+            Item::Edge(h, e) => {
+                let p = middle(&h.edges[e], &h);
+                let mut want: Vec<usize> = Vec::new();
+                for (fi, f) in h.faces.iter().enumerate() {
+                    if f.wires.iter().flatten().any(|u| u.0 == e) {
+                        want.push(here(h.faces[fi].tag).ok_or("an edge of another shape")?);
+                    }
+                }
+                let around = around.get_or_init(|| sides(g));
+                let on = |e: &usize| want.iter().all(|f| around[*e].contains(f));
+                let near = (0..g.edges.len()).filter(on).min_by(|&a, &b| dist(middle(&g.edges[a], g), p).total_cmp(&dist(middle(&g.edges[b], g), p)));
+                out.edges.push(near.filter(|&e| dist(middle(&g.edges[e], g), p) < 1e-4).ok_or("an edge of another shape")?);
+            }
+            Item::Vertex(h, v) if Rc::ptr_eq(&h, g) => out.verts.push(v),
+            Item::Vertex(h, v) => {
+                let p = h.verts[v].p;
+                let near = (0..g.verts.len()).min_by(|&a, &b| dist(g.verts[a].p, p).total_cmp(&dist(g.verts[b].p, p)));
+                out.verts.push(near.filter(|&v| dist(g.verts[v].p, p) < 1e-4).ok_or("a corner of another shape")?);
+            }
+            Item::Body(_) => return Err("expected faces, edges or corners".into()),
+        }
+    }
+    for v in [&mut out.faces, &mut out.edges, &mut out.verts] {
+        v.sort_unstable();
+        v.dedup();
+    }
+    Ok(out)
+}
