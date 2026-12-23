@@ -1348,13 +1348,17 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
         }
     }
     // Two removed parts of one face must not overlap.
+    let shared = |i: usize| regions.iter().filter(|r| r.0 == regions[i].0).count() > 1;
+    let chains: Vec<Vec<P2>> = (0..regions.len()).map(|i| if shared(i) { chain(regions[i].0, &regions[i].1) } else { Vec::new() }).collect();
+    let span = |q: &[P2]| q.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |m, p| ([m.0[0].min(p[0]), m.0[1].min(p[1])], [m.1[0].max(p[0]), m.1[1].max(p[1])]));
+    // Deeper inside than the margin: `depth`, asked only of points in the other part's box.
+    let deeper = |q: &[P2], bx: &(P2, P2), p: P2| (0..2).all(|k| p[k] > bx.0[k] + margin && p[k] < bx.1[k] - margin) && depth(q, p) > margin;
     for i in 0..regions.len() {
         for j in i + 1..regions.len() {
             if regions[i].0 != regions[j].0 {
                 continue;
             }
-            let a = chain(regions[i].0, &regions[i].1);
-            let b0 = chain(regions[j].0, &regions[j].1);
+            let (a, b0) = (&chains[i], &chains[j]);
             // The second in the first one's lengths, and there a period to either side as well.
             let ts = turns(regions[i].0, regions[i].1[0]);
             let l = |r: usize| {
@@ -1364,20 +1368,31 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
                 [len(du).max(1e-300), len(dv).max(1e-300)]
             };
             let (la, lb) = (l(i), l(j));
+            let ba = span(a);
             for t in ts {
             let b: Vec<P2> = b0.iter().map(|q| [q[0] * la[0] / lb[0] + t[0], q[1] * la[1] / lb[1] + t[1]]).collect();
-            let deep = a.iter().any(|&p| depth(&b, p) > margin) || b.iter().any(|&p| depth(&a, p) > margin);
+            let bb = span(&b);
+            // Side by side: neighbours share a line.
+            if (0..2).any(|k| ba.0[k] > bb.1[k] - tol || bb.0[k] > ba.1[k] - tol) {
+                continue;
+            }
+            let deep = a.iter().any(|&p| deeper(&b, &bb, p)) || b.iter().any(|&p| deeper(a, &ba, p));
+            let away = |p: P2, q: P2, lo: P2, hi: P2| (0..2).any(|k| p[k].max(q[k]) < lo[k] || p[k].min(q[k]) > hi[k]);
+            let bs: Vec<(P2, P2)> = (0..b.len()).map(|y| (b[y], b[(y + 1) % b.len()])).filter(|s| !away(s.0, s.1, ba.0, ba.1)).collect();
             let cross = (0..a.len()).any(|x| {
                 let (a0, a1) = (a[x], a[(x + 1) % a.len()]);
-                (0..b.len()).any(|y| {
-                    let (b0, b1) = (b[y], b[(y + 1) % b.len()]);
+                if away(a0, a1, bb.0, bb.1) {
+                    return false;
+                }
+                let (lo, hi) = span(&[a0, a1]);
+                bs.iter().any(|&(b0, b1)| {
                     // To either side by more than rounding: neighbours share a line.
                     let sides = |p: P2, q: P2, r: P2, s: P2| {
                         let e = tol * (q[0] - p[0]).hypot(q[1] - p[1]);
                         let (x, y) = (orient(p, q, r), orient(p, q, s));
                         x.min(y) < -e && x.max(y) > e
                     };
-                    sides(a0, a1, b0, b1) && sides(b0, b1, a0, a1)
+                    !away(b0, b1, lo, hi) && sides(a0, a1, b0, b1) && sides(b0, b1, a0, a1)
                 })
             });
             if deep || cross {
