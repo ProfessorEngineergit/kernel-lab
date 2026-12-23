@@ -222,7 +222,7 @@ fn carried(a: &Surface, b: &Surface, pc: &PCurve, ed: &GEdge, seam: bool, scale:
 
 /// Joins edges that go on in each other: a vertex with two edges, between the same two faces, on
 /// one line or circle.
-fn edges(g: &mut GBrep, scale: f64) {
+pub(crate) fn edges(g: &mut GBrep, scale: f64) {
     loop {
         let mut at: Vec<Vec<(usize, usize)>> = vec![Vec::new(); g.verts.len()];
         let mut sides = vec![Vec::new(); g.edges.len()];

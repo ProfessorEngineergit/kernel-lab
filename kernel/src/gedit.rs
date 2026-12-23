@@ -180,10 +180,62 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     if all.len() == faces.len() {
         return Err(e);
     }
-    alone(g, &all, &edit).map_err(|x| {
-        debug(|| format!("with {} smooth neighbours: {x}", all.len() - faces.len()));
-        e
-    })
+    let x = match alone(g, &all, &edit) {
+        Err(x) => x,
+        ok => return ok,
+    };
+    debug(|| format!("with {} smooth neighbours: {x}", all.len() - faces.len()));
+    if let Edit::Offset(d) = edit {
+        match without_rounds(g, &all, d) {
+            Some(Ok(h)) => return Ok(h),
+            Some(Err(x)) => debug(|| format!("without the rounds used up: {x}")),
+            None => {}
+        }
+    }
+    Err(e)
+}
+
+/// The faces moved by d where some of them are rounds that this uses up: the edges below them
+/// are sharp then.
+fn without_rounds(g: &GBrep, faces: &[usize], d: f64) -> Option<R<GBrep>> {
+    if crate::budget::env_on!("BZK_NO_ROUNDS_USED_UP") {
+        return None;
+    }
+    let least = 1e-6 * size(g).scale;
+    let used_up = |&f: &usize| {
+        let face = &g.faces[f];
+        let Ok(p) = on_face(g, face) else { return false };
+        // The centre of the round beside p.
+        let (o, r) = match &face.surf {
+            Surface::Cyl(ax, r) => (madd(ax.o, ax.z, dot(sub(p, ax.o), ax.z)), *r),
+            Surface::Sphere(ax, r) => (ax.o, *r),
+            Surface::Torus(ax, big, r) => {
+                let v = sub(p, ax.o);
+                let out = sub(v, mul(ax.z, dot(v, ax.z)));
+                (madd(ax.o, unit(out), *big), *r)
+            }
+            _ => return false,
+        };
+        let convex = dot(n_out(face, p, None), sub(p, o)) > 0.0;
+        r + if convex { d } else { -d } < least
+    };
+    let (gone, stay): (Vec<usize>, Vec<usize>) = faces.iter().partition(|f| used_up(f));
+    if gone.is_empty() || stay.is_empty() {
+        return None;
+    }
+    // Which faces are which afterwards: by a number in place of their mark.
+    let mut h = g.clone();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let back = |mut h: GBrep| {
+        for f in &mut h.faces {
+            f.tag = if f.tag == 0 { 0 } else { g.faces[f.tag as usize - 1].tag };
+        }
+        h
+    };
+    Some(remove(&h, &gone).and_then(|h| {
+        let on: Vec<usize> = (0..h.faces.len()).filter(|&k| h.faces[k].tag > 0 && stay.contains(&(h.faces[k].tag as usize - 1))).collect();
+        alone(&h, &on, &Edit::Offset(d)).map(back)
+    }))
 }
 
 /// The faces and all that go over smoothly into them, one after another.
@@ -893,6 +945,7 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             continue;
         };
         if dist(ends[0], ends[1]) < 10.0 * tol && ed.v0 != ed.v1 {
+            debug(|| format!("edge {e} from {:?} to {:?} shrinks", h.verts[h.edges[e].v0].p, h.verts[h.edges[e].v1].p));
             return no("an edge shrinks to nothing");
         }
         let mut given: Option<[PCurve; 2]> = None;
@@ -1058,7 +1111,11 @@ fn between(c: &Curve, ends: [P3; 2], closed: bool) -> R<(f64, f64)> {
     }
     let b = c.project(ends[1], None);
     let b = a + (b - a).rem_euclid(p);
-    if b - a < 1e-9 * p { no("an edge shrinks to nothing") } else { Ok((a, b)) }
+    if b - a < 1e-9 * p {
+        debug(|| format!("nothing left between {ends:?} of {c:?}"));
+        return no("an edge shrinks to nothing");
+    }
+    Ok((a, b))
 }
 
 /// About how long the curve is from a to b.
@@ -1234,6 +1291,10 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
             g = h;
         }
     }
+    // An edge in pieces, where a blend ended against a wall, say, could not take up the change.
+    if !crate::budget::env_on!("BZK_NO_JOIN_EDGES") {
+        crate::gunify::edges(&mut g, sz.scale);
+    }
     // One connected patch after another.
     while let Some(&first) = left.first() {
         let ef = edge_faces(&g);
@@ -1376,7 +1437,7 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
             return plug(g, patch, &rs, &ways, sz);
         }
     }
-    match rs.len() {
+    let one = match rs.len() {
         // A round between two faces that go all the way round, each with one closed run.
         2 if rs.iter().all(|r| r.from == r.to) => join(g, ef, patch, &rs, [0, 1], sz),
         3 => corner(g, patch, &rs, sz),
@@ -1410,7 +1471,136 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
             }
         }
         _ => no("the faces around the gap do not close it"),
+    };
+    if one.is_ok() || patch.len() < 2 || crate::budget::env_on!("BZK_NO_COLLAPSE") {
+        return one;
     }
+    collapse(g, ef, patch, sz).or_else(|x| {
+        debug(|| format!("round by round: {x}"));
+        one
+    })
+}
+
+/// Takes away a run of rounds (or bevels), or several that meet in corners: each of them leaves
+/// the edge in which the two faces beside it meet, and what lies between two of them, or at the
+/// end of one, a corner.
+fn collapse(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<(GBrep, Vec<usize>)> {
+    let kept = |e: usize| ef[e].iter().map(|u| u.0).find(|f| !patch.contains(f));
+    let smooth = |e: usize| g.edges[e].curve.as_ref().is_some_and(|c| ef[e].len() == 2 && kind_of(g, &g.edges[e], c, &ef[e]) == Kind::Tangent);
+    // The two sides of each round: where it goes over into kept faces, or else what it has with them.
+    let mut bands: Vec<[usize; 2]> = Vec::new();
+    let mut across: Vec<usize> = Vec::new();
+    for &f in patch {
+        let [w] = &g.faces[f].wires[..] else { return no("a face of the gap has holes") };
+        let beside: Vec<usize> = w.iter().map(|u| u.0).filter(|&e| kept(e).is_some()).collect();
+        let over: Vec<usize> = beside.iter().copied().filter(|&e| smooth(e)).collect();
+        let sides = if over.len() == 2 { over } else { beside };
+        match sides[..] {
+            [a, b] => bands.push([a, b]),
+            [] => {}
+            _ => return no("a face of the gap is not between two others"),
+        }
+        across.extend(w.iter().map(|u| u.0).filter(|e| !sides.contains(e)));
+    }
+    // What each corner of the gap becomes one with.
+    let mut to: Vec<usize> = (0..g.verts.len()).collect();
+    for &e in &across {
+        let (a, b) = (to[g.edges[e].v0], to[g.edges[e].v1]);
+        to.iter_mut().filter(|x| **x == b).for_each(|x| *x = a);
+    }
+    let mut groups: Vec<usize> = bands.iter().flatten().flat_map(|&e| [to[g.edges[e].v0], to[g.edges[e].v1]]).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    let mut h = g.clone();
+    let mut set: Vec<(usize, P3)> = Vec::new();
+    for &k in &groups {
+        let of: Vec<usize> = (0..to.len()).filter(|&v| to[v] == k).collect();
+        let here = |e: &GEdge| of.contains(&e.v0) || of.contains(&e.v1);
+        let mut faces: Vec<usize> = (0..g.edges.len()).filter(|&e| here(&g.edges[e])).flat_map(|e| ef[e].iter().map(|u| u.0)).filter(|f| !patch.contains(f)).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let mid = mul(of.iter().fold([0.0; 3], |a, &v| add(a, g.verts[v].p)), 1.0 / of.len() as f64);
+        // An edge that ends here within one face, or between two that go over into each other, goes on
+        // to the others; else all of them meet.
+        let line = (0..g.edges.len()).find(|&e| here(&g.edges[e]) && ef[e].iter().all(|u| !patch.contains(&u.0)) && ef[e].len() == 2 && (ef[e][0].0 == ef[e][1].0 || smooth(e)));
+        let q = match line {
+            None => common(g, &faces, mid, None, sz)?,
+            Some(e) => {
+                let ed = &g.edges[e];
+                let c = ed.curve.as_ref().ok_or("face edit: a degenerate edge")?;
+                let rest: Vec<usize> = faces.iter().copied().filter(|f| ef[e].iter().all(|u| u.0 != *f)).collect();
+                let &[first, ..] = &rest[..] else { return no("the faces around the gap do not meet") };
+                let mut t = if of.contains(&ed.v0) { ed.t0 } else { ed.t1 };
+                let off = |f: usize, t: f64| sdist(&g.faces[f].surf, c.at(t));
+                let step = 1e-6 * (ed.t1 - ed.t0).abs();
+                for _ in 0..50 {
+                    let (Some(a), Some(b), Some(d)) = (off(first, t - step), off(first, t + step), off(first, t)) else { return no("a gap beside a face of this kind") };
+                    let by = d * 2.0 * step / (b - a);
+                    if !by.is_finite() || by.abs() > 10.0 * (ed.t1 - ed.t0).abs() {
+                        return no("the faces around the gap do not meet");
+                    }
+                    t -= by;
+                    if by.abs() < 1e-14 * (1.0 + t.abs()) {
+                        break;
+                    }
+                }
+                if rest.iter().any(|&f| off(f, t).is_none_or(|d| d.abs() > sz.tol)) {
+                    return no("the faces around the gap do not meet");
+                }
+                c.at(t)
+            }
+        };
+        let v = h.verts.len();
+        h.verts.push(GVert { p: q, tol: sz.tol });
+        pull(&mut h, &of, v);
+        set.push((v, q));
+        // Pulled ends are new corners now; so are those of the gap.
+        for x in to.iter_mut().filter(|x| **x == k) {
+            *x = v;
+        }
+    }
+    let mut fresh: Vec<usize> = Vec::new();
+    for [a, b] in bands {
+        let (fa, fb) = (kept(a).unwrap(), kept(b).unwrap());
+        if fa == fb {
+            return no("a gap between a face and itself");
+        }
+        let at = |h: &GBrep, f: usize, e: usize| h.faces[f].wires.iter().enumerate().find_map(|(w, x)| x.iter().position(|u| u.0 == e).map(|k| (w, k)));
+        let (Some((wa, ka)), Some((wb, kb))) = (at(&h, fa, a), at(&h, fb, b)) else { return no("the gap's boundary is not one loop") };
+        let (ea, eb) = (&g.edges[a], &g.edges[b]);
+        let mut ed = ea.clone();
+        (ed.v0, ed.v1) = (to[ea.v0], to[ea.v1]);
+        if ed.v0 == ed.v1 {
+            return no("the gap's boundary is not one loop");
+        }
+        // Where the second side starts with the new edge's first corner.
+        let along = match (to[eb.v0] == ed.v0 && to[eb.v1] == ed.v1, to[eb.v0] == ed.v1 && to[eb.v1] == ed.v0) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => return no("the gap's boundary is not one loop"),
+        };
+        let fwa = h.faces[fa].wires[wa][ka].1;
+        let fwb = !(fwa ^ g.faces[fa].rev) ^ g.faces[fb].rev;
+        if (h.faces[fb].wires[wb][kb].1 == along) != fwb {
+            return no("the gap's boundary is not one loop");
+        }
+        ed.pcs.retain(|x| x.0 == fa);
+        if let Some(other) = eb.pcs.iter().find(|x| x.0 == fb) {
+            let near = other.1.at(if along { eb.t0 } else { eb.t1 });
+            let ub = g.faces[fb].surf.invert(h.verts[ed.v0].p, Some(near));
+            ed.pcs.push((fb, PCurve::Line { o: ub, d: [0.0; 2] }, None));
+        }
+        let id = h.edges.len();
+        h.edges.push(ed);
+        h.faces[fa].wires[wa][ka] = (id, fwa);
+        h.faces[fb].wires[wb][kb] = (id, fwb);
+        fresh.push(id);
+    }
+    // At the end of a run the face there loses the edge it had with the round.
+    for (_, f) in h.faces.iter_mut().enumerate().filter(|x| !patch.contains(&x.0)) {
+        f.wires.iter_mut().for_each(|w| w.retain(|u| !across.contains(&u.0)));
+    }
+    finish(g, h, patch, &set, &fresh, sz)
 }
 
 /// Drops a patch that ends in whole wires. A face it left through a hole loses the hole. A face
@@ -1586,6 +1776,7 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
                     h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
                 }
                 Err(why) => {
+                    debug(|| format!("beside face {}: {why}; mitred", r.face));
                     let Some((q, over, stays)) = mitre(g, ef, patch, [ra, rb], r, ends[0], sz) else { return Err(why) };
                     at[k] = new_corner(&mut h, q, &[over]);
                     mitres.push((k, stays));
@@ -1705,6 +1896,26 @@ fn show(g: &GBrep) {
 }
 
 fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: &[usize], sz: &Size) -> R<(GBrep, Vec<usize>)> {
+    let mut h = h;
+    // An edge from a new corner to one that is already there: the two are one, without the edge.
+    for &(v, q) in set {
+        let to = |e: &GEdge| if e.v0 == v { e.v1 } else { e.v0 };
+        let short: Vec<usize> = (0..h.edges.len())
+            .filter(|&e| {
+                let ed = &h.edges[e];
+                !fresh.contains(&e) && ed.curve.is_some() && (ed.v0 == v) != (ed.v1 == v) && !set.iter().any(|x| x.0 == to(ed)) && dist(h.verts[to(ed)].p, q) <= sz.tol
+                    && ed.curve.as_ref().and_then(|c| c.period()).is_none_or(|p| ed.t1 - ed.t0 < 0.5 * p)
+                    && h.faces.iter().enumerate().any(|(f, x)| !patch.contains(&f) && x.wires.iter().flatten().any(|u| u.0 == e))
+            })
+            .collect();
+        for e in short {
+            let w = to(&h.edges[e]);
+            for x in h.faces.iter_mut().flat_map(|f| &mut f.wires) {
+                x.retain(|u| u.0 != e);
+            }
+            pull(&mut h, &[w], v);
+        }
+    }
     // Numbers after the unused corners and edges are gone: the new ones are the last.
     let (nv, ne) = (h.verts.len(), h.edges.len());
     let (h, was) = without(h, patch);
