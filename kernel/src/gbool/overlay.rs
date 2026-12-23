@@ -93,6 +93,10 @@ struct Overlay<'a> {
     /// Vertices inside each face.
     inner: [Vec<Vec<usize>>; 2],
     doms: [Vec<std::cell::OnceCell<Option<FaceDomain<'a>>>>; 2],
+    /// Where a solid touches itself along pieces: the first piece there for each piece, and the
+    /// edges that lie there by that piece.
+    first: [Vec<usize>; 2],
+    round: [FxMap<usize, Vec<usize>>; 2],
 }
 
 fn note(s: impl Fn() -> String) {
@@ -102,7 +106,7 @@ fn note(s: impl Fn() -> String) {
 }
 
 /// Distance from p to the part [t0, t1] of a curve, and where.
-fn near_curve(c: &Curve, t0: f64, t1: f64, p: P3) -> (f64, f64) {
+pub(crate) fn near_curve(c: &Curve, t0: f64, t1: f64, p: P3) -> (f64, f64) {
     let mut t = c.project(p, None);
     if let Some(per) = c.period() {
         t = t0 + (t - t0).rem_euclid(per);
@@ -390,15 +394,18 @@ impl<'a> Overlay<'a> {
             cuts: g.map(|g| vec![Vec::new(); g.edges.len()]),
             inner: g.map(|g| vec![Vec::new(); g.faces.len()]),
             doms: g.map(|g| (0..g.faces.len()).map(|_| Default::default()).collect()),
+            first: Default::default(),
+            round: Default::default(),
         };
         for s in 0..2 {
             for v in &g[s].verts {
-                // A solid's own vertices stay apart, however close.
+                // A solid's own vertices stay apart, however close, unless it touches itself there.
                 let id = match o.find(v.p)? {
                     Some(i) if s == 1 && !o.own[1].contains(&i) => {
                         o.v[i].both = true;
                         i
                     }
+                    Some(i) if dist(o.v[i].p, v.p) <= 1e-9 * scale => i,
                     _ => o.put(v.p, v.tol),
                 };
                 o.own[s].push(id);
@@ -525,7 +532,7 @@ impl<'a> Overlay<'a> {
                 }
                 let p = self.v[id].p;
                 let bp = (p, p);
-                let mut done = false;
+                let mut done: Vec<usize> = Vec::new();
                 for e in 0..self.g[o].edges.len() {
                     let ed = &self.g[o].edges[e];
                     let (Some(b), Some(c)) = (&self.ebox[o][e], &ed.curve) else { continue };
@@ -536,33 +543,107 @@ impl<'a> Overlay<'a> {
                     if d <= self.eps {
                         self.cut(o, e, t, id);
                         self.v[id].both = true;
-                        done = true;
-                        break;
+                        done.push(e);
+                        continue;
                     }
                     if d <= reach {
                         return Err("overlay: a corner nearly on an edge".into());
                     }
                 }
-                if done {
-                    continue;
-                }
+                // A face away from those edges, too, where the solid touches itself.
                 for f in 0..self.g[o].faces.len() {
-                    if !meets(&self.fbox[o][f], &bp, reach) {
+                    if !meets(&self.fbox[o][f], &bp, reach) || done.iter().any(|&e| self.ef[o][e].iter().any(|x| x.0 == f)) {
                         continue;
                     }
                     let d = off_surface(&self.g[o].faces[f].surf, p).unwrap().abs();
-                    if d <= reach && self.holds(o, f, p)?.is_some() {
+                    if d > reach || !done.is_empty() && d > self.eps {
+                        continue;
+                    }
+                    if self.holds(o, f, p)?.is_some() {
                         if d > self.eps {
                             return Err("overlay: a corner nearly on a face".into());
                         }
                         self.inner[o][f].push(id);
                         self.v[id].both = true;
-                        break;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Common corners on edges and faces that do not know them: a solid touches itself there.
+    fn missed_corners(&mut self) {
+        for v in 0..self.v.len() {
+            if !self.v[v].both {
+                continue;
+            }
+            let p = self.v[v].p;
+            for s in 0..2 {
+                for e in 0..self.g[s].edges.len() {
+                    let ed = &self.g[s].edges[e];
+                    let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
+                    if !meets(b, &(p, p), self.eps) || self.cuts[s][e].iter().any(|x| x.1 == v || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
+                        continue;
+                    }
+                    let (d, t) = near_curve(c, ed.t0, ed.t1, p);
+                    if d <= self.eps {
+                        self.cut(s, e, t, v);
+                    }
+                }
+                for f in 0..self.g[s].faces.len() {
+                    let face = &self.g[s].faces[f];
+                    if !meets(&self.fbox[s][f], &(p, p), self.eps) || self.inner[s][f].contains(&v) || off_surface(&face.surf, p).unwrap().abs() > self.eps {
+                        continue;
+                    }
+                    if face.wires.iter().flatten().any(|x| self.cuts[s][x.0].iter().any(|c| c.1 == v)) {
+                        continue;
+                    }
+                    if self.dom(s, f).is_ok_and(|d| matches!(d.holds(p), Some((true, _)))) {
+                        self.inner[s][f].push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Corners of each solid on edges of its own: it touches itself there.
+    fn own_corners(&mut self) {
+        for s in 0..2 {
+            for v in 0..self.g[s].verts.len() {
+                let id = self.own[s][v];
+                let p = self.v[id].p;
+                for e in 0..self.g[s].edges.len() {
+                    let ed = &self.g[s].edges[e];
+                    let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
+                    if !meets(b, &(p, p), self.eps) || self.cuts[s][e].iter().any(|x| x.1 == id || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
+                        continue;
+                    }
+                    let (d, t) = near_curve(c, ed.t0, ed.t1, p);
+                    if d <= 1e-9 * self.scale {
+                        self.cut(s, e, t, id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds the pieces of one solid that lie in one place.
+    fn doubles(&mut self, ps: &[Vec<Piece>; 2]) {
+        for s in 0..2 {
+            let mut at: FxMap<(usize, usize), Vec<usize>> = FxMap::default();
+            self.first[s] = (0..ps[s].len()).collect();
+            for (i, p) in ps[s].iter().enumerate() {
+                let Some(c) = &self.g[s].edges[p.e].curve else { continue };
+                let there = at.entry((p.v0.min(p.v1), p.v0.max(p.v1))).or_default();
+                if let Some(&j) = there.iter().find(|&&j| self.first[s][j] == j && self.runs_along(s, &ps[s][j], c, p.t0, p.t1) == Ok(true)) {
+                    self.first[s][i] = j;
+                    let e = ps[s][j].e;
+                    self.round[s].entry(j).or_insert_with(|| vec![e]).push(p.e);
+                }
+                there.push(i);
+            }
+        }
     }
 
     /// Where the edges of each solid meet the faces and edges of the other.
@@ -599,7 +680,12 @@ impl<'a> Overlay<'a> {
                         } else {
                             GREY * eps
                         };
-                        if self.cuts[s][e].iter().any(|x| dist(self.v[x.1].p, p) <= reach && self.v[x.1].both && off_surface(surf, self.v[x.1].p).unwrap().abs() <= 3.0 * eps && (touch || dist(self.v[x.1].p, p) <= 3.0 * eps)) {
+                        if let Some(&(_, v)) = self.cuts[s][e].iter().find(|x| dist(self.v[x.1].p, p) <= reach && self.v[x.1].both && off_surface(surf, self.v[x.1].p).unwrap().abs() <= 3.0 * eps && (touch || dist(self.v[x.1].p, p) <= 3.0 * eps)) {
+                            // Known from another face; on this one too where the solid touches itself.
+                            let known = self.inner[o][f].contains(&v) || self.g[o].faces[f].wires.iter().flatten().any(|x| self.cuts[o][x.0].iter().any(|c| c.1 == v));
+                            if !known && matches!(self.dom(o, f)?.holds(self.v[v].p), Some((true, _))) {
+                                self.inner[o][f].push(v);
+                            }
                             continue;
                         }
                         if let Some((d, e2, _)) = self.nearest_edge(o, f, p, reach) {
@@ -700,7 +786,9 @@ impl<'a> Overlay<'a> {
             for &j in at.get(&(p.v0.min(p.v1), p.v0.max(p.v1))).into_iter().flatten() {
                 if self.runs_along(1, &ps[1][j], c, p.t0, p.t1)? {
                     ps[0][i].along = Along::Piece(j);
-                    ps[1][j].along = Along::Piece(i);
+                    if !matches!(ps[1][j].along, Along::Piece(_)) {
+                        ps[1][j].along = Along::Piece(self.first[0][i]);
+                    }
                 }
             }
         }
@@ -719,7 +807,19 @@ impl<'a> Overlay<'a> {
                     }
                     let sf = &self.g[o].faces[f].surf;
                     let d = [0.5, 0.21, 0.77].iter().map(|x| off_surface(sf, c.at(p.t0 + (p.t1 - p.t0) * x)).unwrap().abs()).fold(0.0, f64::max);
-                    if d <= self.eps && self.holds(o, f, m)?.is_some() {
+                    if d > self.eps {
+                        continue;
+                    }
+                    // By the first place on it that tells: the middle can lie where the face touches
+                    // itself or an edge of the other solid.
+                    let mut held = Err(String::new());
+                    for x in PLACES {
+                        held = self.holds(o, f, c.at(p.t0 + (p.t1 - p.t0) * x));
+                        if held.is_ok() {
+                            break;
+                        }
+                    }
+                    if held?.is_some() {
                         p.along = Along::Face(f);
                         break;
                     }
@@ -737,10 +837,15 @@ impl<'a> Overlay<'a> {
                 at[s].entry((p.v0.min(p.v1), p.v0.max(p.v1))).or_default().push(i);
             }
         }
-        let taken = |x: &Self, v0: usize, v1: usize, c: &Curve, t0: f64, t1: f64| -> R<bool> {
+        let taken = |x: &Self, f: [usize; 2], v0: usize, v1: usize, c: &Curve, t0: f64, t1: f64| -> R<bool> {
             for s in 0..2 {
                 for &i in at[s].get(&(v0.min(v1), v0.max(v1))).into_iter().flatten() {
                     if x.runs_along(s, &ps[s][i], c, t0, t1)? {
+                        // The face's cut there would need an edge of its own.
+                        let here = x.round[s].get(&x.first[s][i]);
+                        if !here.map_or(&[ps[s][i].e][..], |r| &r[..]).iter().any(|&e| x.ef[s][e].iter().any(|y| y.0 == f[s])) && !matches!(ps[s][i].along, Along::Face(o) if o == f[1 - s]) {
+                            return Err("overlay: a solid touches itself along a cut".into());
+                        }
                         return Ok(true);
                     }
                 }
@@ -786,7 +891,7 @@ impl<'a> Overlay<'a> {
         if x.is_finite() { 3.0 * self.eps / x.max(1e-3) } else { 3.0 * self.eps }
     }
 
-    fn along_curves(&mut self, fa: usize, fb: usize, cs: &[Curve], mut cand: Vec<usize>, taken: &dyn Fn(&Self, usize, usize, &Curve, f64, f64) -> R<bool>, out: &mut Vec<Section>) -> R<()> {
+    fn along_curves(&mut self, fa: usize, fb: usize, cs: &[Curve], mut cand: Vec<usize>, taken: &dyn Fn(&Self, [usize; 2], usize, usize, &Curve, f64, f64) -> R<bool>, out: &mut Vec<Section>) -> R<()> {
         let g = self.g;
         let (sa, sb) = (&g[0].faces[fa].surf, &g[1].faces[fb].surf);
         // Curves of one pair that cross each other (equal cylinders on crossing axes).
@@ -800,7 +905,7 @@ impl<'a> Overlay<'a> {
                     if cand.iter().any(|&v| dist(self.v[v].p, p) <= 3.0 * self.eps) {
                         continue;
                     }
-                    if self.holds(0, fa, p)?.is_some() && self.holds(1, fb, p)?.is_some() {
+                    if self.in_both(fa, fb, &mut std::iter::once(Ok(p)))? {
                         let v = self.shared(p)?;
                         cand.push(v);
                     }
@@ -840,7 +945,7 @@ impl<'a> Overlay<'a> {
                 eprintln!("curve {fa}/{fb} {c:?}: vertices {:?} of {:?}", at, cand.iter().map(|&v| self.v[v].p).collect::<Vec<_>>());
             }
             for (t0, t1, v0, v1) in parts {
-                if taken(self, v0, v1, c, t0, t1)? {
+                if taken(self, [fa, fb], v0, v1, c, t0, t1)? {
                     continue;
                 }
                 if !self.in_both(fa, fb, &mut PLACES.iter().map(|x| Ok(c.at(t0 + (t1 - t0) * x))))? {
@@ -875,13 +980,25 @@ impl<'a> Overlay<'a> {
         })
     }
 
-    fn along_branches(&mut self, fa: usize, fb: usize, cs: &[crate::gxsect::Comp], cand: &[usize], taken: &dyn Fn(&Self, usize, usize, &Curve, f64, f64) -> R<bool>, out: &mut Vec<Section>) -> R<()> {
+    fn along_branches(&mut self, fa: usize, fb: usize, cs: &[crate::gxsect::Comp], cand: &[usize], taken: &dyn Fn(&Self, [usize; 2], usize, usize, &Curve, f64, f64) -> R<bool>, out: &mut Vec<Section>) -> R<()> {
         let g = self.g;
         let (sa, sb) = (&g[0].faces[fa].surf, &g[1].faces[fb].surf);
         let scale = self.scale;
         // Each vertex on the nearest branch: (place among the samples, vertex).
         let mut at: Vec<Vec<(f64, usize)>> = vec![Vec::new(); cs.len()];
-        for &v in cand {
+        // Where the surfaces touch inside both faces the curve crosses itself: a corner of the
+        // result that no edge gives.
+        let mut cand = cand.to_vec();
+        for c in cs.iter().filter(|c| !c.closed) {
+            for x in [&c.pts[0], &c.pts[c.pts.len() - 1]] {
+                let (na, nb) = (sa.normal(x.1[0], x.1[1]), sb.normal(x.2[0], x.2[1]));
+                if len(cross(na, nb)) < 1e-6 && !cand.iter().any(|&v| dist(self.v[v].p, x.0) <= self.slack(sa, sb, x.0)) && self.in_both(fa, fb, &mut std::iter::once(Ok(x.0)))? {
+                    let v = self.shared(x.0)?;
+                    cand.push(v);
+                }
+            }
+        }
+        for &v in &cand {
             let p = self.v[v].p;
             let mut best = (f64::INFINITY, 0, 0.0, 0.0);
             for (i, c) in cs.iter().enumerate() {
@@ -905,14 +1022,19 @@ impl<'a> Overlay<'a> {
                 note(|| format!("vertex {v} {p:?} on faces {fa}/{fb} is {:e} off their branches (step {:e})", best.0, best.3));
                 return Err("overlay: a vertex off the curve in which its faces meet".into());
             }
-            at[best.1].push((best.2, v));
             // A branch is given in parts where it leaves the box of parameters or crosses another:
             // the vertex can be the end of several.
             for (i, c) in cs.iter().enumerate() {
-                let near = |k: usize| dist(c.pts[k].0, p) <= self.slack(sa, sb, p);
+                let near = |k: usize| !c.closed && dist(c.pts[k].0, p) <= self.slack(sa, sb, p);
                 let last = c.pts.len() - 1;
-                if i != best.1 && !c.closed && (near(0) || near(last)) {
-                    at[i].push((if near(0) { 0.0 } else { last as f64 }, v));
+                if near(0) {
+                    at[i].push((0.0, v));
+                }
+                if near(last) {
+                    at[i].push((last as f64, v));
+                }
+                if i == best.1 && !near(0) && !near(last) {
+                    at[i].push((best.2, v));
                 }
             }
         }
@@ -952,7 +1074,7 @@ impl<'a> Overlay<'a> {
                 let mid = point(0.5 * (t0 + t1))?;
                 // Along an edge already there: by a short chord at the middle.
                 let chord = Curve::Line { p: mid, d: [1.0, 0.0, 0.0] };
-                if taken(self, v0, v1, &chord, 0.0, 0.0)? {
+                if taken(self, [fa, fb], v0, v1, &chord, 0.0, 0.0)? {
                     continue;
                 }
                 if !self.in_both(fa, fb, &mut PLACES.iter().map(|x| point(t0 + (t1 - t0) * x)))? {
@@ -963,13 +1085,15 @@ impl<'a> Overlay<'a> {
                     ps.push(c.pts[k % m].0);
                 }
                 ps.push(self.v[v1].p);
-                // No sample right beside another.
+                // No sample right beside another, nor within the reach of a corner known less well
+                // (it could lie behind it).
                 let step = 1e-6 * scale;
+                let [r0, r1] = [v0, v1].map(|v| step.max(10.0 * self.v[v].tol));
                 let last = ps.len() - 1;
                 let (p0, p1) = (ps[0], ps[last]);
                 let mut q = vec![p0];
                 for &p in &ps[1..last] {
-                    if dist(p, q[q.len() - 1]) > step && dist(p, p1) > step {
+                    if dist(p, q[q.len() - 1]) > step && dist(p, p0) > r0 && dist(p, p1) > r1 {
                         q.push(p);
                     }
                 }
@@ -996,6 +1120,10 @@ impl<'a> Overlay<'a> {
                         let Some(r) = surf_surf(sa, sb, sa.invert(m, None), sb.invert(m, None), m, unit(d), scale) else { break };
                         q.insert(i.max(j), r.2);
                     }
+                }
+                if crate::budget::env_on!("BZK_DEBUG_OVERLAY") {
+                    let n = q.len();
+                    eprintln!("samples {fa}/{fb} {t0} .. {t1}: {n}, first {:?} last {:?}", &q[..n.min(5)], &q[n.saturating_sub(5)..]);
                 }
                 let mut xs: Vec<XS> = Vec::new();
                 for k in 0..q.len() {
@@ -1026,6 +1154,12 @@ impl<'a> Overlay<'a> {
                 KEEP_SAMPLES.with(|k| k.set(false));
                 let x = x?;
                 out.push(Section { fa, fb, curve: x.curve, t0: 0.0, t1: x.t1, v0, v1, pc: Some((x.pa, x.pb)), tol: (1.5 * x.dev).max(1e-7) });
+                if crate::budget::env_on!("BZK_DEBUG_OVERLAY") {
+                    let x = out.last().unwrap();
+                    let n = 400;
+                    let turns = (1..n).filter(|&i| dot(x.curve.d1(x.t1 * i as f64 / n as f64).1, x.curve.d1(x.t1 * (i - 1) as f64 / n as f64).1) < 0.0).count();
+                    eprintln!("branch section {fa}/{fb} {t0} .. {t1}: vertex tolerances {:e} {:e}, turns back {turns}", self.v[v0].tol, self.v[v1].tol);
+                }
             }
         }
         Ok(())
@@ -1070,7 +1204,10 @@ impl<'a> Overlay<'a> {
                 if rays.is_none() {
                     *rays = Some(RayClass::new(o, self.scale).ok_or("overlay: no rays")?);
                 }
-                [0.5, 0.37, 0.71, 0.19, 0.86].iter().find_map(|&x| rays.as_ref().unwrap().inside_rays(at(x))).ok_or("overlay: a piece not classified")?
+                [0.5, 0.37, 0.71, 0.19, 0.86].iter().find_map(|&x| rays.as_ref().unwrap().inside_rays(at(x))).ok_or_else(|| {
+                    note(|| format!("not classified: solid {s} edge {} {:?} .. {:?}", p.e, at(0.0), at(1.0)));
+                    "overlay: a piece not classified"
+                })?
             };
             p.inside = Some(i);
             if let Some(r) = free {
@@ -1114,7 +1251,33 @@ impl<'a> Overlay<'a> {
                 let n = out_normal(&g.faces[f], s.invert(p, None));
                 if same(f)? { Ok(alike(n)) } else { by(out(f, n)) }
             }
-            Side::Edge(e) => {
+            Side::Edge(e, i) if self.round[o].contains_key(&i) => {
+                // The solid touches itself there: by the faces next to w round the edge.
+                let c = g.edges[e].curve.as_ref().ok_or("overlay: contact at a pole")?;
+                let te = unit(c.d1(near_curve(c, g.edges[e].t0, g.edges[e].t1, p).1).1);
+                let mut r: Vec<(f64, P3, P3, usize)> = Vec::new();
+                for &e in &self.round[o][&i] {
+                    let ed = &g.edges[e];
+                    let c = ed.curve.as_ref().ok_or("overlay: contact at a pole")?;
+                    let t = unit(c.d1(near_curve(c, ed.t0, ed.t1, p).1).1);
+                    for &(f, fw) in &self.ef[o][e] {
+                        let (wf, n) = into_face(g, f, p, t, fw);
+                        // From w on.
+                        r.push((dot(wf, cross(te, w)).atan2(dot(wf, w)).rem_euclid(TAU), wf, n, f));
+                    }
+                }
+                for x in &r {
+                    if dot(w, x.1) > 0.9 && same(x.3)? {
+                        return Ok(alike(x.2));
+                    }
+                }
+                let x = r.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                if x.0 < 1e-3 || r.iter().any(|y| y.0 > TAU - 1e-3 || (y.0 != x.0 && y.0 - x.0 < 1e-3)) {
+                    return Err("overlay: faces too flat to each other".into());
+                }
+                Ok(if dot(x.2, cross(te, x.1)) < 0.0 { Loc::Out } else { Loc::In })
+            }
+            Side::Edge(e, _) => {
                 let inc = &self.ef[o][e];
                 if inc.len() != 2 {
                     note(|| format!("edge {e} of solid {o} used by {inc:?}"));
@@ -1156,7 +1319,8 @@ impl<'a> Overlay<'a> {
 #[derive(Clone, Copy)]
 enum Side {
     Face(usize),
-    Edge(usize),
+    /// An edge, and the first piece in that place.
+    Edge(usize, usize),
 }
 
 /// A kept side of a piece on a face.
@@ -1181,9 +1345,12 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64) -> R<Vec
         return Err("overlay: off".into());
     }
     let mut o = Overlay::new(a, b, scale)?;
+    o.own_corners();
     o.corners()?;
     o.crossings()?;
+    o.missed_corners();
     let mut ps = [o.pieces(0)?, o.pieces(1)?];
+    o.doubles(&ps);
     o.contacts(&mut ps)?;
     let secs = o.sections(&ps)?;
     crate::budget::check("boolean")?;
@@ -1210,9 +1377,9 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
     let scale = o.scale;
     let (na, nb) = (ps[0].len(), ps[1].len());
     let id_of = |s: usize, i: usize| match (s, ps[s][i].along) {
-        (0, _) => i,
-        (_, Along::Piece(j)) => j,
-        _ => na + i,
+        (0, _) => o.first[0][i],
+        (_, Along::Piece(j)) => o.first[0][j],
+        _ => na + o.first[1][i],
     };
     let curve_of = |id: usize| -> (Option<&Curve>, f64, f64, usize, usize) {
         if id < na + nb {
@@ -1234,7 +1401,10 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
     for s in 0..2 {
         for (i, p) in ps[s].iter().enumerate() {
             if let Along::Face(f) = p.along {
-                across[1 - s][f].push((id_of(s, i), Side::Edge(p.e)));
+                if o.first[s][i] != i {
+                    continue;
+                }
+                across[1 - s][f].push((id_of(s, i), Side::Edge(p.e, i)));
             }
         }
     }
@@ -1273,7 +1443,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                     let side = match p.along {
                         Along::Nothing => None,
                         Along::Face(x) => Some(Side::Face(x)),
-                        Along::Piece(j) => Some(Side::Edge(ps[1 - s][j].e)),
+                        Along::Piece(j) => Some(Side::Edge(ps[1 - s][j].e, o.first[1 - s][j])),
                     };
                     let loc = match side {
                         None => if p.inside == Some(true) { Loc::In } else { Loc::Out },
@@ -1289,13 +1459,10 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                     };
                     // In the direction of the result edge.
                     let id = id_of(s, i);
-                    let along = match (s, p.along) {
-                        (1, Along::Piece(j)) => {
-                            let q = &ps[0][j];
-                            let ca = o.g[0].edges[q.e].curve.as_ref().unwrap();
-                            dot(ca.d1(near_curve(ca, q.t0, q.t1, m).1).1, d) > 0.0
-                        }
-                        _ => true,
+                    let along = id == if s == 0 { i } else { na + i } || {
+                        let (ca, a0, a1, ..) = curve_of(id);
+                        let ca = ca.ok_or("overlay: contact at a pole")?;
+                        dot(ca.d1(near_curve(ca, a0, a1, m).1).1, d) > 0.0
                     };
                     kept.push(Kept { s, f: fi, id, fw: fw == along, w, n: mul(n, turn), uv, copy: 0 });
                 }
@@ -1343,25 +1510,10 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
             return Err("overlay: a result edge used an odd number of times".into());
         }
         let t = unit(c.d1(0.5 * (t0 + t1)).1);
-        let x = kept[us[0]].w;
-        let y = cross(t, x);
-        let mut r: Vec<(f64, usize)> = us.iter().map(|&k| (dot(kept[k].w, y).atan2(dot(kept[k].w, x)).rem_euclid(TAU), k)).collect();
-        if let Some(a) = r.iter_mut().find(|a| a.1 == us[0]) {
-            a.0 = 0.0;
-        }
-        r.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let n = r.len();
-        if (0..n).any(|i| (r[(i + 1) % n].0 - r[i].0).rem_euclid(TAU).min((r[i].0 - r[(i + 1) % n].0).rem_euclid(TAU)) < 1e-4) {
-            return Err("overlay: parts of the result touch at a cusp".into());
-        }
-        let ahead = |k: usize| dot(kept[k].n, cross(t, kept[k].w)) < 0.0;
-        let pairs: Vec<(usize, usize)> = (0..n).filter(|&i| ahead(r[i].1)).map(|i| (r[i].1, r[(i + 1) % n].1)).collect();
-        if pairs.len() != n / 2 || pairs.iter().any(|p| ahead(p.1)) {
-            return Err("overlay: faces round an edge do not alternate".into());
-        }
+        let pairs = pairs_round_edge(t, &us.iter().map(|&k| (kept[k].w, kept[k].n)).collect::<Vec<_>>())?;
         for (i, p) in pairs.into_iter().enumerate() {
-            kept[p.0].copy = i;
-            kept[p.1].copy = i;
+            kept[us[p.0]].copy = i;
+            kept[us[p.1]].copy = i;
         }
     }
     // Vertices, edges, faces.
@@ -1478,4 +1630,59 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         return Err("boolean: missing face origin".into());
     }
     Ok((out, from))
+}
+
+/// Pairs the faces round an edge where parts of a solid touch, each with the next one across the
+/// solid between them. t: along the edge; per face the direction into it and its outward normal.
+fn pairs_round_edge(t: P3, us: &[(P3, P3)]) -> R<Vec<(usize, usize)>> {
+    let x = us[0].0;
+    let y = cross(t, x);
+    let mut r: Vec<(f64, usize)> = us.iter().enumerate().map(|(k, u)| (if k == 0 { 0.0 } else { dot(u.0, y).atan2(dot(u.0, x)).rem_euclid(TAU) }, k)).collect();
+    r.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let n = r.len();
+    if (0..n).any(|i| (r[(i + 1) % n].0 - r[i].0).rem_euclid(TAU).min((r[i].0 - r[(i + 1) % n].0).rem_euclid(TAU)) < 1e-4) {
+        return Err("overlay: parts of the result touch at a cusp".into());
+    }
+    let ahead = |k: usize| dot(us[k].1, cross(t, us[k].0)) < 0.0;
+    let pairs: Vec<(usize, usize)> = (0..n).filter(|&i| ahead(r[i].1)).map(|i| (r[i].1, r[(i + 1) % n].1)).collect();
+    if pairs.len() != n / 2 || pairs.iter().any(|p| ahead(p.1)) {
+        return Err("overlay: faces round an edge do not alternate".into());
+    }
+    Ok(pairs)
+}
+
+/// Gives each pair of faces round an edge that more than two use its own copy of the edge.
+pub(crate) fn split_touching_edges(g: &mut GBrep) -> R<()> {
+    let mut uses: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); g.edges.len()];
+    for (f, face) in g.faces.iter().enumerate() {
+        for (w, wire) in face.wires.iter().enumerate() {
+            for (k, x) in wire.iter().enumerate() {
+                uses[x.0].push((f, w, k));
+            }
+        }
+    }
+    for e in 0..uses.len() {
+        let us = &uses[e];
+        if us.len() <= 2 {
+            continue;
+        }
+        let Some(c) = &g.edges[e].curve else { return Err("overlay: contact at a pole".into()) };
+        if us.len() % 2 == 1 || (0..us.len()).any(|i| us[..i].iter().any(|x| x.0 == us[i].0)) {
+            return Err(format!("overlay: an edge used {} times", us.len()));
+        }
+        let (m, d) = c.d1(0.5 * (g.edges[e].t0 + g.edges[e].t1));
+        let t = unit(d);
+        let round: Vec<(P3, P3)> = us.iter().map(|&(f, w, k)| into_face(g, f, m, t, g.faces[f].wires[w][k].1)).collect();
+        for (a, b) in pairs_round_edge(t, &round)?.into_iter().skip(1) {
+            let mut copy = g.edges[e].clone();
+            copy.pcs.retain(|x| x.0 == us[a].0 || x.0 == us[b].0);
+            g.edges[e].pcs.retain(|x| x.0 != us[a].0 && x.0 != us[b].0);
+            g.edges.push(copy);
+            for k in [a, b] {
+                let (f, w, i) = us[k];
+                g.faces[f].wires[w][i].0 = g.edges.len() - 1;
+            }
+        }
+    }
+    Ok(())
 }

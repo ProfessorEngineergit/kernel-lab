@@ -5368,6 +5368,12 @@ fn range_sines<T>(u0: f64, u1: f64, us: &[f64], f: impl FnOnce(&[(f64, f64)]) ->
     })
 }
 
+thread_local! {
+    /// Whether an intersection may cross itself where the surfaces touch: its branches are then
+    /// cut there and all end in that point.
+    pub(crate) static NODES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f64)>, tau: f64, scale: f64) -> Option<Vec<Comp>> {
     let full = urange.is_none() && bx[2] - bx[0] > TAU - 1e-9;
     let (u0, u1) = match urange {
@@ -5418,6 +5424,15 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
     };
     // The quadratic's leading coefficient must keep its sign (else a root passes infinity).
     let n = 512;
+    let nodes_on = NODES.with(|x| x.get());
+    // No touching place at the start of a whole turn.
+    let (u0, u1) = if nodes_on && full && !linear {
+        let far = (0..8).map(|k| u0 + 0.1234 * k as f64).max_by(|&x, &y| disc(x).abs().min(disc(x + 0.02).abs()).min(disc(x - 0.02).abs()).total_cmp(&disc(y).abs().min(disc(y + 0.02).abs()).min(disc(y - 0.02).abs()))).unwrap();
+        (far, far + TAU)
+    } else {
+        (u0, u1)
+    };
+    let mut nodes: Vec<f64> = Vec::new();
     let us: Vec<f64> = (0..=n).map(|i| u0 + (u1 - u0) * i as f64 / n as f64).collect();
     let mut a_sign = 0.0;
     let mut a_zeros: Vec<f64> = Vec::new();
@@ -5526,6 +5541,37 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 if touch_far() && a != 0.0 && wt.is_finite() && (wt < w0 - m || wt > w1 + m) {
                     continue;
                 }
+                // The place itself, where the discriminant is level.
+                if nodes_on && a != 0.0 {
+                    let slope = |u: f64| {
+                        let (sn, cs) = u.sin_cos();
+                        let (s2, c2) = (2.0 * sn * cs, cs * cs - sn * sn);
+                        let e = |k: &[f64; 5]| -k[1] * sn + k[2] * cs - 2.0 * k[3] * s2 + 2.0 * k[4] * c2;
+                        let (a, b, c) = coef(u);
+                        2.0 * b * e(&fourier[1]) - 4.0 * (e(&fourier[0]) * c + a * e(&fourier[2]))
+                    };
+                    let (mut x0, mut x1) = (us[i - 1], us[i + 1]);
+                    let up = slope(x1) > 0.0;
+                    if (slope(x0) > 0.0) != up {
+                        while x1 - x0 > 1e-15 * (1.0 + x0.abs()) {
+                            let m = 0.5 * (x0 + x1);
+                            if m <= x0 || m >= x1 {
+                                break;
+                            }
+                            if (slope(m) > 0.0) == up { x1 = m } else { x0 = m }
+                        }
+                        let t = 0.5 * (x0 + x1);
+                        let (a, _, _) = coef(t);
+                        // How far apart the surfaces are there.
+                        if (disc(t) / (4.0 * a)).abs() <= 1e-11 * scale * scale.max(1.0) {
+                            // Elsewhere on that side they are apart: a point, no curve.
+                            if pos && nodes.last().is_none_or(|&l| t - l > 1e-9) {
+                                nodes.push(t);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if crate::budget::debug_on() {
                     let (a, b, _) = coef(xm);
                     eprintln!("ruling touch: u {xm} disc {dm:e} (scale {dscale:e}) w {} box w {w0}..{w1} u {u0}..{u1}", -b / (2.0 * a));
@@ -5573,6 +5619,25 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
         last.3 = first.3;
     } else if full && ivs.len() == 1 && ivs[0].0 == u0 && ivs[0].1 == u1 {
         wrap_all = true;
+    }
+    if !nodes.is_empty() {
+        if wrap_all {
+            let t = nodes[0];
+            ivs = vec![(t, t + TAU, false, false)];
+            wrap_all = false;
+        }
+        nodes.extend(nodes.clone().iter().map(|t| t + TAU));
+        let mut cut = Vec::new();
+        for &(s, e, st, et) in &ivs {
+            let mut at = s;
+            let mut turn = st;
+            for &t in nodes.iter().filter(|&&t| t > s + 1e-12 && t < e - 1e-12) {
+                cut.push((at, t, turn, false));
+                (at, turn) = (t, false);
+            }
+            cut.push((at, e, turn, et));
+        }
+        ivs = cut;
     }
     if crate::budget::debug_ruled() {
         eprintln!("ruled ivs: u {u0}..{u1} full {full} w {w0}..{w1} linear {linear}: {ivs:?} wrap_all {wrap_all}");
@@ -5634,7 +5699,8 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 let (a, b, _) = coef_sc(sn, cs);
                 a.abs() < 1e-12 && b != 0.0
             };
-            let (lo, hi) = match if at_zero { None } else { roots_sc(sn, cs) } {
+            let node = (u == s || u == e) && nodes.contains(&u);
+            let (lo, hi) = match if at_zero || node { None } else { roots_sc(sn, cs) } {
                 Some(x) => x,
                 None if at_zero => {
                     let (_, b, c) = coef_sc(sn, cs);
@@ -5644,7 +5710,7 @@ fn ruled_ssi_in(ra: &Surface, rb: &Surface, bx: [f64; 4], urange: Option<(f64, f
                 }
                 // The turn at an end of the range, its discriminant below zero by rounding: the
                 // double root. Without it the branch would end a step short of its tip.
-                None if tip_on() && !linear && (u == s || u == e) => {
+                None if (tip_on() || node) && !linear && (u == s || u == e) => {
                     let (a, b, _) = coef_sc(sn, cs);
                     let w = -b / (2.0 * a);
                     if !w.is_finite() {
@@ -6419,6 +6485,13 @@ pub(crate) enum Meet {
 }
 
 pub(crate) fn surfaces_meet<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), bb: (P3, P3), eps: f64, scale: f64) -> Result<Meet, String> {
+    let old = NODES.with(|x| x.replace(true));
+    let r = surfaces_meet_in(da, db, ba, bb, eps, scale);
+    NODES.with(|x| x.set(old));
+    r
+}
+
+fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), bb: (P3, P3), eps: f64, scale: f64) -> Result<Meet, String> {
     use Surface::*;
     let tau = 1e-9 * scale.max(1.0);
     let (sa, sb) = (da.s, db.s);
@@ -6494,7 +6567,16 @@ pub(crate) fn surfaces_meet<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P
             _ => 0.0,
         };
         let bx = if rmin > 1e-2 * scale || matches!(rs, Cyl(..)) { widened(cb, [rmin, 1.0], false) } else { pbox(dm.finest().ok_or("overlay: no parameter box")?) };
-        if let Some(cs) = ruled_ssi(rs, os, bx, Some(ob), tau, scale) {
+        // The frame's origin near the face: far from it the rulings' equation loses its digits.
+        let wm = 0.5 * (bx[1] + bx[3]);
+        let (near, off) = match if wm.abs() > 4.0 * (bx[3] - bx[1]) + 1e-3 * scale { shift_v(rs, wm) } else { None } {
+            Some(s) => (s, wm),
+            None => (rs.clone(), 0.0),
+        };
+        if let Some(mut cs) = ruled_ssi(&near, os, [bx[0], bx[1] - off, bx[2], bx[3] - off], Some(ob), tau, scale) {
+            for x in cs.iter_mut().flat_map(|c| c.pts.iter_mut()) {
+                x.1[1] += off;
+            }
             return Ok(swapped(cs, swap));
         }
     }

@@ -455,7 +455,48 @@ fn write_pcurve(s: &mut String, p: &PCurve, t0: f64, t1: f64) {
 }
 
 impl GBrep {
+    /// Vertex tolerances that cover the stretch in which two edges of a face leave the vertex as
+    /// good as in one line: up to there they are nearer to each other than either is known, and
+    /// which one is left of the other cannot be told.
+    fn corner_tolerances(&self) -> Vec<f64> {
+        const APART: f64 = 2e-9;
+        let mut tol: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();
+        for w in self.faces.iter().flat_map(|f| &f.wires) {
+            for (i, &(e0, f0)) in w.iter().enumerate() {
+                let (e1, f1) = w[(i + 1) % w.len()];
+                if e0 == e1 {
+                    continue;
+                }
+                let (a, b) = (&self.edges[e0], &self.edges[e1]);
+                let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
+                // Both from the vertex on.
+                let (ta, sa) = if f0 { (a.t1, a.t0 - a.t1) } else { (a.t0, a.t1 - a.t0) };
+                let (tb, sb) = if f1 { (b.t0, b.t1 - b.t0) } else { (b.t1, b.t0 - b.t1) };
+                let (da, db) = (mul(unit(ca.d1(ta).1), sa.signum()), mul(unit(cb.d1(tb).1), sb.signum()));
+                if dot(da, db) < 0.9999 {
+                    continue;
+                }
+                let v = if f0 { a.v1 } else { a.v0 };
+                let p = self.verts[v].p;
+                let (lo, hi) = (b.t0.min(b.t1), b.t0.max(b.t1));
+                let mut far = 0.0;
+                let mut x = 1e-7;
+                while x < 0.5 {
+                    let q = ca.at(ta + sa * x);
+                    if crate::gbool::near_curve(cb, lo, hi, q).0 > APART + a.tol.max(b.tol).min(1e-7) * 1e-2 {
+                        break;
+                    }
+                    far = dist(p, q);
+                    x *= 1.25;
+                }
+                tol[v] = tol[v].max(1.5 * far);
+            }
+        }
+        tol
+    }
+
     pub fn to_occt(&self) -> String {
+        let vtol = self.corner_tolerances();
         let nv = self.verts.len();
         let ne = self.edges.len();
         let nw: usize = self.faces.iter().map(|f| f.wires.len()).sum();
@@ -539,8 +580,8 @@ impl GBrep {
         }
         s.push_str("Triangulations 0\n\n");
         let _ = writeln!(s, "TShapes {}", total);
-        for v in &self.verts {
-            let _ = write!(s, "Ve\n{:e}\n{:e} {:e} {:e}\n0 0\n\n0101101\n*\n", v.tol, v.p[0], v.p[1], v.p[2]);
+        for (v, tol) in self.verts.iter().zip(&vtol) {
+            let _ = write!(s, "Ve\n{:e}\n{:e} {:e} {:e}\n0 0\n\n0101101\n*\n", tol, v.p[0], v.p[1], v.p[2]);
         }
         s.push_str(&et);
         let mut wi = 0;

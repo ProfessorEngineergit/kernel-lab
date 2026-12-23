@@ -202,7 +202,12 @@ fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     }
     match (as_g(a), as_g(b)) {
         (Ok(Some(x)), Ok(Some(y))) => boolean_short(&Shape::G(x), &Shape::G(y), op),
-        _ => r,
+        (x, y) => {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("as general solids: {:?} {:?}", x.err(), y.err());
+            }
+            r
+        }
     }
 }
 

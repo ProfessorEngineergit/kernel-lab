@@ -493,8 +493,6 @@ impl CBrep {
         for p in &self.verts {
             g.verts.push(GVert { p: *p, tol: TOL });
         }
-        // An edge joins two faces: a group that several pairs of faces share (parts of the solid
-        // that touch along a line) has no place here.
         for gr in &self.groups {
             let (st, dir, plen) = self.edge_param(gr);
             let curve = match gr.curve {
@@ -574,6 +572,11 @@ impl CBrep {
                 .collect();
             g.faces.push(GFace { surf: sf, rev: mirror, wires, tol: TOL });
         }
+        // An edge joins two faces: where parts of the solid touch along one, each has its own.
+        crate::gbool::split_touching_edges(&mut g)?;
+        // The same for vertices.
+        let second = g.second_fans();
+        g.split_fans(second);
         let (lo, hi) = crate::gprim::bbox(&g);
         crate::gbool::assemble(&mut g, 1e-3 * len(sub(hi, lo)))?;
         Ok(g)
