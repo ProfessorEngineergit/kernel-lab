@@ -2497,6 +2497,9 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             c.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
             for w in c.windows(2) {
                 if w[0].3 != w[1].2 {
+                    if crate::budget::debug_on() {
+                        eprintln!("crossings of side {s} edge {e}: {:?}", evv.values().filter(|x| x.side as usize == s && x.edge == e).map(|x| (x.t, x.face, x.p)).collect::<Vec<_>>());
+                    }
                     return Err("boolean: edge crossings do not alternate".into());
                 }
             }
@@ -4245,6 +4248,11 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     }
     // Every parameter curve within its edge's tolerance of the edge's curve (sampled).
     if pc_check() {
+        let (lo, hi) = out.verts.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(l, h), v| (std::array::from_fn(|k| l[k].min(v.p[k])), std::array::from_fn(|k| h[k].max(v.p[k]))));
+        // Between the samples an edge's tolerance was measured at it can lie a little farther
+        // from its face: the tolerance then covers that too.
+        let most = if out.verts.is_empty() || crate::budget::env_on!("BZK_NO_WIDER_TOL") { 0.0 } else { (1e-7 * dist(lo, hi)).min(1e-6).max(1e-8 * dist(lo, hi)) };
+        let mut wider: Vec<(usize, f64)> = Vec::new();
         for (e, ed) in out.edges.iter().enumerate() {
             let Some(c) = &ed.curve else { continue };
             for (fi, p1, p2) in &ed.pcs {
@@ -4256,13 +4264,22 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                         let uv = pc.at(t);
                         dev = dev.max(dist(c.at(t), sf.at(uv[0], uv[1])));
                     }
-                    if dev > 2.0 * ed.tol {
+                    if dev > 2.0 * ed.tol && dev <= most {
+                        wider.push((e, 1.2 * dev));
+                    } else if dev > 2.0 * ed.tol {
                         if crate::budget::debug_on() {
                             eprintln!("pcurve off: edge {e} face {fi} dev {dev:e} tol {:e} curve {c:?}", ed.tol);
                         }
                         return Err("boolean: a parameter curve leaves its edge".into());
                     }
                 }
+            }
+        }
+        for (e, t) in wider {
+            let ed = &mut out.edges[e];
+            ed.tol = ed.tol.max(t);
+            for v in [ed.v0, ed.v1] {
+                out.verts[v].tol = out.verts[v].tol.max(t);
             }
         }
     }

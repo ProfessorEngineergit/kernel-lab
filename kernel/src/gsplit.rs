@@ -1253,6 +1253,21 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
                         (0..2).any(|d| (q[d] - sp.q[d]).abs() > sp.reach[d])
                     })
                 });
+                // At a pole every u is the point: a branch belongs to the event of its own u there
+                // (each change of side around the pole is an event).
+                if !crate::budget::env_on!("BZK_NO_POLE_BRANCHES") {
+                    let pole = |s: &Spot| s.reach[0] > bx[1] - bx[0];
+                    for c in cs.iter_mut() {
+                        for end in 0..2 {
+                            let Some(k) = c.spots[end].filter(|&k| pole(&spots[k])) else { continue };
+                            let u = c.at(&field, if end == 0 { 0.0 } else { c.len() })[0];
+                            let v = spots[k].q[1];
+                            c.spots[end] = (0..spots.len())
+                                .filter(|&j| pole(&spots[j]) && (spots[j].q[1] - v).abs() <= spots[k].reach[1])
+                                .min_by(|&i, &j| (spots[i].q[0] - u).abs().total_cmp(&(spots[j].q[0] - u).abs()));
+                        }
+                    }
+                }
                 for (k, sp) in spots.iter().enumerate() {
                     if !cs.iter().any(|c| c.spots.contains(&Some(k))) {
                         continue;
@@ -1275,7 +1290,19 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
                                 Some(false) => {}
                                 // Along the boundary: a piece of it on the plane is no branch into the face.
                                 None if (0..=40).all(|j| near_on(c.at(&field, l * j as f64 / 40.0))) => {}
-                                None => return Err("split: a branch from a tangency runs along the boundary".into()),
+                                None => {
+                                    if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
+                                        eprintln!("tangency at {:?} (reach {:?}), margin {:e}, over {:?} {:?}", sp.q, sp.reach, dom.margin, dom.lo, dom.hi);
+                                        for c in &cs {
+                                            eprintln!("  chain {:?} -> {:?} length {} closed {} spots {:?}: {:?}", c.at(&field, 0.0), c.at(&field, c.len()), c.len(), c.closed, c.spots, (0..=8).map(|j| dom.at(c.at(&field, c.len() * j as f64 / 8.0), dom.moved)).collect::<Vec<_>>());
+                                        }
+                                        for e in events {
+                                            eprintln!("  event {} {} v {} {} uv {:?} {:?}", e.a, e.b, e.va, e.vb, e.uva, e.uvb);
+                                        }
+                                        eprintln!("  on {:?}", on.iter().map(|o| (o[0], o[o.len() - 1])).collect::<Vec<_>>());
+                                    }
+                                    return Err("split: a branch from a tangency runs along the boundary".into());
+                                }
                             }
                         }
                     }
@@ -1322,7 +1349,9 @@ fn traced_zero(f: &GFace, pl: &Pl, tau: f64, scale: f64, dom: &FaceDom, events: 
 /// The pieces of a degenerate edge at a cone's apex or a sphere's pole that lies on the plane:
 /// next to it h goes like a cos u + b sin u + c, so each stretch of u between its roots leaves the
 /// point to one side of the plane. None where that is not clear cut.
-fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, scale: f64) -> Option<Vec<Piece>> {
+///
+/// A root at an end of the edge is a seam that lies on the plane: no piece ends inside there.
+fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, tau: f64, scale: f64) -> Option<Vec<Piece>> {
     let ed = &g.edges[e];
     let f = g.faces.iter().find(|f| f.wires.iter().flatten().any(|x| x.0 == e))?;
     let fi = g.faces.iter().position(|x| std::ptr::eq(x, f))?;
@@ -1347,8 +1376,16 @@ fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, scale: f64) -> Option<Vec<Piece>> {
     if dv == 0.0 {
         return None;
     }
+    let far = dv;
     let dv = dv.signum() * 1e-3 * dv.abs().min(scale);
     let p0 = f.surf.at(qa[0], qa[1]);
+    let seam_on = |u: f64| {
+        !crate::budget::env_on!("BZK_NO_SEAM_ON_CUT") && (1..=8).all(|k| pl.h(f.surf.at(u, qa[1] + far * k as f64 / 8.0)).abs() <= tau)
+    };
+    // How far apart in u the surface keeps clear of the plane's tolerance.
+    let wide = (1..=8).map(|k| f.surf.d1(qa[0], qa[1] + far * k as f64 / 8.0)).map(|d| len(d.1)).fold(0.0, f64::max);
+    let ueps = (2.0 * tau / wide.max(1e-300)).clamp(1e-9, 1e-3);
+    let ends = [seam_on(qa[0].min(qb[0])), seam_on(qa[0].max(qb[0]))];
     let k = |u: f64| dot(sub(f.surf.at(u, qa[1] + dv), p0), pl.n);
     let (k0, k1, k2) = (k(0.0), k(0.5 * PI), k(PI));
     let c = 0.5 * (k0 + k2);
@@ -1366,7 +1403,12 @@ fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, scale: f64) -> Option<Vec<Piece>> {
         let (phi, w) = (b.atan2(a), (-c / r).acos());
         for z in [phi + w, phi - w] {
             let mut u = ulo + (z - ulo).rem_euclid(TAU);
+            // (A root just before the lower end is one turn on, just past the upper one.)
             while u < uhi {
+                if u - ulo < ueps && ends[0] || uhi - u < ueps && ends[1] {
+                    u += TAU;
+                    continue;
+                }
                 if u - ulo < 1e-9 || uhi - u < 1e-9 {
                     return None;
                 }
@@ -1413,7 +1455,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
         let Some(c) = &ed.curve else {
             let s = vcls[ed.v0];
             if s == 0 {
-                if let Some(ps) = apex_pieces(g, ei, &pl, scale) {
+                if let Some(ps) = apex_pieces(g, ei, &pl, tau, scale) {
                     pieces.push(ps);
                     continue;
                 }
@@ -1598,6 +1640,16 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
             };
             zero = traced_zero(f, &pl, tau, scale, &d, &events, [&on, &points], side, &mut found).inspect_err(|e| {
                 if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
+                    eprintln!("domain {:?} {:?} margin {:e} tau {tau:e}", d.lo, d.hi, d.margin);
+                    for it in &all {
+                        let ed = &g.edges[it.e];
+                        let (ta, tb) = (pieces[it.e][it.k].t0, pieces[it.e][it.k].t1);
+                        let hs: Vec<f64> = ed.curve.as_ref().map_or(vec![], |c| (0..=4).map(|k| pl.h(c.at(ta + (tb - ta) * k as f64 / 4.0))).collect());
+                        eprintln!("  item e{} k{} fw {} sign {} v {}->{} uv {:?} -> {:?} h {hs:?} tol {:.1e}", it.e, it.k, it.fw, it.sign, it.va, it.vb, it.uva, it.uvb, ed.tol);
+                    }
+                    for e in &events {
+                        eprintln!("  event {} {} v {} {} uv {:?} {:?}", e.a, e.b, e.va, e.vb, e.uva, e.uvb);
+                    }
                     eprintln!("face {fi} (boundary signs {:?}): {e}", all.iter().map(|it| it.sign).collect::<Vec<_>>());
                 }
             })?;
@@ -1923,6 +1975,16 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                     return Err("split: a boundary touches the plane off the intersection lines".into());
                 }
                 if plan.arcs.is_empty() && !lines.is_empty() && crossing {
+                    if crate::budget::env_on!("BZK_DEBUG_SPLIT") {
+                        eprintln!("face {fi} {:?} rev {} ur {ur:?} vr {vr:?} tau {tau:e} utol {utol:e}", f.surf, f.rev);
+                        for l in &lines { eprintln!("  line o {:?} d {:?} p {:?}", l.o, l.d, l.p); }
+                        for e in &events {
+                            eprintln!("  event a {} b {} v {} {} uv {:?} {:?} h {:e}", e.a, e.b, e.va, e.vb, e.uva, e.uvb, pl.h(vp[e.va].0));
+                        }
+                        for it in &all {
+                            eprintln!("  item e{} k{} sign {} v {}->{} uv {:?} -> {:?}", it.e, it.k, it.sign, it.va, it.vb, it.uva, it.uvb);
+                        }
+                    }
                     return Err("split: a face crosses without an intersection edge".into());
                 }
                 if all.iter().any(|it| it.sign == 0 && g.edges[it.e].curve.is_none()) {

@@ -320,6 +320,43 @@ fn a_tangency_at_a_vertex_or_along_an_edge_is_settled_by_the_height_beside_it() 
 }
 
 #[test]
+fn plane_along_the_seam_of_a_dome() {
+    // A cap whose pole and seam lie on the plane; the other way it cuts the cap off the seam.
+    let r = 5.0f64;
+    let ball = sphere_brep([0.; 3], Z, [1., 0., 0.], r);
+    let h = 1.5;
+    let dome = split_plane(&ball, [0., 0., r - h], Z).unwrap().1;
+    let cap = PI * h * h * (3. * r - h) / 3.;
+    for n in [[0., 1., 0.], [0., -1., 0.], [1., 0., 0.], [0.6, 0.8, 0.]] {
+        for g in [&dome, &ball] {
+            let v = if std::ptr::eq(g, &dome) { cap } else { 4. / 3. * PI * r * r * r };
+            let (a, b) = split_plane(g, [0.; 3], n).unwrap();
+            close(volume(&a).unwrap(), 0.5 * v, 1e-9, "below");
+            close(volume(&b).unwrap(), 0.5 * v, 1e-9, "above");
+            closed(&a);
+            closed(&b);
+        }
+    }
+}
+
+#[test]
+fn plane_through_the_pole_of_a_ball() {
+    // The section runs through the pole, where the surface's parameters collapse.
+    let r = 5.0f64;
+    let ball = sphere_brep([0.; 3], Z, [1., 0., 0.], r);
+    for (az, tilt) in [(0.7f64, 0.3f64), (2.0, 0.9), (4.4, 1.3), (5.5, 0.15)] {
+        let n = [tilt.sin() * az.cos(), tilt.sin() * az.sin(), tilt.cos()];
+        let (a, b) = split_plane(&ball, [0., 0., r], n).unwrap();
+        let h = r - r * tilt.cos();
+        let cap = PI * h * h * (3. * r - h) / 3.;
+        close(volume(&b).unwrap(), cap, 1e-6, "above");
+        close(volume(&a).unwrap(), 4. / 3. * PI * r * r * r - cap, 1e-6, "below");
+        closed(&a);
+        closed(&b);
+    }
+}
+
+#[test]
 fn plane_along_a_meridian_that_bounds_a_sphere_face() {
     // One eighth of a ball: the plane holds a flat side, the pole and a bounding meridian.
     let mut g = sphere_brep([0.; 3], Z, [1., 0., 0.], 1.);
