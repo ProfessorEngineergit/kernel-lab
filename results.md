@@ -4565,3 +4565,36 @@ Holdout (totals only, no case looked at):
 
 The step from dev2 (98 %) to the holdout (95 %) is mostly booleans, 12 holes and STEP. Drafts take as long as in OCCT over
 all cases, though 5x to 6x less in the mean: a few of them are very slow.
+
+## The two checks repaired, 2026-12-23
+
+Both apply to every kernel, both were agreed with the project owner.
+
+- **Blends follow their run.** The expected volume of a fillet or chamfer covered only the picked edges, though every
+  kernel goes on over edges that continue them smoothly. `gen-corpus.ts --blend-ranges` now follows such a run itself
+  (tangent within 1.4 mrad, faces continuing both faces, no other sharp edge joining), integrates the section along it
+  (Pappus where it bends) and gives as uncertainty only the ends of the run and faces curved across the edge. That is
+  mostly tighter than before: 0.11 instead of 0.86 in 890, where 7.774 was expected and 7.774 measured.
+  Picks, radii and all other cases are unchanged. From the stored volumes: bzk 106 -> 120 of 127 on dev, 80 -> 104 of 110 on
+  dev2, 82 -> 94 of 99 on holdout; OCCT 92 -> 117 of 135, 73 -> 101 of 120, 81 -> 97 of 109.
+- **It found real errors of ours** that the wide range had passed: in 163, 1744, 1832, 2679 and dev2 2196 bzk ends a
+  run early where OCCT follows it to the end, and OCCT has the expected volume. Ten passes were wrong.
+- **Finer meshes before a verdict.** A complaint of the check's mesh (not manifold, not oriented, self-intersections) was
+  confirmed at one eighth of the deflection; now also at 1/32 and 1/100. A solid that really crosses itself does so at any
+  deflection. A finer mesh has to be clean in every respect, which is stricter than before.
+
+### Splits: closure judged on both parts together
+
+Each part of a split was refused when its gaps moved the volume by 6e-6 of its box, though `check_partition` then measures what
+the gaps really cost. With 2e-5 there: dev2 543 and 3820 split-mid-z pass (both 6.4e-6 and 8.1e-6), nothing else
+changes in 412 splits. Without any limit, 4106 split-oblique (5.9e-5) comes out wrong, so the limit stays.
+
+### Faces told apart without a mesh, boundary checks by whole curves first
+
+- `gapart.rs`: two faces are apart if a plane of either one's frame, a cylinder's inside or nested radii separate them. Face
+  edits mesh only the pairs left over: 1.59x and 1.66x faster on 653 offset, remove and draft cases, no status changed.
+- Overlap of two removed parts of a blend by boxes first: concave blends 1.97x and 1.88x faster, no status changed.
+- Boundary crossings of rebuilt faces by runs of segments and whole curves with boxes first: booleans, splits and 12-hole
+  cuts 1.57x and 1.46x faster (part of it is a less loaded machine), no status changed. Booleans now 17.7x and 16.7x over OCCT
+  (geometric mean), 20.8x and 22.0x in total time, on dev and dev2.
+
