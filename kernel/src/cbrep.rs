@@ -484,6 +484,101 @@ impl CBrep {
         }
     }
 
+    /// The same solid as a general B-rep, its shells sorted into solids and voids there.
+    pub fn to_general(&self) -> Result<crate::gbrep::GBrep, String> {
+        use crate::gbrep::{GBrep, GEdge, GFace, GVert};
+        use crate::geom::{Ax, Curve as C3, PCurve, Surface};
+        const TOL: f64 = 1e-7;
+        let mut g = GBrep::default();
+        for p in &self.verts {
+            g.verts.push(GVert { p: *p, tol: TOL });
+        }
+        // An edge joins two faces: a group that several pairs of faces share (parts of the solid
+        // that touch along a line) has no place here.
+        for gr in &self.groups {
+            let (st, dir, plen) = self.edge_param(gr);
+            let curve = match gr.curve {
+                Curve::Line => Some(C3::Line { p: st, d: dir }),
+                Curve::Circle { c, n, r, .. } => Some(C3::Circle { ax: Ax { o: c, z: n, x: dir, y: cross(n, dir) }, r }),
+                Curve::Degenerate => None,
+            };
+            g.edges.push(GEdge { curve, t0: 0.0, t1: plen, v0: gr.s as usize, v1: gr.e as usize, tol: TOL, pcs: Vec::new() });
+        }
+        for (fi, (surf, loops)) in self.faces.iter().enumerate() {
+            // The frame as given can be left-handed (its normal then points as the solid's does):
+            // mirrored in u to a right-handed one, the face reversed.
+            let (sf, mirror) = match *surf {
+                Surf::Plane { n, d } => {
+                    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                    (Surface::Plane(Ax::new(mul(n, -d), n, Some(unit(cross(helper, n))))), false)
+                }
+                Surf::Cyl { .. } | Surf::Elem { .. } => {
+                    let (kind, o, z, x, y, p0, p1) = match *surf {
+                        Surf::Elem { kind, o, z, x, y, p0, p1 } => (kind, o, z, x, y, p0, p1),
+                        Surf::Cyl { r, .. } => {
+                            let (o, _, z, x, y) = cyl_frame(surf);
+                            (2, o, z, x, y, r, 0.0)
+                        }
+                        Surf::Plane { .. } => unreachable!(),
+                    };
+                    let left = dot(cross(z, x), y) < 0.0;
+                    let ax = Ax { o, z, x, y: if left { mul(y, -1.0) } else { y } };
+                    let sf = match kind {
+                        2 => Surface::Cyl(ax, p0),
+                        3 => Surface::Cone(ax, p0, p1),
+                        4 => Surface::Sphere(ax, p0),
+                        _ => Surface::Torus(ax, p0, p1),
+                    };
+                    (sf, left)
+                }
+            };
+            let turn = |(o, d): Uv| -> PCurve {
+                if mirror { PCurve::Line { o: [TAU - o[0], o[1]], d: [-d[0], d[1]] } } else { PCurve::Line { o, d } }
+            };
+            // Parameter lines in the edge's direction, per edge and direction of use.
+            let mut lines: Vec<(usize, bool, PCurve)> = Vec::new();
+            if !matches!(surf, Surf::Plane { .. }) {
+                for (li, l) in loops.iter().enumerate() {
+                    for (k, &(e, f)) in l.iter().enumerate() {
+                        let gr = &self.groups[e];
+                        let (_, _, plen) = self.edge_param(gr);
+                        let uv = match surf {
+                            Surf::Elem { .. } => {
+                                let (o, d) = self.uvs[fi][li].get(k).copied().flatten().ok_or("an edge without its parameter line")?;
+                                if f { (o, d) } else { ([o[0] + plen * d[0], o[1] + plen * d[1]], [-d[0], -d[1]]) }
+                            }
+                            _ if l.iter().filter(|x| x.0 == e).count() == 2 => {
+                                // A seam: on the side where the edge before it ends.
+                                let (pg, pf) = l[(k + l.len() - 1) % l.len()];
+                                let (o, d) = self.pcurve(&self.groups[pg], surf, None);
+                                let u = o[0] + if pf { d[0] * self.edge_param(&self.groups[pg]).2 } else { 0.0 };
+                                self.pcurve(gr, surf, Some(if (u - TAU).abs() < u.abs() { TAU } else { 0.0 }))
+                            }
+                            _ => self.pcurve(gr, surf, None),
+                        };
+                        lines.push((e, f != mirror, turn(uv)));
+                    }
+                }
+            }
+            for i in 0..lines.len() {
+                let (e, f, pc) = lines[i].clone();
+                match lines.iter().find(|x| x.0 == e && x.1 != f) {
+                    None => g.edges[e].pcs.push((fi, pc, None)),
+                    Some(o) if f => g.edges[e].pcs.push((fi, pc, Some(o.2.clone()))),
+                    Some(_) => {}
+                }
+            }
+            let wires = loops
+                .iter()
+                .map(|l| if mirror { l.iter().rev().map(|&(e, f)| (e, !f)).collect() } else { l.clone() })
+                .collect();
+            g.faces.push(GFace { surf: sf, rev: mirror, wires, tol: TOL });
+        }
+        let (lo, hi) = crate::gprim::bbox(&g);
+        crate::gbool::assemble(&mut g, 1e-3 * len(sub(hi, lo)))?;
+        Ok(g)
+    }
+
     /// OCCT BREP text ("CASCADE Topology V1").
     pub fn to_occt(&self) -> String {
         let mut shell_of = vec![0usize; self.faces.len()];

@@ -33,6 +33,7 @@ fn refused_at(t0: Instant, e: Fail) -> Fail {
     e
 }
 
+#[derive(Debug)]
 enum Fail {
     Unsupported(String),
     Error(String),
@@ -184,7 +185,23 @@ fn as_poly(s: &Shape) -> Result<Option<Solid>, Fail> {
     }
 }
 
+/// A boolean by the short ways for polyhedra, prisms and turned solids where they apply, else (or
+/// where one of them fails) by the general one.
 fn boolean_shapes(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
+    let r = boolean_short(a, b, op);
+    if r.is_ok() || std::env::var_os("BZK_NO_PRIM_G").is_some() || matches!((a, b), (Shape::G(_), Shape::G(_))) {
+        return r;
+    }
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        eprintln!("short boolean: {:?}", r.as_ref().err());
+    }
+    match (as_g(a), as_g(b)) {
+        (Ok(Some(x)), Ok(Some(y))) => boolean_short(&Shape::G(x), &Shape::G(y), op),
+        _ => r,
+    }
+}
+
+fn boolean_short(a: &Shape, b: &Shape, op: Op) -> Result<Shape, Fail> {
     let rule = match op { Op::Fuse => Rule::Union, Op::Cut => Rule::Difference, Op::Common => Rule::Intersect };
     if let (Shape::Poly(x), Shape::Poly(y)) = (a, b) {
         return Ok(Shape::Poly(finish(boolean(x, y, op))?));
@@ -282,10 +299,17 @@ fn as_g(s: &Shape) -> Result<Option<bzk::gbrep::GBrep>, Fail> {
                     }
                 }
             }
-            Ok(None)
+            general(&p.faces()?).map(Some)
         }
+        Shape::Prism(p) => general(&p.faces()?).map(Some),
+        Shape::Lathe(l) => general(&l.faces()?).map(Some),
         _ => Ok(None),
     }
+}
+
+/// Faces of a prism or a turned solid as a general B-rep.
+fn general(f: &[cbrep::CFace]) -> Result<bzk::gbrep::GBrep, Fail> {
+    cbrep::assemble(f)?.to_general().map_err(Fail::Unsupported)
 }
 
 /// None when the parts' volume (boundary integrals) matches the input's within `rel` of the sum
