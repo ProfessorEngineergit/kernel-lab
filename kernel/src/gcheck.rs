@@ -323,7 +323,13 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
         // a reference point outside the box along the area vector.
         Closure::Split => dot(area.map(f64::abs), [x, y, z]),
     };
-    (area, shift > 6e-6 * x * y * z)
+    // What a split's gaps really cost is measured on both parts together (`check_partition`);
+    // here only what is open by much more is refused.
+    let limit = match mode {
+        Closure::Import => 6e-6,
+        Closure::Split => 2e-5,
+    };
+    (area, shift > limit * x * y * z)
 }
 
 #[test]
