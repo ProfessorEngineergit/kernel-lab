@@ -560,7 +560,15 @@ fn free_wall(h: &Hollow, f: usize) -> R<Sheet> {
     if [(0, b.s.uperiod()), (1, b.s.vperiod())].iter().any(|&(k, p)| p.is_some_and(|p| rg[k][1] - rg[k][0] > 0.95 * p)) {
         return Err("shell: a free-form wall that goes all the way round".into());
     }
-    Ok(Sheet { surf: offset_any(&b.s, rg, d, 1e-9 * h.scale)?, core: Core::Moved(b.clone(), d) })
+    let sh = Sheet { surf: offset_any(&b.s, rg, d, 1e-9 * h.scale)?, core: Core::Moved(b.clone(), d) };
+    if debug() {
+        let v = 0.5 * (rg[1][0] + rg[1][1]);
+        let mut w = (0.0f64, 0.0);
+        for k in 0..=3000 { let u = rg[0][0] + (rg[0][1] - rg[0][0]) * k as f64 / 3000.0; let e = sh.dist(sh.surf.at(u, v)).abs(); if e > w.0 { w = (e, u) } }
+        eprintln!("ZZ f{f} rg {rg:?} worst {w:?}");
+        for k in 0..3 { let u = -0.022 + 0.0005 * k as f64; let p = sh.surf.at(u, v); let q = b.invert(p); let n = b.nearest(p); let x = b.s.invert(p, Some(n)); eprintln!("ZZ {u:.4} foot {q:?} net {n:?} from it {x:?} {:?} d1 {:?} d {d}", crate::gshell_free::distance(&b.s, p, Some(n)), b.s.d1(x[0], x[1])); }
+    }
+    Ok(sh)
 }
 
 /// The hollow's walls.
@@ -1141,6 +1149,9 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
     let mut clean: Vec<P3> = Vec::new();
     for (ci, x) in cs.iter().enumerate() {
         let speed = pace(x);
+        if asked(ws, x.w) {
+            eprintln!("curve {:?} closed {} stops {:?}: {:?}", x.join, x.closed, x.stops, [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| x.c.at(x.s.0 + (x.s.1 - x.s.0) * k)));
+        }
         // Nowhere far enough from the kept faces: the gap changes by no more than the way gone.
         let l = (x.s.1 - x.s.0) * if let Curve::Ellipse { a, .. } = &x.c { *a } else { speed };
         let m = (l / (0.5 * h.t)).ceil().clamp(16.0, 256.0);
@@ -1194,9 +1205,16 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                 continue;
             }
             grazed.extend(zero(&|p| w.sh.dist(p)).into_iter().map(|t| (k, t)));
+            if asked(ws, x.w) {
+                grazed.iter().filter(|g| g.0 == k).for_each(|g| eprintln!("{:?} cuts at {} off {:e}", w.of, g.1, w.sh.dist(x.c.at(g.1))));
+            }
         }
         for &k in &x.w {
             for s in &ws[k].ends {
+                if asked(ws, x.w) {
+                    let r = match s { End::On(s) => zero(&|p| sdist(s, p).unwrap()), _ => vec![] };
+                    eprintln!("end of {:?} {} at {r:?}", ws[k].of, match s { End::On(s) => format!("{s:?}"), End::Edge { e, f } => format!("e{e} f{f}") });
+                }
                 match s {
                     End::On(s) => on(s, &mut at),
                     End::Edge { e, f } => {
@@ -1238,6 +1256,13 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
         clean.extend(at.iter().filter(|x| x.1.is_none()).map(|&(t, _)| x.c.at(t)));
         all.push((ci, at));
     }
+    let place = |places: &mut Vec<P3>, p: P3| {
+        places.iter().position(|&q| dist(p, q) <= merge).unwrap_or_else(|| {
+            places.push(p);
+            places.len() - 1
+        })
+    };
+    let mut maybe: Vec<(usize, f64, f64)> = Vec::new();
     for (ci, mut at) in all {
         let x = &cs[ci];
         let speed = pace(x);
@@ -1252,6 +1277,11 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
             });
             if let Some((_, t)) = better.min_by(|a, b| a.0.total_cmp(&b.0)) {
                 *r = t;
+            }
+        }
+        if asked(ws, x.w) {
+            for (t, k) in &at {
+                eprintln!("cut of {:?} at {t} {:.6?} by {:?}", x.join, x.c.at(*t), k.map(|k| ws[k].of));
             }
         }
         let mut at: Vec<f64> = at.into_iter().map(|x| x.0).collect();
@@ -1283,8 +1313,12 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
             if (b - a) * speed <= merge {
                 continue;
             }
+            let runs = !x.closed && (a == x.s.0 && !x.stops[0] || b == x.s.1 && !x.stops[1]);
             let q = [0.5, 0.29, 0.77].map(|k| h.kept(ws, x, x.c.at(a + (b - a) * k), slack));
             let [Some(g0), Some(g1), Some(g2)] = q else {
+                if !runs && [0.5, 0.29, 0.77].iter().all(|k| h.kept(ws, x, x.c.at(a + (b - a) * k), 8.0 * slack).is_some()) {
+                    maybe.push((ci, a, b));
+                }
                 if (q != [None; 3] || x.w.iter().any(|&w| matches!(ws[w].of, Of::Rib(_)))) && debug() || asked(ws, x.w) {
                     eprintln!("part of {:?} {:?} {:?} kept {q:?}: {:?} .. {:?}", ws[x.w[0]].of, ws[x.w[1]].of, x.join, x.c.at(a), x.c.at(b));
                     for k in [0.5, 0.29, 0.77] {
@@ -1299,25 +1333,26 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                 if debug() {
                     eprintln!("a third wall along {:?} {:?} {:?}: {:?} .. {:?}", ws[x.w[0]].of, ws[x.w[1]].of, x.join, x.c.at(a), x.c.at(b));
                 }
+                if !runs {
+                    maybe.push((ci, a, b));
+                }
                 continue;
             }
-            if !x.closed && (a == x.s.0 && !x.stops[0] || b == x.s.1 && !x.stops[1]) {
+            if runs {
                 if debug() {
                     eprintln!("runs away: {:?} {:?} {:?}: {:?} .. {:?}", ws[x.w[0]].of, ws[x.w[1]].of, x.join, x.c.at(a), x.c.at(b));
                 }
                 return Err("shell: a wall runs away".into());
             }
-            let mut place = |p: P3| {
-                let k = places.iter().position(|&q| dist(p, q) <= merge).unwrap_or_else(|| {
-                    places.push(p);
-                    places.len() - 1
-                });
-                k
-            };
-            let v = [place(x.c.at(a)), place(x.c.at(b))];
+            let v = [place(&mut places, x.c.at(a)), place(&mut places, x.c.at(b))];
             out.push(Part { c: ci, s: (a, b), v: Some(v), gap: g0.min(g1).min(g2) });
         }
     }
+    for (c, a, b) in maybe {
+        let v = [place(&mut places, cs[c].c.at(a)), place(&mut places, cs[c].c.at(b))];
+        out.push(Part { c, s: (a, b), v: Some(v), gap: f64::NAN });
+    }
+    settle(h, ws, cs, &mut out);
     // Where a curve leaves a wall it touched, a short part beside the touch still counts as clear.
     // It leads nowhere.
     while let Some(k) = (0..out.len()).find(|&k| {
@@ -1344,6 +1379,86 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
         }
     }
     Ok((out, places))
+}
+
+/// Where a third wall runs along a curve closer than corners are told apart, the look beside it
+/// does not say whether the part is there or the ones along the third wall are. But every wall's
+/// boundary closes: at each corner an even number of its parts end. Parts in doubt (those not
+/// taken have no gap) are taken or left as that asks, with as few changes as will do.
+fn settle(h: &Hollow, ws: &[Wall], cs: &[Cand], out: &mut Vec<Part>) {
+    let taken = |p: &Part| !p.gap.is_nan();
+    // One equation for each corner of each wall.
+    let mut row: std::collections::HashMap<(usize, usize), usize> = Default::default();
+    let mut odd: Vec<bool> = Vec::new();
+    let mut ends: Vec<Vec<usize>> = Vec::new();
+    for p in out.iter() {
+        let mut rows = Vec::new();
+        for (w, v) in cs[p.c].w.iter().flat_map(|&w| p.v.iter().flatten().map(move |&v| (w, v))) {
+            let r = *row.entry((w, v)).or_insert_with(|| { odd.push(false); odd.len() - 1 });
+            odd[r] ^= taken(p);
+            rows.push(r);
+        }
+        ends.push(rows);
+    }
+    let done = |out: &mut Vec<Part>| out.retain(taken);
+    if std::env::var_os("BZK_NO_SHELL_SETTLE").is_some() || !odd.iter().any(|&x| x) {
+        return done(out);
+    }
+    let doubt: Vec<usize> = (0..out.len()).filter(|&k| {
+        let p = &out[k];
+        p.v.is_some_and(|v| v[0] != v[1]) && (!taken(p) || p.gap < -1e-3 * h.near || (p.s.1 - p.s.0) * pace(&cs[p.c]) < 0.03 * h.t)
+    }).collect();
+    // By elimination: the columns are the parts in doubt, the last one what is odd now.
+    let n = doubt.len();
+    let mut m: Vec<Vec<bool>> = odd.iter().map(|&x| { let mut r = vec![false; n + 1]; r[n] = x; r }).collect();
+    for (j, &k) in doubt.iter().enumerate() {
+        ends[k].iter().for_each(|&r| m[r][j] ^= true);
+    }
+    let mut lead: Vec<usize> = Vec::new();
+    for j in 0..n {
+        let r = lead.len();
+        let Some(i) = (r..m.len()).find(|&i| m[i][j]) else { continue };
+        m.swap(r, i);
+        let top = m[r].clone();
+        for (i, x) in m.iter_mut().enumerate() {
+            if i != r && x[j] {
+                x.iter_mut().zip(&top).for_each(|(a, b)| *a ^= b);
+            }
+        }
+        lead.push(j);
+    }
+    let free: Vec<usize> = (0..n).filter(|j| !lead.contains(j)).collect();
+    let solved = m[lead.len()..].iter().all(|r| !r[n]);
+    if debug() {
+        eprintln!("{} corners odd, {n} parts in doubt, {} free, solved {solved}", odd.iter().filter(|x| **x).count(), free.len());
+        for &k in &doubt {
+            let (p, x) = (&out[k], &cs[out[k].c]);
+            eprintln!("  doubt {k} taken {} {:?} {:?} {:?} corners {:?} {:.6?} .. {:.6?}", taken(p), ws[x.w[0]].of, ws[x.w[1]].of, x.join, p.v.unwrap(), x.c.at(p.s.0), x.c.at(p.s.1));
+        }
+    }
+    if !solved || free.len() > 12 {
+        return done(out);
+    }
+    let mut best: Option<(usize, Vec<bool>)> = None;
+    let mut even = false;
+    for bits in 0..1usize << free.len() {
+        let mut flip = vec![false; n];
+        free.iter().enumerate().for_each(|(i, &j)| flip[j] = bits >> i & 1 == 1);
+        for (r, &j) in lead.iter().enumerate() {
+            flip[j] = free.iter().fold(m[r][n], |x, &f| x ^ (m[r][f] && flip[f]));
+        }
+        let k = flip.iter().filter(|x| **x).count();
+        even = best.as_ref().is_some_and(|b| b.0 == k) || even && best.as_ref().is_some_and(|b| b.0 <= k);
+        if best.as_ref().is_none_or(|b| k < b.0) {
+            best = Some((k, flip));
+        }
+    }
+    let Some((_, flip)) = best.filter(|_| !even) else { return done(out) };
+    for (&k, &flip) in doubt.iter().zip(&flip) {
+        // What is taken now is in doubt no longer.
+        out[k].gap = if taken(&out[k]) != flip { 0.0 } else { f64::NAN };
+    }
+    done(out)
 }
 
 /// A cut where no other curve's part ends is none.

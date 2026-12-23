@@ -494,8 +494,12 @@ pub(crate) fn trace(sa: &Sheet, sb: &Sheet, bx: &[P3; 2], tol: f64, scale: f64, 
             run.push(s);
         }
         let mut xs: Vec<crate::gbool::XS> = Vec::with_capacity(run.len());
-        for &k in &run {
+        for (i, &k) in run.iter().enumerate() {
             let mut q = point(k);
+            // (A closed line ends where it began, whatever lies close before that.)
+            if closed && i + 1 == run.len() && xs.len() > 1 && dist(xs[xs.len() - 1].p, xs[0].p) < 10.0 * tol {
+                xs.pop();
+            }
             let last = xs.last().copied();
             if let Some(l) = &last {
                 for (i, r) in [ur, vr].into_iter().enumerate() {
@@ -573,10 +577,19 @@ pub(crate) fn trace(sa: &Sheet, sb: &Sheet, bx: &[P3; 2], tol: f64, scale: f64, 
                 xs[k].d = mul(unit(w), if dot(w, way) < 0.0 { -1.0 } else { 1.0 });
             }
             let (n, ends) = (xs.len(), [xs[0].p, xs[xs.len() - 1].p]);
-            let x = match crate::gbool::build_edge(a, b, xs, 1e-7_f64.max(1e-10 * scale).min(tol), scale) {
+            let fit = 1e-7_f64.max(1e-10 * scale).min(tol);
+            let first = if touch[0] { lead(a, b, &mut xs, fit, scale) } else { None };
+            xs.reverse();
+            let last = if touch[1] { lead(a, b, &mut xs, fit, scale) } else { None };
+            xs.reverse();
+            let edge = crate::gbool::build_edge(a, b, xs, fit, scale).map(|x| {
+                let x = first.into_iter().fold(x, |x, p| lengthen(x, p, true, a, b));
+                last.into_iter().fold(x, |x, p| lengthen(x, p, false, a, b))
+            });
+            let x = match edge {
                 Ok(x) if x.dev <= 4.0 * tol => x,
                 Ok(x) => {
-                    say(&format!("off {:e}", x.dev));
+                    say(&format!("off {:e}: {n} points {ends:?}", x.dev));
                     continue;
                 }
                 Err(e) => {
@@ -588,6 +601,68 @@ pub(crate) fn trace(sa: &Sheet, sb: &Sheet, bx: &[P3; 2], tol: f64, scale: f64, 
         }
     }
     Some(out)
+}
+
+/// Takes the first piece off a line that starts where the surfaces touch: so near to that point
+/// they are no longer told apart, and no point of both is found by Newton's method. The piece is
+/// made as short as it takes to lie on both, and is given back with its two ends (their
+/// directions along the line; the line's own is turned where it was reversed).
+fn lead(a: &Surface, b: &Surface, xs: &mut Vec<crate::gbool::XS>, tol: f64, scale: f64) -> Option<[crate::gbool::XS; 2]> {
+    use crate::gbool::{XS, hermite2, hermite3, surf_surf};
+    let turn = if dot(xs[0].d, sub(xs[1].p, xs[0].p)) < 0.0 { -1.0 } else { 1.0 };
+    let o = XS { d: mul(xs[0].d, turn), ..xs[0] };
+    for _ in 0..24 {
+        let z = XS { d: mul(xs[1].d, turn), ..xs[1] };
+        let h = dist(o.p, z.p);
+        let (oa, za, ob, zb) = (crate::gbool::duv(a, o.ua, o.d), crate::gbool::duv(a, z.ua, z.d), crate::gbool::duv(b, o.ub, o.d), crate::gbool::duv(b, z.ub, z.d));
+        let on = |s: f64| (hermite3(o.p, o.d, z.p, z.d, h, s), hermite2(o.ua, oa, z.ua, za, h, s), hermite2(o.ub, ob, z.ub, zb, h, s));
+        if (1..8).all(|k| {
+            let (p, ua, ub) = on(k as f64 / 8.0);
+            dist(p, a.at(ua[0], ua[1])).max(dist(p, b.at(ub[0], ub[1]))) <= tol
+        }) {
+            if xs.len() < 3 {
+                return None;
+            }
+            xs.remove(0);
+            return Some([o, z]);
+        }
+        let (p, ua, ub) = on(0.5);
+        let (ua, ub, p) = surf_surf(a, b, ua, ub, p, unit(sub(z.p, o.p)), scale)?;
+        let w = cross(unit(a.normal(ua[0], ua[1])), unit(b.normal(ub[0], ub[1])));
+        let d = mul(unit(w), if dot(w, sub(z.p, o.p)) * turn < 0.0 { -1.0 } else { 1.0 });
+        xs.insert(1, XS { p, ua, ub, d });
+    }
+    None
+}
+
+/// An edge longer by a piece before its start (given from its far end on) or after its end.
+fn lengthen(x: crate::gbool::XEdge, [o, z]: [crate::gbool::XS; 2], front: bool, a: &Surface, b: &Surface) -> crate::gbool::XEdge {
+    let (PCurve::Spline { knots, poles: pa }, PCurve::Spline { poles: pb, .. }, Curve::Nurbs(c)) = (&x.pa, &x.pb, &x.curve) else { return x };
+    let h = dist(o.p, z.p);
+    // The middle poles of the piece, seen from the point of touch.
+    let inner = |s: &Surface, u: P2, v: P2| {
+        let (d, e) = (crate::gbool::duv(s, u, o.d), crate::gbool::duv(s, v, z.d));
+        [[u[0] + d[0] * h / 3.0, u[1] + d[1] * h / 3.0], [v[0] - e[0] * h / 3.0, v[1] - e[1] * h / 3.0]]
+    };
+    let (ia, ib) = (inner(a, o.ua, z.ua), inner(b, o.ub, z.ub));
+    let ip = [madd(o.p, o.d, h / 3.0), madd(z.p, z.d, -h / 3.0)];
+    let p3 = c.pw.iter().map(|q| [q[0], q[1], q[2]]);
+    fn put<T: Copy>(front: bool, x: impl Iterator<Item = T>, end: T, i: [T; 2]) -> Vec<T> {
+        if front { [end, i[0], i[1]].into_iter().chain(x).collect() } else { x.chain([i[1], i[0], end]).collect() }
+    }
+    let ts: Vec<f64> = if front { std::iter::once(0.0).chain(knots.iter().map(|t| t + h)).collect() } else { knots.iter().copied().chain([x.t1 + h]).collect() };
+    // (The curve's own poles leave out the points between pieces.)
+    let mut p3: Vec<P3> = put(front, p3, o.p, ip);
+    p3.remove(if front { 3 } else { p3.len() - 4 });
+    let n = ts.len() - 1;
+    let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+    crate::gbool::XEdge {
+        curve: Curve::Nurbs(Box::new(Nurbs::new(3, &p3, None, &ts, &mults))),
+        t1: ts[n],
+        pa: PCurve::Spline { knots: ts.clone(), poles: put(front, pa.iter().copied(), o.ua, ia) },
+        pb: PCurve::Spline { knots: ts, poles: put(front, pb.iter().copied(), o.ub, ib) },
+        dev: x.dev,
+    }
 }
 
 /// The stretches of a line that lie on the second wall itself: a fitted one ends, though the

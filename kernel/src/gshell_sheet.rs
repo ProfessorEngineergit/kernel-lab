@@ -116,11 +116,14 @@ impl Base {
                 slow = [slow[0].min(len(a)), slow[1].min(len(b))];
             }
         }
-        [(0, du), (1, dv)].map(|(k, d)| {
+        // (One that closes on itself has no ends: it goes on past its seam.)
+        [(0, du, self.s.uperiod()), (1, dv, self.s.vperiod())].map(|(k, d, round)| {
+            let d = if round.is_some() { [f64::NEG_INFINITY, f64::INFINITY] } else { d };
             let m = (by / slow[k]).min(0.25 * (hi[k] - lo[k]));
             [(lo[k] - m).max(d[0]), (hi[k] + m).min(d[1])]
         })
     }
+    pub(crate) fn nearest(&self, p: P3) -> P2 { self.net.as_ref().unwrap().nearest(p) }
     pub(crate) fn invert(&self, p: P3) -> P2 {
         self.s.invert(p, self.net.as_ref().map(|n| n.nearest(p)))
     }

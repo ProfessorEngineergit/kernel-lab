@@ -235,6 +235,19 @@ pub(crate) fn offset_any(s: &Surface, rg: [[f64; 2]; 2], d: f64, tol: f64) -> R<
     } else {
         breaks(s)?
     };
+    // Past the seam of a closed one the same places come again.
+    let [bu, bv] = br;
+    let again = |b: Vec<(f64, usize)>, t: Option<f64>| match t {
+        Some(t) => [-t, 0.0, t].iter().flat_map(|m| b.iter().map(move |x| (x.0 + m, x.1))).fold(Vec::new(), |mut v: Vec<(f64, usize)>, x| {
+            match v.last_mut() {
+                Some(l) if (x.0 - l.0).abs() < 1e-9 * t => l.1 = l.1.min(x.1),
+                _ => v.push(x),
+            }
+            v
+        }),
+        None => b,
+    };
+    let br = [again(bu, s.uperiod()), again(bv, s.vperiod())];
     let point = |u: f64, v: f64| madd(s.at(u, v), normal(s, [u, v]), d);
     Ok(Surface::Nurbs(Box::new(fit(&point, br, rg, tol, &|_, _, _| Ok(()))?)))
 }
