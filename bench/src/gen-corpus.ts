@@ -9,6 +9,7 @@
  *
  *   node src/gen-corpus.ts [--limit n] [--only id-regex]
  *   node src/gen-corpus.ts --contact   (add the feature-on-face cases to the existing parts)
+ *   node src/gen-corpus.ts --edits     (add the face edits: offset, remove, draft)
  *   BENCH_SET=holdout node src/gen-corpus.ts   (held-out models: corpus/holdout-manifest.json -> cases/holdout.json)
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -19,7 +20,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' }, edits: { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const SET = process.env.BENCH_SET ?? 'corpus';
@@ -89,14 +90,18 @@ function shellPick(shape: H, best: H, diag: number): V3 {
     tris.push({ a, c: v((P[0]!.x + P[1]!.x + P[2]!.x) / 3, (P[0]!.y + P[1]!.y + P[2]!.y) / 3, (P[0]!.z + P[1]!.z + P[2]!.z) / 3) });
   }
   tris.sort((x, y) => y.a - x.a);
-  const centre = k.projectPointOnFace(best, k.getSurfaceCenterOfMass(best));
-  if (clear(centre)) return centre;
+  const onto = (p: V3): V3 | null => { try { return k.projectPointOnFace(best, p); } catch { return null; } };
+  const centre = onto(k.getSurfaceCenterOfMass(best));
+  if (centre && clear(centre)) return centre;
   for (const t of tris.slice(0, 40)) {
-    const p = k.projectPointOnFace(best, t.c);
-    if (clear(p)) return p;
+    const p = onto(t.c);
+    if (p && clear(p)) return p;
   }
+  if (!centre) throw new Error('no point on the face');
   return centre;
 }
+
+const EDITS = ['offset', 'remove', 'draft'];
 
 for (const model of models) {
   if (existsSync(partFile(model.id)) && args.contact) {
@@ -127,6 +132,30 @@ for (const model of models) {
     writeFileSync(partFile(model.id), JSON.stringify(part));
     cases.push(...part.cases);
     skipped.push(...part.skipped);
+    continue;
+  }
+  if (existsSync(partFile(model.id)) && args.edits) {
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    const old = (part.cases as Case[]).filter((c) => !EDITS.includes(c.category));
+    let add: Case[] = [];
+    if (old.length > 1) {
+      const mark = k.checkpoint();
+      try {
+        const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
+        const bb = k.getBoundingBox(shape);
+        const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
+        add = editCases(shape, k.getVolume(shape), diag, { source: model.id.split('/')[0]!, note: model.id }, { op: 'import', file: model.file }, (op: string) => `${model.id}/${op}`);
+      } catch (e) {
+        console.error(`${model.id}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        k.releaseSince(mark);
+      }
+    }
+    part.cases = [...old, ...add];
+    writeFileSync(partFile(model.id), JSON.stringify(part));
+    cases.push(...part.cases);
+    skipped.push(...part.skipped);
+    console.error(`${model.id}: ${add.map((c) => c.id.split('/').pop()).join(' ')}`);
     continue;
   }
   if (existsSync(partFile(model.id)) && args['shell-picks']) {
@@ -283,6 +312,7 @@ for (const model of models) {
     }
     cases.push(...contactCases(shape, V, diag, meshA, err, base, imp, id));
     cases.push(...blendCases(shape, V, diag, base, imp, id));
+    const edits = editCases(shape, V, diag, base, imp, id);
     // Shell: open the largest planar face, walls 1/40 of the smallest box side. Weak check.
     {
       const faces = k.getSubShapes(shape, 'face') as H[];
@@ -300,6 +330,7 @@ for (const model of models) {
           expect: { solids: 1, volumeRange: [0, V] } });
       }
     }
+    cases.push(...edits);
     console.error(`${model.id}: ${(performance.now() - t0).toFixed(0)} ms, raycast error ${(err / V).toExponential(1)}`);
   } catch (e) {
     skipped.push({ id: model.id, why: e instanceof Error ? e.message : String(e) });
@@ -309,6 +340,126 @@ for (const model of models) {
   }
 }
 
+
+/** A face with its edges, and at each edge the face beyond it with the angle between the normals. */
+interface Around { edges: { e: H; length: number; mid: V3; other: H | null; turn: number }[]; perimeter: number }
+
+function around(shape: H, f: H): Around {
+  const edges = (k.getSubShapes(f, 'edge') as H[]).map((e) => {
+    const { first, last } = k.curveParameters(e);
+    const mid = k.curvePointAtParam(e, 0.5 * (first + last));
+    const other = (k.adjacentFaces(shape, e) as H[]).find((g) => !k.isSame(f, g)) ?? null;
+    // Unknown (an edge off its face): no angle to rely on.
+    let turn = 0;
+    if (other !== null) {
+      try {
+        const n = [f, other].map((g) => { const { u, v: w } = k.uvFromPoint(g, mid)!; return unit(k.surfaceNormal(g, u, w)); });
+        turn = Math.acos(Math.min(1, Math.abs(dot(n[0]!, n[1]!))));
+      } catch { /* stays 0 */ }
+    }
+    return { e, length: k.getLength(e), mid, other, turn };
+  });
+  return { edges, perimeter: edges.reduce((s, x) => s + x.length, 0) };
+}
+
+/**
+ * Face edits: a planar face moved out and in, a round hole or boss widened, a hole or boss taken
+ * away, a round taken away, a wall given a draft. The faces are the largest that qualify. The
+ * volume is known to first order from the face's own area; the range allows for what the
+ * neighbours' slopes add, which is of second order, and leaves out the unchanged solid.
+ */
+function editCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {
+  const out: Case[] = [];
+  const range = (dV: number, slack: number): [number, number] => [V + dV - slack - 1e-6 * V, V + dV + slack + 1e-6 * V];
+  const add = (name: string, category: string, step: Step, dV: number, slack: number) => {
+    if (Math.abs(dV) > 1.5 * slack + 1e-5 * V) out.push({ ...base, id: id(name), category, steps: [imp, step], timed: 1, expect: { solids: 1, volumeRange: range(dV, slack) } });
+  };
+  const faces = (k.getSubShapes(shape, 'face') as H[]).map((f) => ({ f, type: k.surfaceType(f) as string, area: k.getSurfaceArea(f) })).sort((a, b) => b.area - a.area);
+  const steep = (a: Around) => a.edges.every((x) => x.turn > (15 * Math.PI) / 180);
+  for (const { f, area } of faces.filter((x) => x.type === 'plane').slice(0, 12)) {
+    const a = around(shape, f);
+    if (!steep(a)) continue;
+    const near = shellPick(shape, f, diag);
+    const n = outward(shape, f, near, diag);
+    if (n === null) continue;
+    const d = Math.min(0.01 * diag, (0.1 * area) / a.perimeter, (0.1 * V) / area);
+    const slack = 2 * a.perimeter * d * d;
+    add('offset-out', 'offset', { op: 'offsetFaces', shape: 0, faces: { near: [near] }, distance: d }, area * d, slack);
+    add('offset-in', 'offset', { op: 'offsetFaces', shape: 0, faces: { near: [near] }, distance: -d }, -area * d, slack);
+    break;
+  }
+  for (const { f, area } of faces.filter((x) => x.type === 'plane').slice(0, 12)) {
+    const a = around(shape, f);
+    if (!steep(a)) continue;
+    const near = shellPick(shape, f, diag);
+    const n = outward(shape, f, near, diag);
+    if (n === null) continue;
+    // Pulled along the normal of a face square to it, which stays in place.
+    const base2 = a.edges.filter((x) => x.other !== null && k.surfaceType(x.other) === 'plane')
+      .map((x) => ({ n: outward(shape, x.other!, x.mid, diag), p: x.mid, area: k.getSurfaceArea(x.other!) }))
+      .filter((x) => x.n !== null && Math.abs(dot(x.n, n)) < 1e-9).sort((p, q) => q.area - p.area)[0];
+    if (!base2) continue;
+    const pull = base2.n!, angle = (3 * Math.PI) / 180;
+    const h = (p: V3) => dot(v(p.x - base2.p.x, p.y - base2.p.y, p.z - base2.p.z), pull);
+    const c = k.getSurfaceCenterOfMass(f);
+    const fb = k.getBoundingBox(f);
+    const E = Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => Math.abs(h(v(i & 1 ? fb.xmax : fb.xmin, i & 2 ? fb.ymax : fb.ymin, i & 4 ? fb.zmax : fb.zmin)))));
+    const t = Math.tan(angle);
+    add('draft-face', 'draft', { op: 'draft', shape: 0, faces: { near: [near] }, angle, pull, neutral: base2.p }, -t * area * h(c), t * t * E * E * a.perimeter);
+    break;
+  }
+  let holeDone = false, sizeDone = false, roundDone = false;
+  for (const { f, area } of faces.filter((x) => x.type === 'cylinder').slice(0, 40)) {
+    const data = k.getFaceCylinderData(f);
+    if (!data) continue;
+    const r = data.radius, uv = k.uvBounds(f);
+    const span = uv.uMax - uv.uMin;
+    const a = around(shape, f);
+    const near = () => shellPick(shape, f, diag);
+    if (span > 2 * Math.PI - 1e-6) {
+      const rims = a.edges.filter((x) => x.other !== null);
+      if (rims.length !== 2 || rims.some((x) => k.surfaceType(x.other!) !== 'plane') || !rims.every((x) => x.turn > (15 * Math.PI) / 180)) continue;
+      const p = near();
+      const { u, v: w } = k.uvFromPoint(f, p)!;
+      const m = unit(k.surfaceNormal(f, u, w)), h = 1e-4 * diag;
+      const q = k.pointOnSurface(f, u + Math.PI, w);
+      // Towards the axis: from p to the point opposite.
+      const inw = unit(v(q.x - p.x, q.y - p.y, q.z - p.z));
+      if (Math.abs(dot(m, inw)) < 0.9) continue;
+      const boss = k.containsPoint(shape, v(p.x + h * inw.x, p.y + h * inw.y, p.z + h * inw.z));
+      if (!sizeDone) {
+        sizeDone = true;
+        const d = 0.05 * r;
+        add('offset-round', 'offset', { op: 'offsetFaces', shape: 0, faces: { near: [p] }, distance: d }, area * d, (area * d * d) / r + 2 * a.perimeter * d * d);
+      }
+      // The disc that closes it, if one does.
+      const discs = rims.filter((x) => (k.getSubShapes(x.other!, 'edge') as H[]).length === 1);
+      if (!holeDone && (boss ? discs.length === 1 : discs.length <= 1)) {
+        holeDone = true;
+        add(boss ? 'remove-boss' : 'remove-hole', 'remove', { op: 'removeFaces', shape: 0, faces: { near: [p, ...discs.map((x) => shellPick(shape, x.other!, diag))] } }, ((boss ? -1 : 1) * area * r) / 2, 1e-4 * area * r);
+      }
+    } else if (!roundDone && span < 0.95 * Math.PI) {
+      const lines = a.edges.filter((x) => k.curveType(x.e) === 'line');
+      if (a.edges.length !== 4 || lines.length !== 2 || lines.some((x) => x.other === null || k.surfaceType(x.other) !== 'plane' || x.turn > 1e-4)) continue;
+      if (a.edges.some((x) => !lines.includes(x) && (x.other === null || x.turn < (15 * Math.PI) / 180))) continue;
+      const p = near();
+      const { u, v: w } = k.uvFromPoint(f, p)!;
+      const m = unit(k.surfaceNormal(f, u, w)), h = 1e-4 * diag;
+      const s = k.containsPoint(shape, v(p.x + h * m.x, p.y + h * m.y, p.z + h * m.z)) ? -1 : 1;
+      const o = v(s * m.x, s * m.y, s * m.z);
+      // Convex when the two flat neighbours fall away from the outward normal in the middle.
+      const mu = 0.5 * (uv.uMin + uv.uMax), wm = 0.5 * (uv.vMin + uv.vMax);
+      const mid = k.pointOnSurface(f, mu, wm), e0 = k.pointOnSurface(f, uv.uMin, wm);
+      const nm = unit(k.surfaceNormal(f, mu, wm)), side = dot(nm, unit(k.surfaceNormal(f, u, w))) > 0 ? s : -s;
+      if (Math.abs(dot(o, m)) < 0.5) continue;
+      const convex = side * dot(nm, v(e0.x - mid.x, e0.y - mid.y, e0.z - mid.z)) < 0;
+      roundDone = true;
+      const L = area / (r * span), g = Math.tan(span / 2);
+      add('remove-round', 'remove', { op: 'removeFaces', shape: 0, faces: { near: [p] } }, (convex ? 1 : -1) * r * r * (g - span / 2) * L, 2 * r * r * r * (1 + g * g) * g);
+    }
+  }
+  return out;
+}
 
 /** Fillet and chamfer cases of a model. */
 function blendCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {

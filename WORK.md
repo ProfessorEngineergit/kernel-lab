@@ -14,6 +14,7 @@ advances kernel/integration after review. Never force-push or update main or dev
 | I1b | web | done | Threads and edges off their faces read: 209 of 211 development models. Refused: ctc_02, ctc_05. |
 | B1w | web | paused | Near misses in turned booleans (307, 2862, 3047, 220, ftc_10, 746) need a tolerant exact section. See results.md. |
 | B1c | web | active (base f0b8160) | Contact, freeform section, speed of booleans and splits; shells whose walls meet; solids from sketches (gcreate). Files: gxsect.rs, gfree.rs, gbool.rs, gsplit.rs, gcreate*, gshell*. |
+| E2 | web | active (base f0b8160) | Face edits on general solids: offset, draft, remove, with neighbours extended. New file gedit.rs; wiring in bin/bzk-run.rs (face_op, corner_op, draft). |
 | E1a | local | done | Circular and convex polygon taper in the local bridge. |
 | E1b | local | done | Tapered annuli and multiple circular holes in a disk. |
 | E1c | local | done | Convex plates with round bores, either direction. |
