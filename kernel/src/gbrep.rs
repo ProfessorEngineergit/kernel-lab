@@ -527,35 +527,40 @@ impl GBrep {
     fn corner_tolerances(&self) -> Vec<f64> {
         const APART: f64 = 2e-9;
         let mut tol: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();
-        for w in self.faces.iter().flat_map(|f| &f.wires) {
-            for (i, &(e0, f0)) in w.iter().enumerate() {
-                let (e1, f1) = w[(i + 1) % w.len()];
-                if e0 == e1 {
-                    continue;
-                }
-                let (a, b) = (&self.edges[e0], &self.edges[e1]);
-                let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
-                // Both from the vertex on.
-                let (ta, sa) = if f0 { (a.t1, a.t0 - a.t1) } else { (a.t0, a.t1 - a.t0) };
-                let (tb, sb) = if f1 { (b.t0, b.t1 - b.t0) } else { (b.t1, b.t0 - b.t1) };
-                let (da, db) = (mul(unit(ca.d1(ta).1), sa.signum()), mul(unit(cb.d1(tb).1), sb.signum()));
-                if dot(da, db) < 0.9999 {
-                    continue;
-                }
-                let v = if f0 { a.v1 } else { a.v0 };
-                let p = self.verts[v].p;
-                let (lo, hi) = (b.t0.min(b.t1), b.t0.max(b.t1));
-                let mut far = 0.0;
-                let mut x = 1e-7;
-                while x < 0.5 {
-                    let q = ca.at(ta + sa * x);
-                    if crate::gbool::near_curve(cb, lo, hi, q).0 > APART + a.tol.max(b.tol).min(1e-7) * 1e-2 {
-                        break;
+        for f in &self.faces {
+            // The ends of the face's edges (true: the later one), by vertex: also those of
+            // different boundaries that touch in one.
+            let mut ends: Vec<(usize, usize, bool)> = f.wires.iter().flatten().flat_map(|&(e, _)| [(self.edges[e].v0, e, false), (self.edges[e].v1, e, true)]).collect();
+            ends.sort_unstable();
+            ends.dedup();
+            for (i, &(v, e0, l0)) in ends.iter().enumerate() {
+                for &(_, e1, l1) in ends[i + 1..].iter().take_while(|x| x.0 == v).filter(|x| x.1 != e0) {
+                    let (a, b) = (&self.edges[e0], &self.edges[e1]);
+                    let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else { continue };
+                    // Both from the vertex on.
+                    let (ta, sa) = if l0 { (a.t1, a.t0 - a.t1) } else { (a.t0, a.t1 - a.t0) };
+                    let (tb, sb) = if l1 { (b.t1, b.t0 - b.t1) } else { (b.t0, b.t1 - b.t0) };
+                    let (da, db) = (mul(unit(ca.d1(ta).1), sa.signum()), mul(unit(cb.d1(tb).1), sb.signum()));
+                    if dot(da, db) < 0.9999 {
+                        continue;
                     }
-                    far = dist(p, q);
-                    x *= 1.25;
+                    let p = self.verts[v].p;
+                    let (lo, hi) = (b.t0.min(b.t1), b.t0.max(b.t1));
+                    let mut far = 0.0;
+                    let mut x = 1e-7;
+                    while x < 0.5 {
+                        let q = ca.at(ta + sa * x);
+                        if crate::gbool::near_curve(cb, lo, hi, q).0 > APART + a.tol.max(b.tol).min(1e-7) * 1e-2 {
+                            break;
+                        }
+                        far = dist(p, q);
+                        x *= 1.25;
+                    }
+                    // Two that never part lie on each other: parts of the solid touch there.
+                    if x < 0.5 {
+                        tol[v] = tol[v].max(1.5 * far);
+                    }
                 }
-                tol[v] = tol[v].max(1.5 * far);
             }
         }
         tol

@@ -6921,10 +6921,31 @@ pub(crate) fn surfaces_meet<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P
     r
 }
 
+fn note_pair(s: impl Fn() -> String) {
+    if crate::budget::env_on!("BZK_DEBUG_PAIR") {
+        eprintln!("{}", s());
+    }
+}
+
 fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), bb: (P3, P3), eps: f64, scale: f64) -> Result<Meet, String> {
     use Surface::*;
     let tau = 1e-9 * scale.max(1.0);
     let (sa, sb) = (da.s, db.s);
+    // A plane as good as along a cylinder's axis, over the part where both are: along it.
+    let c = mul(add([0, 1, 2].map(|k| ba.0[k].max(bb.0[k])), [0, 1, 2].map(|k| ba.1[k].min(bb.1[k]))), 0.5);
+    let reach = dist(ba.0, ba.1).min(dist(bb.0, bb.1));
+    let straight = |p: &Surface, q: &Surface| match (p, q) {
+        (Plane(p), Cyl(a, _)) => {
+            let k = dot(p.z, a.z);
+            if k.abs() >= 1e-12 && k.abs() < 1e-3 {
+                note_pair(|| format!("plane off a cylinder's axis by {k:e} over {reach}"));
+            }
+            (k.abs() >= 1e-12 && k.abs() * reach < 0.1 * eps).then(|| Plane(Ax::new(sub(c, mul(p.z, dot(sub(c, p.o), p.z))), unit(sub(p.z, mul(a.z, k))), Some(a.z))))
+        }
+        _ => None,
+    };
+    let (pa, pb) = (straight(sa, sb), straight(sb, sa));
+    let (sa, sb) = (pa.as_ref().unwrap_or(sa), pb.as_ref().unwrap_or(sb));
     let old = PLANE_SAME.with(|x| x.replace(1e2));
     let r = ssi(sa, sb, tau);
     // Special positions (axes that cross, equal radii) met only as well as the solids are known.
@@ -6962,6 +6983,14 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
             let d = [1.0, -1.0].map(|k| unit(add(mul(a.z, cs), mul(out, k * sn))));
             let d = if dot(d[0], p.z).abs() < dot(d[1], p.z).abs() { d[0] } else { d[1] };
             return line(madd(madd(a.o, a.z, -r / al.tan()), d, r / sn), d);
+        }
+        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if dot(p.z, a.z).abs() > 1e-5 => {
+            // A very long ellipse.
+            let k = dot(p.z, a.z);
+            let o = add(a.o, mul(a.z, dot(sub(p.o, a.o), p.z) / k));
+            let m = unit(cross(a.z, p.z));
+            let x = cross(p.z, m);
+            return Ok(Meet::Curves(vec![Curve::Ellipse { ax: Ax { o, z: p.z, x, y: cross(p.z, x) }, a: r / k.abs(), b: *r }]));
         }
         ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Ok(Meet::Curves(Vec::new())),
         _ => {}
