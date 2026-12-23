@@ -1,7 +1,7 @@
 import { Refused as GeometryRefused } from '../occt-support.js';
 import { length, type Matrix, motionOf, NONE, tiltOf, twistOf } from '../tweak-geometry.js';
 import type { PartMotion, Vec3 } from '../types.js';
-import { Refused } from './load.js';
+import { Worded } from './load.js';
 
 /**
  * How each face with something picked on it moves (the hinges of `tweak-parts.ts`): the numbers
@@ -35,11 +35,11 @@ export function faceMoves(data: Float64Array, motion: PartMotion): number[] {
       moves.push(id, Number(ruled), ...(ruled ? matrix.slice(12) : matrix));
     }
   } catch (error) {
-    if (error instanceof GeometryRefused) throw new Refused(error.message);
+    if (error instanceof GeometryRefused) throw new Worded(error.message);
     throw error;
   }
   if (count === 0 || (length(motion.by) < NONE && !turned))
-    throw new Refused(
+    throw new Worded(
       'This move changes nothing: it runs along what you picked. Move it across the faces beside it',
     );
   return [count, ...moves];

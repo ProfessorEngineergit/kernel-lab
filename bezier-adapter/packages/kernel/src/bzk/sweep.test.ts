@@ -46,18 +46,26 @@ it.skipIf(!existsSync(binary))(
 );
 
 it.skipIf(!existsSync(binary))(
-  'refuses gaps, turns, reversals and degenerate spine frames',
+  'refuses gaps, reversals and degenerate spine frames, follows a bend',
   async () => {
     const kernel = await createBzkKernel(readFileSync(binary));
     const path = spine(line(0, 4));
     for (const bad of [
       spine(line(0, 1), line(2, 4)),
-      spine(line(0, 1), line(1, 4, 0.01)),
       spine(line(0, 3), line(3, 2)),
-      spine(line(0, 1), line(1, 1)),
       { ...path, xDirection: path.normal },
     ]) {
       expect.soft((await kernel.sweep(section, bad)).ok).toBe(false);
+    }
+    // A bend is mitred; an edge without length changes nothing.
+    for (const [good, length] of [
+      [spine(line(0, 1), line(1, 4, 0.01)), 1 + Math.hypot(3, 0.01)],
+      [spine(line(0, 1), line(1, 1)), 1],
+    ] as const) {
+      const body = value(await kernel.sweep(section, good));
+      const { volume } = value(await kernel.massProperties(body));
+      expect.soft(volume).toBeCloseTo(4 * Math.PI * length, 4);
+      await kernel.dispose(body);
     }
     expect(await kernel.liveShapeCount()).toBe(0);
   },

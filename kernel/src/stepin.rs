@@ -1887,7 +1887,9 @@ fn load_shells(im: &mut Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<Faces> {
                 }
             };
             // A spline that is a plane, a cylinder and so on in truth is taken as such.
-            let (surf, same) = match crate::gcanon::elementary(&surf, 1e-8).filter(|_| std::env::var_os("BZK_NO_CANON").is_none()) {
+            // Not one that winds round it more than once: as a spline it is one face.
+            let once = |c: &Surface| std::env::var_os("BZK_NO_CANON").is_none() && !turns::more_than_one(&surf, c);
+            let (surf, same) = match crate::gcanon::elementary(&surf, 1e-8).filter(|c| once(&c.0)) {
                 Some((c, opposite)) => (c, same ^ opposite),
                 None => (surf, same),
             };

@@ -34,7 +34,7 @@ import { DEFAULT_TESSELLATION } from '../types.js';
 import { Display } from './display.js';
 import { polylines, projection } from './drawing.js';
 import { KeptImports, type Parts } from './kept.js';
-import { type Call, loadBzk, Refused } from './load.js';
+import { type Call, loadBzk, Refused, Worded } from './load.js';
 import { faceMoves } from './move.js';
 import { AdoptedPackets, encodePacket, packetsOf } from './packets.js';
 import { placedParts } from './parts.js';
@@ -131,13 +131,19 @@ const vec = (a: Float64Array, i: number): Vec3 => ({
 const shape = (n: number) => n as ShapeId;
 
 /** `message` is for the user; the kernel's own words go along as detail, for bug reports. */
+/** Refusals of the kernel with a reason the user can act on. */
+const SHOWN: ReadonlyMap<string, string> = new Map([
+  ['smooth edge', 'This edge is already smooth, so there is no corner to work on.'],
+  [
+    'revolve: the turns run into each other',
+    'The turns would run into each other. Use a larger pitch or a lower profile.',
+  ],
+]);
+
 function refusal(code: KernelErrorCode, message: string, error: unknown): KernelResult<never> {
+  if (error instanceof Worded) return err(code, error.message);
   if (!(error instanceof Refused)) throw error;
-  const shown =
-    error.message === 'smooth edge'
-      ? 'This edge is already smooth, so there is no corner to work on.'
-      : message;
-  return err(code, shown, error.message);
+  return err(code, SHOWN.get(error.message) ?? message, error.message);
 }
 
 function encodeSegment(segment: ProfileSegment): number[] {

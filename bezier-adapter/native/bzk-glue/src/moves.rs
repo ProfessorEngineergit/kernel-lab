@@ -65,8 +65,13 @@ impl To {
                 // Longer and wider than the wall: its neighbours may reach past the segments.
                 let past = |p: P3, q: P3| (madd(p, sub(q, p), -0.5), madd(p, sub(q, p), 1.5));
                 let ((a, b), (c, d)) = (past(*a, *b), past(*c, *d));
-                let ((a, c), (b, d)) = (past(a, c), past(b, d));
-                let n = unit(cross(sub(b, a), sub(c, a)));
+                let ((a, mut c), (mut b, d)) = (past(a, c), past(b, d));
+                // It faces the way the wall did.
+                let mut n = unit(cross(sub(b, a), sub(c, a)));
+                if matches!(s, Surface::Plane(old) if dot(old.z, n) < 0.0) {
+                    // (a, b, c, d) to (a, c, b, d): the two directions change places.
+                    (b, c, n) = (c, b, mul(n, -1.0));
+                }
                 if dot(sub(d, a), n).abs() < 1e-9 {
                     return Surface::Plane(Ax::new(a, n, None));
                 }

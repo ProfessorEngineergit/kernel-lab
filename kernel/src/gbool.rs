@@ -1882,6 +1882,46 @@ fn doubled_edges(g: &GBrep) -> bool {
     })
 }
 
+pub(crate) const EMPTY: &str = "boolean: empty result";
+
+/// A second opinion on a section that leaves nothing: points just under the faces of the one solid
+/// lie in the other (cut), or none does either way (common).
+fn truly_empty(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> bool {
+    let scale = boolean_scale(a, b);
+    let within = |g: &GBrep, other: &GBrep| -> Option<bool> {
+        let (of, to) = (crate::gxsect::RayClass::new(g, scale)?, crate::gxsect::RayClass::new(other, scale)?);
+        let m = crate::tess::tessellate(g, 2e-3 * scale, 0.5).ok()?;
+        let n = m.idx.len() / 3;
+        let (mut all, mut sure) = (None, 0);
+        for t in (0..n).step_by(n.div_ceil(24).max(1)) {
+            let [p, q, r] = [0, 1, 2].map(|k| m.pos[m.idx[3 * t + k] as usize]);
+            let u = cross(sub(q, p), sub(r, p));
+            if len(u) < 1e-9 * scale * scale {
+                continue;
+            }
+            let x = add(mul(add(add(p, q), r), 1.0 / 3.0), mul(u, -4e-3 * scale / len(u)));
+            if of.inside(x) != Some(true) {
+                continue;
+            }
+            let Some(y) = to.inside(x) else { continue };
+            if all.is_some_and(|z| z != y) {
+                return None;
+            }
+            all = Some(y);
+            sure += 1;
+        }
+        all.filter(|_| sure >= 3)
+    };
+    match op {
+        [BoolOp::Cut] => {
+            within(a, b) == Some(true)
+                && matches!((crate::gmass::volume(a), crate::gmass::volume(b)), (Some(x), Some(y)) if x <= y * (1.0 + 1e-6))
+        }
+        [BoolOp::Common] => within(a, b) == Some(false) && within(b, a) == Some(false),
+        _ => false,
+    }
+}
+
 fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_tried: &mut bool) -> R<Vec<BooleanResult>> {
     let _budget = crate::budget::guard();
     if let Some(results) = aligned::overlap(a, b, op) {
@@ -1932,6 +1972,9 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
                 if crate::budget::debug_on() {
                     eprintln!("boolean exact: {e}");
                 }
+                if e == EMPTY && truly_empty(a, b, op) {
+                    return Ok(vec![Default::default()]);
+                }
                 if crate::budget::env_on!("BZK_EXACT_ONLY") {
                     return Err(e);
                 }
@@ -1939,8 +1982,10 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         }
     }
     // Then with contact as the ordinary case.
-    if let Ok(r) = with_contact() {
-        return Ok(r);
+    match with_contact() {
+        Ok(r) => return Ok(r),
+        Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
+        _ => {}
     }
     if !*freeform_tried && free_first() {
         *freeform_tried = true;
@@ -3077,7 +3122,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             eorig = eo;
         }
         if out.faces.is_empty() {
-            return Err("boolean: empty result".into());
+            return Err(EMPTY.into());
         }
     }
     // Faces that touched along a line (no curve between them): a result keeping both there
@@ -4465,7 +4510,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
         out.shells.push(shell);
     }
     if out.faces.is_empty() {
-        return Err("boolean: empty result".into());
+        return Err(EMPTY.into());
     }
     if out.shells.len() == 1 {
         out.solids.push(vec![0]);

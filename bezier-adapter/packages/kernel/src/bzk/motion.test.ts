@@ -52,7 +52,7 @@ it.skipIf(!existsSync(binary))(
 );
 
 it.skipIf(!existsSync(binary))(
-  'never shares a corner with a translated copy or a duplicate',
+  'never shares a corner with a translated copy, and a duplicate only where it lies',
   async () => {
     const kernel = await createBzkKernel(readFileSync(binary));
     const data = readFileSync(
@@ -73,6 +73,7 @@ it.skipIf(!existsSync(binary))(
     if (x === undefined || y === undefined || z === undefined) throw Error('Missing box face');
     const corner = value(await kernel.sharedVertex([x, y, z]));
     if (!corner) throw Error('Missing shared corner');
+    const place = value(await kernel.bounds(corner));
     await kernel.dispose(corner);
     expect(value(await kernel.sharedVertex([x, y]))).toBeNull();
     for (const other of [
@@ -85,7 +86,12 @@ it.skipIf(!existsSync(binary))(
         if (!face) throw Error('Missing copy face');
         const mixed = [x, y, z];
         mixed[slot] = face.id;
-        expect.soft(value(await kernel.sharedVertex(mixed))).toBeNull();
+        const met = value(await kernel.sharedVertex(mixed));
+        // A duplicate has its corner in the same place; a copy elsewhere has none to share.
+        if (met === null) continue;
+        expect.soft(value(await kernel.bounds(met))).toEqual(place);
+        expect.soft(value(await kernel.bounds(other))).toEqual(value(await kernel.bounds(body)));
+        await kernel.dispose(met);
       }
       for (const face of copy) await kernel.dispose(face.id);
       await kernel.dispose(other);

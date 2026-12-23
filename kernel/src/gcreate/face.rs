@@ -79,12 +79,20 @@ pub fn along_rim(g: &GBrep, f: usize, width: f64, d: f64) -> R<GBrep> {
         return Err("a band without a width or a height".into());
     }
     let s = outline(g, f)?;
-    let [_, hole] = s.shapes[0].as_slice() else {
+    let [rim, hole] = s.shapes[0].as_slice() else {
         return Err("a rim is a flat face with one opening in it".into());
     };
     let plug = sweep::straight(&Outline { ax: s.ax, shapes: vec![vec![back(hole)]] }, mul(s.ax.z, d))?;
     let sides: Vec<usize> = (0..plug.faces.len()).filter(|&i| !matches!(&plug.faces[i].surf, Surface::Plane(a) if dot(a.z, s.ax.z).abs() > 1.0 - 1e-9)).collect();
     let grown = crate::gedit::edit(&plug, &sides, crate::gedit::Edit::Offset(width))?;
+    // It stays inside the face: material is left outside it.
+    let cap = (0..grown.faces.len())
+        .find(|&i| matches!(&grown.faces[i].surf, Surface::Plane(a) if dot(a.z, s.ax.z).abs() > 1.0 - 1e-9 && dot(sub(a.o, s.ax.o), s.ax.z).abs() < 1e-6))
+        .ok_or("no band along this rim")?;
+    let edge = outline(&grown, cap)?.shapes[0][0].clone();
+    if super::seg::simple(&[rim.clone(), edge.clone()], TOL).is_err() || super::seg::winding(rim, edge[0].a(), s.ax.z)? == 0 {
+        return Err("a band wider than the wall round the opening".into());
+    }
     boolean(&grown, &plug, BoolOp::Cut)
 }
 

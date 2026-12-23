@@ -5,6 +5,9 @@
 
 export class Refused extends Error {}
 
+/** A refusal already worded for the user. */
+export class Worded extends Refused {}
+
 interface Exports {
   memory: WebAssembly.Memory;
   __stack_pointer: WebAssembly.Global;

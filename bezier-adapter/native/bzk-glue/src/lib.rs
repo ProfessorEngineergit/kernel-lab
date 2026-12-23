@@ -392,11 +392,7 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, n)) };
     let mut out = vec![0.0, 0.0];
     if matches!(op, 53 | 56 | 63) {
-        let read = bzk::stepin::import_with_sources(&bytes).or_else(|e| {
-            // A file of loose flat faces is one to take sketches from.
-            if e == "STEP: no solid" { bzk::stepin::import_loose(&bytes).map(|g| (g, vec![])).map_err(|_| e) } else { Err(e) }
-        });
-        let result = read.map(|(mut g, sources)| {
+        let result = bzk::stepin::import_with_sources(&bytes).or_else(|e| loose(&bytes, e).map(|g| (g, vec![]))).map(|(mut g, sources)| {
             if op != 56 {
                 name_all(&mut g);
                 let g = Rc::new(g.clone());
@@ -413,13 +409,21 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
         return finish(result, out);
     }
     let result = match op {
-        17 => bzk::stepin::import(&bytes),
+        17 => bzk::stepin::import(&bytes).or_else(|e| loose(&bytes, e)),
         51 => stl::read(&bytes),
         59 => bzk::stepin::import_iges(&bytes),
         61 => packet::read(&bytes),
         _ => Err("unknown file type".into()),
     };
     finish(result.map(|g| out.push(new_body(g))), out)
+}
+
+/// A file of loose flat faces is one to take sketches from.
+fn loose(bytes: &[u8], e: String) -> R<bzk::gbrep::GBrep> {
+    if e != "STEP: no solid" {
+        return Err(e);
+    }
+    bzk::stepin::import_loose(bytes).map_err(|l| format!("{e}; as loose faces: {l}"))
 }
 
 fn finish(result: R<()>, mut out: Vec<f64>) -> *const f64 {

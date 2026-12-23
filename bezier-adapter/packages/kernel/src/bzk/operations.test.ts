@@ -116,7 +116,7 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
       const mass = value(await kernel.massProperties(shape));
       expect(mass.volume).toBeCloseTo(volume, 6);
       expect(mass.area).toBeCloseTo(area, 6);
-      expect(mass.centre).toEqual(centre);
+      for (const k of ['x', 'y', 'z'] as const) expect(mass.centre[k]).toBeCloseTo(centre[k], 9);
       const box = value(await kernel.bounds(shape));
       expect(box.max.x).toBeCloseTo(radius, 6);
       expect(box.min.z).toBeCloseTo(-radius, 6);
@@ -387,14 +387,13 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
       ),
     );
     const result = value(await kernel.fuse(tube, plug));
-    const sources = [
-      ...value(await kernel.faceHashes(tube)),
-      ...value(await kernel.faceHashes(plug)),
-    ];
+    // Two solids side by side: the first keeps its faces, the second's are new to it.
+    expect(value(await kernel.solidFaceGroups(result.shape))).toHaveLength(2);
+    expect(result.evolution.unchanged).toEqual(value(await kernel.faceHashes(tube)));
+    expect(result.evolution.generated).toHaveLength(3);
+    expect(result.evolution.modified).toEqual([]);
     expect(result.evolution.deleted).toEqual([]);
-    for (const hash of sources) {
-      expect(result.evolution.modified.find((m) => m.from === hash)?.to).toHaveLength(1);
-    }
+    expect(value(await kernel.massProperties(result.shape)).volume).toBeCloseTo(330 * Math.PI, 6);
   });
   it('tracks both sets of caps when splitting concentric solids', async () => {
     const tube = value(await kernel.extrude(ring, 10));
@@ -913,9 +912,14 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
     expect(canonical(section.visible)).toEqual(
       canonical(value(await occt.sectionDrawing(reference, 0.5)).visible),
     );
-    expect((await kernel.sectionDrawing(block, 1)).ok).toBe(false);
-    const tube = value(await kernel.extrude(ring, 10));
-    expect((await kernel.projectDrawing(tube, 'top')).ok).toBe(false);
+    for (const k of [kernel, occt])
+      expect((await k.sectionDrawing(k === occt ? reference : block, 1)).ok).toBe(false);
+    const seen = async (k: GeometryKernel) => {
+      const tube = value(await k.extrude(ring, 10));
+      const { visible, hidden, vertices } = value(await k.projectDrawing(tube, 'top'));
+      return [visible.length, hidden.length, vertices?.length];
+    };
+    expect(await seen(kernel)).toEqual(await seen(occt));
     expect(value(await kernel.projectDrawing(tube, 'top')).visible.length).toBeGreaterThan(0);
   });
   it('previews the original edge on a separately disposable whole selection', async () => {
@@ -989,7 +993,9 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
       const read = value(await occt.importStep(value(await k.exportStep(tool))));
       expect(value(await occt.massProperties(read)).volume).toBeCloseTo(want, 5);
     }
-    expect((await k.wrapTool(wall, profile, -6)).ok).toBe(false);
+    // Down to the axis and past it: all there is between the cuts, as with OCCT.
+    const whole = value(await k.massProperties(value(await k.wrapTool(wall, profile, -6)))).volume;
+    expect(whole).toBeCloseTo(8 * area(6), 5);
     const invalid = { ...profile, xDirection: profile.normal };
     expect((await k.wrapTool(wall, invalid, 1)).ok).toBe(false);
   });

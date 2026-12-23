@@ -26,6 +26,9 @@ const NAMED: Readonly<Record<string, number>> = {
   white: 0xffffff,
 };
 
+/** What Open CASCADE calls a product nobody named. */
+const PLACEHOLDER = 'SOLID';
+
 /** Where a style of each type names what its colour comes from. */
 const STYLE_ARGUMENT: Readonly<Record<string, number>> = {
   PRESENTATION_STYLE_ASSIGNMENT: 0,
@@ -289,12 +292,17 @@ export function stepParts(data: string): (solid: number) => StepPartLook | undef
       .map((shape) => through(productOf, through(formationOf, through(definitionOf, shape))))
       .map((product) => (product === undefined ? undefined : productName.get(product)))
       .filter((name) => name !== undefined);
-  /** The product nearest to a solid; none where two different ones are equally near. */
+  /**
+   * The product nearest to a solid; none where two different ones are equally near. The placeholder
+   * a writer gives a part inside a named one counts only where nothing else is named.
+   */
   const nameOf = (solid: number): string | undefined => {
+    let placeholder: string | undefined;
     let level = listedIn.get(solid) ?? [];
     const seen = new Set(level);
     while (level.length) {
       const names = new Set(level.flatMap(namesOf));
+      if (names.delete(PLACEHOLDER)) placeholder = PLACEHOLDER;
       if (names.size) return names.size === 1 ? [...names][0] : undefined;
       level = level
         .flatMap((r) => linked.get(r) ?? [])
@@ -304,7 +312,7 @@ export function stepParts(data: string): (solid: number) => StepPartLook | undef
           return fresh;
         });
     }
-    return undefined;
+    return placeholder;
   };
 
   const colourOf = (id: number, depth = 0): number | undefined => {

@@ -817,7 +817,10 @@ fn ellipse_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64,
 
 #[allow(clippy::too_many_arguments)]
 fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], spikes: &[u8], bad: &mut Option<usize>) -> Result<Mesh, String> {
-    let labels = output != Output::Plain;
+    // A boolean's mesh: short triangles, refined at spots.
+    let labels = output == Output::Labeled;
+    // Corners' parameters wanted.
+    let uvs = output != Output::Plain;
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
     // Per face, the longest triangle side wanted (labelled meshes only); faces whose box misses
@@ -1035,7 +1038,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             continue;
         }
         if polys.len() == 1 && maxlen.is_infinite() && region.is_none() && spots.is_empty()
-            && ellipse_strip(&mut m, &polys[0], f, fi, defl, labels)
+            && ellipse_strip(&mut m, &polys[0], f, fi, defl, uvs)
         {
             continue;
         }
@@ -1043,7 +1046,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         for p in polys.iter().flatten() {
             bb = [bb[0].min(p.0[0]), bb[1].min(p.0[1]), bb[2].max(p.0[0]), bb[3].max(p.0[1])];
         }
-        if labels && spots.is_empty() && polys.len() == 1
+        if uvs && spots.is_empty() && polys.len() == 1
             && cylinder_grid(&mut m, &polys[0], bb, f, fi, defl, ang, fcap[fi], output == Output::Display)
         {
             continue;
@@ -1403,9 +1406,14 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                                     solid[i * mv + j] = false;
                                 } else {
                                     let (a, b, c2, d) = (id[at(i, j)], id[at(i + 1, j)], id[at(i + 1, j + 1)], id[at(i, j + 1)]);
-                                    let two = if d0 <= d1 { [[a, b, c2], [a, c2, d]] } else { [[a, b, d], [b, c2, d]] };
-                                    for t in two {
-                                        m.idx.extend_from_slice(&if f.rev { [t[0], t[2], t[1]] } else { t });
+                                    let uv = [[us[i], vs[j]], [us[i + 1], vs[j]], [us[i + 1], vs[j + 1]], [us[i], vs[j + 1]]];
+                                    let two = if d0 <= d1 { [[0, 1, 2], [0, 2, 3]] } else { [[0, 1, 3], [1, 2, 3]] };
+                                    for mut t in two {
+                                        if f.rev { t.swap(1, 2); }
+                                        if uvs {
+                                            m.tri_uv.push(t.map(|k| uv[k]));
+                                        }
+                                        m.idx.extend(t.map(|k| [a, b, c2, d][k]));
                                         m.tri_face.push(fi as u32);
                                     }
                                 }
@@ -1650,12 +1658,12 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             };
             if f.rev {
                 m.idx.extend_from_slice(&[a, c, b2]);
-                if labels {
+                if uvs {
                     m.tri_uv.push([uv(0), uv(2), uv(1)]);
                 }
             } else {
                 m.idx.extend_from_slice(&[a, b2, c]);
-                if labels {
+                if uvs {
                     m.tri_uv.push([uv(0), uv(1), uv(2)]);
                 }
             }

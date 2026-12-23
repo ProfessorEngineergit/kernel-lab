@@ -47,6 +47,7 @@ fn cut(a: &Traced, tools: &[&Traced]) -> R<Traced> {
     })
 }
 
+/// The result may be empty: whether that is right is for the caller to say.
 pub fn combine(a: &GBrep, b: &GBrep, kind: BoolOp, merge: bool) -> R<Traced> {
     let (mut xs, ys) = (parts(a, 0), parts(b, 1));
     let r = match kind {
@@ -94,9 +95,6 @@ pub fn combine(a: &GBrep, b: &GBrep, kind: BoolOp, merge: bool) -> R<Traced> {
             Traced::join(out)
         }
     };
-    if r.g.faces.is_empty() {
-        return Err("nothing would be left".into());
-    }
     Ok(if merge { unified(r) } else { r })
 }
 

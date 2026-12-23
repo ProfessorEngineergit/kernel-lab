@@ -908,6 +908,13 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             }
         };
         let ne = &mut h.edges[e];
+        // A flat face needs no parameter curves; one that is no longer flat does.
+        for &(f, _) in &ef[e] {
+            if matches!(old.faces[f].surf, Surface::Plane(_)) && !matches!(surfs[f], Surface::Plane(_)) && !ne.pcs.iter().any(|x| x.0 == f) {
+                let near = surfs[f].invert(ends[0], None);
+                ne.pcs.push((f, pcurve(&nc, t0, t1, &surfs[f], 1e-9 * scale, Some(near)).0, None));
+            }
+        }
         for (fi, pc, pc2) in ne.pcs.iter_mut() {
             let start = pc.at(ed.t0);
             if let Some(g) = &given {

@@ -1564,7 +1564,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         kept.sort_by_key(|k| (k.s, k.f));
     }
     if kept.is_empty() {
-        return Err("boolean: empty result".into());
+        return Err(super::EMPTY.into());
     }
     // An edge bounds two faces. Where four or more meet, parts of the result touch along it: each
     // pair with the solid between them gets its own copy.

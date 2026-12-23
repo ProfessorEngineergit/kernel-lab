@@ -13,6 +13,27 @@ pub(super) fn on() -> bool {
 
 const TOO_LONG: &str = "STEP: a face winds more than once round its surface";
 
+/// Whether a spline surface that is c in truth goes round it more than once: a thread's crest.
+pub(super) fn more_than_one(s: &Surface, c: &Surface) -> bool {
+    let (Surface::Nurbs(n), Some(per)) = (s, c.uperiod()) else { return false };
+    if !on() {
+        return false;
+    }
+    let ((u0, u1), (v0, v1)) = (n.ku.domain(), n.kv.domain());
+    // Along both parameters, in steps well below half a turn.
+    let walk = |at: &dyn Fn(f64) -> P2, k: usize| {
+        let mut last = c.invert(s.at(at(0.0)[0], at(0.0)[1]), None);
+        let (first, steps) = (last[0], 8 * k.max(1));
+        for i in 1..=steps {
+            let q = at(i as f64 / steps as f64);
+            last = c.invert(s.at(q[0], q[1]), Some(last));
+        }
+        (last[0] - first).abs() > per * (1.0 + 1e-6)
+    };
+    let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+    walk(&|x| [u0 + (u1 - u0) * x, vm], n.ku.k.len()) || walk(&|x| [um, v0 + (v1 - v0) * x], n.kv.k.len())
+}
+
 /// The pieces of a fitted parameter curve that cover [t0, t1].
 fn slice(pc: &PCurve, t0: f64, t1: f64) -> PCurve {
     let PCurve::Spline { knots, poles } = pc else { return pc.clone() };

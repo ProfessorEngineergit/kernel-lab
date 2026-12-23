@@ -36,8 +36,8 @@ describe.skipIf(!existsSync(binary))('bzk display mesh', () => {
     const pair = value(await kernel.compound(part, other)).shape;
     const options = { linearDeflection: 0.05, angularDeflection: 0.3 };
     const mesh = value(await kernel.tessellate(pair, options));
-    // The angular limit is tighter than the chord error on this radius.
-    const n = Math.ceil((2 * Math.PI) / options.angularDeflection);
+    // The angular limit is tighter than the chord error on this radius; half of it is used.
+    const n = Math.ceil((2 * Math.PI) / (options.angularDeflection / 2));
     expect(mesh.solidTriangles).toEqual(new Uint32Array([0, 4 * n, 8 * n]));
     const one = value(await kernel.tessellateSolids(pair, [1], options));
     expect(one.positions).toEqual(mesh.positions.slice(3 * at(mesh.solidVertices ?? [], 1)));

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { Profile } from '../kernel.js';
+import type { GeometryKernel, Profile } from '../kernel.js';
 import { createBzkKernel } from './bzk-kernel.js';
 
 const binary = fileURLToPath(new URL('../../../../vendor/bzk/bzk.wasm', import.meta.url));
@@ -15,6 +15,96 @@ function circles(...rings: [number, number][]): Profile {
     xDirection,
     loops: rings.map(([x, radius]) => [{ kind: 'circle', center: { x, y: 0 }, radius }]),
   };
+}
+
+type Loop = Profile['loops'][number];
+type Point = readonly [number, number];
+
+/** Points along a loop, close enough together that 1e-4 separates touching from apart. */
+function sampled(loop: Loop): Point[] {
+  const points: Point[] = [];
+  const n = 600;
+  for (const s of loop) {
+    const turn = (c: { x: number; y: number }, u: Point, v: Point, from: number, sweep: number) => {
+      for (let i = 0; i < n; i++) {
+        const a = from + (sweep * i) / n;
+        const [x, y] = [Math.cos(a), Math.sin(a)];
+        points.push([c.x + u[0] * x + v[0] * y, c.y + u[1] * x + v[1] * y]);
+      }
+    };
+    if (s.kind === 'line') {
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        points.push([s.start.x * (1 - t) + s.end.x * t, s.start.y * (1 - t) + s.end.y * t]);
+      }
+    } else if (s.kind === 'circle') turn(s.center, [s.radius, 0], [0, s.radius], 0, 2 * Math.PI);
+    else if (s.kind === 'ellipse') {
+      const { major, minor } = s;
+      const k = minor / Math.hypot(major.x, major.y);
+      const across: Point = [-major.y * k, major.x * k];
+      turn(s.center, [major.x, major.y], across, s.from ?? 0, s.sweep ?? 2 * Math.PI);
+    } else if (s.kind === 'arc') {
+      // The caps here are half circles: the centre halves the chord.
+      const c = { x: (s.start.x + s.end.x) / 2, y: (s.start.y + s.end.y) / 2 };
+      turn(c, [s.start.x - c.x, s.start.y - c.y], [s.mid.x - c.x, s.mid.y - c.y], 0, Math.PI);
+    } else if (s.kind === 'spline') {
+      const p = s.poles as { x: number; y: number }[];
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        const w = [(1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3];
+        const at = (k: 'x' | 'y') => p.reduce((sum, q, j) => sum + q[k] * (w[j] as number), 0);
+        points.push([at('x'), at('y')]);
+      }
+    } else throw Error(`no samples for ${s.kind}`);
+  }
+  return points;
+}
+
+/** The area between the loops, each one inside another a hole or an island; null if two meet. */
+function between(loops: readonly Loop[]): number | null {
+  const all = loops.map(sampled);
+  const next = (p: Point[], i: number) => p[(i + 1) % p.length] as Point;
+  const inside = ([x, y]: Point, p: Point[]) =>
+    p.filter((a, i) => {
+      const b = next(p, i);
+      return a[1] > y !== b[1] > y && x < a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]);
+    }).length %
+      2 ===
+    1;
+  const gap = ([x, y]: Point, p: Point[]) =>
+    Math.min(
+      ...p.map((a, i) => {
+        const b = next(p, i);
+        const [u, v] = [b[0] - a[0], b[1] - a[1]];
+        const t = Math.max(0, Math.min(1, ((x - a[0]) * u + (y - a[1]) * v) / (u * u + v * v)));
+        return Math.hypot(a[0] + t * u - x, a[1] + t * v - y);
+      }),
+    );
+  let area = 0;
+  for (const p of all) {
+    const others = all.filter((q) => q !== p);
+    for (const q of others) {
+      const first = inside(p[0] as Point, q);
+      if (p.some((x) => inside(x, q) !== first || gap(x, q) < 1e-4)) return null;
+    }
+    const twice = p.reduce((sum, a, i) => sum + a[0] * next(p, i)[1] - next(p, i)[0] * a[1], 0);
+    const depth = others.filter((q) => inside(p[0] as Point, q)).length;
+    area += ((depth % 2 ? -1 : 1) * Math.abs(twice)) / 2;
+  }
+  return area;
+}
+
+/** Loops that meet are refused; loops apart enclose the material between them. */
+async function settles(k: GeometryKernel, loops: Profile['loops'], height: number, name: string) {
+  const area = between(loops);
+  const body = await k.extrude({ origin, normal, xDirection, loops }, height);
+  expect.soft(body.ok, `${name}: ${area}`).toBe(area !== null);
+  if (!body.ok) return;
+  const m = await k.massProperties(body.value);
+  if (!m.ok) throw Error(m.error.message);
+  const volume = (area ?? 0) * Math.abs(height);
+  expect.soft(m.value.volume / volume, name).toBeCloseTo(1, 4);
+  await k.dispose(body.value);
 }
 
 describe.skipIf(!existsSync(binary))('straight circular extrusions', () => {
@@ -32,15 +122,18 @@ describe.skipIf(!existsSync(binary))('straight circular extrusions', () => {
       [circles([0, 0]), 3],
       [circles([0, Infinity]), 3],
       [circles([NaN, 2]), 3],
-      [circles([0, 5], [4, 1]), 3],
-      [circles([0, 5], [6, 2]), 3],
-      [circles([0, 5], [10, 1]), 3],
-      [circles([0, 5], [-1, 2], [1, 2]), 3],
-      [circles([0, 5], [0, 2], [0, 1]), 3],
     ];
     for (const [i, [profile, height]] of invalid.entries()) {
       expect((await k.extrude(profile, height)).ok, String(i)).toBe(false);
     }
+    for (const rings of [
+      circles([0, 5], [4, 1]),
+      circles([0, 5], [6, 2]),
+      circles([0, 5], [10, 1]),
+      circles([0, 5], [-1, 2], [1, 2]),
+      circles([0, 5], [0, 2], [0, 1]),
+    ])
+      await settles(k, rings.loops, 3, String(rings.loops.length));
     expect(await k.liveShapeCount()).toBe(0);
   });
 
@@ -72,7 +165,7 @@ describe.skipIf(!existsSync(binary))('circular and polygonal rims', () => {
   const disk = (x: number, y: number, radius: number): Profile['loops'][number] => [
     { kind: 'circle', center: { x, y }, radius },
   ];
-  it('rejects openings outside the material, including notches and other bores', async () => {
+  it('refuses loops that meet and keeps openings and islands apart from them', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const invalid: Profile['loops'][] = [
       [plate, disk(3, 3, 0.5)],
@@ -85,9 +178,7 @@ describe.skipIf(!existsSync(binary))('circular and polygonal rims', () => {
       [disk(0, 0, 8), square, disk(2, 0, 1)],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, -4)).ok, String(i)).toBe(
-        false,
-      );
+      await settles(k, loops, -4, String(i));
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -126,7 +217,8 @@ describe.skipIf(!existsSync(binary))('polygonal extrusion loops', () => {
       [polygon([0, 0], [1, 0], [2, 0])],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok, String(i)).toBe(false);
+      if (loops.length > 1) await settles(k, loops, 4, String(i));
+      else expect((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok).toBe(false);
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -215,7 +307,7 @@ describe.skipIf(!existsSync(binary))('elliptical and polygonal rims', () => {
       },
     ];
   }
-  it('refuses tangent, outside and nested elliptical openings', async () => {
+  it('refuses tangent ellipses and keeps separate and nested ones', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const invalid: Profile['loops'][] = [
       [box, ellipse(3, 0, 2, 0, 1)],
@@ -226,11 +318,11 @@ describe.skipIf(!existsSync(binary))('elliptical and polygonal rims', () => {
       [ellipse(0, 0, 5, 0, 1), polygon([-1, -1], [1, -1], [1, 1], [-1, 1])],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok, String(i)).toBe(false);
+      await settles(k, loops, 4, String(i));
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
-  it('detects conic crossings between sample angles and rejects nested bores', async () => {
+  it('detects conic crossings between sample angles and keeps nested bores', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const a = 0.317;
     const dx = Math.cos(a),
@@ -251,7 +343,7 @@ describe.skipIf(!existsSync(binary))('elliptical and polygonal rims', () => {
       [box, ellipse(-2, 0, 2, 0, 1), ellipse(2, 0, 2, 0, 1)],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok, String(i)).toBe(false);
+      await settles(k, loops, 4, String(i));
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -385,7 +477,7 @@ describe.skipIf(!existsSync(binary))('thin curved rims', () => {
     ];
   }
 
-  it('rejects contact, nested holes and repeated turns on split circular boundaries', async () => {
+  it('refuses contact and repeated turns on split circular boundaries, keeps nested holes', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const rim = splitDisk(0, 10);
     const invalid: Profile['loops'][] = [
@@ -398,7 +490,8 @@ describe.skipIf(!existsSync(binary))('thin curved rims', () => {
       [[...rim, ...rim]],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 5)).ok, String(i)).toBe(false);
+      if (loops.length > 1) await settles(k, loops, 5, String(i));
+      else expect((await k.extrude({ origin, normal, xDirection, loops }, 5)).ok).toBe(false);
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -466,7 +559,7 @@ describe.skipIf(!existsSync(binary))('split elliptical boundaries', () => {
     }));
   }
 
-  it('refuses holes across the minor axis, nested openings and repeated turns', async () => {
+  it('refuses holes across the minor axis and repeated turns, keeps nested openings', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const rim = oval(1);
     const invalid: Profile['loops'][] = [
@@ -478,7 +571,8 @@ describe.skipIf(!existsSync(binary))('split elliptical boundaries', () => {
       [[...rim, ...rim]],
     ];
     for (const [i, loops] of invalid.entries()) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 5)).ok, String(i)).toBe(false);
+      if (loops.length > 1) await settles(k, loops, 5, String(i));
+      else expect((await k.extrude({ origin, normal, xDirection, loops }, 5)).ok).toBe(false);
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -499,7 +593,7 @@ describe.skipIf(!existsSync(binary))('split elliptical boundaries', () => {
 });
 
 describe.skipIf(!existsSync(binary))('degenerate curved profiles', () => {
-  it('refuses flat splines, retraced curves and collapsed edges in mixed loops', async () => {
+  it('refuses flat splines and retraced curves, passes over edges without length', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const start = { x: 0, y: 0 };
     const end = { x: 3, y: 0 };
@@ -512,12 +606,22 @@ describe.skipIf(!existsSync(binary))('degenerate curved profiles', () => {
         { kind: 'spline', poles },
         { kind: 'spline', poles: [...poles].reverse() },
       ],
-      [arc, { kind: 'line', start: end, end }, close],
-      [arc, { kind: 'spline', poles: [end, end, end, end] }, close],
     ];
     for (const [i, loop] of invalid.entries()) {
       const result = await k.extrude({ origin, normal, xDirection, loops: [loop] }, 5);
       expect.soft(result.ok, String(i)).toBe(false);
+    }
+    // An edge without length changes nothing.
+    for (const point of [
+      { kind: 'line' as const, start: end, end },
+      { kind: 'spline' as const, poles: [end, end, end, end] },
+    ]) {
+      const body = await k.extrude({ origin, normal, xDirection, loops: [[arc, point, close]] }, 5);
+      if (!body.ok) throw Error(body.error.message);
+      const m = await k.massProperties(body.value);
+      if (!m.ok) throw Error(m.error.message);
+      expect(m.value.volume).toBeCloseTo(((2.25 * Math.PI) / 2) * 5, 6);
+      await k.dispose(body.value);
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -536,7 +640,7 @@ describe.skipIf(!existsSync(binary))('circular openings and trimmed arcs', () =>
     return [{ kind: 'circle', center: { x: 0, y }, radius }];
   }
 
-  it('refuses bores beyond a chord, touching a curved wall or nested in another opening', async () => {
+  it('refuses bores touching a chord or curved wall, keeps those apart', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const rim = cap(0, 5);
     const invalid = [
@@ -551,8 +655,7 @@ describe.skipIf(!existsSync(binary))('circular openings and trimmed arcs', () =>
       [disk(0, 10), cap(0, 1), disk(0, 2)],
     ];
     for (const [i, loops] of invalid.entries()) {
-      const result = await k.extrude({ origin, normal, xDirection, loops }, 5);
-      expect.soft(result.ok, String(i)).toBe(false);
+      await settles(k, loops, 5, String(i));
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -590,12 +693,12 @@ describe.skipIf(!existsSync(binary))('circular openings below curved roofs', () 
     return [{ kind: 'circle', center: { x: 0, y }, radius }];
   }
 
-  it('refuses circular holes touching, crossing or outside either roof', async () => {
+  it('refuses circles touching or crossing either roof, keeps one outside', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     for (const [roof] of roofs) {
       for (const y of [-1, 0.4, 2.5, 2.50001, 4]) {
         const loops = [roof, disk(y, 0.5)];
-        expect.soft((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok).toBe(false);
+        await settles(k, loops, 4, String(y));
       }
     }
     expect(await k.liveShapeCount()).toBe(0);
@@ -631,7 +734,7 @@ describe.skipIf(!existsSync(binary))('elliptical openings and curved rims', () =
     return [{ kind: 'ellipse', center: { x: 0, y }, major: { x: xAxis, y: yAxis }, minor }];
   }
 
-  it('refuses contact at the arc or chord and nested cutouts', async () => {
+  it('refuses contact at the arc or chord and keeps nested cutouts', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const outer = oval(0, 7, 0, 6);
     const invalid = [
@@ -644,8 +747,7 @@ describe.skipIf(!existsSync(binary))('elliptical openings and curved rims', () =
       [outer, roof, oval(5.2, 0.6, 0, 0.3)],
     ];
     for (const [i, loops] of invalid.entries()) {
-      const result = await k.extrude({ origin, normal, xDirection, loops }, 4);
-      expect.soft(result.ok, String(i)).toBe(false);
+      await settles(k, loops, 4, String(i));
     }
     expect(await k.liveShapeCount()).toBe(0);
   });
@@ -682,7 +784,7 @@ describe.skipIf(!existsSync(binary))('polygonal and curved boundaries', () => {
   const plate = polygon([-8, -8], [8, -8], [8, 8], [-8, 8]);
   const slot = polygon([-1, 1], [1, 1], [1, 2], [-1, 2]);
 
-  it('refuses contacts between vertices, nested holes and holes outside the rim', async () => {
+  it('refuses contacts between vertices and keeps loops apart from the rim', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     for (const [roof] of roofs) {
       const h = roof[0]?.kind === 'arc' ? 6 : 3;
@@ -697,8 +799,7 @@ describe.skipIf(!existsSync(binary))('polygonal and curved boundaries', () => {
         [plate, polygon([-7, -1], [7, -1], [7, 7], [-7, 7]), roof],
       ];
       for (const [i, loops] of invalid.entries()) {
-        const result = await k.extrude({ origin, normal, xDirection, loops }, 5);
-        expect.soft(result.ok, String(i)).toBe(false);
+        await settles(k, loops, 5, String(i));
       }
     }
     expect(await k.liveShapeCount()).toBe(0);
@@ -759,11 +860,11 @@ describe.skipIf(!existsSync(binary))('pairs of curved paths', () => {
         }
       }
     const separate = [cap(0, 3, 'arc'), cap(-1, -2, 'ellipse')];
-    expect((await k.extrude({ origin, normal, xDirection, loops: separate }, 4)).ok).toBe(false);
+    await settles(k, separate, 4, 'separate');
     expect(await k.liveShapeCount()).toBe(0);
   });
 
-  it('allows one inner curved rim but refuses the same pair as nested holes', async () => {
+  it('allows one inner curved rim and the same pair as an island', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const start = { x: 1, y: 1 };
     const end = { x: -1, y: 1 };
@@ -782,7 +883,7 @@ describe.skipIf(!existsSync(binary))('pairs of curved paths', () => {
       [outer, inner, box],
       [inner, outer, box],
     ]) {
-      expect((await k.extrude({ origin, normal, xDirection, loops }, 4)).ok).toBe(false);
+      await settles(k, loops, 4, 'nested');
     }
   });
 

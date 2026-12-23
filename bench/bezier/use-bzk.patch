@@ -1,3 +1,17 @@
+diff --git a/packages/core/src/features/revolve.test.ts b/packages/core/src/features/revolve.test.ts
+index 85bdbfa..564dcc0 100644
+--- a/packages/core/src/features/revolve.test.ts
++++ b/packages/core/src/features/revolve.test.ts
+@@ -72,7 +72,8 @@ describe('revolve with a rise per turn', () => {
+             axis: 'v',
+             angleDegrees: 360,
+             operation: 'new',
+-            pitch: 30,
++            // More than the profile is tall: the turns stay clear of each other.
++            pitch: 70,
+             turns: 2,
+           },
+         }),
 diff --git a/packages/kernel/src/export-parts.ts b/packages/kernel/src/export-parts.ts
 index 731cfd8..9abafae 100644
 --- a/packages/kernel/src/export-parts.ts
@@ -107,40 +121,6 @@ index 70bf6d6..a273ade 100644
  export function projectBrep(
    kernel: Awaited<ReturnType<typeof loadOcct>>,
    shape: ReturnType<Awaited<ReturnType<typeof loadOcct>>['makeBox']>,
-diff --git a/packages/kernel/src/step-colors.ts b/packages/kernel/src/step-colors.ts
-index 4fde5e2..195f441 100644
---- a/packages/kernel/src/step-colors.ts
-+++ b/packages/kernel/src/step-colors.ts
-@@ -135,8 +135,20 @@ function stringAt(body: string, nth: number): string | undefined {
-   return undefined;
- }
- 
-+type SolidVisitor = (
-+  id: number,
-+  name: string | null,
-+  colour: number,
-+  faces: readonly number[],
-+) => void;
-+
-+/** Every brep of the file by its entity number, with its name and colours. */
-+export function visitStepSolids(text: string, visit: SolidVisitor): void {
-+  parseStepParts(text, visit);
-+}
-+
- /** The file's colours and the names it gives its parts. */
--export function parseStepParts(text: string): StepParts {
-+export function parseStepParts(text: string, visit?: SolidVisitor): StepParts {
-   const rgb = new Map<number, number>();
-   const styles = new Map<number, number[]>();
-   const styled: { styles: number[]; item: number }[] = [];
-@@ -349,6 +361,7 @@ export function parseStepParts(text: string): StepParts {
-       refs.map((shell) => itemColour.get(shell)).find((c) => c !== undefined);
-     const perFace = faces.map((face) => itemColour.get(face) ?? NO_COLOUR);
-     const hasFaces = perFace.some((colour) => colour !== NO_COLOUR);
-+    visit?.(brep, partOf.get(brep) ?? null, solid ?? NO_COLOUR, perFace);
-     const listed = inOrder.get(signature) ?? [];
-     listed.push({ solid: solid ?? NO_COLOUR, faces: hasFaces ? perFace : null });
-     inOrder.set(signature, listed);
 diff --git a/packages/kernel/src/tweak-geometry.ts b/packages/kernel/src/tweak-geometry.ts
 index cc50ecb..5d18c24 100644
 --- a/packages/kernel/src/tweak-geometry.ts
@@ -221,3 +201,23 @@ index ac1a44b..91de93f 100644
  /** What a face is made of, for telling which picked parts lie on it and how far it reaches. */
  interface FaceParts {
    face: Handle;
+diff --git a/packages/renderer/src/bvh.ts b/packages/renderer/src/bvh.ts
+index 3c4e18a..811b76e 100644
+--- a/packages/renderer/src/bvh.ts
++++ b/packages/renderer/src/bvh.ts
+@@ -121,10 +121,11 @@ export class Bvh {
+     hit.distance = Number.POSITIVE_INFINITY;
+     if (this.#nodeCount === 0) return false;
+ 
+-    // Reciprocals once so the slab test multiplies; Infinity for axis-aligned rays is handled.
+-    const rx = 1 / dx;
+-    const ry = 1 / dy;
+-    const rz = 1 / dz;
++    // Reciprocals once so the slab test multiplies. Along an axis a huge number, not Infinity: a box
++    // side in the ray's own plane is at distance 0, and 0 * Infinity would lose the box.
++    const rx = dx === 0 ? 1e300 : 1 / dx;
++    const ry = dy === 0 ? 1e300 : 1 / dy;
++    const rz = dz === 0 ? 1e300 : 1 / dz;
+ 
+     let depth = 0;
+     stack[depth++] = 0;

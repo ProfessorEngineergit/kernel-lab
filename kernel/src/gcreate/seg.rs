@@ -240,6 +240,40 @@ struct Span<'a> {
 /// How two pieces are joined: an end of the first (true: its end) at an end of the second.
 type Joint = Option<(bool, bool)>;
 
+/// Whether two spans that leave a shared corner in one direction v, turning less than 0.1 in all,
+/// part at once and for good, as an arc and its tangent do: their gap grows with the square of
+/// the way from the corner. The rest of the longer span only runs on ahead.
+fn cusp(x: &Span, x_end: bool, y: &Span, y_end: bool, v: P3, tol: f64) -> bool {
+    let from = |s: &Span, end: bool| if end { (s.b, s.a) } else { (s.a, s.b) };
+    let ((x0, x1), (y0, y1)) = (from(x, x_end), from(y, y_end));
+    let o = x.p.c.at(x0);
+    let along = |p: P3| dot(sub(p, o), v);
+    // The point of a span as far along v as wanted.
+    let at = |s: &Span, a: f64, b: f64, want: f64| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..50 {
+            let m = 0.5 * (lo + hi);
+            if along(s.p.c.at(a + (b - a) * m)) < want { lo = m } else { hi = m }
+        }
+        s.p.c.at(a + (b - a) * 0.5 * (lo + hi))
+    };
+    let far = along(x.p.c.at(x1)).min(along(y.p.c.at(y1)));
+    if !(far > 0.0) {
+        return false;
+    }
+    let gap = |k: usize| {
+        let t = far * k as f64 / 8.0;
+        mul(sub(at(x, x0, x1, t), at(y, y0, y1, t)), 1.0 / (t * t))
+    };
+    let last = gap(8);
+    len(last) * far * far > 100.0 * tol
+        && (1..8).all(|k| {
+            let g = gap(k);
+            let r = dot(g, last) / dot(last, last);
+            (0.5..2.0).contains(&r) && len(sub(g, mul(last, r))) < 0.5 * len(last)
+        })
+}
+
 /// Whether two pieces come within `tol` of each other, apart from a corner they share.
 fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bool> {
     let ends = |s: &Span| (s.p.c.at(s.a), s.p.c.at(s.b));
@@ -292,7 +326,10 @@ fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bo
                 continue;
             }
             if angle < 1e-3 && wx + wy < 0.1 {
-                return Ok(true);
+                if !cusp(&sx, ax, &sy, ay, vx, tol) {
+                    return Ok(true);
+                }
+                continue;
             }
         } else {
             if seg_dist(p, q, r, s) > ex + ey + tol {
