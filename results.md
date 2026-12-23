@@ -4953,3 +4953,103 @@ The reference is the volume OCCT integrates along its own parameter curves, so w
 less exact of the two. No mesh error of the kernel among them. 900 is an error of the measure: both imports are exact, but
 the tight integration gives 32363 and 32367 for a solid of 32549 (default integration 32549.2 for both, a mesh of the
 result converges to it: 32543.5 at 0.01, 32548.4 at 0.002), while it states an error of 1e-15.
+
+### 2026-12-23: the four branches together, all sets
+
+Native, one thread, against native OCCT 7.6, machine loaded for both. Speed over the cases both solve. The OCCT results of dev, dev2 and
+holdout are judged with the blend ranges and mesh checks from before the repair, so OCCT's share there may be too low; they are being judged
+again. dev3 is judged alike for both.
+
+**dev**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 111 | 105/105 | 5/6 | 0 | 1 | 18.1x | 7.4x |
+| step | 105 | 100/104 | 1/1 | 4 | 0 | 26.6x | 16.1x |
+| mesh | 105 | 99/105 | 0/0 | 6 | 0 | 15.5x | 11.5x |
+| fillet | 79 | 56/56 | 20/23 | 0 | 3 | 25.9x | 12.4x |
+| chamfer | 74 | 46/46 | 23/28 | 0 | 5 | 35.5x | 9.2x |
+| fillet-in | 50 | 45/45 | 3/5 | 0 | 2 | 7.0x | 6.5x |
+| chamfer-in | 50 | 43/43 | 4/7 | 1 | 2 | 6.6x | 8.5x |
+| offset | 249 | 141/141 | 97/108 | 0 | 11 | 40.6x | 15.3x |
+| remove | 52 | 52/52 | 0/0 | 0 | 0 | 42.0x | 38.5x |
+| draft | 50 | 30/30 | 17/20 | 0 | 3 | 7.0x | 2.6x |
+| split | 214 | 194/194 | 9/20 | 8 | 3 | 13.4x | 9.9x |
+| cut12 | 107 | 102/103 | 3/4 | 2 | 0 | 21.0x | 25.2x |
+| boolean | 634 | 576/576 | 50/58 | 4 | 4 | 19.5x | 19.6x |
+| shell | 109 | 46/46 | 26/63 | 0 | 37 | 14.4x | 4.5x |
+| extrude | 9 | 9/9 | 0/0 | 0 | 0 | 11.9x | 7.5x |
+| revolve | 6 | 6/6 | 0/0 | 0 | 0 | 24.3x | 6.4x |
+| loft | 3 | 3/3 | 0/0 | 0 | 0 | 39.1x | 8.0x |
+| sweep | 2 | 2/2 | 0/0 | 0 | 0 | 17.3x | 4.7x |
+| transform | 3 | 3/3 | 0/0 | 0 | 0 | 11.1x | 10.6x |
+| rebuild | 1 | 1/1 | 0/0 | 0 | 0 | 92.6x | 92.6x |
+| ALL | 2013 | 1659/1670 | 258/343 | 25 | 71 | 19.3x | 15.8x |
+
+**dev2**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 99 | 99/99 | 0/0 | 0 | 0 | 17.5x | 6.1x |
+| step | 99 | 95/96 | 3/3 | 1 | 0 | 24.8x | 10.1x |
+| mesh | 99 | 94/99 | 0/0 | 5 | 0 | 12.0x | 6.4x |
+| fillet | 66 | 40/41 | 18/25 | 1 | 7 | 20.4x | 11.1x |
+| chamfer | 66 | 31/32 | 23/34 | 1 | 11 | 26.6x | 13.4x |
+| fillet-in | 47 | 43/44 | 3/3 | 0 | 1 | 5.2x | 3.6x |
+| chamfer-in | 47 | 43/44 | 3/3 | 0 | 1 | 5.7x | 3.7x |
+| offset | 219 | 143/143 | 62/76 | 0 | 14 | 39.3x | 58.8x |
+| remove | 44 | 41/42 | 1/2 | 0 | 2 | 25.6x | 25.1x |
+| draft | 40 | 26/26 | 14/14 | 0 | 0 | 8.1x | 6.3x |
+| split | 198 | 185/185 | 10/13 | 2 | 1 | 11.2x | 7.5x |
+| cut12 | 99 | 92/92 | 5/7 | 1 | 1 | 17.3x | 17.9x |
+| boolean | 588 | 540/542 | 44/46 | 2 | 2 | 14.0x | 14.8x |
+| shell | 98 | 41/42 | 24/56 | 0 | 33 | 13.7x | 40.8x |
+| ALL | 1809 | 1513/1527 | 210/282 | 13 | 73 | 15.5x | 14.2x |
+
+**dev3**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 98 | 96/96 | 2/2 | 0 | 0 | 21.4x | 2.9x |
+| step | 96 | 88/94 | 0/2 | 8 | 0 | 35.8x | 23.4x |
+| mesh | 96 | 86/95 | 0/1 | 10 | 0 | 14.6x | 11.6x |
+| fillet | 62 | 52/53 | 5/9 | 2 | 3 | 16.6x | 7.2x |
+| chamfer | 62 | 50/52 | 6/10 | 2 | 4 | 22.0x | 8.7x |
+| fillet-in | 48 | 35/36 | 8/12 | 2 | 3 | 9.1x | 7.1x |
+| chamfer-in | 48 | 35/36 | 8/12 | 2 | 3 | 9.1x | 7.7x |
+| offset | 202 | 103/103 | 90/99 | 0 | 9 | 40.9x | 54.0x |
+| remove | 42 | 40/41 | 0/1 | 0 | 2 | 38.9x | 60.8x |
+| draft | 37 | 24/24 | 11/13 | 0 | 2 | 7.3x | 1.1x |
+| split | 192 | 169/177 | 4/15 | 16 | 3 | 17.5x | 17.3x |
+| cut12 | 96 | 93/94 | 2/2 | 1 | 0 | 26.6x | 32.1x |
+| boolean | 561 | 493/494 | 57/67 | 3 | 8 | 21.1x | 21.4x |
+| shell | 91 | 37/37 | 23/54 | 0 | 31 | 11.8x | 2.2x |
+| ALL | 1731 | 1401/1432 | 216/299 | 46 | 68 | 20.8x | 16.2x |
+
+**holdout (totals only, build aa7d047)**
+
+| category | cases | solved of OCCT's | of OCCT's failures | wrong | refused | geo. mean | total |
+|---|---|---|---|---|---|---|---|
+| import | 98 | 92/95 | 2/3 | 1 | 3 | 22.4x | 6.8x |
+| step | 95 | 83/93 | 2/2 | 7 | 3 | 37.6x | 28.4x |
+| mesh | 95 | 84/95 | 0/0 | 8 | 3 | 20.3x | 16.7x |
+| fillet | 58 | 42/43 | 9/15 | 1 | 6 | 29.9x | 18.0x |
+| chamfer | 58 | 38/38 | 12/20 | 1 | 7 | 34.0x | 18.3x |
+| fillet-in | 46 | 41/41 | 4/5 | 0 | 1 | 8.6x | 10.3x |
+| chamfer-in | 46 | 41/41 | 4/5 | 0 | 1 | 7.8x | 9.8x |
+| shell | 94 | 38/38 | 26/56 | 0 | 30 | 20.2x | 54.2x |
+| offset | 202 | 116/117 | 60/85 | 1 | 25 | 50.9x | 108.3x |
+| remove | 35 | 32/32 | 2/3 | 0 | 1 | 31.5x | 25.0x |
+| draft | 30 | 14/15 | 15/15 | 0 | 1 | 9.4x | 1.7x |
+| split | 190 | 165/170 | 1/20 | 14 | 10 | 13.5x | 9.1x |
+| cut12 | 95 | 83/87 | 7/8 | 2 | 3 | 19.2x | 16.9x |
+| boolean | 558 | 499/516 | 35/42 | 3 | 21 | 17.3x | 21.6x |
+| ALL | 1700 | 1368/1421 | 179/279 | 38 | 115 | 20.0x | 22.8x |
+
+- Lost against the builds before the merge: dev2 1373 cut-turned (a rebuilt face's boundary crosses itself; no single switch brings it back);
+  1832 fillet and chamfer are refused now, the earlier pass was a run that ended early, and OCCT fails both.
+- Found by the regression and fixed: a torus whose two radii are equal is a torus (dev3 3838 shell); shells keep the 20 s budget (3276 hung).
+- Import: the 16 nearest grid points are selected, not sorted out of the whole grid. 778 import 268 -> 231 ms, 2765 347 -> 298 ms, same bytes.
+- Not fixed, by the numbers: ctc_02 is open by 1.3e-5 of its box (limit 6e-6), its arcs lie 7.4e-4 off their faces; 2076 by 9.8e-5, the common
+  curve of two of its faces has a corner. Limits stay as they are. Native OCCT gets no solid from ctc_02 either.
+- Confirming meshes of the checker may take a minute at most (2710 cut-12 took many). Without an answer the complaint stands.
