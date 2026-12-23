@@ -5182,3 +5182,10 @@ order of u. No side of such a triangle can cross a line. Before, rows across the
 Found by it: imports of one small solid stored their display needlessly. A round is ready about 130 ms after Enter instead of 450 ms with OCCT; one test presses Escape
 before the app has finished selecting and needed a pause.
 
+Result of the browser suite with bzk alone (554 tests, one long run beside other work): 542 passed, 10 failed, 2 skipped. The ten again, one after the other, bridge rebuilt:
+- Seven pass: one was the needless store entry (fixed), one the Escape race (pause in the test, see above), five were time limits or load.
+- Three fail with bzk and with OCCT, at the same line with the same message: backup-all:39 (a tile that never stands still), import:88 (OBJ mesh), workspace-corrections:11
+  (355 px where 372 are wanted). Not looked into further; not the kernel.
+- Which kernel ran was asked of the worker itself: localhost loads only bzk.wasm, occt.localhost only occt-wasm.wasm.
+The whole browser suite has not been run with OCCT, only these ten. Bezier's unit suite again with the rebuilt bridge: 1912 of 1912, adapter 123 of 123.
+

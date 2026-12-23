@@ -23,7 +23,8 @@ development set (99 fresh ABC models).
   `bench/bezier/test.sh <bezier checkout>` (public main 784182a, `pnpm install`, `git apply bench/bezier/use-bzk.patch`). One test's pitch and
   one line of Bezier's picking are changed in the patch, reasons in results.md.
 - The app in a real browser: `VITE_KERNEL=bzk` for the dev server (same patch), then
-  `E2E_PORT=5174 npx playwright test -c playwright.lab.config.ts --project=chromium`. 554 tests, first run in progress: see results.md.
+  `E2E_PORT=5174 npx playwright test -c playwright.lab.config.ts --project=chromium`. 554 tests: 542 passed, 2 skipped, 10 failed; run singly 7 of the 10 pass and
+  the other 3 fail with OCCT in the same way (results.md).
   Do not copy files into the checkout while it runs, the app reloads in the middle of tests.
 - Display meshes: strips for ruled faces (`tess::ruled_strip`), half the triangles on rounded edges.
 - All OCCT baselines are judged with the repaired checks (n4 runs).
