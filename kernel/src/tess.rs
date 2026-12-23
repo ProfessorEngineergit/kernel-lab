@@ -794,7 +794,9 @@ fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, a
     // are close together in u, and the triangles fanning out from them leave the surface beside it.
     let gentle = |line: &[(P2, u32)]| line.windows(2).all(|w| (w[1].0[1] - w[0].0[1]).abs() <= 0.72 * dist(m.pos[w[0].1 as usize], m.pos[w[1].1 as usize]));
     let paired = below.len() == above.len() && below.iter().zip(above).all(|(a, b)| (a.0[0] - b.0[0]).abs() <= eps);
-    if !paired && !(gentle(below) && gentle(above)) {
+    // Where the lines meet in a point the face runs out beside its neighbour, too close for long triangles.
+    let pointed = below[0].1 == above[0].1 || below[below.len() - 1].1 == above[above.len() - 1].1;
+    if !paired && (pointed || !gentle(below) || !gentle(above)) {
         return false;
     }
     for line in [below, above] {

@@ -5172,7 +5172,9 @@ A cylinder, cone or extrusion whose boundary is one lower and one upper line, bo
 order of u. No side of such a triangle can cross a line. Before, rows across the rulings (up to 16) and a constrained triangulation.
 - A rounded D-shaped block: 1786 -> 954 triangles (OCCT 906). Mesh category 1.5x (dev), 1.6x (dev2), 2.0x (dev3) as fast as before.
 - First version without a limit on the slope of the lines: 8 meshes crossed themselves (steep trim lines have their points close together in u; the triangles fanning out
-  leave the surface right beside the line). With level lines or point over point: none. Mitres up to 45 degrees: under test.
+  leave the surface right beside the line). With level lines or point over point: none.
+- Lines that climb up to 45 degrees (mitred corners) are allowed too, except where the two lines meet in a point (dev3 3174 crossed itself there). All 300 mesh cases: no
+  loss, dev3 578 gained; 2.2x (dev), 2.5x (dev2), 3.0x (dev3) as fast as build m7, measured under differing load, so to be confirmed on an idle machine.
 
 ### 2026-12-23: Bezier in a real browser
 
