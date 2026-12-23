@@ -21,6 +21,11 @@ fn find(p: &mut [usize], x: usize) -> usize {
 /// The solid with such faces and edges joined, and for every face the faces it was before. A place
 /// where the joint face cannot be told is left as it is.
 pub fn unify(g: &GBrep) -> (GBrep, Vec<Vec<usize>>) {
+    unify_where(g, &|_, _| true)
+}
+
+/// As `unify`, joining only such pairs of faces as `pick` says.
+pub(crate) fn unify_where(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usize>>) {
     let (lo, hi) = crate::gprim::bbox(g);
     let scale = dist(lo, hi);
     let mut uses = vec![Vec::new(); g.edges.len()];
@@ -30,7 +35,7 @@ pub fn unify(g: &GBrep) -> (GBrep, Vec<Vec<usize>>) {
     let mut root: Vec<usize> = (0..g.faces.len()).collect();
     for (e, u) in uses.iter().enumerate() {
         let (&[a, b], Some(c)) = (u.as_slice(), &g.edges[e].curve) else { continue };
-        if a == b || find(&mut root, a) == find(&mut root, b) {
+        if a == b || !pick(a, b) || find(&mut root, a) == find(&mut root, b) {
             continue;
         }
         let ed = &g.edges[e];
@@ -191,10 +196,11 @@ fn carried(a: &Surface, b: &Surface, pc: &PCurve, ed: &GEdge, seam: bool, scale:
         // Frames whose seams are the same line.
         if let Some(t) = b.uperiod() {
             let r = wrap(c[0], Some(t));
-            if r.abs() > 1e-7 || su < 0.0 {
+            if r.abs() > 1e-7 {
                 return Err("seams at different places".into());
             }
-            c[0] = 0.0;
+            // Round the other way the seam's two sides change places.
+            c[0] = if su < 0.0 { t } else { 0.0 };
         }
     }
     let place = |p: P2| [su * p[0] + c[0], sv * p[1] + c[1]];

@@ -32,24 +32,34 @@ fn on() -> bool {
     !crate::budget::env_on!("BZK_NO_BLEND_CUT")
 }
 
-/// The convex edges `edges` of g blended although something is in the way, or None.
-pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> Option<GBrep> {
+/// The edges of g (all convex, or all concave: `inner`) blended although something is in the way,
+/// or None. `blend` is the direct way.
+pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: bool, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> Option<GBrep> {
     if !on() {
         return None;
     }
-    let r = filled(g, edges, IN_WAY.with(|x| x.take())?, blend).or_else(|e| {
+    let way = IN_WAY.with(|x| x.take()).filter(|_| !inner);
+    let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, p, blend)).or_else(|e| {
         note(|| format!("filling: {e}"));
+        // More than two at a corner need a patch there.
+        let ends = |v: usize| edges.iter().filter(|&&e| g.edges[e].v0 == v || g.edges[e].v1 == v).count();
+        if edges.iter().any(|&e| ends(g.edges[e].v0) > 2 || ends(g.edges[e].v1) > 2) {
+            return Err("a corner of three blends".into());
+        }
+        let bodies = edges.iter().map(|&e| Body::new(g, e, size, fillet)).collect::<R<Vec<_>>>();
+        // All of them so, or those of which each stands alone and does not go the direct way.
+        if let Ok(b) = bodies {
+            return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, inner));
+        }
         let mut h = g.clone();
-        let marks: Vec<_> = edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)).collect();
-        for m in marks {
+        for m in edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)) {
             let e = crate::gfillet::find_mark(&h, m).ok_or("an edge is gone after the others")?;
-            // The rims with nothing in the way as always.
             h = match blend(&h, &[e]) {
                 Ok(x) => x,
-                Err(_) => crate::gbool::boolean(&h, &ring(&h, e, size, fillet)?, BoolOp::Cut)?,
+                Err(_) => Body::new(&h, e, size, fillet)?.apply(&h, inner)?,
             };
         }
-        Ok::<_, String>(h)
+        Ok(h)
     });
     r.map_err(|e| note(|| format!("cutting: {e}"))).ok()
 }
@@ -225,70 +235,161 @@ fn points(g: &GBrep, w: &[(usize, bool)]) -> Vec<P3> {
     out
 }
 
-/// What the blend of a full circle between two surfaces with straight outlines takes away.
-fn ring(g: &GBrep, e: usize, size: f64, fillet: bool) -> R<GBrep> {
-    use crate::gcreate::{Profile, Seg2};
-    let ed = &g.edges[e];
-    let Some(Curve::Circle { ax, r }) = &ed.curve else { return Err("not a circle".into()) };
-    if (ed.t1 - ed.t0).abs() < std::f64::consts::TAU - 1e-9 {
-        return Err("not a full circle".into());
-    }
-    let p = madd(ax.o, ax.x, *r);
-    let fs: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
-    let &[a, b] = fs.as_slice() else { return Err("not between two faces".into()) };
-    let ns = [a, b].map(|f| crate::gfillet_chain::out_n(g, f, p));
-    let [Some(na), Some(nb)] = ns else { return Err("no normal".into()) };
-    for f in [a, b] {
-        let coax = |b: &Ax| len(cross(b.z, ax.z)) < 1e-9;
-        let on = |b: &Ax| { let d = sub(b.o, ax.o); len(sub(d, mul(ax.z, dot(d, ax.z)))) < 1e-7 };
-        if !match &g.faces[f].surf {
-            Surface::Plane(b) => coax(b),
-            Surface::Cyl(b, _) | Surface::Cone(b, ..) => coax(b) && on(b),
+/// The marks of a body's two ends among its faces.
+const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
+
+/// What the blend of one edge takes away (or, at a concave edge, puts on).
+enum Body {
+    /// Of a full circle.
+    Ring(GBrep),
+    /// Of a straight edge: the section, the edge's direction and length.
+    Bar { profile: crate::gcreate::Profile, along: P3, length: f64, reach: f64 },
+}
+
+impl Body {
+    fn new(g: &GBrep, e: usize, size: f64, fillet: bool) -> R<Body> {
+        use crate::gcreate::{Profile, Seg2};
+        let ed = &g.edges[e];
+        let curve = ed.curve.as_ref().ok_or("a pole")?;
+        // The section's plane: through a point p of the edge, across it.
+        let (p, t) = curve.d1(ed.t0);
+        let t = unit(t);
+        let ring = match curve {
+            Curve::Circle { ax, r } if (ed.t1 - ed.t0).abs() > std::f64::consts::TAU - 1e-9 => Some((ax, *r)),
+            Curve::Line { .. } => None,
+            _ => return Err("neither a line nor a full circle".into()),
+        };
+        let fs: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
+        let &[a, b] = fs.as_slice() else { return Err("not between two faces".into()) };
+        let straight = |f: usize| match (&g.faces[f].surf, ring) {
+            (Surface::Plane(b), Some((ax, _))) => len(cross(b.z, ax.z)) < 1e-9,
+            (Surface::Cyl(b, _) | Surface::Cone(b, ..), Some((ax, _))) => {
+                let d = sub(b.o, ax.o);
+                len(cross(b.z, ax.z)) < 1e-9 && len(sub(d, mul(ax.z, dot(d, ax.z)))) < 1e-7
+            }
+            (Surface::Plane(_), None) => true,
             _ => false,
-        } {
-            return Err("not turned about the circle's axis".into());
+        };
+        if !straight(a) || !straight(b) {
+            return Err("a face whose outline is not straight".into());
         }
+        let ns = [a, b].map(|f| crate::gfillet_chain::out_n(g, f, p));
+        let [Some(na), Some(nb)] = ns else { return Err("no normal".into()) };
+        // From the edge into each face: away from the side the other one faces, or, where the
+        // edge is concave, towards it.
+        let inner = crate::gfillet::inner_edge(g, e).ok_or("an edge of no kind")?;
+        let into = |n: P3, other: P3| {
+            let d = unit(cross(t, n));
+            if (dot(d, other) < 0.0) != inner { d } else { mul(d, -1.0) }
+        };
+        let (da, db) = (into(na, nb), into(nb, na));
+        let c = dot(da, db);
+        if c.abs() > 1.0 - 1e-6 {
+            return Err("a smooth edge".into());
+        }
+        let half = 0.5 * c.acos();
+        let l = if fillet { size / half.tan() } else { size };
+        let (qa, qb) = (madd(p, da, l), madd(p, db, l));
+        let ends = [ed.v0, ed.v1].map(|v| g.verts[v].p);
+        if let Some((ax, r)) = ring {
+            let out = unit(sub(p, ax.o));
+            if [qa, qb].iter().any(|q| dot(sub(*q, ax.o), out) <= 1e-6 * r) {
+                return Err("the ring reaches its axis".into());
+            }
+        } else {
+            // An edge that goes on smoothly takes its blend along.
+            for (v, d) in [(ed.v0, mul(t, -1.0)), (ed.v1, t)] {
+                for (o, od) in g.edges.iter().enumerate().filter(|(o, od)| *o != e && (od.v0 == v || od.v1 == v)) {
+                    let Some(c) = &od.curve else { continue };
+                    let x = if od.v0 == v { unit(c.d1(od.t0).1) } else { mul(unit(c.d1(od.t1).1), -1.0) };
+                    if dot(x, d) > 0.996 {
+                        return Err(format!("edge {o} goes on from the edge"));
+                    }
+                }
+            }
+        }
+        // What stands on the faces as far as the body reaches would lose its footing.
+        let far = 1.001 * l.max(size);
+        for &f in &[a, b] {
+            for &(o, _) in g.faces[f].wires.iter().flatten().filter(|u| u.0 != e) {
+                let od = &g.edges[o];
+                let Some(c) = &od.curve else { continue };
+                let near = (0..=64).any(|k| {
+                    let q = c.at(od.t0 + (od.t1 - od.t0) * k as f64 / 64.0);
+                    let off = match ring {
+                        Some((ax, r)) => {
+                            let d = sub(q, ax.o);
+                            let h = dot(d, ax.z);
+                            h.hypot(len(sub(d, mul(ax.z, h))) - r)
+                        }
+                        None => {
+                            let x = dot(sub(q, ends[0]), t).clamp(0.0, dist(ends[0], ends[1]));
+                            dist(q, madd(ends[0], t, x))
+                        }
+                    };
+                    off < far
+                });
+                if near && crate::gfillet::inner_edge(g, o) != Some(inner) {
+                    return Err("something stands beside the edge".into());
+                }
+            }
+        }
+        // The section's frame: at a ring its axis is y.
+        let (o, x, y) = match ring {
+            Some((ax, _)) => (ax.o, unit(sub(p, ax.o)), ax.z),
+            None => (p, da, unit(cross(t, da))),
+        };
+        let flat = |q: P3| [dot(sub(q, o), x), dot(sub(q, o), y)];
+        let (a, b, c) = (flat(qa), flat(qb), flat(p));
+        let side = if fillet {
+            Seg2::Arc { a, m: flat(madd(p, unit(add(da, db)), size / half.sin() - size)), b }
+        } else {
+            Seg2::Line { a, b }
+        };
+        let profile = Profile { o, n: cross(x, y), x, loops: vec![vec![side, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: a }]] };
+        Ok(match ring {
+            Some((ax, _)) => Body::Ring(crate::gcreate::revolve(&profile, ax.o, ax.z, std::f64::consts::TAU, 0.0)?),
+            None => Body::Bar { profile, along: t, length: dist(ends[0], ends[1]), reach: l },
+        })
     }
-    // In the half plane through p, whose normal is the circle's tangent: from the rim into the
-    // solid along each outline (away from the other face's outside).
-    let t = cross(ax.z, ax.x);
-    let into = |n: P3, other: P3| { let d = unit(cross(t, n)); if dot(d, other) < 0.0 { d } else { mul(d, -1.0) } };
-    let (da, db) = (into(na, nb), into(nb, na));
-    let c = dot(da, db);
-    if c.abs() > 1.0 - 1e-6 {
-        return Err("a smooth edge".into());
-    }
-    let half = 0.5 * c.acos();
-    let l = if fillet { size / half.tan() } else { size };
-    let (qa, qb) = (madd(p, da, l), madd(p, db, l));
-    if [qa, qb].iter().any(|q| dot(sub(*q, ax.o), ax.x) <= 1e-6 * r) {
-        return Err("the ring reaches its axis".into());
-    }
-    // What stands on the faces as far as the ring reaches would lose its footing.
-    let far = 1.001 * size * (1.0f64 / half.tan()).max(1.0);
-    for &f in &[a, b] {
-        for &(o, _) in g.faces[f].wires.iter().flatten().filter(|u| u.0 != e) {
-            let od = &g.edges[o];
-            let Some(c) = &od.curve else { continue };
-            let near = (0..=64).any(|k| {
-                let d = sub(c.at(od.t0 + (od.t1 - od.t0) * k as f64 / 64.0), ax.o);
-                let h = dot(d, ax.z);
-                h.hypot(len(sub(d, mul(ax.z, h))) - r) < far
-            });
-            if near && crate::gfillet::inner_edge(g, o) != Some(false) {
-                return Err("something stands beside the rim".into());
+
+    /// Cut from the solid, or joined to it.
+    fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
+        let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
+        let (profile, along, length, reach) = match self {
+            Body::Ring(b) => return crate::gbool::boolean(g, b, op),
+            Body::Bar { profile, along, length, reach } => (profile, *along, *length, *reach),
+        };
+        // Beyond each end until the body has left the solid (or is all within it): then nothing
+        // of its end is left in the result.
+        const STEPS: [f64; 5] = [0.11, 0.37, 0.83, 1.7, 3.1];
+        let mut at = [0, 0];
+        loop {
+            let [x0, x1] = at.map(|k| STEPS[k] * reach);
+            let mut p = profile.clone();
+            p.o = madd(p.o, along, -x0);
+            let d = length + x0 + x1;
+            // The frame's normal is the edge's direction, or against it.
+            let mut b = crate::gcreate::taper(&p, d * dot(p.n, along).signum(), 0.0)?;
+            for f in &mut b.faces {
+                if let Surface::Plane(ax) = &f.surf {
+                    if len(cross(ax.z, along)) < 1e-9 {
+                        let h = dot(sub(ax.o, p.o), along);
+                        f.tag = CAPS[usize::from(h > 0.5 * d)];
+                    }
+                }
+            }
+            let r = crate::gbool::boolean(g, &b, op)?;
+            let left = CAPS.map(|c| r.faces.iter().any(|f| f.tag == c));
+            if left == [false; 2] {
+                return Ok(r);
+            }
+            for k in 0..2 {
+                at[k] += usize::from(left[k]);
+                if at[k] == STEPS.len() {
+                    return Err("an end within the solid".into());
+                }
             }
         }
     }
-    let n = cross(ax.x, ax.z);
-    let flat = |q: P3| [dot(sub(q, ax.o), ax.x), dot(sub(q, ax.o), ax.z)];
-    let (a, b, c) = (flat(qa), flat(qb), flat(p));
-    let side = if fillet {
-        let u = unit(add(da, db));
-        Seg2::Arc { a, m: flat(madd(p, u, size / half.sin() - size)), b }
-    } else {
-        Seg2::Line { a, b }
-    };
-    let profile = Profile { o: ax.o, n, x: ax.x, loops: vec![vec![side, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: a }]] };
-    crate::gcreate::revolve(&profile, ax.o, ax.z, std::f64::consts::TAU, 0.0)
 }

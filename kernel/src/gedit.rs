@@ -165,7 +165,7 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 
 /// Moves the given faces as `edit` says; their neighbours follow.
 ///
-/// A face pushed out or in that goes over smoothly into others takes these along where it cannot
+/// A face pushed or tilted that goes over smoothly into others takes these along where it cannot
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
@@ -173,7 +173,7 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         Err(e) => e,
         ok => return ok,
     };
-    if !matches!(edit, Edit::Offset(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
+    if matches!(edit, Edit::Onto(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
         return Err(e);
     }
     let all = smooth_chain(g, faces);
@@ -921,6 +921,15 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             } else if let Some(c) = smooth(&old, [fa, fb], [&surfs[fa], &surfs[fb]], [shift[fa], shift[fb]], c, &ed, tol) {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 (c, a, b, tol)
+            } else if let Some((c, l)) = straight(&surfs[fa], ends, tol).filter(|_| {
+                // Still smooth along a line, as a leaning wall and its round corner are.
+                let was = matches!(c, Curve::Line { .. }) && kind_of(&old, &ed, c, &[(fa, ef[e][0].1), (fb, ef[e][1].1)]) == Kind::Tangent;
+                was && straight(&surfs[fb], ends, tol).is_some() && {
+                    let n = [fa, fb].map(|f| { let q = surfs[f].invert(ends[0], None); unit(surfs[f].normal(q[0], q[1])) });
+                    len(cross(n[0], n[1])) < 1e-6
+                }
+            }) {
+                (c, 0.0, l, tol)
             } else if let Some(c) = section(&surfs[fa], &surfs[fb], c, &ed, ends, reach, sz)? {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 // An arc that shrank past nothing would come out as the rest of its circle.
@@ -1217,6 +1226,14 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let mut left: Vec<usize> = faces.to_vec();
     left.sort_unstable();
     left.dedup();
+    // A face that is a piece of the surface beside it leaves by joining the rest of it.
+    if !crate::budget::env_on!("BZK_NO_JOIN_REMOVED") {
+        let (h, was) = crate::gunify::unify_where(&g, &|a, b| left.contains(&a) != left.contains(&b));
+        if h.faces.len() < g.faces.len() {
+            left = (0..h.faces.len()).filter(|&f| was[f].iter().all(|x| left.contains(x))).collect();
+            g = h;
+        }
+    }
     // One connected patch after another.
     while let Some(&first) = left.first() {
         let ef = edge_faces(&g);
@@ -1582,19 +1599,23 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
     let mut ed = g.edges[e].clone();
     (ed.v0, ed.v1) = if fw { (from, to) } else { (to, from) };
     let (e2, fw2) = rb.edges[0];
+    let fwb = !(fw ^ g.faces[ra.face].rev) ^ g.faces[rb.face].rev;
+    // Its first corner is the start of the second face's run, or, where it goes against that, the
+    // end: on a closed run the same place, but a turn apart in the parameters.
+    let turned = rs.len() == 2 && !fwb;
+    let (e2, fw2) = if turned { *rb.edges.last().unwrap() } else { (e2, fw2) };
     let eb = &g.edges[e2];
     // Edges carry no parameters on planes.
     ed.pcs.retain(|x| x.0 == ra.face);
     if let Some(other) = eb.pcs.iter().find(|x| x.0 == rb.face) {
         // The first corner's parameters on the second face, near where its run had that end.
-        let same_start = (start == rb.from) == fw;
+        let same_start = if rs.len() == 2 { fwb } else { (start == rb.from) == fw };
         let near = other.1.at(if same_start == fw2 { eb.t0 } else { eb.t1 });
         let ub = g.faces[rb.face].surf.invert(h.verts[ed.v0].p, Some(near));
         ed.pcs.push((rb.face, PCurve::Line { o: ub, d: [0.0; 2] }, None));
     }
     let id = h.edges.len();
     h.edges.push(ed);
-    let fwb = !(fw ^ g.faces[ra.face].rev) ^ g.faces[rb.face].rev;
     for (r, f) in [(ra, fw), (rb, fwb)] {
         let w = &mut h.faces[r.face].wires[r.wire];
         let k = w.iter().position(|u| *u == r.edges[0]).unwrap();
@@ -1667,6 +1688,22 @@ fn mitre(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], pair: [&Run; 2],
 }
 
 /// Drops the patch, solves the edges at the new corners and checks the result.
+/// The faces with their boundaries, to look at (BZK_DEBUG_EDIT).
+fn show(g: &GBrep) {
+    if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+        for (fi, f) in g.faces.iter().enumerate() {
+            eprintln!("after: face {fi} rev {} {:?}", f.rev, f.surf);
+            for w in &f.wires {
+                for &(e, fw) in w {
+                    let ed = &g.edges[e];
+                    eprintln!("   e{e} {fw} v{}-{} t {}..{} {:?} {:?}", ed.v0, ed.v1, ed.t0, ed.t1, ed.curve, ed.pcs.iter().find(|x| x.0 == fi).map(|x| (x.1.at(ed.t0), x.1.at(ed.t1), x.2.as_ref().map(|p| p.at(ed.t0)))));
+                }
+                eprintln!("   --");
+            }
+        }
+    }
+}
+
 fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: &[usize], sz: &Size) -> R<(GBrep, Vec<usize>)> {
     // Numbers after the unused corners and edges are gone: the new ones are the last.
     let (nv, ne) = (h.verts.len(), h.edges.len());
@@ -1679,5 +1716,6 @@ fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: &[us
     let surfs: Vec<Surface> = h.faces.iter().map(|f| f.surf.clone()).collect();
     let shift = vec![0.0; surfs.len()];
     let r = refit(h, &surfs, &[], &shift, &vec![None; shift.len()], &[], &set, &fresh, sz)?;
+    show(&r.0);
     Ok((sound(g, r, &was, 0.0, sz)?, was))
 }

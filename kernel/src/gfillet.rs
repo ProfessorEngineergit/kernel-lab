@@ -111,6 +111,11 @@ pub(crate) fn inner_edge(g: &GBrep, e: usize) -> Option<bool> {
 
 /// Blends of concave edges: those of what lies outside of the solid, where they are convex.
 fn blend_inner(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    crate::gfillet_cut::in_way(None);
+    blend_turned(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, true, &|g, es| blend_turned(g, es, size, fillet)).ok_or(e))
+}
+
+fn blend_turned(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let turned = |mut g: GBrep| {
         g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
         g
@@ -154,7 +159,7 @@ fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
 /// Those, and where something is in the way, round it (gfillet_cut.rs).
 fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     crate::gfillet_cut::in_way(None);
-    blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
+    blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, false, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
 }
 
 fn wide_turns() -> bool {
