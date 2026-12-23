@@ -221,6 +221,9 @@ impl Imp<'_> {
                 Curve::Circle { .. } | Curve::Ellipse { .. } => 1e-5,
             };
             if p.off > most.max(CLEAN) {
+                if debug() {
+                    eprintln!("heal: edge {e} off {:e} of length {}, allowed {most:e}", p.off, p.len);
+                }
                 return fail("a line or arc contradicts its faces");
             }
         }
