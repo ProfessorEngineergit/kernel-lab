@@ -329,6 +329,9 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
         Closure::Import => 6e-6,
         Closure::Split => 2e-5,
     };
+    if std::env::var_os("BZK_DEBUG_HEAL").is_some() && shift > 1e-7 * x * y * z {
+        eprintln!("closure: open by {:e} of the box, limit {limit:e}, area {area:?}, box {:?}", shift / (x * y * z), [x, y, z]);
+    }
     (area, shift > limit * x * y * z)
 }
 
