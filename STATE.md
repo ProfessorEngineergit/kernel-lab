@@ -6,6 +6,15 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-23
+- Moving, drafting and removing faces works on any solid (`gedit.rs`, `gextend.rs`): 424 of the 429 cases native OCCT
+  solves on dev and dev2, 181 of its 220 failures; holdout 161 of 164 and 71 of 103. 16x to 18x geo. mean.
+  Cases: `node src/gen-corpus.ts --edits` (also with BENCH_SET=dev2 or holdout). Numbers in results.md.
+- Overlay boolean for parts that touch (`gbool/overlay.rs`), random part histories in `bench/tools/fuzz/grid_fuzz.py`.
+- Holdout, older categories (build o39): 95 % of what OCCT solves, 57 wrong of 1341, 15.7x geo. mean.
+- Next: speed of drafts, wrong results on unseen models by category, fillets of concave edges (`fillet/boss-root`),
+  splits (slowest category), then warm WebAssembly and clean timings on an idle machine.
+
 ### 2026-12-22, night
 | native, against native OCCT 7.6 | dev: solved of OCCT's | of OCCT's failures | dev2: solved of OCCT's | of OCCT's failures |
 |---|---|---|---|---|
@@ -20,7 +29,6 @@ development set (99 fresh ABC models).
 - Counted wrong: mostly volumes against OCCT's own inaccurate import of unclean files, and thin wedges in the
   checker's mesh; see "The last cases OCCT solves and we do not" in results.md. No reference or check was changed.
 - In work: shells whose inner walls meet (branch wt/shell3).
-- Next: all categories, then the holdout (totals only), warm WebAssembly and clean timings on an idle machine.
 - `gfillet::chamfer` (two legs) and `gfillet::blend_linear` are not wired to the runner or the adapter.
 
 ## Local work — E1v, R1ak, R1al, R1am, R1an

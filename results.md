@@ -4354,7 +4354,7 @@ four booleans). Every result goes through BRepCheck, a sampled volume and a bala
 | before the overlay | about 600 | about 30 % | - |
 | first overlay (seeds 31-34) | 636 | 5 | 2 |
 | with nodes and cusps (51-54) | 665 | 2 | 2 |
-| now (61-64) | 720 | 2 | 1, solved since |
+| now (61-64) | 720 | 2 | 1 (64-11-5), see below |
 
 OCCT is wrong in some of these too: in three of the differing cases (31-46-0, 31-109-2, 32-9-3) sampling and
 balance side with bzk, so a difference alone is no error.
@@ -4380,3 +4380,52 @@ Still refused, seven of the collected programs: walls of thickness zero along a 
 Also: a split whose plane touches a spherical hollow in one point is built (dev2 2562 split-mid-z, 9.6 ms, OCCT
 120 ms). This was refused before as a thickness of zero in a point; the convention is now the same as in the
 overlay, a solid may touch itself.
+
+Correction: 64-11-5 had been noted here as solved; it was not, BRepCheck still called it invalid. The cut leaves a
+flat face whose arc just reaches a straight edge of the same boundary, in the exact section, which has no corner
+there. Results of the exact way whose flat faces touch themselves like that now go to the overlay, which makes the
+corner. All collected grid programs: 8 refused, 0 invalid.
+
+## 2026-12-23: Moving, drafting and removing faces of any solid
+
+Until now these worked on prisms and simple convex bodies only, though Bezier offers them on every model. Measure
+first: `gen-corpus.ts --edits` adds up to seven cases per real model (move the largest face with sharp neighbours out
+and in, lean a wall by 3 degrees, widen a round, take away a hole, a boss, a round). The expected volume is a range
+round the first-order change that leaves out the unchanged solid. No old case changed. 346 cases on dev, 303 on dev2,
+267 on the holdout.
+
+Idea (`kernel/src/gedit.rs`): keep the solid's connections, give the edited faces new surfaces, and solve only the
+corners and edges beside them again. Corners slide along the unchanged edge that ends there, others are solved from
+their surfaces; edges are lines, circles or ellipses where the surfaces have such a section, fitted sections
+elsewhere. No boolean is involved.
+
+- Removing: the faces round the gap are extended until they meet. A patch that ends in whole wires is a hole, pocket
+  or boss (the wires go; what went on through the floor of a counterbore gets a plug); three neighbours meet in a
+  corner; four in an edge between two of them, the two the patch went into smoothly if there are such; a round all
+  the way round leaves one closed edge.
+- `gextend.rs`: spline curves and surfaces go on past their ends by their last polynomial piece (blossoms), so that
+  neighbours reach a face that moves away. Parameters stay valid.
+- More than three faces in a corner: if the moved face cuts the other edges off, each gets a corner of its own; if it
+  moves away, its two neighbours go on in a new edge. Mixed cases are refused.
+- Checks: wires clear, holes inside, no face through another (on a mesh), hollows still inside, volume changed the
+  right way.
+
+| native, against native OCCT 7.6 | cases | OCCT solves | bzk of those | bzk of OCCT's failures | bzk wrong | speed (geo. mean) | total time |
+|---|---|---|---|---|---|---|---|
+| dev, build e4 | 346 | 218 | 215 (99 %) | 107/128 | 4 | 16.9x | 38.0x |
+| dev2, build e4 | 303 | 211 | 209 (99 %) | 74/92 | 0 | 16.0x | 34.3x |
+| holdout, build e5 | 267 | 164 | 161 (98 %) | 71/103 | 4 | 18.4x | 35.0x |
+
+Drafts are the slow ones (4.5x to 7.2x). occt-wasm has no such operations, so there is no figure against it.
+The 4 wrong on dev are 0785 and 3475, where the case's range starts from OCCT's volume of an unclean file and ours
+differs before the edit too. Timed with other runs on the machine.
+
+First try to last: 542 of 647 dev and dev2 cases passed with the plain version; picks on closed cylinders that were
+called ambiguous (a period lost in the inside test, `gshell::inside_face`) gave 22, plugs and the order round reversed
+faces 17, corners that come apart and extension about 20.
+
+Shell, fillet and chamfer on dev and dev2 and the constructed cases: no change of status with the new pick test and
+with the general way behind the short one for prisms. `fillet/boss-root` stays refused (a concave edge).
+
+Holdout, all older categories with build o39: 1111 of the 1173 cases OCCT solves (95 %), 66 of its 168 failures, 57
+wrong, 107 refused, 15.7x geo. mean, 14.1x total.

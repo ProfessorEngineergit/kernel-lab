@@ -1020,6 +1020,17 @@ fn drilled_prism(p: &Prism) -> Option<bzk::gbrep::GBrep> {
 /// Fillet or chamfer of edges that are corners of a 2D section: edges along a prism's axis, or
 /// circular edges of a solid of revolution.
 fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
+    match corner_short(a, picks, fillet, size) {
+        // What the short way for prisms does not do, the general one may.
+        Err(Fail::Unsupported(why)) if !matches!(a, Shape::G(_)) => match as_g(a)? {
+            Some(g) => corner_short(&Shape::G(g), picks, fillet, size),
+            None => Err(Fail::Unsupported(why)),
+        },
+        r => r,
+    }
+}
+
+fn corner_short(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
     match a {
         Shape::G(g) => {
             // Each pick: the nearest edge (by distance to sampled points of its curve).
@@ -1066,13 +1077,13 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
             let d = dirs[0];
             if dirs.iter().any(|e| dot(cross(*e, d), cross(*e, d)) > 1e-24) {
                 if std::env::var_os("BZK_NO_CORNER").is_none() {
-                    return corner_op(&Shape::G(bzk::gprim::from_poly(sol)), picks, fillet, size);
+                    return corner_short(&Shape::G(bzk::gprim::from_poly(sol)), picks, fillet, size);
                 }
                 return Err(Fail::Unsupported("fillet of edges in several directions".into()));
             }
             let frame = Prism { o: [0.0; 3], x: perp(d), y: cross(d, perp(d)), z: d, slabs: vec![] };
             match Prism::from_poly(sol, &frame)? {
-                Some(p) => corner_op(&Shape::Prism(p), picks, fillet, size),
+                Some(p) => corner_short(&Shape::Prism(p), picks, fillet, size),
                 None => Err(Fail::Unsupported("fillet".into())),
             }
         }
@@ -1105,10 +1116,10 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
                     None => {
                         // A cap edge: fine if the prism is also a solid of revolution.
                         if let Some(l) = Lathe::from_prism(p)? {
-                            return corner_op(&Shape::Lathe(l), picks, fillet, size);
+                            return corner_short(&Shape::Lathe(l), picks, fillet, size);
                         }
                         if let Some(g) = drilled_prism(p) {
-                            return corner_op(&Shape::G(g), picks, fillet, size);
+                            return corner_short(&Shape::G(g), picks, fillet, size);
                         }
                         return Err(Fail::Unsupported("fillet of an edge across the prism axis".into()));
                     }

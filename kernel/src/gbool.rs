@@ -11,7 +11,7 @@
 mod aligned;
 mod contact;
 mod overlay;
-pub(crate) use overlay::{assemble_touching, near_curve, split_touching_edges};
+pub(crate) use overlay::{assemble_touching, near_curve, split_touching_edges, touches_itself};
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -1855,6 +1855,15 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         if crate::budget::env_on!("BZK_TIME") {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);
         }
+        // A cut that only just reaches another face leaves a boundary that touches itself: a
+        // corner belongs there, which the other way makes.
+        let scale = boolean_scale(a, b);
+        let r = r.and_then(|g| {
+            if !g.iter().any(|x| touches_itself(&x.0, scale)) || touches_itself(a, scale) || touches_itself(b, scale) {
+                return Ok(g);
+            }
+            with_contact()
+        });
         match r {
             Ok(g) => return Ok(g),
             Err(e) => {

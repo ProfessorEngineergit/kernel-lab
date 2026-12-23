@@ -1761,6 +1761,38 @@ fn touches(out: &mut GBrep, parts: &mut [Vec<usize>], es: &[usize], eps: f64, sc
     }
 }
 
+/// Whether a flat face's boundary touches itself where a circle meets a line or another circle
+/// without a corner of either there.
+pub(crate) fn touches_itself(g: &GBrep, scale: f64) -> bool {
+    let (eps, near) = (1e-7, 1e-6 * scale);
+    let hold = |e: &GEdge, p: P3| {
+        let (d, t) = near_curve(e.curve.as_ref().unwrap(), e.t0, e.t1, p);
+        d <= near && t >= e.t0 && t <= e.t1 && ![e.v0, e.v1].iter().any(|&v| dist(g.verts[v].p, p) <= near)
+    };
+    g.faces.iter().filter(|f| matches!(f.surf, Surface::Plane(_))).any(|f| {
+        let es: Vec<&GEdge> = f.wires.iter().flatten().map(|u| &g.edges[u.0]).collect();
+        es.iter().enumerate().any(|(i, a)| {
+            let Some(Curve::Circle { ax, r }) = &a.curve else { return false };
+            es.iter().enumerate().any(|(j, b)| {
+                let p = match &b.curve {
+                    Some(Curve::Line { p, d }) => {
+                        let f = madd(*p, *d, dot(sub(ax.o, *p), *d) / dot(*d, *d));
+                        if (dist(ax.o, f) - r).abs() > eps { return false }
+                        f
+                    }
+                    Some(Curve::Circle { ax: bx, r: s }) => {
+                        let l = dist(ax.o, bx.o);
+                        if j <= i || l < near || ((l - r - s).abs() > eps && (l - (r - s).abs()).abs() > eps) { return false }
+                        madd(ax.o, sub(bx.o, ax.o), if s > r && l < *s { -r } else { *r } / l)
+                    }
+                    _ => return false,
+                };
+                hold(a, p) && hold(b, p)
+            })
+        })
+    })
+}
+
 /// Least radius of an analytic surface.
 fn radius(s: &Surface) -> f64 {
     match s {
