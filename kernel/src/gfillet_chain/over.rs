@@ -29,7 +29,8 @@ pub(super) fn on() -> bool {
 
 impl Ctx {
     /// Where the boundary of a hole crosses contact line i (edge, parameter), and how far it reaches
-    /// towards the blended edge (offset from the contact line, negative beyond it).
+    /// towards the blended edge (offset from the contact line, negative beyond it; where nothing
+    /// is beyond it, only that the value is not negative counts).
     pub(super) fn crossings(&self, s: &Seg, i: usize, hole: &[usize]) -> R<(Vec<(usize, f64)>, f64)> {
         let mut cross: Vec<(usize, f64)> = Vec::new();
         let mut deep = f64::INFINITY;
@@ -42,9 +43,23 @@ impl Ctx {
             };
             let n = 256;
             let t = |k: usize| if k == n { ed.t1 } else { ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64 };
+            // The way a step takes at most: samples within the last one's offset need no look.
+            let step = match c {
+                Curve::Line { d, .. } => len(*d),
+                Curve::Circle { r, .. } => *r,
+                Curve::Ellipse { a, b, .. } => a.max(*b),
+                Curve::Nurbs(_) => f64::INFINITY,
+            } * (ed.t1 - ed.t0).abs() / n as f64;
             let mut last = h(ed.t0).0;
+            let mut next = 1;
             for k in 1..=n {
+                if k < next && k < n {
+                    continue;
+                }
                 let (x, a) = h(t(k));
+                if x > 0.0 && step > 0.0 {
+                    next = k + ((x / step) as usize).max(1);
+                }
                 if a > -s.t && a < s.len + s.t {
                     deep = deep.min(x);
                 }

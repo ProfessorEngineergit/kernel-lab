@@ -10,6 +10,7 @@
  *   node src/gen-corpus.ts [--limit n] [--only id-regex]
  *   node src/gen-corpus.ts --contact   (add the feature-on-face cases to the existing parts)
  *   node src/gen-corpus.ts --edits     (add the face edits: offset, remove, draft)
+ *   node src/gen-corpus.ts --inner     (add blends of concave edges: fillet-in, chamfer-in)
  *   BENCH_SET=holdout node src/gen-corpus.ts   (held-out models: corpus/holdout-manifest.json -> cases/holdout.json)
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -20,7 +21,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' }, edits: { type: 'boolean' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' }, edits: { type: 'boolean' }, inner: { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const SET = process.env.BENCH_SET ?? 'corpus';
@@ -102,6 +103,7 @@ function shellPick(shape: H, best: H, diag: number): V3 {
 }
 
 const EDITS = ['offset', 'remove', 'draft'];
+const INNER = ['fillet-in', 'chamfer-in'];
 
 for (const model of models) {
   if (existsSync(partFile(model.id)) && args.contact) {
@@ -134,9 +136,9 @@ for (const model of models) {
     skipped.push(...part.skipped);
     continue;
   }
-  if (existsSync(partFile(model.id)) && args.edits) {
+  if (existsSync(partFile(model.id)) && (args.edits || args.inner)) {
     const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
-    const old = (part.cases as Case[]).filter((c) => !EDITS.includes(c.category));
+    const old = (part.cases as Case[]).filter((c) => !(args.inner ? INNER : EDITS).includes(c.category));
     let add: Case[] = [];
     if (old.length > 1) {
       const mark = k.checkpoint();
@@ -144,7 +146,7 @@ for (const model of models) {
         const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
         const bb = k.getBoundingBox(shape);
         const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
-        add = editCases(shape, k.getVolume(shape), diag, { source: model.id.split('/')[0]!, note: model.id }, { op: 'import', file: model.file }, (op: string) => `${model.id}/${op}`);
+        add = (args.inner ? innerCases : editCases)(shape, k.getVolume(shape), diag, { source: model.id.split('/')[0]!, note: model.id }, { op: 'import', file: model.file }, (op: string) => `${model.id}/${op}`);
       } catch (e) {
         console.error(`${model.id}: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -312,7 +314,7 @@ for (const model of models) {
     }
     cases.push(...contactCases(shape, V, diag, meshA, err, base, imp, id));
     cases.push(...blendCases(shape, V, diag, base, imp, id));
-    const edits = editCases(shape, V, diag, base, imp, id);
+    const edits = [...editCases(shape, V, diag, base, imp, id), ...innerCases(shape, V, diag, base, imp, id)];
     // Shell: open the largest planar face, walls 1/40 of the smallest box side. Weak check.
     {
       const faces = k.getSubShapes(shape, 'face') as H[];
@@ -461,6 +463,7 @@ function editCases(shape: H, V: number, diag: number, base: { source: string; no
   return out;
 }
 
+
 /** Fillet and chamfer cases of a model. */
 function blendCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {
   const out: Case[] = [];
@@ -485,12 +488,85 @@ function blendCases(shape: H, V: number, diag: number, base: { source: string; n
   return out;
 }
 
+/**
+ * Blends of concave edges, which add material: up to 4 straight ones between flat faces, picked as for the
+ * convex ones but only where no other edge goes on smoothly from an end (whether a blend follows
+ * it is a matter of taste, and changes the volume), and up to 2 whole circles where a round wall
+ * stands on a flat face (the root of a boss, the floor of a counterbore; ring volume by Pappus).
+ */
+function innerCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {
+  const out: Case[] = [];
+  const add = (name: string, near: V3[], r: number, dF: number, dC: number, sF: number, sC: number) => {
+    out.push({ ...base, id: id(`fillet-${name}`), category: 'fillet-in', steps: [imp, { op: 'fillet', shape: 0, edges: { near }, radius: r }], timed: 1,
+      expect: { solids: 1, volumeRange: [V + dF - sF - 1e-6 * V, V + dF + sF + 1e-6 * V] } });
+    out.push({ ...base, id: id(`chamfer-${name}`), category: 'chamfer-in', steps: [imp, { op: 'chamfer', shape: 0, edges: { near }, distance: r }], timed: 1,
+      expect: { solids: 1, volumeRange: [V + dC - sC - 1e-6 * V, V + dC + sC + 1e-6 * V] } });
+  };
+  const picked = pickEdges(shape, diag, true);
+  if (picked.edges.length) {
+    const r = picked.radius;
+    let dF = 0, dC = 0, slack = 0;
+    for (const e of picked.edges) {
+      const th = e.interior;
+      dF += r * r * (1 / Math.tan(th / 2) - (Math.PI - th) / 2) * e.length;
+      dC += (r * r * Math.sin(th) / 2) * e.length;
+      slack += 4 * r * r * r * (1 + 1 / Math.tan(th / 2) ** 2);
+    }
+    if (dF > 1e-5 * V) add('in', picked.edges.map((e) => e.mid), r, dF, dC, slack, slack);
+  }
+  const rings: { p: V3; R: number; out: number; room: number }[] = [];
+  for (const e of k.getSubShapes(shape, 'edge') as H[]) {
+    if (k.curveType(e) !== 'circle') continue;
+    const { first, last } = k.curveParameters(e);
+    if (Math.abs(last - first) < 2 * Math.PI - 1e-6) continue;
+    const faces = k.adjacentFaces(shape, e) as H[];
+    const uniq = faces.filter((f, i) => faces.findIndex((g) => k.isSame(f, g)) === i);
+    const flat = uniq.find((f) => k.surfaceType(f) === 'plane'), wall = uniq.find((f) => k.surfaceType(f) === 'cylinder');
+    if (uniq.length !== 2 || flat === undefined || wall === undefined) continue;
+    // Off the start, where the seam of the wall ends.
+    const p = k.curvePointAtParam(e, first + 1), q = k.curvePointAtParam(e, first + 1 + Math.PI);
+    const R = len(v(p.x - q.x, p.y - q.y, p.z - q.z)) / 2, rho = unit(v(p.x - q.x, p.y - q.y, p.z - q.z));
+    const sd = k.surfaceData(flat);
+    if (sd.kind !== 'plane') continue;
+    const n = unit(sd.normal), d = 1e-4 * diag;
+    if (R < 20 * d || Math.abs(dot(n, rho)) > 1e-6) continue;
+    const at = (a: number, b: number) => k.containsPoint(shape, v(p.x + d * (a * rho.x + b * n.x), p.y + d * (a * rho.y + b * n.y), p.z + d * (a * rho.z + b * n.z)));
+    const quad = [[1, 1], [1, -1], [-1, 1], [-1, -1]].filter(([a, b]) => !at(a!, b!));
+    // Concave: material in three of the four quarters round the edge.
+    if (quad.length !== 1) continue;
+    const s = quad[0]![0]!;
+    const per = (k.getSubShapes(flat, 'edge') as H[]).reduce((t, x) => t + k.getLength(x), 0);
+    rings.push({ p, R, out: s, room: Math.min(R, (4 * k.getSurfaceArea(flat)) / per, k.getSurfaceArea(wall) / (2 * Math.PI * R)) });
+  }
+  rings.sort((a, b) => b.R * b.room ** 2 - a.R * a.room ** 2 || a.p.x - b.p.x || a.p.y - b.p.y || a.p.z - b.p.z);
+  const two = rings.slice(0, 1).concat(rings.slice(1).filter((x) => len(v(x.p.x - rings[0]!.p.x, x.p.y - rings[0]!.p.y, x.p.z - rings[0]!.p.z)) > 0.1 * diag).slice(0, 1));
+  if (two.length) {
+    const r = Math.min(...two.map((x) => x.room)) / 10;
+    let dF = 0, dC = 0;
+    const aF = (1 - Math.PI / 4) * r * r, cF = r * (1 - 1 / (6 * (1 - Math.PI / 4)) ) ;
+    for (const x of two) {
+      dF += aF * 2 * Math.PI * (x.R + x.out * cF);
+      dC += (r * r / 2) * 2 * Math.PI * (x.R + (x.out * r) / 3);
+    }
+    if (dF > 1e-5 * V) add('root', two.map((x) => x.p), r, dF, dC, 1e-3 * dF, 1e-3 * dC);
+  }
+  return out;
+}
+
 interface PickedEdge { mid: V3; length: number; interior: number }
 
-function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: number } {
+function pickEdges(shape: H, diag: number, inner = false): { edges: PickedEdge[]; radius: number } {
   const edges = k.getSubShapes(shape, 'edge') as H[];
   const cands: (PickedEdge & { ends: string[]; width: number })[] = [];
   const key = (p: V3) => `${p.x.toFixed(6)},${p.y.toFixed(6)},${p.z.toFixed(6)}`;
+  // Which way every edge leaves its ends.
+  const ends: { e: H; at: string; t: V3 }[] = !inner ? [] : edges.flatMap((e) => {
+    const { first, last } = k.curveParameters(e);
+    return [first, last].map((t, i) => {
+      const p = k.curvePointAtParam(e, t), q = k.curvePointAtParam(e, t + (i ? -1e-4 : 1e-4) * (last - first));
+      return { e, at: key(p), t: unit(v(q.x - p.x, q.y - p.y, q.z - p.z)) };
+    });
+  });
   for (const e of edges) {
     if (k.curveType(e) !== 'line') continue;
     const faces = k.adjacentFaces(shape, e) as H[];
@@ -511,9 +587,14 @@ function pickEdges(shape: H, diag: number): { edges: PickedEdge[]; radius: numbe
     // the bisector test alone holds for both).
     const bis = unit(v(n[0].x + n[1].x, n[0].y + n[1].y, n[0].z + n[1].z));
     const d = 1e-4 * diag;
-    if (!k.containsPoint(shape, v(mid.x - d * bis.x, mid.y - d * bis.y, mid.z - d * bis.z))) continue;
+    const along = (s: number) => v(mid.x + s * d * bis.x, mid.y + s * d * bis.y, mid.z + s * d * bis.z);
+    if (!k.containsPoint(shape, along(-1))) continue;
     const across = (s: number) => v(mid.x + s * d * (n[0].x - n[1].x), mid.y + s * d * (n[0].y - n[1].y), mid.z + s * d * (n[0].z - n[1].z));
-    if (k.containsPoint(shape, across(1)) || k.containsPoint(shape, across(-1))) continue;
+    if (inner) {
+      if (k.containsPoint(shape, along(1)) || !k.containsPoint(shape, across(1)) || !k.containsPoint(shape, across(-1))) continue;
+      const t = unit(v(b.x - a.x, b.y - a.y, b.z - a.z));
+      if (ends.some((o) => !k.isSame(o.e, e) && ((o.at === key(a) || o.at === key(b)) && Math.abs(dot(o.t, t)) > 0.999))) continue;
+    } else if (k.containsPoint(shape, across(1)) || k.containsPoint(shape, across(-1))) continue;
     // How far each face reaches away from the edge, roughly: its area over the edge's length.
     const width = Math.min(...uniq.map((f) => k.getSurfaceArea(f) / length));
     cands.push({ mid, length, interior, ends: [key(a), key(b)], width });

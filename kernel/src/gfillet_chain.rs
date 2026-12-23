@@ -415,7 +415,7 @@ fn live_edges(g: &GBrep) -> Vec<bool> {
 }
 
 /// Outward unit normal of face f at p.
-fn out_n(g: &GBrep, f: usize, p: P3) -> Option<P3> {
+pub(crate) fn out_n(g: &GBrep, f: usize, p: P3) -> Option<P3> {
     let fc = &g.faces[f];
     let uv = fc.surf.invert(p, None);
     let n = fc.surf.normal(uv[0], uv[1]);
@@ -1977,19 +1977,28 @@ impl Ctx {
                         })
                         .collect();
                 }
-                let (mut lo, mut hi) = none;
-                for k in 0..=8 {
-                    for q in [[0.0; 2], s.contact(0), s.contact(1)] {
-                        let p = s.point(s.len * k as f64 / 8.0, q);
-                        for j in 0..3 {
-                            // Chords of an eighth of a turn or less stay within 8 % of the radius.
-                            let m = if let Path::Arc { r, .. } = &s.path { 0.1 * r } else { 0.0 };
-                            lo[j] = lo[j].min(p[j] - m);
-                            hi[j] = hi[j].max(p[j] + m);
+                // Along an arc piece by piece: one box round a whole rim would hold all within.
+                let (n, sag) = if let Path::Arc { r, .. } = &s.path {
+                    let n = (4.0 * s.len / r).ceil().clamp(1.0, 32.0);
+                    (n as usize, 1.01 * (r + s.legs[0].max(s.legs[1])) * (1.0 - (0.5 * s.len / r / n).cos()))
+                } else {
+                    (1, 0.0)
+                };
+                (0..n)
+                    .map(|k| {
+                        let (mut lo, mut hi) = none;
+                        for x in [k, k + 1] {
+                            for q in [[0.0; 2], s.contact(0), s.contact(1)] {
+                                let p = s.point(s.len * x as f64 / n as f64, q);
+                                for j in 0..3 {
+                                    lo[j] = lo[j].min(p[j] - sag);
+                                    hi[j] = hi[j].max(p[j] + sag);
+                                }
+                            }
                         }
-                    }
-                }
-                vec![(lo, hi)]
+                        (lo, hi)
+                    })
+                    .collect()
             })
             .collect();
         for (i, e) in g.edges.iter().enumerate() {
@@ -1997,6 +2006,10 @@ impl Ctx {
                 continue;
             }
             let Some(c) = &e.curve else { continue };
+            // Far from the whole run: no point of it need be looked at.
+            if crate::gxsect::box_of_edge(e).is_some_and(|x| !boxes.iter().flatten().any(|b| (0..3).all(|j| x.0[j] <= b.1[j] && x.1[j] >= b.0[j]))) {
+                continue;
+            }
             let us = uses_of(g, i);
             if us.iter().any(|u| faces.contains(&u.0)) {
                 continue; // on a blended face: the region check
@@ -2433,13 +2446,24 @@ impl Ctx {
                     d <= if clean { 30.0 * self.tol } else { 100.0 * self.tol.max(g.verts[v].tol) }
                 })
             };
+            // Only where the boxes meet, of the uses and then of their chords.
+            let boxed = |p: &[P2]| p.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]);
+            let apart = |a: &[f64; 4], b: &[f64; 4]| a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3];
+            let boxes: Vec<[f64; 4]> = polys.iter().map(|p| boxed(p)).collect();
             for i in 0..polys.len() {
                 for j in 0..polys.len() {
-                    if !fresh[i] || (fresh[j] && j <= i) || i == j {
+                    if !fresh[i] || (fresh[j] && j <= i) || i == j || apart(&boxes[i], &boxes[j]) {
                         continue;
                     }
                     for a in polys[i].windows(2) {
+                        let ba = boxed(a);
+                        if apart(&ba, &boxes[j]) {
+                            continue;
+                        }
                         for b in polys[j].windows(2) {
+                            if b[0][0].min(b[1][0]) > ba[2] || b[0][0].max(b[1][0]) < ba[0] || b[0][1].min(b[1][1]) > ba[3] || b[0][1].max(b[1][1]) < ba[1] {
+                                continue;
+                            }
                             let (o, r, q, w) = (a[0], s2(a[1], a[0]), b[0], s2(b[1], b[0]));
                             let k = cr2(r, w);
                             if k == 0.0 {

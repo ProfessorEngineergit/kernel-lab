@@ -77,6 +77,66 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    let (inner, outer): (Vec<usize>, Vec<usize>) = edges.iter().partition(|&&e| inner_edge(g, e) == Some(true));
+    if inner.is_empty() {
+        return blend_outer(g, edges, size, fillet);
+    }
+    if outer.is_empty() {
+        return blend_inner(g, edges, size, fillet);
+    }
+    // Both kinds: the convex ones first, so that a concave edge goes on round a rounded corner.
+    let marks = |es: &[usize]| es.iter().filter_map(|&e| mark(g, e)).collect::<Vec<_>>();
+    let again = |h: &GBrep, m: Vec<(P3, P3)>| -> R<Vec<usize>> {
+        let mut v = m.into_iter().map(|m| find_mark(h, m).ok_or_else(|| "blend: an edge is gone after the others".to_string())).collect::<R<Vec<_>>>()?;
+        v.sort_unstable();
+        v.dedup();
+        Ok(v)
+    };
+    let first = blend_outer(g, &outer, size, fillet).and_then(|h| blend_inner(&h, &again(&h, marks(&inner))?, size, fillet));
+    first.or_else(|e| blend_inner(g, &inner, size, fillet).and_then(|h| blend_outer(&h, &again(&h, marks(&outer))?, size, fillet)).map_err(|_| e))
+}
+
+/// Whether the solid fills more than half of the space round an edge, in its middle.
+fn inner_edge(g: &GBrep, e: usize) -> Option<bool> {
+    let ed = &g.edges[e];
+    let (p, t) = ed.curve.as_ref()?.d1(0.5 * (ed.t0 + ed.t1));
+    let us = edge_uses(g, e);
+    let [a, b] = us[..] else { return None };
+    let n = |f: usize| crate::gfillet_chain::out_n(g, f, p);
+    let (na, nb) = (n(a.0)?, n(b.0)?);
+    // The face lies to the left of its boundary seen from the surface's own normal.
+    let s = if a.3 != g.faces[a.0].rev { 1.0 } else { -1.0 };
+    Some(dot(cross(na, mul(unit(t), s)), nb) > 1e-9)
+}
+
+/// Blends of concave edges: those of what lies outside of the solid, where they are convex.
+fn blend_inner(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    let turned = |mut g: GBrep| {
+        g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+        g
+    };
+    blend_outer(&turned(g.clone()), edges, size, fillet).map(turned)
+}
+
+/// The middle of an edge and its direction there, to find it again.
+fn mark(g: &GBrep, e: usize) -> Option<(P3, P3)> {
+    let ed = &g.edges[e];
+    ed.curve.as_ref().map(|c| c.d1(0.5 * (ed.t0 + ed.t1))).map(|(p, t)| (p, unit(t)))
+}
+
+fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
+    let tol = sizes(g).1;
+    (0..g.edges.len()).find(|&e| {
+        let ed = &g.edges[e];
+        ed.curve.as_ref().is_some_and(|c| {
+            let (d, x) = crate::gbool::near_curve(c, ed.t0, ed.t1, p);
+            d <= tol && len(cross(unit(c.d1(x).1), t)) < 1e-6
+        })
+    })
+}
+
+/// Blends convex edges.
+fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     if let &[edge] = edges {
         if matches!(g.edges[edge].curve, Some(Curve::Circle { .. })) {
             // A plain hole or boss; else, or over an arc, as a run.
@@ -1202,6 +1262,21 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
         }
         if inside { d } else { -d }
     };
+    // Whether that depth is more than -margin, looking closely only at sides near the point.
+    let reaches = |q: &[P2], p: P2| -> bool {
+        let mut inside = false;
+        for k in 0..q.len() {
+            let (a, b) = (q[k], q[(k + 1) % q.len()]);
+            let far = (0..2).any(|i| p[i] < a[i].min(b[i]) - margin || p[i] > a[i].max(b[i]) + margin);
+            if !far && seg_d(a, b, p) < margin {
+                return true;
+            }
+            if (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0] {
+                inside = !inside;
+            }
+        }
+        inside
+    };
     let orient = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     for (f, poly, skip) in regions {
         let m = map(*f, poly[0]);
@@ -1215,16 +1290,28 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
             }
         }
         let near = |p: P2| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
+        // On a flat face the part lies within the box of its boundary.
+        let mut room = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in poly {
+            for k in 0..3 {
+                room.0[k] = room.0[k].min(p[k] - 4.0 * margin);
+                room.1[k] = room.1[k].max(p[k] + 4.0 * margin);
+            }
+        }
+        let flat = matches!(g.faces[*f].surf, Surface::Plane(_));
         for &(e, _) in g.faces[*f].wires.iter().flatten() {
             if skip.contains(&e) {
                 continue;
             }
             let ed = &g.edges[e];
             let Some(c) = &ed.curve else { continue };
+            if flat && crate::gxsect::box_of_edge(ed).is_some_and(|x| (0..3).any(|k| x.0[k] > room.1[k] + ed.tol || x.1[k] < room.0[k] - ed.tol)) {
+                continue;
+            }
             let n = if matches!(c, Curve::Line { .. }) { 16 } else { 256 };
             for k in 0..=n {
                 let p = m(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64));
-                if near(p) && depth(&q, p) > -margin {
+                if near(p) && reaches(&q, p) {
                     if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
                         eprintln!("face {f}: edge {e} at {p:?} in the part {:?}, depth {:e}, skipped {skip:?}", &q[..q.len().min(12)], depth(&q, p));
                     }
