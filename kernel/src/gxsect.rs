@@ -660,7 +660,9 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
     };
     // The band within which a touch cannot be told from a miss or a crossing: an analytic edge
     // against an implicit surface has exact values (rounding only), so a narrower band.
-    let ttol = if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { plane_same() * tau } else { 1e4 * tau };
+    // A spline edge is as exact as its own tolerance.
+    let sharp = !matches!(c, Curve::Nurbs(_)) || etol[0].max(etol[1]) < 100.0 * tau && !crate::budget::env_on!("BZK_NO_SPLINE_TOUCH");
+    let ttol = if !param && sharp && tight_touch_on() { plane_same() * tau } else { 1e4 * tau };
     let n = match c {
         Curve::Line { .. } => 32,
         Curve::Circle { .. } | Curve::Ellipse { .. } => 64,
