@@ -1644,9 +1644,9 @@ enum St {
     On,
 }
 
-/// The boolean, first on a mesh of 1/1000 of the parts' size; where the mesh's topology and the
-/// exact geometry disagree (an intersection passing a vertex closer than the mesh resolves), again
-/// on finer meshes.
+// The boolean, first on a mesh of 1/1000 of the parts' size; where the mesh's topology and the
+// exact geometry disagree (an intersection passing a vertex closer than the mesh resolves), again
+// on finer meshes.
 thread_local! {
     static SPOT: std::cell::Cell<Option<P3>> = const { std::cell::Cell::new(None) };
 }

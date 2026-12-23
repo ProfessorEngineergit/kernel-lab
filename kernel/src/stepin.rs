@@ -596,7 +596,8 @@ impl<'a> Imp<'a> {
 }
 
 fn torus(ax: Ax, rr: f64, r: f64) -> Surface {
-    if rr > r {
+    // (Equal radii: the tube only comes to the axis, no part of it lies beyond.)
+    if rr >= r {
         return Surface::Torus(ax, rr, r);
     }
     // The tube reaches over the axis: turned from its circle, whose two parts on either side of

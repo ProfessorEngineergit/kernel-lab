@@ -258,6 +258,7 @@ pub(crate) fn fit(point: &dyn Fn(f64, f64) -> P3, breaks: [Vec<(f64, usize)>; 2]
     let [bu, bv] = breaks;
     let mut dir = [Dir::new(&bu, rg[0][0], rg[0][1]), Dir::new(&bv, rg[1][0], rg[1][1])];
     for _ in 0..12 {
+        crate::budget::check("shell")?;
         let k = [dir[0].knots(), dir[1].knots()];
         let st = [Dir::sites(&k[0]), Dir::sites(&k[1])];
         let (nu, nv) = (st[0].len(), st[1].len());

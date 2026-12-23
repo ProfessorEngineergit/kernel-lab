@@ -39,8 +39,8 @@ fn arc_step(r: f64, defl: f64, ang: f64) -> f64 {
     (2.0 * c.acos()).min(ang).max(1e-4)
 }
 
-/// Parameters along a curve such that chords stay within the deflection and turn by at most the
-/// angle.
+// Parameters along a curve such that chords stay within the deflection and turn by at most the
+// angle.
 thread_local! {
     /// Most starting samples of a B-spline edge (before the subdivision by deflection).
     static NURBS_START: std::cell::Cell<usize> = const { std::cell::Cell::new(64) };

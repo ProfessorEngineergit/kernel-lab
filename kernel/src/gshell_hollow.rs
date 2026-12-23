@@ -1009,6 +1009,7 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
             continue;
         }
         let Some(bx) = of_use(h, a, b) else { continue };
+        crate::budget::check("shell")?;
         let Some(ts) = trace(&a.sh, &b.sh, &bx, h.near, h.scale, &|p, d| !h.ribbed && h.short(p, -d - 10.0 * h.near)) else {
             if debug() {
                 eprintln!("no clear section: {:?} {:?}", a.of, b.of);
@@ -1148,6 +1149,7 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
     let mut all: Vec<(usize, Vec<(f64, Option<usize>)>)> = Vec::new();
     let mut clean: Vec<P3> = Vec::new();
     for (ci, x) in cs.iter().enumerate() {
+        crate::budget::check("shell")?;
         let speed = pace(x);
         if asked(ws, x.w) {
             eprintln!("curve {:?} closed {} stops {:?}: {:?}", x.join, x.closed, x.stops, [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| x.c.at(x.s.0 + (x.s.1 - x.s.0) * k)));
