@@ -1001,25 +1001,41 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
         let (rx, ry) = (x.size(), y.size());
         if rx <= leaf && ry <= leaf {
             let c = mul(add(sa.at(x.mid()[0], x.mid()[1]), sb.at(y.mid()[0], y.mid()[1])), 0.5);
-            // Next to a traced curve, within the pair's own size of it, and the pieces cross at an
-            // angle all over: then they share no second curve.
+            // The part of a traced curve the grown pieces hold: where they cross at an angle all
+            // over they share no second curve. (A curve merely passing by says nothing: the pair
+            // may hold another one.)
+            let through = !crate::budget::env_on!("BZK_NO_CURVE_THROUGH");
+            let g = if through { 0.5 } else { 0.0 };
+            let grown = |b: [f64; 4], t: [f64; 4]| {
+                let w = [g * (b[2] - b[0]), g * (b[3] - b[1])];
+                [(b[0] - w[0]).max(t[0].min(b[0])), (b[1] - w[1]).max(t[1].min(b[1])), (b[2] + w[0]).min(t[2].max(b[2])), (b[3] + w[1]).min(t[3].max(b[3]))]
+            };
+            let (gx, gy) = (grown(x.b, ta), grown(y.b, tb));
             let cross_all = {
                 let normals = |sf: &Surface, b: [f64; 4], m: P2| -> (P3, f64) {
                     let n = unit(sf.normal(m[0], m[1]));
                     let w = [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]].iter().fold(0.0f64, |w, q| w.max(len(cross(n, unit(sf.normal(q[0], q[1]))))));
                     (n, w)
                 };
-                let ((na, wa), (nb, wb)) = (normals(sa, x.b, x.mid()), normals(sb, y.b, y.mid()));
+                let ((na, wa), (nb, wb)) = (normals(sa, gx, x.mid()), normals(sb, gy, y.mid()));
                 len(cross(na, nb)) > 1.5 * (wa + wb)
             };
-            let near = |comps: &[Comp]| cross_all && comps.iter().any(|k| k.off(c) < 0.75 * (rx + ry) + 0.01 * hmax);
+            let near = |comps: &[Comp]| {
+                cross_all && comps.iter().any(|k| if through { k.off(c) < 1.5 * (rx + ry) + 0.01 * hmax && k.through(sa, sb, gx, gy) } else { k.off(c) < 0.75 * (rx + ry) + 0.01 * hmax })
+            };
             if near(&comps) {
                 continue;
             }
             let (qa, qb) = (x.mid(), y.mid());
             let pad = |b: [f64; 4]| [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
             if let Some((ua, ub, p)) = seed(sa, sb, qa, qb, scale) {
-                if inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b)) && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !comps.iter().any(|k| k.off(p) < 0.05 * hmax) {
+                let here = inside(x.b, ua, pad(x.b)) && inside(y.b, ub, pad(y.b));
+                // On a curve already traced (its polyline cuts corners: the curve itself tells).
+                let known = here && comps.iter().any(|k| k.off(p) < 0.05 * hmax && (!through || k.holds(sa, sb, p, scale)));
+                if through && known && cross_all {
+                    continue;
+                }
+                if here && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !known {
                     let s = (p, ua, ub);
                     let (fw, closed) = match trace(sa, sb, ta, tb, s, 1.0, hmax, Some(p), scale) {
                         Ok(r) => r,
@@ -1074,6 +1090,74 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
 }
 
 impl Comp {
+    /// Whether a piece of the branch runs inside both parameter boxes at once, whole turns of
+    /// the surfaces apart included (a round about a closed surface runs on past its period).
+    fn through(&self, sa: &Surface, sb: &Surface, a: [f64; 4], b: [f64; 4]) -> bool {
+        let turns = |s: &Surface, b: [f64; 4]| -> Vec<[f64; 4]> {
+            let ks = |p: Option<f64>| p.map_or(vec![0.0], |w| vec![0.0, w, -w]);
+            ks(s.uperiod()).iter().flat_map(|&u| ks(s.vperiod()).into_iter().map(move |v| [b[0] + u, b[1] + v, b[2] + u, b[3] + v])).collect()
+        };
+        let bs = turns(sb, b);
+        turns(sa, a).iter().any(|&a| bs.iter().any(|&b| self.runs_in(a, b)))
+    }
+
+    fn runs_in(&self, a: [f64; 4], b: [f64; 4]) -> bool {
+        let clip = |p: P2, q: P2, b: [f64; 4], r: &mut (f64, f64)| {
+            for d in 0..2 {
+                let (x, w) = (p[d], q[d] - p[d]);
+                if w == 0.0 {
+                    if x < b[d] || x > b[d + 2] {
+                        *r = (1.0, 0.0);
+                    }
+                } else {
+                    let (s, t) = ((b[d] - x) / w, (b[d + 2] - x) / w);
+                    *r = (r.0.max(s.min(t)), r.1.min(s.max(t)));
+                }
+            }
+        };
+        let hit = |x: &(P3, P2, P2), y: &(P3, P2, P2)| {
+            let mut r = (0.0, 1.0);
+            clip(x.1, y.1, a, &mut r);
+            clip(x.2, y.2, b, &mut r);
+            r.0 <= r.1
+        };
+        // (The closing step of a round about a period jumps in the parameters: left out, the
+        // points found there tell.)
+        self.pts.windows(2).any(|w| hit(&w[0], &w[1])) || self.closed && self.pts.len() > 1 && {
+            let (x, y) = (self.pts.last().unwrap(), &self.pts[0]);
+            let far = |p: P2, q: P2| (p[0] - q[0]).abs().max((p[1] - q[1]).abs());
+            !(far(x.1, y.1) > 3.0 || far(x.2, y.2) > 3.0) && hit(x, y)
+        }
+    }
+
+    /// Whether p, a common point of the surfaces near the branch, lies on it: the curve is
+    /// followed from the samples next to p into the plane through p across them.
+    fn holds(&self, sa: &Surface, sb: &Surface, p: P3, scale: f64) -> bool {
+        let n = self.pts.len();
+        let segs = if self.closed { n } else { n - 1 };
+        let mut best = (f64::INFINITY, 0, 0.0);
+        for i in 0..segs {
+            let (a, b) = (self.pts[i].0, self.pts[(i + 1) % n].0);
+            let ab = sub(b, a);
+            let l2 = dot(ab, ab);
+            let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let d = dist(p, add(a, mul(ab, t)));
+            if d < best.0 {
+                best = (d, i, t);
+            }
+        }
+        if n < 2 {
+            return best.0 < 1e-6 * scale;
+        }
+        let (x, y) = (&self.pts[best.1], &self.pts[(best.1 + 1) % n]);
+        let mix = |s: &Surface, a: P2, b: P2| {
+            let step = |a: f64, b: f64, w: Option<f64>| w.map_or(b - a, |w| (b - a) - w * ((b - a) / w).round());
+            [a[0] + step(a[0], b[0], s.uperiod()) * best.2, a[1] + step(a[1], b[1], s.vperiod()) * best.2]
+        };
+        let ch = sub(y.0, x.0);
+        len(ch) > 0.0 && surf_surf(sa, sb, mix(sa, x.1, y.1), mix(sb, x.2, y.2), p, unit(ch), scale).is_some_and(|q| dist(q.2, p) < 1e-6 * scale)
+    }
+
     /// Distance of p from the branch's polyline, the closing segment of a round included.
     fn off(&self, p: P3) -> f64 {
         let d = poly_dist(&self.pts, p);
@@ -1084,12 +1168,17 @@ impl Comp {
     }
 }
 
-/// Two branches that come close: refused.
-fn branches_clear(sa: &Surface, sb: &Surface, comps: &[Comp], scale: f64) -> Option<()> {
+/// Two branches that come close: refused. Beyond the faces' boxes (a branch runs on to just
+/// outside them) it does not matter.
+fn branches_clear(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], comps: &[Comp], scale: f64) -> Option<()> {
     let gap = 1e-3 * scale;
     for i in 0..comps.len() {
         for j in i + 1..comps.len() {
             for x in &comps[i].pts {
+                let pad = |b: [f64; 4]| [0.05 * (b[2] - b[0]), 0.05 * (b[3] - b[1])];
+                if !crate::budget::env_on!("BZK_NO_CLEAR_INSIDE") && !(inside(ba, x.1, pad(ba)) && inside(bb, x.2, pad(bb))) {
+                    continue;
+                }
                 if comps[j].off(x.0) < gap {
                     if crate::budget::debug_on() {
                         let m = comps[i].pts.iter().map(|x| (comps[j].off(x.0), x.0)).fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a });
@@ -1245,7 +1334,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
             if first && !comps.is_empty() && (ca.seam || cb.seam) {
                 return dbg("a closed surface without a period");
             }
-            branches_clear(sa, sb, &comps, scale)?;
+            branches_clear(sa, sb, ba, bb, &comps, scale)?;
             return Some(comps);
         }
         if crate::budget::debug_on() {
@@ -1342,7 +1431,7 @@ pub(crate) fn free_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCove
             return dbg("a freeform seed off every traced branch");
         }
     }
-    branches_clear(sa, sb, &comps, scale)?;
+    branches_clear(sa, sb, ba, bb, &comps, scale)?;
     if crate::budget::debug_on() {
         eprintln!("free ssi: {} leaves, {} seeds, comps {:?}", leaves.len(), seeds.len(), comps.iter().map(|c| (c.closed, c.pts.len())).collect::<Vec<_>>());
     }
