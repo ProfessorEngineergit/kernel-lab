@@ -1255,6 +1255,7 @@ impl<'a> Overlay<'a> {
                 // The solid touches itself there: by the faces next to w round the edge.
                 let c = g.edges[e].curve.as_ref().ok_or("overlay: contact at a pole")?;
                 let te = unit(c.d1(near_curve(c, g.edges[e].t0, g.edges[e].t1, p).1).1);
+                let wb = bent(sf, p, te, w, h);
                 let mut r: Vec<(f64, P3, P3, usize)> = Vec::new();
                 for &e in &self.round[o][&i] {
                     let ed = &g.edges[e];
@@ -1263,7 +1264,8 @@ impl<'a> Overlay<'a> {
                     for &(f, fw) in &self.ef[o][e] {
                         let (wf, n) = into_face(g, f, p, t, fw);
                         // From w on.
-                        r.push((dot(wf, cross(te, w)).atan2(dot(wf, w)).rem_euclid(TAU), wf, n, f));
+                        let b = bent(&g.faces[f].surf, p, te, wf, h);
+                        r.push((dot(b, cross(te, wb)).atan2(dot(b, wb)).rem_euclid(TAU), wf, n, f));
                     }
                 }
                 for x in &r {
@@ -1272,7 +1274,7 @@ impl<'a> Overlay<'a> {
                     }
                 }
                 let x = r.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
-                if x.0 < 1e-3 || r.iter().any(|y| y.0 > TAU - 1e-3 || (y.0 != x.0 && y.0 - x.0 < 1e-3)) {
+                if x.0 < FLAT || r.iter().any(|y| y.0 > TAU - FLAT || (y.0 != x.0 && y.0 - x.0 < FLAT)) {
                     return Err("overlay: faces too flat to each other".into());
                 }
                 Ok(if dot(x.2, cross(te, x.1)) < 0.0 { Loc::Out } else { Loc::In })
@@ -1296,7 +1298,22 @@ impl<'a> Overlay<'a> {
                 let d = [0, 1].map(|i| out(f[i], fs[i].1));
                 if len(cross(fs[0].1, fs[1].1)) < 1e-6 {
                     if dot(fs[0].1, fs[1].1) < 0.0 {
-                        return Err("overlay: contact at a cusp".into());
+                        // A cusp: the faces leave the edge in one direction and part in their
+                        // curvature, with the solid or a gap between them.
+                        let s0 = &g.faces[f[0]].surf;
+                        let y = {
+                            let uv = s0.invert(add(p, mul(fs[0].0, h)), None);
+                            s0.at(uv[0], uv[1])
+                        };
+                        let s1 = &g.faces[f[1]].surf;
+                        let up = off_surface(s1, add(p, mul(fs[1].1, h))).unwrap() > 0.0;
+                        let q = off_surface(s1, y).unwrap() - off_surface(s1, p).unwrap();
+                        let gap = by(if up { q } else { -q })? == Loc::Out;
+                        if dot(w, fs[0].0) <= 1e-9 {
+                            return Ok(if gap { Loc::In } else { Loc::Out });
+                        }
+                        let (a, b) = (by(d[0])? == Loc::In, by(d[1])? == Loc::In);
+                        return Ok(if if gap { a || b } else { a && b } { Loc::In } else { Loc::Out });
                     }
                     // One smooth face there: by the nearer of its halves.
                     return by(d[if dot(w, fs[0].0) >= dot(w, fs[1].0) { 0 } else { 1 }]);
@@ -1389,10 +1406,6 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
             let x = &secs[id - na - nb];
             (Some(&x.curve), x.t0, x.t1, x.v0, x.v1)
         }
-    };
-    let radius = |s: &Surface| match s {
-        Surface::Cyl(_, r) | Surface::Sphere(_, r) | Surface::Torus(_, _, r) => *r,
-        _ => f64::INFINITY,
     };
     let least = [0, 1].map(|s| o.g[s].faces.iter().map(|f| radius(&f.surf)).fold(f64::INFINITY, f64::min));
     let small = |t0: f64, t1: f64, c: &Curve| 1e-2 * least[0].min(least[1]).min(dist(c.at(t0), c.at(0.5 * (t0 + t1)))).min(0.1 * scale);
@@ -1510,7 +1523,8 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
             return Err("overlay: a result edge used an odd number of times".into());
         }
         let t = unit(c.d1(0.5 * (t0 + t1)).1);
-        let pairs = pairs_round_edge(t, &us.iter().map(|&k| (kept[k].w, kept[k].n)).collect::<Vec<_>>())?;
+        let (m, h) = (c.at(0.5 * (t0 + t1)), small(t0, t1, c));
+        let pairs = pairs_round_edge(t, &us.iter().map(|&k| (bent(&o.g[kept[k].s].faces[kept[k].f].surf, m, t, kept[k].w, h), kept[k].n)).collect::<Vec<_>>())?;
         for (i, p) in pairs.into_iter().enumerate() {
             kept[us[p.0]].copy = i;
             kept[us[p.1]].copy = i;
@@ -1632,15 +1646,35 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
     Ok((out, from))
 }
 
+/// Least radius of an analytic surface.
+fn radius(s: &Surface) -> f64 {
+    match s {
+        Surface::Cyl(_, r) | Surface::Sphere(_, r) | Surface::Torus(_, _, r) => *r,
+        _ => f64::INFINITY,
+    }
+}
+
+/// Least angle between two faces at an edge, as `bent` tells it.
+const FLAT: f64 = 1e-7;
+
+/// The direction from p on an edge (tangent t) to the point of a face a little way in: w is the
+/// direction into the face at the edge itself.
+fn bent(sf: &Surface, p: P3, t: P3, w: P3, h: f64) -> P3 {
+    let uv = sf.invert(add(p, mul(w, h)), None);
+    let d = sub(sf.at(uv[0], uv[1]), p);
+    unit(sub(d, mul(t, dot(d, t))))
+}
+
 /// Pairs the faces round an edge where parts of a solid touch, each with the next one across the
-/// solid between them. t: along the edge; per face the direction into it and its outward normal.
+/// solid between them. t: along the edge; per face the direction into it (`bent`: faces that
+/// leave the edge in one direction part in their curvature) and its outward normal.
 fn pairs_round_edge(t: P3, us: &[(P3, P3)]) -> R<Vec<(usize, usize)>> {
     let x = us[0].0;
     let y = cross(t, x);
     let mut r: Vec<(f64, usize)> = us.iter().enumerate().map(|(k, u)| (if k == 0 { 0.0 } else { dot(u.0, y).atan2(dot(u.0, x)).rem_euclid(TAU) }, k)).collect();
     r.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
     let n = r.len();
-    if (0..n).any(|i| (r[(i + 1) % n].0 - r[i].0).rem_euclid(TAU).min((r[i].0 - r[(i + 1) % n].0).rem_euclid(TAU)) < 1e-4) {
+    if (0..n).any(|i| (r[(i + 1) % n].0 - r[i].0).rem_euclid(TAU).min((r[i].0 - r[(i + 1) % n].0).rem_euclid(TAU)) < FLAT) {
         return Err("overlay: parts of the result touch at a cusp".into());
     }
     let ahead = |k: usize| dot(us[k].1, cross(t, us[k].0)) < 0.0;
@@ -1672,7 +1706,14 @@ pub(crate) fn split_touching_edges(g: &mut GBrep) -> R<()> {
         }
         let (m, d) = c.d1(0.5 * (g.edges[e].t0 + g.edges[e].t1));
         let t = unit(d);
-        let round: Vec<(P3, P3)> = us.iter().map(|&(f, w, k)| into_face(g, f, m, t, g.faces[f].wires[w][k].1)).collect();
+        let h = 1e-2 * us.iter().map(|u| radius(&g.faces[u.0].surf)).fold(dist(c.at(g.edges[e].t0), m), f64::min);
+        let round: Vec<(P3, P3)> = us
+            .iter()
+            .map(|&(f, w, k)| {
+                let (x, n) = into_face(g, f, m, t, g.faces[f].wires[w][k].1);
+                (bent(&g.faces[f].surf, m, t, x, h), n)
+            })
+            .collect();
         for (a, b) in pairs_round_edge(t, &round)?.into_iter().skip(1) {
             let mut copy = g.edges[e].clone();
             copy.pcs.retain(|x| x.0 == us[a].0 || x.0 == us[b].0);
