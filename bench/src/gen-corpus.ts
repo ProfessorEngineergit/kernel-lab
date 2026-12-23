@@ -11,6 +11,7 @@
  *   node src/gen-corpus.ts --contact   (add the feature-on-face cases to the existing parts)
  *   node src/gen-corpus.ts --edits     (add the face edits: offset, remove, draft)
  *   node src/gen-corpus.ts --inner     (add blends of concave edges: fillet-in, chamfer-in)
+ *   node src/gen-corpus.ts --blend-ranges   (expected volumes of fillet and chamfer with the tangent edges they go on over)
  *   BENCH_SET=holdout node src/gen-corpus.ts   (held-out models: corpus/holdout-manifest.json -> cases/holdout.json)
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -21,7 +22,7 @@ import type { Case, Step, V3 } from './program.ts';
 import { raycastVolume, type MeshInput } from './mesh.ts';
 import { Checker } from './check.ts';
 
-const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' }, edits: { type: 'boolean' }, inner: { type: 'boolean' } } });
+const { values: args } = parseArgs({ options: { limit: { type: 'string' }, only: { type: 'string' }, 'max-new': { type: 'string' }, blends: { type: 'boolean' }, 'shell-picks': { type: 'boolean' }, contact: { type: 'boolean' }, edits: { type: 'boolean' }, inner: { type: 'boolean' }, 'blend-ranges': { type: 'boolean' } } });
 // Each model's cases are kept in cases/corpus-parts/, so a run can stop (memory) and resume;
 // --max-new N stops after N models not yet done. The final files are written when all are done.
 const SET = process.env.BENCH_SET ?? 'corpus';
@@ -47,6 +48,7 @@ const v = (x: number, y: number, z: number): V3 => ({ x, y, z });
 const RAYS = 768;
 const len = (a: V3) => Math.hypot(a.x, a.y, a.z);
 const unit = (a: V3): V3 => { const l = len(a); return v(a.x / l, a.y / l, a.z / l); };
+const minus = (a: V3, b: V3) => v(a.x - b.x, a.y - b.y, a.z - b.z);
 const dot = (a: V3, b: V3) => a.x * b.x + a.y * b.y + a.z * b.z;
 
 /** Rodrigues rotation of point p about axis through o along unit a by angle t. */
@@ -179,6 +181,31 @@ for (const model of models) {
         }
         const st = sc.steps[1] as Step & { faces: { near: V3[] } };
         if (best !== null) st.faces = { near: [shellPick(shape, best, diag)] };
+      } finally {
+        k.releaseSince(mark);
+      }
+      writeFileSync(partFile(model.id), JSON.stringify(part));
+    }
+    cases.push(...part.cases);
+    skipped.push(...part.skipped);
+    continue;
+  }
+  if (existsSync(partFile(model.id)) && args['blend-ranges']) {
+    // Recompute only what is expected of a model's fillets and chamfers.
+    const part = JSON.parse(readFileSync(partFile(model.id), 'utf8'));
+    const own = (part.cases as Case[]).filter((c) => c.category === 'fillet' || c.category === 'chamfer');
+    if (own.length) {
+      const mark = k.checkpoint();
+      try {
+        const shape = k.importStep(readFileSync(resolve(CORPUS, model.file), 'utf8')) as H;
+        const V = k.getVolume(shape);
+        for (const c of own) {
+          const st = c.steps[1] as { op: string; edges: { near: V3[] }; radius?: number; distance?: number };
+          const e = runVolume(shape, st.edges.near, (st.radius ?? st.distance)!, st.op === 'fillet');
+          const was = c.expect.volumeRange!;
+          c.expect.volumeRange = [V - e.removed - e.slack, V - e.removed + e.slack];
+          if (e.more) console.error(`${c.id}: ${e.more} more edges, removed ${(V - (was[0] + was[1]) / 2).toPrecision(6)} -> ${e.removed.toPrecision(6)}, slack ${((was[1] - was[0]) / 2).toPrecision(4)} -> ${e.slack.toPrecision(4)}`);
+        }
       } finally {
         k.releaseSince(mark);
       }
@@ -463,6 +490,117 @@ function editCases(shape: H, V: number, diag: number, base: { source: string; no
   return out;
 }
 
+
+/** Area a blend of radius (or legs) r takes off a corner of angle th, and how far from the edge its centroid lies. */
+function section(th: number, r: number, round: boolean): { area: number; reach: number } {
+  if (!round) return { area: (r * r * Math.sin(th)) / 2, reach: (2 / 3) * r * Math.cos(th / 2) };
+  // The kite of edge, contacts and centre without the sector of the round.
+  const leg = r / Math.tan(th / 2), D = r / Math.sin(th / 2), half = (Math.PI - th) / 2;
+  const kite = r * leg, sector = r * r * half, area = kite - sector;
+  if (!(area > 1e-9 * r * r)) return { area: Math.max(0, area), reach: 0 };
+  return { area, reach: (kite * ((D + leg * Math.cos(th / 2)) / 3) - sector * (D - (2 * r * Math.sin(half)) / (3 * half))) / area };
+}
+
+/**
+ * What blending the picked convex edges takes off, and how sure that is. A blend goes on over
+ * every edge that continues a picked one smoothly between faces that continue its two faces (OCCT
+ * does so by definition; there is no solid with a round that ends where its edge just goes on).
+ * The section is integrated along the edges, curved ones by Pappus. The uncertainty is that of the two
+ * ends of a run and of faces curved across the edge.
+ */
+function runVolume(shape: H, near: V3[], r: number, round: boolean): { removed: number; slack: number; more: number } {
+  const edges = (k.getSubShapes(shape, 'edge') as H[]).map((e) => {
+    const { first, last } = k.curveParameters(e);
+    const at = (t: number) => k.curvePointAtParam(e, t);
+    // Unit tangents leaving the start and the end into the edge.
+    const h = 1e-5 * (last - first);
+    return { e, first, last, at, p: [at(first), at(last)] as [V3, V3],
+      out: [minus(at(first + h), at(first)), minus(at(last - h), at(last))].map((d) => (len(d) > 0 ? unit(d) : v(0, 0, 0))) as [V3, V3] };
+  });
+  type E = (typeof edges)[number];
+  const bb = k.getBoundingBox(shape);
+  const diag = len(v(bb.xmax - bb.xmin, bb.ymax - bb.ymin, bb.zmax - bb.zmin));
+  const sides = (e: H) => {
+    const fs = k.adjacentFaces(shape, e) as H[];
+    return fs.filter((f, i) => fs.findIndex((g) => k.isSame(f, g)) === i);
+  };
+  const normal = (f: H, p: V3) => { const { u, v: w } = k.uvFromPoint(f, p); return unit(k.surfaceNormal(f, u, w)); };
+  const done: E[] = [];
+  let removed = 0, slack = 0, more = 0;
+  /** One edge of a run with its outward normals at the given end; the normals at its other end, or null if it is not convex there. */
+  const walk = (x: E, fs: [H, H], from: 0 | 1, n: [V3, V3]): { n: [V3, V3]; th: number } => {
+    const N = 64, sign = fs.map((f, i) => (dot(normal(f, x.p[from]), n[i]!) < 0 ? -1 : 1));
+    const par = (i: number) => (from ? x.last - ((x.last - x.first) * i) / N : x.first + ((x.last - x.first) * i) / N);
+    const P = Array.from({ length: N + 1 }, (_, i) => x.at(par(i)));
+    let last: [V3, V3] = n, th = 0;
+    for (let i = 0; i <= N; i++) {
+      const p = P[i]!;
+      const m = fs.map((f, j) => { const a = normal(f, p); return v(a.x * sign[j]!, a.y * sign[j]!, a.z * sign[j]!); }) as [V3, V3];
+      th = Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(m[0], m[1]))));
+      last = m;
+      if (i === N) break;
+      // Midpoint of the step: the section there times the way its centroid goes.
+      const q = x.at((par(i) + par(i + 1)) / 2), a = P[i]!, b = P[i + 1]!;
+      const c1 = minus(q, a), c2 = minus(b, q), ds = len(c1) + len(c2);
+      if (!(ds > 0)) continue;
+      const bend = minus(unit(c2), unit(c1)), kn = v((bend.x * 2) / ds, (bend.y * 2) / ds, (bend.z * 2) / ds);
+      const mq = fs.map((f, j) => { const w = normal(f, q); return v(w.x * sign[j]!, w.y * sign[j]!, w.z * sign[j]!); }) as [V3, V3];
+      const tq = Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(mq[0], mq[1]))));
+      if (Math.PI - tq < 1e-3) continue;
+      const s = section(tq, r, round), bis = unit(v(mq[0].x + mq[1].x, mq[0].y + mq[1].y, mq[0].z + mq[1].z));
+      removed += s.area * ds * (1 + s.reach * dot(kn, bis));
+      // How the faces curve across the edge: the trace of their curvature without the part along it.
+      for (let j = 0; j < 2; j++) {
+        const w = k.uvFromPoint(fs[j]!, q), cv = k.surfaceCurvature(fs[j]!, w.u, w.v);
+        slack += s.area * ds * Math.min(1, r * Math.abs(Math.abs(cv.min + cv.max) - Math.abs(dot(kn, mq[j]!))));
+      }
+    }
+    return { n: last, th };
+  };
+  const end = (th: number) => 2 * r * r * r * (1 + 1 / Math.tan(th / 2) ** 2);
+  for (const m of near) {
+    const x = edges.find((e) => k.curveType(e.e) === 'line' && len(minus(m, v((e.p[0].x + e.p[1].x) / 2, (e.p[0].y + e.p[1].y) / 2, (e.p[0].z + e.p[1].z) / 2))) < 1e-7 * diag + 1e-9);
+    if (!x) throw new Error('a picked edge is gone');
+    if (done.includes(x)) continue;
+    const fs = sides(x.e) as [H, H];
+    const n0 = fs.map((f) => outward(shape, f, m, diag)!) as [V3, V3];
+    done.push(x);
+    const w = walk(x, fs, 0, n0);
+    let closed = false;
+    for (const start of [0, 1] as const) {
+      let cur = x, side = start, cf = fs, n = n0, th = w.th;
+      for (;;) {
+        const p = cur.p[side], t = cur.out[side];
+        const next: { e: E; from: 0 | 1; fs: [H, H] }[] = [];
+        for (const y of edges) for (const from of [0, 1] as const) {
+          if ((y === cur && from === side) || len(minus(y.p[from], p)) > 1e-6 * diag || dot(y.out[from], t) > -1 + 1e-6) continue;
+          const g = sides(y.e);
+          if (g.length !== 2) continue;
+          const fits = (a: H, b: H) => Math.abs(dot(normal(a, p), n[0])) > 1 - 1e-4 && Math.abs(dot(normal(b, p), n[1])) > 1 - 1e-4;
+          const same = (a: H, b: H) => Number(k.isSame(a, cf[0])) + Number(k.isSame(b, cf[1]));
+          const o = [[g[0]!, g[1]!], [g[1]!, g[0]!]] as [H, H][];
+          const ok = o.filter(([a, b]) => fits(a, b)).sort((a, b) => same(...b) - same(...a));
+          if (ok.length && Math.PI - th > 1e-2) next.push({ e: y, from, fs: ok[0]! });
+        }
+        // Where another sharp edge joins, the edge does not just go on: a run ends there.
+        if (next.length !== 1 || edges.some((o) => {
+          if (o === cur || o === next[0]!.e || !o.p.some((q) => len(minus(q, p)) < 1e-6 * diag)) return false;
+          const g = sides(o.e);
+          return g.length === 2 && Math.abs(dot(normal(g[0]!, p), normal(g[1]!, p))) < 1 - 5e-5;
+        })) break;
+        const y = next[0]!;
+        if (done.includes(y.e)) { closed = y.e === x; break; }
+        done.push(y.e);
+        more++;
+        const z = walk(y.e, y.fs, y.from, n);
+        cur = y.e; side = (1 - y.from) as 0 | 1; cf = y.fs; n = z.n; th = z.th;
+      }
+      if (closed) break;
+      if (Math.PI - th > 1e-3) slack += end(th);
+    }
+  }
+  return { removed, slack: slack + 1e-6 * removed, more };
+}
 
 /** Fillet and chamfer cases of a model. */
 function blendCases(shape: H, V: number, diag: number, base: { source: string; note: string }, imp: Step, id: (op: string) => string): Case[] {

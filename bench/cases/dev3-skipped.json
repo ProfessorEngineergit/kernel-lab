@@ -1,0 +1,30 @@
+[
+ {
+  "id": "dev3/00000723",
+  "why": "input fails checks (only the import case kept): self-intersections: 1"
+ },
+ {
+  "id": "dev3/00001517",
+  "why": "no point on the face"
+ },
+ {
+  "id": "dev3/00001602",
+  "why": "input fails checks (only the import case kept): mesh not closed"
+ },
+ {
+  "id": "dev3/00002076",
+  "why": "input volume -12166.618016407436"
+ },
+ {
+  "id": "dev3/00002730",
+  "why": "no point on the face"
+ },
+ {
+  "id": "dev3/00003985",
+  "why": "1 solids in the file, 0 read"
+ },
+ {
+  "id": "dev3/00004043",
+  "why": "no point on the face"
+ }
+]

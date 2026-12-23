@@ -7,6 +7,14 @@ experiments in results.md; `node src/run.ts --resume` continues an interrupted r
 development set (99 fresh ABC models).
 
 ### 2026-12-23
+- **In work, four branches in local worktrees, merged into this branch when done:** wt/bool4 (booleans, holes, splits on dev3),
+  wt/shell5 (walls that do not close, free-form walls), wt/blend5 (runs that end early, refusals), wt/step6 (import, IGES).
+- Third development set dev3: 93 fresh models, 1731 cases (`BENCH_SET=dev3`, fetched with `python3 corpus/fetch.py --dev3`).
+- Checks repaired for all kernels (results.md, "The two checks repaired"): blends are judged over their whole run, mesh complaints
+  confirmed at finer meshes. Found: bzk ends a run early in 163, 1744, 1832, 2679, dev2 2196 (wt/blend5).
+- Speed, geometric mean over native OCCT, dev and dev2, loaded machine: booleans 17.7x and 16.7x, splits 14.6x and 11.6x, 12 holes 19.2x and
+  18.2x, offset 44x and 38x, remove 40x and 30x, draft 9x and 8x, concave blends 6x and 7x.
+- Next: merge, full regression on dev, dev2, dev3, OCCT baselines with the repaired checks, warm WebAssembly, clean timings.
 - Moving, drafting and removing faces works on any solid (`gedit.rs`, `gextend.rs`): 424 of the 429 cases native OCCT
   solves on dev and dev2, 181 of its 220 failures; holdout 161 of 164 and 71 of 103. 16x to 18x geo. mean.
   Cases: `node src/gen-corpus.ts --edits` (also with BENCH_SET=dev2 or holdout). Numbers in results.md.
