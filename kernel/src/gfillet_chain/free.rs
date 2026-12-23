@@ -1,0 +1,815 @@
+//! Blends along any smooth edge between any two smooth faces: splines, ellipses between curved
+//! faces, arcs on faces that do not turn about the arc's axis.
+//!
+//! Fillet: in the plane across the edge at each of its points stands one ball that touches both faces;
+//! its centre is found by Newton's method on the three conditions (the distances to the faces and to
+//! the plane, whose gradients are the normals). The ball is the same whichever family of planes
+//! picks it, so the surface is the true envelope: the arc from contact to contact lies on it, square to
+//! the path of the centre. Chamfer: in the same plane the two points of the faces at the given
+//! distance from the edge, as OCCT defines it.
+//!
+//! Neighbours of a run share the ball that touches the smooth edge between their side faces. It need
+//! not stand at the edges' common vertex, so faces and edge go on past their ends as far as needed.
+
+use super::*;
+use crate::gfillet_sweep::{self as sw, Sweep};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// Off: BZK_NO_BLEND_FREE.
+pub(super) fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_FREE").is_none())
+}
+
+/// Signed distance from a surface along its normal; for surfaces without a closed form by the foot
+/// point, on the surface continued by some length. NaN where there is no foot.
+pub(crate) struct Level {
+    s: Surface,
+    near: Cell<Option<P2>>,
+    by: f64,
+}
+
+impl Level {
+    pub(crate) fn new(s: &Surface, by: f64) -> Level {
+        let s = if closed_form(s) { s.clone() } else { crate::gextend::surface(s, by) };
+        Level { s, near: Cell::new(None), by }
+    }
+    pub(crate) fn at(&self, p: P3) -> f64 {
+        if let Some(d) = crate::gxsect::implicit(&self.s, p) {
+            return d;
+        }
+        let uv = foot(&self.s, p, self.near.get());
+        let (q, n) = (self.s.at(uv[0], uv[1]), self.s.normal(uv[0], uv[1]));
+        let l = len(n);
+        let w = sub(p, q);
+        let d = dot(w, n) / l;
+        // At the end of the surface the foot is no foot.
+        if !(l > 0.0) || dist(w, mul(n, d / l)) > 1e-7 * self.by.max(d.abs()) {
+            return f64::NAN;
+        }
+        self.near.set(Some(uv));
+        d
+    }
+}
+
+/// The foot of p on a surface from the parameters h. The general inversion leaves out the curvature, and at
+/// a distance close to the radius of curvature it creeps: Newton steps with it finish the search.
+fn foot(s: &Surface, p: P3, h: Option<P2>) -> P2 {
+    let mut uv = s.invert(p, h);
+    if closed_form(s) {
+        return uv;
+    }
+    let (du, dv) = s.domain();
+    let step = |d: [f64; 2]| if d[0].is_finite() && d[1].is_finite() { 1e-5 * (d[1] - d[0]) } else { 1e-5 };
+    let (hu, hv) = (step(du), step(dv));
+    let (pu, pv) = (s.uperiod().is_some(), s.vperiod().is_some());
+    let mut left = f64::INFINITY;
+    for _ in 0..12 {
+        let (q, a, b) = s.d1(uv[0], uv[1]);
+        let w = sub(q, p);
+        let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+        let g = [dot(w, a), dot(w, b)];
+        let now = (g[0] * g[0] / aa + g[1] * g[1] / bb).sqrt();
+        if !(now > 1e-13 * (1.0 + len(p)) && now < left) {
+            break;
+        }
+        left = now;
+        let ((_, a1, b1), (_, a0, b0)) = (s.d1(uv[0] + hu, uv[1]), s.d1(uv[0] - hu, uv[1]));
+        let ((_, _, b3), (_, _, b2)) = (s.d1(uv[0], uv[1] + hv), s.d1(uv[0], uv[1] - hv));
+        let (uu, uv2, vv) = (dot(w, sub(a1, a0)) / (2.0 * hu), dot(w, sub(b1, b0)) / (2.0 * hu), dot(w, sub(b3, b2)) / (2.0 * hv));
+        let (x, y, z) = (aa + uu, ab + uv2, bb + vv);
+        let det = x * z - y * y;
+        if !(det > 1e-9 * aa * bb) {
+            break;
+        }
+        let n = [uv[0] - (g[0] * z - g[1] * y) / det, uv[1] - (g[1] * x - g[0] * y) / det];
+        let within = |t: f64, d: [f64; 2], per: bool| per || !d[0].is_finite() || (d[0]..=d[1]).contains(&t);
+        if !within(n[0], du, pu) || !within(n[1], dv, pv) {
+            break;
+        }
+        uv = n;
+    }
+    uv
+}
+
+fn closed_form(s: &Surface) -> bool {
+    matches!(s, Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Sphere(..) | Surface::Torus(..))
+}
+
+/// The blend at one point of the edge: the contacts, their parameters, the ball's centre.
+#[derive(Clone, Copy, Debug)]
+struct Ball {
+    c: P3,
+    /// The circle in which it touches the blend, its centre and radius: with a changing radius it lies off
+    /// the ball's middle.
+    m: P3,
+    q: f64,
+    p: [P3; 2],
+    uv: [P2; 2],
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Free {
+    s: [Surface; 2],
+    /// +1 where the surface's normal looks out of the solid.
+    out: [f64; 2],
+    /// The edge continued; the blend's parameter is its own, or its negative against its direction.
+    guide: Curve,
+    fwd: bool,
+    /// The parameters of the edge's ends, and those between which the blend runs.
+    own: [f64; 2],
+    pub(super) t: [f64; 2],
+    size: f64,
+    /// The radius at the edge's start and per parameter, where it changes.
+    taper: Option<[f64; 2]>,
+    fillet: bool,
+    scale: f64,
+    grid: Vec<(f64, Ball)>,
+    seen: RefCell<HashMap<u64, Option<Ball>>>,
+}
+
+const STEPS: usize = 64;
+
+/// The solution x of dot(m[i], x) = f[i].
+pub(super) fn solve3(m: [P3; 3], f: P3) -> Option<P3> {
+    let k = cross(m[1], m[2]);
+    let det = dot(m[0], k);
+    if !(det.abs() > 1e-6 * len(m[0]) * len(m[1]) * len(m[2])) {
+        return None;
+    }
+    let x = add(mul(k, f[0]), add(mul(cross(m[2], m[0]), f[1]), mul(cross(m[0], m[1]), f[2])));
+    Some(mul(x, 1.0 / det))
+}
+
+impl Free {
+    pub(super) fn new(g: &GBrep, s: &Seg, scale: f64) -> R<Free> {
+        let ed = &g.edges[s.e];
+        let c = ed.curve.as_ref().ok_or("blend: an edge without a curve")?;
+        let fc = s.f.map(|f| &g.faces[f]);
+        let by = 4.0 * s.size;
+        let own = if s.fwd { [ed.t0, ed.t1] } else { [-ed.t1, -ed.t0] };
+        let mut b = Free {
+            s: fc.map(|f| crate::gextend::surface(&f.surf, by)),
+            out: fc.map(|f| if f.rev { -1.0 } else { 1.0 }),
+            guide: crate::gextend::curve(c, by),
+            fwd: s.fwd,
+            own,
+            t: own,
+            size: s.size,
+            taper: s.taper.map(|r| [r[0], (r[1] - r[0]) / (own[1] - own[0])]),
+            fillet: s.fillet,
+            scale,
+            grid: Vec::new(),
+            seen: RefCell::new(HashMap::new()),
+        };
+        // Along the edge from its start, where the faces' tangent planes give the first guess.
+        let (o, d) = b.edge(own[0]);
+        let uv = [0, 1].map(|i| {
+            let us = fc[i].wires.iter().flatten().find(|u| u.0 == s.e).map_or(true, |u| u.1);
+            let h = ed.pcs.iter().find(|x| x.0 == s.f[i]).map(|x| (if us { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) }).at(if s.fwd { ed.t0 } else { ed.t1 }));
+            b.s[i].invert(o, h)
+        });
+        let n = [0, 1].map(|i| b.normal(i, uv[i]));
+        let near = if b.fillet {
+            madd(o, add(n[0], n[1]), -b.radius(own[0]) / (1.0 + dot(n[0], n[1])))
+        } else {
+            o
+        };
+        let dirs = [cross(n[0], d), cross(d, n[1])];
+        let mut ball = Ball { c: near, m: near, q: b.size, p: [0, 1].map(|i| madd(o, unit(dirs[i]), b.size)), uv };
+        for k in 0..=STEPS {
+            let x = own[0] + (own[1] - own[0]) * k as f64 / STEPS as f64;
+            ball = b.ball(x, &ball).ok_or_else(|| {
+                if dbg_on() {
+                    eprintln!("  no ball at edge {} parameter {x} from {ball:?}, edge {:?}", s.e, b.edge(x));
+                }
+                "blend: no ball touches both faces of a curved edge"
+            })?;
+            if dbg_on() && k % 16 == 0 {
+                eprintln!("  free edge {} at {x}: {:?}", s.e, ball.c);
+            }
+            b.grid.push((x, ball));
+        }
+        for w in b.grid.windows(2) {
+            b.advances(w[0].0, w[1].0)?;
+        }
+        Ok(b)
+    }
+
+    fn radius(&self, x: f64) -> f64 {
+        self.taper.map_or(self.size, |[r, k]| r + k * (x - self.own[0]))
+    }
+
+    /// The ball at x about c, that touches the faces where their normals are n. All balls next to it touch
+    /// the blend too: their centres c + c' dx with radii r + r' dx leave the circle square to c' whose
+    /// points q have (q - c) c' = -r r'.
+    fn touching(&self, x: f64, c: P3, n: [P3; 2], uv: [P2; 2]) -> Option<Ball> {
+        let r = self.radius(x);
+        let p = n.map(|n| madd(c, n, r));
+        let Some([_, k]) = self.taper else { return Some(Ball { c, m: c, q: r, p, uv }) };
+        let (o, d) = self.edge(x);
+        let v = len(self.guide.d1(if self.fwd { x } else { -x }).1);
+        // The plane across the edge that holds c turns along a circle.
+        let turn = match &self.guide {
+            Curve::Line { .. } => [0.0; 3],
+            Curve::Circle { ax, r } => mul(sub(ax.o, o), v / (r * r)),
+            _ => return None,
+        };
+        let go = solve3([n[0], n[1], d], [-k, -k, v - dot(turn, sub(c, o))])?;
+        let l = dot(go, go);
+        if k * k > 0.8 * l {
+            return None;
+        }
+        Some(Ball { c, m: madd(c, go, -r * k / l), q: r * (1.0 - k * k / l).sqrt(), p, uv })
+    }
+
+    fn edge(&self, x: f64) -> (P3, P3) {
+        let (p, d) = self.guide.d1(if self.fwd { x } else { -x });
+        (p, mul(d, (if self.fwd { 1.0 } else { -1.0 }) / len(d)))
+    }
+
+    fn normal(&self, i: usize, uv: P2) -> P3 {
+        let n = self.s[i].normal(uv[0], uv[1]);
+        mul(n, self.out[i] / len(n))
+    }
+
+    /// Foot of p on face i: parameters, point, outward normal, signed distance.
+    fn foot(&self, i: usize, p: P3, h: P2) -> Option<(P2, P3, P3, f64)> {
+        let uv = foot(&self.s[i], p, Some(h));
+        let (q, n) = (self.s[i].at(uv[0], uv[1]), self.normal(i, uv));
+        let d = dot(sub(p, q), n);
+        (dist(sub(p, q), mul(n, d)) < 1e-6 * self.size).then_some((uv, q, n, d))
+    }
+
+    /// The blend at parameter x, from a neighbour.
+    fn ball(&self, x: f64, near: &Ball) -> Option<Ball> {
+        let (o, d) = self.edge(x);
+        let eps = 1e-14 * self.scale;
+        let r = self.radius(x);
+        if !(r > 0.0) {
+            return None;
+        }
+        if self.fillet {
+            let (mut c, mut uv) = (near.c, near.uv);
+            for k in 0..40 {
+                let f = [self.foot(0, c, uv[0])?, self.foot(1, c, uv[1])?];
+                uv = [f[0].0, f[1].0];
+                let mut s = solve3([f[0].2, f[1].2, d], [-r - f[0].3, -r - f[1].3, -dot(sub(c, o), d)])?;
+                let l = len(s);
+                if l > r {
+                    s = mul(s, r / l);
+                }
+                c = add(c, s);
+                if l < eps || (k > 6 && l < 100.0 * eps) {
+                    return self.touching(x, c, [f[0].2, f[1].2], uv);
+                }
+            }
+            return None;
+        }
+        let mut b = *near;
+        for i in 0..2 {
+            let mut done = false;
+            for k in 0..40 {
+                let (uv, _, n, h) = self.foot(i, b.p[i], b.uv[i])?;
+                b.uv[i] = uv;
+                let w = sub(b.p[i], o);
+                let l = len(w);
+                let s = solve3([n, d, mul(w, 1.0 / l)], [-h, -dot(w, d), r - l])?;
+                b.p[i] = add(b.p[i], s);
+                if len(s) > 2.0 * r {
+                    return None;
+                }
+                if len(s) < eps || (k > 6 && len(s) < 100.0 * eps) {
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                return None;
+            }
+        }
+        b.c = o;
+        Some(b)
+    }
+
+    fn at(&self, x: f64) -> Option<Ball> {
+        if let Some(b) = self.seen.borrow().get(&x.to_bits()) {
+            return *b;
+        }
+        let n = self.grid.len();
+        let h = (self.own[1] - self.own[0]) / (n - 1) as f64;
+        let k = (((x - self.own[0]) / h).round().max(0.0) as usize).min(n - 1);
+        let mut b = Some(self.grid[k].1);
+        // Far outside in steps.
+        let far = ((x - self.grid[k].0).abs() / h).ceil().max(1.0) as usize;
+        if far > 2 * n {
+            return None;
+        }
+        for j in 1..=far {
+            b = b.and_then(|b| self.ball(self.grid[k].0 + (x - self.grid[k].0) * j as f64 / far as f64, &b));
+        }
+        self.seen.borrow_mut().insert(x.to_bits(), b);
+        b
+    }
+
+    /// The point at f (0 to 1) across the blend, from the first contact to the second.
+    fn across(&self, b: &Ball, f: f64) -> P3 {
+        if !self.fillet {
+            return madd(b.p[0], sub(b.p[1], b.p[0]), f);
+        }
+        let (u, v) = (sub(b.p[0], b.m), sub(b.p[1], b.m));
+        let r = b.q;
+        let w = unit(sub(v, mul(u, dot(u, v) / (r * r))));
+        let (s, c) = (f * dot(v, w).atan2(dot(u, v) / r)).sin_cos();
+        madd(madd(b.m, u, c), w, r * s)
+    }
+
+    /// Between two parameters every part of the section goes forward, and the edge stays convex.
+    fn advances(&self, a: f64, b: f64) -> R<()> {
+        let bad = "blend: the ball does not fit along a curved edge";
+        let (p, q) = (self.at(a).ok_or(bad)?, self.at(b).ok_or(bad)?);
+        let d = self.edge(0.5 * (a + b)).1;
+        let step = dist(self.edge(a).0, self.edge(b).0);
+        if (0..=8).any(|k| dot(sub(self.across(&q, k as f64 / 8.0), self.across(&p, k as f64 / 8.0)), d) < 1e-2 * step) {
+            return Err(bad.into());
+        }
+        // The section is a corner cut off: the edge on one side of the chord, the centre on the other.
+        let m = mul(add(p.p[0], p.p[1]), 0.5);
+        let o1 = self.edge(a).0;
+        let w = sub(o1, m);
+        let sharp = dist(p.p[0], p.p[1]) / self.radius(a);
+        let turned = cross(self.normal(0, p.uv[0]), self.normal(1, p.uv[1]));
+        if len(w) < 1e-3 * self.radius(a) || sharp < 0.05 || (self.fillet && dot(w, sub(p.c, m)) > 0.0) || dot(turned, d) <= 0.0 {
+            return Err("blend: a curved edge is not convex all along".into());
+        }
+        Ok(())
+    }
+
+    /// How far (in parameter) contact i lies from the curve between its face and the next.
+    fn off(&self, x: f64, i: usize, side: &Curve, near: f64) -> Option<f64> {
+        let b = self.at(x)?;
+        Some(beside(side, near, b.p[i], self.normal(i, b.uv[i])))
+    }
+
+    /// The parameter near the end where contact i lies on the edge `side`.
+    pub(super) fn crossing(&self, end: usize, i: usize, side: &Curve, near: f64) -> Option<f64> {
+        root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), 0.4 * (self.own[1] - self.own[0]))
+    }
+
+    pub(super) fn centre(&self, x: f64) -> Option<P3> {
+        self.at(x).map(|b| b.c)
+    }
+
+    /// The blend as a surface, up to the walls at open ends.
+    pub(super) fn sweep(&self, tol: f64, walls: [Option<&dyn Fn(P3) -> f64>; 2]) -> R<Sweep> {
+        let none = "blend: no ball touches both faces of a curved edge";
+        let (mut t, mut lt) = (self.t, [self.t; 2]);
+        let mut cut = [None, None];
+        let range = self.own[1] - self.own[0];
+        for (k, wall) in walls.iter().enumerate() {
+            let Some(wall) = wall else { continue };
+            let h = 1e-6 * range;
+            // Short edges go on by up to twice their length: the balls there hold by the faces alone, the
+            // edge only says how they are counted.
+            let meet = |f: f64, near: f64| {
+                let v = |x: f64| self.at(x).map_or(f64::NAN, |b| wall(self.across(&b, f)));
+                let mut x = near;
+                for _ in 0..50 {
+                    let dx = v(x) * 2.0 * h / (v(x + h) - v(x - h));
+                    if !dx.is_finite() || dx.abs() > range || (x - self.own[k]).abs() > 2.0 * range {
+                        return f64::NAN;
+                    }
+                    x -= dx.clamp(-0.25 * range, 0.25 * range);
+                    if dx.abs() < 1e-14 * (range + x.abs()) {
+                        break;
+                    }
+                }
+                if v(x).abs() < 1e-12 * self.scale.max(1.0) { x } else { f64::NAN }
+            };
+            const M: usize = 32;
+            let mut row = vec![meet(0.0, self.own[k])];
+            for j in 1..=M {
+                row.push(meet(j as f64 / M as f64, row[j - 1]));
+            }
+            if row.iter().any(|x| x.is_nan()) {
+                if dbg_on() {
+                    let b = self.at(self.own[k]);
+                    eprintln!("end {k} of {:?} at {:?}: {row:?}; there {:?}", self.own, self.edge(self.own[k]), b.map(|b| [0.0, 0.5, 1.0].map(|f| wall(self.across(&b, f)))));
+                }
+                return Err("blend: a blend with a changing section does not reach the end's wall".into());
+            }
+            let (lo, hi) = row.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| (a.0.min(x), a.1.max(x)));
+            // The surface goes on a little past the outermost point.
+            let more = 0.05 * (hi - lo);
+            t[k] = if k == 0 { lo - more } else { hi + more };
+            for i in 0..2 {
+                lt[i][k] = row[i * M];
+            }
+            let on = |f: f64| {
+                let x = meet(f, row[((f * M as f64).round().max(0.0) as usize).min(M)]);
+                self.at(x).map_or([f64::NAN; 3], |b| self.across(&b, f))
+            };
+            cut[k] = Some(sw::through(&on, tol)?);
+        }
+        if (0..2).any(|i| lt[i][1] - lt[i][0] < 1e-3 * range) {
+            return Err("blend: the ends of a blend meet".into());
+        }
+        // Outside the edge's own range nothing has been looked at yet.
+        for (a, b) in [(t[0], self.own[0]), (self.own[1], t[1])] {
+            if b - a > 1e-9 * range {
+                self.advances(a, b)?;
+            }
+        }
+        let row = |i: usize| move |x: f64| self.at(x).map_or([f64::NAN; 4], |b| sw::hom(b.p[i], 1.0));
+        let (ca, cb) = (row(0), row(1));
+        let cm = |x: f64| {
+            let Some(b) = self.at(x) else { return [f64::NAN; 4] };
+            let s = add(sub(b.p[0], b.m), sub(b.p[1], b.m));
+            let w = 0.5 * len(s) / b.q;
+            sw::hom(madd(b.m, s, 0.5 / (w * w)), w)
+        };
+        let (p, k) = if self.fillet { fit(&[&ca, &cm, &cb], t, tol)? } else { fit(&[&ca, &cb], t, tol)? };
+        if self.fillet && p[1].iter().any(|x| !(x[3] > 0.2)) {
+            return Err("blend: the faces at a curved edge nearly fold back".into());
+        }
+        let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 4 } else { 2 }).collect();
+        let deg = p.len() - 1;
+        let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| p.iter().map(move |q| q[r])).collect();
+        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(deg, &[0.0, 1.0], &[deg + 1, deg + 1]), pw, self.fillet, tol)));
+        let tm = 0.5 * (t[0] + t[1]);
+        let b = self.at(tm).ok_or(none)?;
+        let inside = if self.fillet { sub(surf.at(tm, 0.5), b.m) } else { sub(self.edge(tm).0, surf.at(tm, 0.5)) };
+        let rev = dot(surf.normal(tm, 0.5), inside) < 0.0;
+        let line = |q: &[[f64; 4]]| {
+            let q: Vec<P3> = q.iter().map(|x| [x[0], x[1], x[2]]).collect();
+            Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)))
+        };
+        let lines = [line(&p[0]), line(&p[deg])];
+        let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
+        let mid = [self.at(self.t[0]).ok_or(none)?.m, self.at(self.t[1]).ok_or(none)?.m].map(|c| self.fillet.then_some(c));
+        Ok(Sweep { lines, t, lt, cut, surf, rev, ends, mid })
+    }
+
+    /// Whether p may lie in the corner taken away: between the faces and the blend.
+    pub(super) fn holds(&self, p: P3) -> bool {
+        let n = self.grid.len();
+        // The plane across the edge that p lies in: nearest of those next to it.
+        let k = (0..n).min_by(|&a, &b| dist(self.edge(self.grid[a].0).0, p).total_cmp(&dist(self.edge(self.grid[b].0).0, p))).unwrap();
+        let h = (self.own[1] - self.own[0]) / (n - 1) as f64;
+        let f = |x: f64| {
+            let (o, d) = self.edge(x);
+            dot(sub(p, o), d)
+        };
+        let (mut lo, mut hi) = (self.grid[k].0 - 2.0 * h, self.grid[k].0 + 2.0 * h);
+        if f(lo) <= 0.0 || f(hi) >= 0.0 {
+            return true;
+        }
+        for _ in 0..50 {
+            let m = 0.5 * (lo + hi);
+            if f(m) > 0.0 { lo = m } else { hi = m }
+        }
+        let x = 0.5 * (lo + hi);
+        if x < self.t[0] - h || x > self.t[1] + h {
+            return false;
+        }
+        let Some(b) = self.at(x) else { return true };
+        let m = 0.02 * self.size;
+        let apart = (0..2).any(|i| match self.foot(i, p, b.uv[i]) {
+            Some(q) => q.3 > m,
+            None => false,
+        });
+        let o = self.edge(x).0;
+        let mid = mul(add(b.p[0], b.p[1]), 0.5);
+        let past = dot(sub(p, mid), unit(sub(o, mid))) < -m;
+        !(apart || past || (self.fillet && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
+    }
+}
+
+/// Fits several homogeneous curves by cubics on common spans, tangents from the curves, each span halved
+/// until its middle and quarter points lie within `tol`: the poles and the knots.
+fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64; 4]>>, Vec<f64>)> {
+    let range = t[1] - t[0];
+    let der = |f: &dyn Fn(f64) -> [f64; 4], x: f64, h: f64| {
+        let e = 1e-2 * h;
+        let (a, b, c, d) = (f(x - 2.0 * e), f(x - e), f(x + e), f(x + 2.0 * e));
+        [0, 1, 2, 3].map(|i| (a[i] - 8.0 * b[i] + 8.0 * c[i] - d[i]) / (12.0 * e))
+    };
+    let mut x: Vec<f64> = (0..=4).map(|k| if k == 4 { t[1] } else { t[0] + 0.25 * range * k as f64 }).collect();
+    loop {
+        let n = x.len();
+        let mut p: Vec<Vec<[f64; 4]>> = Vec::new();
+        let mut open = vec![false; n - 1];
+        for g in f {
+            let v: Vec<[f64; 4]> = x.iter().map(|&x| g(x)).collect();
+            let d: Vec<[f64; 4]> = (0..n).map(|k| der(g, x[k], (x[(k + 1).min(n - 1)] - x[k.max(1) - 1]).min(if k > 0 && k + 1 < n { (x[k] - x[k - 1]).min(x[k + 1] - x[k]) } else { f64::INFINITY }))).collect();
+            let mut q = vec![v[0]];
+            for k in 0..n - 1 {
+                let h = x[k + 1] - x[k];
+                let b = [0, 1, 2, 3].map(|i| v[k][i] + d[k][i] * h / 3.0);
+                let c = [0, 1, 2, 3].map(|i| v[k + 1][i] - d[k + 1][i] * h / 3.0);
+                for s in [0.25, 0.5, 0.75] {
+                    let r = 1.0 - s;
+                    let a = [0, 1, 2, 3].map(|i| r * r * r * v[k][i] + 3.0 * r * r * s * b[i] + 3.0 * r * s * s * c[i] + s * s * s * v[k + 1][i]);
+                    let w = g(x[k] + h * s);
+                    let e = len([0, 1, 2].map(|i| a[i] / a[3] - w[i] / w[3])).max((a[3] - w[3]).abs());
+                    if !e.is_finite() {
+                        return Err("blend: the changing section does not converge".into());
+                    }
+                    open[k] |= e > tol;
+                }
+                q.extend([b, c]);
+            }
+            q.push(v[n - 1]);
+            p.push(q);
+        }
+        if open.iter().all(|x| !x) {
+            return Ok((p, x));
+        }
+        let mut y = vec![x[0]];
+        for k in 0..n - 1 {
+            if open[k] {
+                if x[k + 1] - x[k] < 1e-6 * range || n > 2000 {
+                    if dbg_on() {
+                        eprintln!("  no fit near {} in {t:?}, {n} knots", x[k]);
+                    }
+                    return Err("blend: the changing section does not converge".into());
+                }
+                y.push(0.5 * (x[k] + x[k + 1]));
+            }
+            y.push(x[k + 1]);
+        }
+        x = y;
+    }
+}
+
+/// How far p lies beside a curve, in the surface with normal n there.
+fn beside(side: &Curve, near: f64, p: P3, n: P3) -> f64 {
+    let t = side.project(p, Some(near));
+    let (q, d) = side.d1(t);
+    dot(sub(p, q), unit(cross(n, d)))
+}
+
+/// A root of f near x, searched for in growing steps on both sides.
+fn root(f: &dyn Fn(f64) -> Option<f64>, x: f64, step: f64, reach: f64) -> Option<f64> {
+    let f0 = f(x)?;
+    if f0 == 0.0 {
+        return Some(x);
+    }
+    let (mut a, mut b) = ((x, f0), (x, f0));
+    let mut h = step;
+    while h < reach {
+        for (side, e) in [(1.0, &mut a), (-1.0, &mut b)] {
+            let y = x + side * h;
+            let Some(fy) = f(y) else { continue };
+            if fy * e.1 <= 0.0 {
+                let (mut lo, mut hi) = (e.0, y);
+                for _ in 0..100 {
+                    let m = 0.5 * (lo + hi);
+                    if m == lo || m == hi {
+                        break;
+                    }
+                    if f(m)? * f0 > 0.0 { lo = m } else { hi = m }
+                }
+                return Some(0.5 * (lo + hi));
+            }
+            *e = (y, fy);
+        }
+        h *= 1.5;
+    }
+    None
+}
+
+impl Ctx {
+    /// Joints beside segments of this kind: the parameter where both blends hand over.
+    pub(super) fn hand_over(&self, run: &mut [Seg], k: usize, j: usize) -> R<()> {
+        if run[k].mitre[1] {
+            return Err("blend: a mitre at a curved edge".into());
+        }
+        let g = &self.g;
+        let live = live_edges(g);
+        let v = run[k].v[1];
+        // The edges between the faces on either side, as curves near v.
+        let mut sides: Vec<(usize, Curve, f64)> = Vec::new();
+        for i in 0..2 {
+            if run[k].f[i] != run[j].f[i] {
+                let ed = &g.edges[Self::side_edge(g, &live, v, run[k].f[i], run[j].f[i])?];
+                let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
+                sides.push((i, crate::gextend::curve(c, self.size), if ed.v0 == v { ed.t0 } else { ed.t1 }));
+            }
+        }
+        if !self.fillet {
+            // The sections stand across the edges at their common vertex.
+            return Ok(());
+        }
+        let bad = "blend: a joint does not lie on the edge between its faces";
+        for (q, end) in [(k, 1), (j, 0)] {
+            let s = &run[q];
+            if let Some(b) = &s.free {
+                let mut x = b.t[end];
+                for (n, (i, c, near)) in sides.iter().enumerate() {
+                    let y = b.crossing(end, *i, c, *near).ok_or(bad)?;
+                    if n > 0 && dist(b.edge(x).0, b.edge(y).0) > 10.0 * self.tol {
+                        return Err("blend: the two sides of a run change faces at different places".into());
+                    }
+                    x = y;
+                }
+                run[q].free.as_mut().unwrap().t[end] = x;
+            }
+        }
+        // Constant sections up to the same ball.
+        for (q, end, o, oe) in [(k, 1, j, 0), (j, 0, k, 1)] {
+            if run[q].free.is_some() {
+                continue;
+            }
+            if run[q].sweep.is_some() {
+                continue;
+            }
+            let b = run[o].free.as_ref().unwrap();
+            let c = b.centre(b.t[oe]).ok_or(bad)?;
+            run[q].span[end] = run[q].coords(c).0;
+        }
+        Ok(())
+    }
+
+    /// The surfaces of the segments of this kind, those at open ends up to the face there.
+    pub(super) fn bend(&self, mut run: Vec<Seg>, closed: bool) -> R<Vec<Seg>> {
+        let n = run.len();
+        for k in 0..n {
+            if run[k].free.is_none() {
+                continue;
+            }
+            let mut walls: [Option<Box<dyn Fn(P3) -> f64>>; 2] = [None, None];
+            for end in 0..2 {
+                if closed || [k == 0, k + 1 == n][end] == false {
+                    continue;
+                }
+                if self.corners.iter().any(|c| run[k].v.contains(&c.v)) {
+                    return Err("blend: a corner at a curved edge".into());
+                }
+                let l = Level::new(&self.g.faces[self.end_wall(&run[k], end)?.0].surf, 4.0 * self.size);
+                walls[end] = Some(Box::new(move |p| l.at(p)));
+            }
+            let w = run[k].free.as_ref().unwrap().sweep(0.1 * self.tol, [walls[0].as_deref(), walls[1].as_deref()])?;
+            run[k].sweep = Some(Box::new(w));
+        }
+        Ok(run)
+    }
+}
+
+/// A point with its feet's parameters on two surfaces: a wavy surface has several feet for a point.
+type At = (P3, [Option<P2>; 2]);
+
+/// Two surfaces that meet, one or both moved.
+struct Pair {
+    sf: [Level; 2],
+    scale: f64,
+}
+
+impl Pair {
+    /// The point in the plane through o across d that lies `off` from the two surfaces, from a guess.
+    fn solve(&self, o: P3, d: P3, from: At, off: [f64; 2]) -> Option<At> {
+        let (sf, scale) = (&self.sf, self.scale);
+        let h = 1e-6 * scale;
+        let slope = |f: &Level, p: P3| {
+            [0, 1, 2].map(|k| {
+                let mut d = [0.0; 3];
+                d[k] = h;
+                (f.at(add(p, d)) - f.at(sub(p, d))) / (2.0 * h)
+            })
+        };
+        let mut p = from.0;
+        (0..2).for_each(|i| sf[i].near.set(from.1[i]));
+        let done = |p: P3| Some((p, [sf[0].near.get(), sf[1].near.get()]));
+        for _ in 0..40 {
+            let n = [slope(&sf[0], p), slope(&sf[1], p)];
+            if !(len(cross(n[0], n[1])) > 1e-3) {
+                return None;
+            }
+            let q = solve3([n[0], n[1], d], [off[0] - sf[0].at(p), off[1] - sf[1].at(p), -dot(sub(p, o), d)])?;
+            p = add(p, q);
+            if len(q) < 1e-13 * scale {
+                return done(p);
+            }
+        }
+        let left = [0, 1].map(|i| (sf[i].at(p) - off[i]).abs());
+        if left[0].max(left[1]) < 1e-11 * scale { done(p) } else { None }
+    }
+
+    /// The point o of the edge before the move, carried to where the surfaces meet now: they come back from
+    /// o in steps.
+    fn carried(&self, o: P3, d: P3, uv: [Option<P2>; 2]) -> Option<At> {
+        (0..2).for_each(|i| self.sf[i].near.set(uv[i]));
+        let off = [self.sf[0].at(o), self.sf[1].at(o)];
+        let mut p = Some((o, uv));
+        for k in 1..=16 {
+            let r = 1.0 - k as f64 / 16.0;
+            let q = p.and_then(|p| self.solve(o, d, p, off.map(|x| r * x)));
+            if dbg_on() && q.is_none() && p.is_some() {
+                eprintln!("  lost in step {k} after {p:?}, domains {:?} {:?}", self.sf[0].s.domain(), self.sf[1].s.domain());
+            }
+            p = q;
+        }
+        if dbg_on() {
+            eprintln!("  a moved edge at {o:?}: off {off:?}, now {:?}", p.map(|p| p.0));
+        }
+        p
+    }
+}
+
+/// The point o of an edge between two faces' surfaces after they moved, in the plane across the edge.
+pub(crate) fn carried(s: [&Surface; 2], o: P3, d: P3, uv: [Option<P2>; 2], by: f64, scale: f64) -> Option<P3> {
+    Pair { sf: s.map(|s| Level::new(s, by)), scale }.carried(o, d, uv).map(|p| p.0)
+}
+
+/// The curve in which two faces' surfaces meet after a face has moved, from ends[0] to ends[1], next to the old
+/// edge c over t: in planes across the old edge, each point found from its neighbour's, and fitted
+/// where the edge needs it. The old edge's points are off the moved surface by what it moved; where
+/// Newton steps do not bridge that at once, the surface comes back in steps. `near`: the old edge's
+/// parameters on the two surfaces.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn traced(s: [&Surface; 2], c: &Curve, t: [f64; 2], near: &dyn Fn(f64) -> [Option<P2>; 2], ends: [P3; 2], by: f64, tol: f64, scale: f64) -> R<(Curve, f64, f64)> {
+    let gone = "blend: a moved edge does not solve";
+    let sf = s.map(|s| Level::new(s, by));
+    let (lo, hi) = c.domain();
+    let guide = |x: f64| {
+        let y = if c.period().is_some() { x } else { x.clamp(lo, hi) };
+        let (p, d) = c.d1(y);
+        (madd(p, d, x - y), unit(d))
+    };
+    let pair = Pair { sf, scale };
+    let solve = |x: f64, from: At, off: [f64; 2]| {
+        let (o, d) = guide(x);
+        pair.solve(o, d, from, off)
+    };
+    let ta = [0, 1].map(|i| {
+        let mut x = c.project(ends[i], Some(t[i]));
+        // Past a spline's end the edge goes on straight.
+        let (o, d) = c.d1(x);
+        if c.period().is_none() && (x <= lo || x >= hi) {
+            x += dot(sub(ends[i], o), d) / dot(d, d);
+        }
+        x
+    });
+    if !((ta[1] - ta[0]) * (t[1] - t[0]) > 0.0) {
+        return Err("blend: a moved edge turns round".into());
+    }
+    let n = 128;
+    let at = |k: usize| ta[0] + (ta[1] - ta[0]) * k as f64 / n as f64;
+    let mid = {
+        let (o, d) = guide(at(n / 2));
+        pair.carried(o, d, near(at(n / 2))).ok_or(gone)?
+    };
+    let mut grid = vec![mid; n + 1];
+    let step = |grid: &mut Vec<At>, k: usize, j: usize| -> R<()> {
+        let from = (add(grid[j].0, sub(guide(at(k)).0, guide(at(j)).0)), grid[j].1);
+        grid[k] = solve(at(k), from, [0.0; 2]).ok_or_else(|| {
+            if dbg_on() {
+                eprintln!("  no point of a moved edge {k} of {n} near {from:?}, off {:?}", [0, 1].map(|i| pair.sf[i].at(from.0)));
+            }
+            gone
+        })?;
+        // On the way the old edge goes.
+        if !(dot(sub(grid[k].0, grid[j].0), sub(guide(at(k)).0, guide(at(j)).0)) > 0.0) {
+            return Err("blend: a moved edge turns round".into());
+        }
+        Ok(())
+    };
+    for k in n / 2 + 1..=n {
+        step(&mut grid, k, k - 1)?;
+    }
+    for k in (0..n / 2).rev() {
+        step(&mut grid, k, k + 1)?;
+    }
+    if dbg_on() {
+        eprintln!("  traced over {ta:?} to {:?} and {:?}, ends {ends:?}", grid[0].0, grid[n].0);
+    }
+    if dist(grid[0].0, ends[0]).max(dist(grid[n].0, ends[1])) > 10.0 * tol {
+        return Err("blend: a moved edge misses its corners".into());
+    }
+    // Forwards in x: 0 at the first end, 1 at the last.
+    let inner = |x: f64| -> [f64; 4] {
+        let k = ((x * n as f64).round().max(0.0) as usize).min(n);
+        let y = ta[0] + (ta[1] - ta[0]) * x;
+        solve(y, (add(grid[k].0, sub(guide(y).0, guide(at(k)).0)), grid[k].1), [0.0; 2]).map_or_else(
+            || {
+                if dbg_on() {
+                    eprintln!("  no point of a moved edge at {x} near {:?}", grid[k]);
+                }
+                [f64::NAN; 4]
+            },
+            |p| sw::hom(p.0, 1.0),
+        )
+    };
+    // The faces may end where the edge does: past its ends by the parabola of three points before.
+    let on = |x: f64| {
+        let end = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { return inner(x) };
+        let e = x - end;
+        let (a, b, c) = (inner(end), inner(end - e), inner(end - 2.0 * e));
+        [0, 1, 2, 3].map(|i| 3.0 * a[i] - 3.0 * b[i] + c[i])
+    };
+    let (p, k) = fit(&[&on], [0.0, 1.0], tol)?;
+    let q: Vec<P3> = p[0].iter().map(|x| [x[0], x[1], x[2]]).collect();
+    let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 4 } else { 2 }).collect();
+    Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu))), 0.0, 1.0))
+}

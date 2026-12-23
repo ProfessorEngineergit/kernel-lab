@@ -114,6 +114,27 @@ fn a_strip_of_several_turns_is_cut_along_rulings() {
     }
 }
 
+#[test]
+fn booleans_with_a_strip_of_several_turns() {
+    use bzk::gbool::{boolean, BoolOp};
+    // Coil and block share no contact: the block's near wall holds the axis, turned off the ends.
+    let turns = 5.0;
+    let g = stepin::import(stepout::export(&coil(turns)).as_bytes()).unwrap();
+    let whole = PI * turns * (16.0 - 9.0) * H;
+    for a in [0.4f64, 2.5] {
+        let (x, y) = ([a.cos(), a.sin(), 0.0], [-a.sin(), a.cos(), 0.0]);
+        let o = add(mul(x, -6.0), [0.0, 0.0, -1.0]);
+        let block = bzk::gprim::box_brep(o, x, y, [0.0, 0.0, 1.0], [12.0, 6.0, PITCH * turns + 3.0]);
+        for op in [BoolOp::Common, BoolOp::Cut] {
+            let r = boolean(&g, &block, op).unwrap();
+            let v = mesh_volume(&r, 2e-4);
+            assert!((v - 0.5 * whole).abs() < 3e-4 * whole, "{a}: volume {v}, not {}", 0.5 * whole);
+            // One bar per turn, one more where the coil's ends lie in this half.
+            assert!(r.solids.len() == turns as usize || r.solids.len() == turns as usize + 1, "{} bars", r.solids.len());
+        }
+    }
+}
+
 /// A rational circle of radius r in nine homogeneous points.
 fn ring(r: f64, z: f64) -> Vec<[f64; 4]> {
     let s = std::f64::consts::FRAC_1_SQRT_2;

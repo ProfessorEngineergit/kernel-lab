@@ -634,7 +634,7 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "tessellate" => match s(t.int()?)? {
             Shape::G(g) => {
                 let (lin, ang) = (t.num()?, t.num()?);
-                let m = bzk::tess::tessellate(g, lin, ang).map_err(Fail::Error)?;
+                let m = bzk::tess::tessellate_dense(g, lin, ang).map_err(Fail::Error)?;
                 MESH.with(|x| *x.borrow_mut() = Some(m));
                 Ok(Shape::G(g.clone()))
             }
@@ -650,11 +650,12 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             _ => Err(Fail::Unsupported("STEP export of this shape kind".into())),
         },
-        "import" => {
+        "import" | "importIges" => {
             let f = t.word()?;
             let path = format!("{}/{}", CORPUS.get().map(|s| s.as_str()).unwrap_or("."), f);
             let bytes = std::fs::read(&path).map_err(|e| Fail::Error(format!("{path}: {e}")))?;
-            Ok(Shape::G(bzk::stepin::import(&bytes).map_err(Fail::Unsupported)?))
+            let read = if op == "import" { bzk::stepin::import } else { bzk::stepin::import_iges };
+            Ok(Shape::G(read(&bytes).map_err(Fail::Unsupported)?))
         }
         "cylinder" => {
             let (base, axis, r, h) = (t.p3()?, unit(t.p3()?), t.num()?, t.num()?);
@@ -771,6 +772,18 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let n = t.int()?;
             let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
             corner_op(a, &picks, op == "fillet", size)
+        }
+        "filletLinear" => {
+            // Per edge: a point on it, a point next to one end, the radii at that end and at the other.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fillet with a changing radius".into()))?;
+            let mut edges = Vec::new();
+            for _ in 0..t.int()? {
+                let (on, end, r) = (t.p3()?, t.p3()?, [t.num()?, t.num()?]);
+                let e = nearest_edge(&g, on)?;
+                let [a, b] = [g.edges[e].v0, g.edges[e].v1].map(|v| sub(g.verts[v].p, end));
+                edges.push((e, if dot(a, a) <= dot(b, b) { r } else { [r[1], r[0]] }));
+            }
+            bzk::gfillet::blend_linear(&g, &edges).map(Shape::G).map_err(Fail::Unsupported)
         }
         "draft" => {
             let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("draft".into()))?;
@@ -1030,26 +1043,27 @@ fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, 
     }
 }
 
+/// The nearest edge to a point (by distance to sampled points of its curve).
+fn nearest_edge(g: &bzk::gbrep::GBrep, p: P3) -> Result<usize, Fail> {
+    let mut cands: Vec<(f64, usize)> = Vec::new();
+    for (i, e) in g.edges.iter().enumerate() {
+        let Some(c) = &e.curve else { continue };
+        let mut d = f64::INFINITY;
+        for k in 0..=64 {
+            let t = e.t0 + (e.t1 - e.t0) * k as f64 / 64.0;
+            d = d.min(dot(sub(c.at(t), p), sub(c.at(t), p)).sqrt());
+        }
+        let t = c.project(p, None).clamp(e.t0.min(e.t1), e.t0.max(e.t1));
+        d = d.min(dot(sub(c.at(t), p), sub(c.at(t), p)).sqrt());
+        cands.push((d, i));
+    }
+    nearest(cands)
+}
+
 fn corner_short(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
     match a {
         Shape::G(g) => {
-            // Each pick: the nearest edge (by distance to sampled points of its curve).
-            let mut ids = Vec::new();
-            for p in picks {
-                let mut cands: Vec<(f64, usize)> = Vec::new();
-                for (i, e) in g.edges.iter().enumerate() {
-                    let Some(c) = &e.curve else { continue };
-                    let mut d = f64::INFINITY;
-                    for k in 0..=64 {
-                        let t = e.t0 + (e.t1 - e.t0) * k as f64 / 64.0;
-                        d = d.min(dot(sub(c.at(t), *p), sub(c.at(t), *p)).sqrt());
-                    }
-                    let t = c.project(*p, None).clamp(e.t0.min(e.t1), e.t0.max(e.t1));
-                    d = d.min(dot(sub(c.at(t), *p), sub(c.at(t), *p)).sqrt());
-                    cands.push((d, i));
-                }
-                ids.push(nearest(cands)?);
-            }
+            let ids = picks.iter().map(|p| nearest_edge(g, *p)).collect::<Result<Vec<_>, _>>()?;
             bzk::gfillet::blend(g, &ids, size, fillet).map(Shape::G).map_err(Fail::Unsupported)
         }
         Shape::Poly(sol) => {

@@ -29,10 +29,10 @@ fn on() -> bool {
 }
 
 /// Whether runs that meet are followed to their end even where the direct construction can blend the
-/// picked edges alone (opt-in: BZK_BLEND_MEET_FIRST). It is what runs that do not meet do, and OCCT.
+/// picked edges alone (off: BZK_NO_BLEND_MEET_FIRST). It is what runs that do not meet do, and OCCT.
 pub(super) fn first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BZK_BLEND_MEET_FIRST").is_some())
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_MEET_FIRST").is_none())
 }
 
 const APART: &str = "blend: neighbouring blends do not meet at a corner";
@@ -68,7 +68,7 @@ impl Ctx {
                 let e = if end == 1 { 0 } else { more.len() - 1 };
                 if more[e].e != x || more[e].v[1 - end] != v {
                     // The other way round.
-                    more = more.iter().rev().map(|s| self.seg(s.e, s.v[1], s.picked)).collect::<R<_>>()?;
+                    more = more.iter().rev().map(|s| self.seg(s.e, s.v[1], s.picked).map(|q| Seg { mitre: [s.mitre[1], s.mitre[0]], ..q })).collect::<R<_>>()?;
                     self.give_legs(&mut more)?;
                 }
                 if end == 1 {
@@ -98,7 +98,8 @@ impl Ctx {
                 break;
             }
             let k = (f(a + h) - f(a - h)) / (2.0 * h);
-            if k.abs() < 1e-3 {
+            // The slightest turn followed is 1e-5.
+            if k.abs() < 1e-6 {
                 return Err(APART.into());
             }
             a -= fa / k;
@@ -251,7 +252,7 @@ impl Ctx {
     pub(super) fn corner(&mut self, v: usize, ends: &[(Seg, usize)]) -> R<()> {
         let live = live_edges(&self.g);
         let refuse = || "blend: blended edges share a vertex".to_string();
-        if !on() || ends.len() != 3 || at_vertex(&self.g, &live, v).len() != 3 || ends.iter().any(|(s, _)| s.sweep.is_some() || !matches!(s.path, Path::Line { .. })) {
+        if !on() || ends.len() != 3 || at_vertex(&self.g, &live, v).len() != 3 || ends.iter().any(|(s, _)| s.sweep.is_some() || s.bent || !matches!(s.path, Path::Line { .. })) {
             return Err(refuse());
         }
         let mut faces: Vec<usize> = ends.iter().flat_map(|(s, _)| s.f).collect();

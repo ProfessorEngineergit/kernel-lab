@@ -25,10 +25,18 @@ impl Axis {
         let mut remaining = poles + degree + 1;
         for (i, (value, count)) in values.iter().zip(counts).enumerate() {
             let k = Imp::num(value)?;
-            if !k.is_finite() || knots.last().is_some_and(|&prev| k <= prev) {
-                return Err("STEP: expected strictly increasing finite knots".into());
+            if !k.is_finite() || knots.last().is_some_and(|&prev| k < prev) {
+                return Err("STEP: expected increasing finite knots".into());
             }
             let m = Imp::num(count)?;
+            // One knot written several times instead of once with its multiplicity.
+            if knots.last() == Some(&k) {
+                let more = (1.0..=16.0).contains(&m) && m.fract() == 0.;
+                let last = mults.last_mut().filter(|_| more).ok_or("STEP: invalid knot multiplicity")?;
+                *last += m as usize;
+                remaining = remaining.checked_sub(m as usize).ok_or("STEP: too many knots")?;
+                continue;
+            }
             let max = degree + usize::from(i == 0 || i + 1 == values.len());
             if !(1.0..=max as f64).contains(&m) || m.fract() != 0. {
                 return Err("STEP: invalid knot multiplicity".into());
@@ -42,11 +50,30 @@ impl Axis {
         if remaining != 0 {
             return Err("STEP: too few knots".into());
         }
+        let inner = mults.len().saturating_sub(1);
+        if knots.len() < 2 || mults.iter().enumerate().any(|(i, &m)| m > degree + usize::from(i == 0 || i == inner)) {
+            return Err("STEP: invalid knot multiplicity".into());
+        }
         Ok(Self {
             degree,
             knots,
             mults,
         })
+    }
+
+    /// The knots of a spline given only by the way they are spaced.
+    pub fn spaced(degree: &Val, kind: crate::convert::Spacing, poles: usize) -> R<Self> {
+        let d = Imp::num(degree)?;
+        if !(1.0..=15.0).contains(&d) || d.fract() != 0. {
+            return Err("STEP: invalid spline degree".into());
+        }
+        let (knots, mults) = crate::convert::spaced(kind, d as usize, poles).ok_or("STEP: invalid spline degree")?;
+        Ok(Self { degree: d as usize, knots, mults })
+    }
+
+    /// Whether knots lie beyond the ends of the domain.
+    pub fn runs_on(&self) -> bool {
+        self.mults.first() != Some(&(self.degree + 1)) || self.mults.last() != Some(&(self.degree + 1))
     }
 
     pub fn expanded(&self) -> Knots {

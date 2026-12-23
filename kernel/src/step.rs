@@ -260,8 +260,42 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
 
+/// Where the entities of the next data section start: after DATA; or DATA('name',('schema'));
+/// outside strings and comments.
+fn section(src: &[u8], from: usize) -> Option<usize> {
+    let string = |mut i: usize| {
+        i += 1;
+        while i < src.len() && src[i] != b'\'' {
+            i += 1;
+        }
+        i + 1
+    };
+    let mut i = from;
+    while i < src.len() {
+        match src[i] {
+            b'\'' => i = string(i),
+            b'/' if src[i..].starts_with(b"/*") => i += 4 + find(&src[i + 2..], b"*/")?,
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let a = i;
+                while i < src.len() && (src[i].is_ascii_alphanumeric() || src[i] == b'_') {
+                    i += 1;
+                }
+                if &src[a..i] == b"DATA" {
+                    while i < src.len() && src[i] != b';' {
+                        i = if src[i] == b'\'' { string(i) } else { i + 1 };
+                    }
+                    return (i < src.len()).then_some(i + 1);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 pub fn parse(src: &[u8]) -> Result<File, String> {
-    let start = find(src, b"DATA;").ok_or("STEP: no DATA section")? + 5;
+    // A header with a quote left open is no reason to give the data up.
+    let start = section(src, 0).or_else(|| find(src, b"DATA;").map(|i| i + 5)).ok_or("STEP: no DATA section")?;
     let mut p = P { s: src, i: start, recent: std::array::from_fn(|_| None), names: Default::default() };
     // A fixed split preserves numeric iteration order even for forward references.
     // Keep the dense index proportional to input size, independent of the largest id.
@@ -316,7 +350,11 @@ pub fn parse(src: &[u8]) -> Result<File, String> {
             _ => {
                 let w = p.ident();
                 if &*w == "ENDSEC" {
-                    break;
+                    match section(src, p.i) {
+                        Some(i) => p.i = i,
+                        None => break,
+                    }
+                    continue;
                 }
                 return Err(format!("STEP: unexpected '{w}' at byte {}", p.i));
             }
