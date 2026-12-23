@@ -47,9 +47,13 @@ fn searched(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
             near.push((dist(s.at(q[0], q[1]), p), q));
         }
     }
+    if near.len() > 16 {
+        near.select_nth_unstable_by(15, |a, b| a.0.total_cmp(&b.0));
+        near.truncate(16);
+    }
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     // The closest grid point may lie on the wrong sheet; the foot from each of a few tells.
-    let foot = near.iter().take(16).map(|x| s.invert(p, Some(x.1))).map(|q| (dist(s.at(q[0], q[1]), p), q));
+    let foot = near.iter().map(|x| s.invert(p, Some(x.1))).map(|q| (dist(s.at(q[0], q[1]), p), q));
     let Some(best) = foot.min_by(|a, b| a.0.total_cmp(&b.0)) else { return first };
     let again = in_parts(c, t0, t1, s, tol, Some(best.1));
     if again.1 < 0.5 * first.1 { again } else { first }
