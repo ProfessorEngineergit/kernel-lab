@@ -350,3 +350,27 @@ boundaries that touch or overlap in the plane (two walls flush), a vertex on the
 boundary, an empty common (opposite normals only), contact on curved surfaces (coaxial
 cylinders of one radius), and a tool whose wall crosses the contact plane next to its face
 there.
+
+## Contact as the ordinary case (2026-12-23)
+
+Parts drawn on a grid touch in most of their booleans: equal planes, corners on edges, tangent cylinders. The exact
+section treats contact as an exception and refuses many kinds of it. `gbool/overlay.rs` starts from the other end, for
+elementary surfaces:
+
+1. Vertices of both solids are one set. A corner on an edge or in a face of the other solid belongs to that too.
+2. Edges are cut at the vertices. Two pieces in one place are one edge.
+3. Where two faces' surfaces meet, the curve is cut at the vertices on both faces. A part inside both is a new edge
+   unless a piece runs there already.
+4. Each side of each piece on each face is inside, outside or on the other solid: next to its boundary by the angles
+   (and the curvature, for tangent faces), elsewhere by a ray. The operation keeps or drops sides, and the
+   kept ones chain into faces.
+
+Every decision is made once, for a vertex or an edge both solids share, so the faces cannot disagree about it. Nothing
+is perturbed. Between the identification distance and 30 times it nothing is decided: refused.
+
+A result may touch itself along an edge or in a point. It is stored as a manifold: one copy of the edge per wedge of
+material, one copy of the vertex per fan of faces. The next boolean gets such a solid through this way first.
+
+Order of the ways: short cuts for prisms and turned solids, the exact section, the overlay, the exact section with
+freeform faces, the mesh-guided boolean. Risk: the overlay's cost grows with the number of face pairs that nearly
+meet, and inputs whose edges lie off their faces by more than the identification distance are refused.
