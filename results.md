@@ -4438,3 +4438,82 @@ Booleans, splits and 12 holes on dev and dev2 with build e6 against o35: nothing
 constructed solids that touch themselves, dev2 2562 split-mid-z). Three builds one after another on an idle machine
 (132 booleans, two rounds): o39 1.00x and 1.03x, e7 1.01x and 1.03x of o35, so no change in speed.
 
+## 2026-12-23: Blends of concave edges
+
+Nearly every boss and pocket is blended at its foot, and bzk refused that except for whole circles on plain extrusions.
+The corpus did not show it: its picks are convex on purpose. Measure first: `gen-corpus.ts --inner` adds up to four
+straight concave edges between flat faces (`fillet-in`, `chamfer-in`) and up to two whole circles where a round wall
+stands on a flat face (`-root`), 286 cases on the three sets, no old case changed. Straight picks leave out edges that
+another edge continues smoothly, so that the volume does not hang on whether a blend follows it.
+
+Idea: a concave edge of a solid is a convex edge of what lies outside of it. Boundaries are stored relative to the
+surface's normal, so the complement is the same B-rep with one flag per face turned. `gfillet::blend_inner` turns it,
+blends, and turns it back; no blend code was written for concave edges. Mixed picks go convex first, then concave,
+or the other way round if that fails.
+
+| native, against native OCCT 7.6 | cases | bzk of what OCCT solves | of OCCT's failures | counted wrong | speed (geo. mean) |
+|---|---|---|---|---|---|
+| dev | 100 | 88/88 | 3/12 | 1 | 3.1x |
+| dev2 | 94 | 86/88 | 0/6 | 2 | 3.8x |
+| holdout | 92 | 82/82 | 2/10 | 2 | 5.2x |
+
+Timed with other runs on the machine. The one on dev (0163 chamfer) has OCCT's volume to 1e-9; the two on dev2 are 2834,
+an unclean file. Speed is the weak side: these blends are small, and copying the B-rep and checking all of a large face
+cost more than the blend itself.
+
+On the way: parts removed from a face that go more than half way round a cylinder jumped by a period in
+`check_regions` ("two blends overlap in a face", 11 cases): each point now follows the one before. The checks looked at
+up to 257 samples of every edge of the model, and each boundary was compared chord by chord with every other: boxes
+first. 0220 fillet 33 to 9 ms, 0065 fillet 17 to 8 ms, all fillets and chamfers on dev2 1.39x, no status changed.
+
+### Stored OCCT baselines were out of date
+
+Fillet, chamfer and shell cases had been generated anew on 2026-12-10 and 12-11 (convex picks, unambiguous faces), the
+stored OCCT results of some were older. Run again, both kernels complete on dev: native OCCT gains 14 shells, one fillet and one
+chamfer, and loses one fillet (2052) and one chamfer (0346); the WASM build gains 13 shells and loses one. No
+status changed in any other category. So 2052 and 0346, listed here as solved by OCCT and
+missed by bzk, are not: both kernels give the same solid.
+
+### What is still counted wrong on dev and dev2 (133 of 2950)
+
+Looked at one by one, nothing changed in the check:
+- 26 booleans, splits and 12-hole cuts fail on the check's mesh only. Meshed 32 to 100 times finer, 20 of them are clean, so
+  the solids are right and the mesh is too coarse for wedges of 1 to 3 degrees. Of the other six, OCCT has the same
+  volume and the same complaint in 3955 (twice), 2710 and ftc_10 (its mesh folds on a cylinder 500 long and 0.9 in
+  radius); 3475 cut-12 is open, an unclean file.
+- 2920 and 3052 fuse: BRepCheck says a void lies outside. OCCT's classifier puts all sampled points of all voids inside.
+- 51 blends outside the expected range: 44 have OCCT's volume (42 against the old baseline and the two above).
+- 22 display meshes, 20 splits, 10 STEP round trips: the volume differs from OCCT's reading of an unclean file. 3 imports fail
+  the check's mesh, in OCCT too.
+
+### Goal table for dev against the new native baseline
+
+Builds: booleans, splits, 12 holes e6; fillets, chamfers f4; edits e7; shells, import, STEP, mesh o39. Both kernels were
+timed with one to three other runs on the four cores, so the factors are to be measured again on an idle machine.
+
+| category | cases | keep (OCCT solves) | beyond (OCCT fails) | wrong | refused | speed, both solve (n) | speed, total time |
+|---|---|---|---|---|---|---|---|
+| boolean | 634 | 576/576 (100%) | 44/58 (76%) | 8 | 6 | 11.5x (576) | 14.2x |
+| chamfer | 74 | 45/46 (98%) | 8/28 (29%) | 13 | 8 | 31.0x (45) | 10.2x |
+| chamfer-in | 50 | 43/43 (100%) | 2/7 (29%) | 1 | 4 | 2.9x (43) | 4.6x |
+| cut12 | 107 | 101/103 (98%) | 3/4 (75%) | 2 | 1 | 13.1x (101) | 7.6x |
+| draft | 50 | 29/30 (97%) | 16/20 (80%) | 1 | 4 | 5.0x (29) | 1.2x |
+| extrude | 9 | 9/9 (100%) | – | 0 | 0 | 11.8x (9) | 8.3x |
+| fillet | 79 | 55/56 (98%) | 9/23 (39%) | 8 | 7 | 23.1x (54) | 11.0x |
+| fillet-in | 50 | 45/45 (100%) | 1/5 (20%) | 0 | 4 | 3.3x (45) | 4.7x |
+| import | 111 | 105/105 (100%) | 1/6 (17%) | 3 | 2 | 27.8x (105) | 14.6x |
+| loft | 3 | 3/3 (100%) | – | 0 | 0 | 35.1x (3) | 10.4x |
+| mesh | 105 | 96/105 (91%) | – | 9 | 0 | 18.4x (96) | 14.3x |
+| offset | 249 | 139/141 (99%) | 91/108 (84%) | 3 | 16 | 30.4x (139) | 47.6x |
+| rebuild | 1 | 1/1 (100%) | – | 0 | 0 | 53.9x (1) | 53.9x |
+| remove | 52 | 52/52 (100%) | – | 0 | 0 | 33.4x (52) | 24.3x |
+| revolve | 6 | 6/6 (100%) | – | 0 | 0 | 30.4x (6) | 5.8x |
+| shell | 109 | 45/46 (98%) | 23/63 (37%) | 0 | 41 | 14.0x (45) | 8.8x |
+| split | 214 | 194/194 (100%) | 8/20 (40%) | 8 | 4 | 8.3x (194) | 5.3x |
+| step | 105 | 99/104 (95%) | 1/1 (100%) | 5 | 0 | 37.7x (99) | 20.9x |
+| sweep | 2 | 2/2 (100%) | – | 0 | 0 | 16.8x (2) | 4.3x |
+| transform | 3 | 3/3 (100%) | – | 0 | 0 | 11.5x (3) | 11.2x |
+| ALL | 2013 | 1648/1670 (99%) | 207/343 (60%) | 61 | 97 | 14.3x (1647) | 13.1x |
+
+What OCCT solves and bzk does not, apart from display meshes, STEP round trips and unclean files: 1703 shell, 3948 cut-12,
+2710 fillet and chamfer, 4211 offset out and in.

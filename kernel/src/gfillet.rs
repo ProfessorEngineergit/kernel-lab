@@ -1240,6 +1240,32 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
             [q[0] * su, q[1] * sv]
         })
     };
+    // A part's boundary in that map, each point next to the one before: a part may go more than
+    // half way round. Other points then may lie a period away (`turns`).
+    let chain = |f: usize, poly: &[P3]| -> Vec<P2> {
+        let sf = &g.faces[f].surf;
+        if matches!(sf, Surface::Plane(_)) {
+            let m = map(f, poly[0]);
+            return poly.iter().map(|p| m(*p)).collect();
+        }
+        let mut h = sf.invert(poly[0], None);
+        let (_, du, dv) = sf.d1(h[0], h[1]);
+        let (su, sv) = (len(du).max(1e-300), len(dv).max(1e-300));
+        poly.iter()
+            .map(|p| {
+                h = sf.invert(*p, Some(h));
+                [h[0] * su, h[1] * sv]
+            })
+            .collect()
+    };
+    let turns = |f: usize, at: P3| -> Vec<P2> {
+        let sf = &g.faces[f].surf;
+        let h = sf.invert(at, None);
+        let (_, du, dv) = sf.d1(h[0], h[1]);
+        let steps = |p: Option<f64>, l: f64| p.map_or(vec![0.0], |p| vec![0.0, -p * l, p * l]);
+        let (us, vs) = (steps(sf.uperiod(), len(du)), steps(sf.vperiod(), len(dv)));
+        us.iter().flat_map(|&u| vs.iter().map(move |&v| [u, v])).collect()
+    };
     let seg_d = |a: P2, b: P2, p: P2| -> f64 {
         let e = [b[0] - a[0], b[1] - a[1]];
         let l2 = e[0] * e[0] + e[1] * e[1];
@@ -1280,7 +1306,8 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
     let orient = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     for (f, poly, skip) in regions {
         let m = map(*f, poly[0]);
-        let q: Vec<P2> = poly.iter().map(|p| m(*p)).collect();
+        let q = chain(*f, poly);
+        let ts = if matches!(g.faces[*f].surf, Surface::Plane(_)) { vec![[0.0; 2]] } else { turns(*f, poly[0]) };
         // Points outside the part's box widened by the margin are clear of it.
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for p in &q {
@@ -1310,8 +1337,8 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
             }
             let n = if matches!(c, Curve::Line { .. }) { 16 } else { 256 };
             for k in 0..=n {
-                let p = m(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64));
-                if near(p) && reaches(&q, p) {
+                let p0 = m(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64));
+                for p in ts.iter().map(|t| [p0[0] + t[0], p0[1] + t[1]]).filter(|&p| near(p) && reaches(&q, p)) {
                     if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
                         eprintln!("face {f}: edge {e} at {p:?} in the part {:?}, depth {:e}, skipped {skip:?}", &q[..q.len().min(12)], depth(&q, p));
                     }
@@ -1326,19 +1353,39 @@ pub(crate) fn check_regions(g: &GBrep, regions: &[(usize, Vec<P3>, Vec<usize>)],
             if regions[i].0 != regions[j].0 {
                 continue;
             }
-            let m = map(regions[i].0, regions[i].1[0]);
-            let a: Vec<P2> = regions[i].1.iter().map(|p| m(*p)).collect();
-            let b: Vec<P2> = regions[j].1.iter().map(|p| m(*p)).collect();
+            let a = chain(regions[i].0, &regions[i].1);
+            let b0 = chain(regions[j].0, &regions[j].1);
+            // The second in the first one's lengths, and there a period to either side as well.
+            let ts = turns(regions[i].0, regions[i].1[0]);
+            let l = |r: usize| {
+                let sf = &g.faces[regions[r].0].surf;
+                let h = sf.invert(regions[r].1[0], None);
+                let (_, du, dv) = sf.d1(h[0], h[1]);
+                [len(du).max(1e-300), len(dv).max(1e-300)]
+            };
+            let (la, lb) = (l(i), l(j));
+            for t in ts {
+            let b: Vec<P2> = b0.iter().map(|q| [q[0] * la[0] / lb[0] + t[0], q[1] * la[1] / lb[1] + t[1]]).collect();
             let deep = a.iter().any(|&p| depth(&b, p) > margin) || b.iter().any(|&p| depth(&a, p) > margin);
             let cross = (0..a.len()).any(|x| {
                 let (a0, a1) = (a[x], a[(x + 1) % a.len()]);
                 (0..b.len()).any(|y| {
                     let (b0, b1) = (b[y], b[(y + 1) % b.len()]);
-                    orient(a0, a1, b0) * orient(a0, a1, b1) < 0.0 && orient(b0, b1, a0) * orient(b0, b1, a1) < 0.0
+                    // To either side by more than rounding: neighbours share a line.
+                    let sides = |p: P2, q: P2, r: P2, s: P2| {
+                        let e = tol * (q[0] - p[0]).hypot(q[1] - p[1]);
+                        let (x, y) = (orient(p, q, r), orient(p, q, s));
+                        x.min(y) < -e && x.max(y) > e
+                    };
+                    sides(a0, a1, b0, b1) && sides(b0, b1, a0, a1)
                 })
             });
             if deep || cross {
+                if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+                    eprintln!("parts {i} and {j} of face {}: deep {deep} cross {cross}\n  {a:.3?}\n  {b:.3?}", regions[i].0);
+                }
                 return Err("blend: two blends overlap in a face".into());
+            }
             }
         }
     }

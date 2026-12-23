@@ -12,8 +12,13 @@ development set (99 fresh ABC models).
   Cases: `node src/gen-corpus.ts --edits` (also with BENCH_SET=dev2 or holdout). Numbers in results.md.
 - Overlay boolean for parts that touch (`gbool/overlay.rs`), random part histories in `bench/tools/fuzz/grid_fuzz.py`.
 - Holdout, older categories (build o39): 95 % of what OCCT solves, 57 wrong of 1341, 15.7x geo. mean.
-- Next: speed of drafts, wrong results on unseen models by category, fillets of concave edges (`fillet/boss-root`),
-  splits (slowest category), then warm WebAssembly and clean timings on an idle machine.
+- Blends of concave edges (`gfillet::blend_inner`, on the complement): 174 of 176 cases OCCT solves on dev and dev2,
+  82 of 82 on the holdout. Cases: `node src/gen-corpus.ts --inner`. 3x to 5x only.
+- The stored OCCT baselines were older than some fillet, chamfer and shell cases. Being run again on all three sets;
+  use the new ones.
+- Dev against the new native baseline (table at the end of results.md): ALL | 2013 | 1648/1670 (99%) | 207/343 (60%) | 61 | 97 | 14.3x (1647).
+- Next: the same for dev2 and holdout; speed of concave blends, drafts and splits; blends that end on slanted or
+  curved faces (3331, 0602, 1225), then warm WebAssembly and clean timings on an idle machine.
 
 ### 2026-12-22, night
 | native, against native OCCT 7.6 | dev: solved of OCCT's | of OCCT's failures | dev2: solved of OCCT's | of OCCT's failures |
