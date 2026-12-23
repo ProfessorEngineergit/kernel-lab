@@ -431,27 +431,12 @@ pub(crate) fn aligned(s: &Surface, mut polys: Vec<Vec<P2>>) -> Vec<Vec<P2>> {
 
 fn inside_face(g: &GBrep, fi: usize, p: P3) -> bool {
     let f = &g.faces[fi];
-    let polys = wire_polys(g, f, f64::INFINITY);
-    let q0 = f.surf.invert(p, polys.first().and_then(|w| w.first().copied()));
-    let per = f.surf.uperiod();
-    let mut inside = false;
-    for poly in &polys {
-        // Bring the point to the wire's u range on periodic surfaces.
-        let mut q = q0;
-        if let (Some(t), Some(first)) = (per, poly.first()) {
-            q[0] += t * ((first[0] - q[0]) / t).round();
-        }
-        for k in 0..poly.len() {
-            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-            if (a[1] > q[1]) != (b[1] > q[1]) {
-                let x = a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-                if x > q[0] {
-                    inside = !inside;
-                }
-            }
-        }
-    }
-    inside
+    let polys = aligned(&f.surf, wire_polys(g, f, f64::INFINITY));
+    let q = f.surf.invert(p, polys.first().and_then(|w| w.first().copied()));
+    // On periodic surfaces the wires may lie a period away from the point's parameters.
+    let turns = |t: Option<f64>| t.map_or(vec![0.0], |t| vec![0.0, -t, t]);
+    let us = turns(f.surf.uperiod());
+    turns(f.surf.vperiod()).iter().any(|dv| us.iter().any(|du| polys.iter().filter(|w| poly_in(w, [q[0] + du, q[1] + dv])).count() % 2 == 1))
 }
 
 fn segs_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
@@ -461,7 +446,7 @@ fn segs_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
 }
 
 /// No two sampled wire polygons of a face cross, and none crosses itself.
-fn wires_clear(polys: &[Vec<P2>]) -> bool {
+pub(crate) fn wires_clear(polys: &[Vec<P2>]) -> bool {
     // (lowest u, highest u, wire, chord, ends), swept in u.
     let mut segs: Vec<(f64, f64, usize, usize, P2, P2)> = polys
         .iter()
@@ -496,7 +481,7 @@ fn wires_clear(polys: &[Vec<P2>]) -> bool {
 
 /// Sampled chords can miss tangencies. A bore can even grow past the outer
 /// circle, leaving two disjoint wires with their containment reversed.
-fn circles_clear(g: &GBrep, face: &GFace, polys: &[Vec<P2>], tol: f64) -> bool {
+pub(crate) fn circles_clear(g: &GBrep, face: &GFace, polys: &[Vec<P2>], tol: f64) -> bool {
     if !matches!(face.surf, Surface::Plane(_)) || face.wires.len() < 2 {
         return true;
     }
@@ -522,7 +507,7 @@ fn circles_clear(g: &GBrep, face: &GFace, polys: &[Vec<P2>], tol: f64) -> bool {
 }
 
 /// Point strictly inside a closed polygon (even-odd).
-fn poly_in(poly: &[P2], q: P2) -> bool {
+pub(crate) fn poly_in(poly: &[P2], q: P2) -> bool {
     let mut inside = false;
     for k in 0..poly.len() {
         let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
@@ -588,7 +573,7 @@ fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol
 /// The moved edge e as the section of its two moved surfaces, from ends[0] to ends[1]: sampled
 /// across the old edge, then fitted. Returns the curve, its last parameter (the first is 0) and
 /// its parameter curves on both surfaces, and how far it is off them.
-fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2], f64)> {
+pub(crate) fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2], d: [f64; 2], ends: [P3; 2], tol: f64, scale: f64) -> R<(Curve, f64, [PCurve; 2], f64)> {
     let ed = &g.edges[e];
     let c = ed.curve.as_ref().unwrap();
     let along = (ed.t1 - ed.t0).signum();

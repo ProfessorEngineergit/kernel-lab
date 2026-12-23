@@ -778,14 +778,31 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let picks: Vec<_> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
             let ids = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
             let change = bzk::gplane::Change::Draft(pull, dot(pull, origin), angle);
-            bzk::gplane::edit(&g, &ids, change).map(Shape::G).map_err(Fail::Unsupported)
+            // Boxes and the like the short way, any other solid by its surfaces.
+            bzk::gplane::edit(&g, &ids, change)
+                .or_else(|_| bzk::gedit::edit(&g, &ids, bzk::gedit::Edit::Draft(pull, dot(pull, origin), angle)))
+                .map(Shape::G)
+                .map_err(Fail::Unsupported)
         }
         "shell" | "offsetFaces" | "removeFaces" => {
             let a = s(t.int()?)?;
             let amount = if op == "removeFaces" { 0.0 } else { t.num()? };
             let n = t.int()?;
             let picks: Vec<P3> = (0..n).map(|_| t.p3()).collect::<Result<_, _>>()?;
-            face_op(a, &picks, op, amount)
+            match face_op(a, &picks, op, amount) {
+                Err(Fail::Unsupported(why)) if !matches!((a, op), (Shape::G(_), "shell")) => {
+                    let Some(g) = as_g(a)? else { return Err(Fail::Unsupported(why)) };
+                    let faces = bzk::gshell::pick_faces(&g, &picks).map_err(|e| if e.contains("ambiguous") { Fail::Error("ambiguous pick".into()) } else { Fail::Unsupported(e) })?;
+                    match op {
+                        "shell" => bzk::gshell::shell(&g, &faces, amount),
+                        "offsetFaces" => bzk::gedit::edit(&g, &faces, bzk::gedit::Edit::Offset(amount)),
+                        _ => bzk::gedit::remove(&g, &faces),
+                    }
+                    .map(Shape::G)
+                    .map_err(Fail::Unsupported)
+                }
+                r => r,
+            }
         }
         "sphere" => {
             let (c, r) = (t.p3()?, t.num()?);
