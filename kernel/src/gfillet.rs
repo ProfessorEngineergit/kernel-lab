@@ -135,8 +135,24 @@ fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
     })
 }
 
-/// Blends convex edges.
+/// Blends convex edges. A run ends where the edge turns by more than 0.08 degrees; where no end can be made
+/// there, because the faces beside it turn as little, it goes on over it (off: BZK_NO_BLEND_WIDE_TURNS).
 fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    let r = blend_ending(g, edges, size, fillet);
+    if r.is_ok() || !wide_turns() {
+        return r;
+    }
+    let (scale, tol) = sizes(g);
+    let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
+    crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true)).or(r)
+}
+
+fn wide_turns() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_WIDE_TURNS").is_none())
+}
+
+fn blend_ending(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     if let &[edge] = edges {
         if matches!(g.edges[edge].curve, Some(Curve::Circle { .. })) {
             // A plain hole or boss; else, or over an arc, as a run.
@@ -1217,6 +1233,10 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
             x -= fx / df;
         }
         if !ok || (x - w).abs() > 0.5 * scale {
+            if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
+                let on = |s: &Surface| format!("{s:?}").chars().take(150).collect::<String>();
+                eprintln!("end cut at {l} of {q0:?} to {q1:?}, along {w0} to {w1}: x {x} off {:e} rate {:e}, {} with {}", f(x), (f(x + h) - f(x - h)) / (2.0 * h), on(blend), on(gs));
+            }
             return Err("blend: the blend surface does not cross the end face cleanly".into());
         }
         w = x;

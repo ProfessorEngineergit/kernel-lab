@@ -238,6 +238,13 @@ impl Imp<'_> {
         }
         // How coarse the file is: an edge close to its faces by chance is no better known than the others.
         let coarsest = if coarsest_on() { poor.iter().flatten().map(|p| p.err).fold(0.0, f64::max) } else { 0.0 };
+        // A rest that counts as none on a large part.
+        let loose = if coarsest_on() {
+            let far = |i: usize, f: fn(f64, f64) -> f64, x: f64| self.b.verts.iter().map(|v| v.p[i]).fold(x, f);
+            LOOSE.max(1e-6 * dist([0, 1, 2].map(|i| far(i, f64::min, f64::INFINITY)), [0, 1, 2].map(|i| far(i, f64::max, f64::NEG_INFINITY))))
+        } else {
+            LOOSE
+        };
         // Vertices of poor edges.
         let nv = self.b.verts.len();
         let mut allow = vec![0.0f64; nv];
@@ -278,11 +285,11 @@ impl Imp<'_> {
             if debug() {
                 eprintln!("heal: vertex {v} moves {:e} of {:e}, still off {left:e}, faces {:?}", dist(p, p0), allow[v], around.iter().map(|x| x.0).collect::<Vec<_>>());
             }
-            if !(dist(p, p0) <= 3.0 * allow[v] + CLEAN) {
+            if !(dist(p, p0) <= (3.0 * allow[v] + CLEAN).max(coarsest)) {
                 return fail("a vertex moves too far");
             }
             // Faces that do not meet in a point leave a rest, never more than the file's error.
-            if left > allow[v].min(LOOSE) {
+            if left > allow[v].max(coarsest).min(loose) {
                 return fail("the faces of a vertex do not meet");
             }
             rest[v] = left;
@@ -324,7 +331,7 @@ impl Imp<'_> {
             let (fa, fb) = (pr.faces[0], pr.faces[1]);
             let reach = (3.0 * pr.err.max(allow[ed.v0]).max(allow[ed.v1]) + CLEAN).max(coarsest);
             let (Some(ha), Some(hb)) = (self.foot_curve(e, fa), self.foot_curve(e, fb)) else { return fail("no start on a face") };
-            match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach, pr.err) {
+            match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach, pr.err.max(coarsest)) {
                 Ok((c, t0, t1)) => {
                     let x = &mut self.b.edges[e];
                     (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, 1e-7);
@@ -503,7 +510,8 @@ fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], 
                 todo.push((a, m, depth + 1));
                 continue;
             }
-            if off > 1e-6 {
+            // (Points settled on faces that hardly cross scatter by a small part of the file's error.)
+            if off > 1e-6f64.max(if coarsest_on() { 1e-3 * err } else { 0.0 }) {
                 return Err(format!("the common curve is not smooth ({off:e} at {})", a.0));
             }
             for x in [0.25, 0.5, 0.75, 1.0] {
@@ -534,9 +542,9 @@ fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], 
     if debug() {
         eprintln!("heal: curve moves {far:e} of {reach:e}, {} pieces, still off {off:e}", out.len() - 1);
     }
-    // Or by a tenth of the file's own error: that much is gained, and whether the shell is closed
+    // Or by a fifth of the file's own error: that much is gained, and whether the shell is closed
     // well enough with it is measured in the end.
-    let part = if tenth_on() { 0.1 * err } else { 0.0 };
+    let part = if tenth_on() { err * if coarsest_on() { 0.2 } else { 0.1 } } else { 0.0 };
     if !(off <= (CLOSE + 1.5 * rest[0].max(rest[1])).max(part)) {
         return Err(format!("the faces do not meet along the curve ({off:e})"));
     }

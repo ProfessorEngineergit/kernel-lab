@@ -1659,9 +1659,62 @@ pub fn import_iges(src: &[u8]) -> R<GBrep> {
     igesin::import(src).map(fans_apart)
 }
 
+/// Some writers put the origin of every cylinder and plane half a kilometre away along it. Parameters
+/// there carry eleven digits before the solid's own begin, and what is left of a double is rounding of
+/// 1e-10. The origin moves next to the face, by whole steps so that faces on one surface keep one origin.
+fn origins_near(g: &mut GBrep) {
+    const STEP: f64 = 1000.0;
+    if std::env::var_os("BZK_NO_IMPORT_ORIGINS").is_some() {
+        return;
+    }
+    let mut by = vec![[0.0; 2]; g.faces.len()];
+    for f in 0..g.faces.len() {
+        let Some(p) = g.faces[f].wires.iter().flatten().map(|u| g.verts[g.edges[u.0].v0].p).next() else { continue };
+        let near = |x: f64| (x / STEP).round() * STEP;
+        let (du, dv) = match &mut g.faces[f].surf {
+            Surface::Cyl(a, _) => {
+                let v = near(dot(sub(p, a.o), a.z));
+                a.o = madd(a.o, a.z, v);
+                (0.0, v)
+            }
+            Surface::Plane(a) => {
+                let d = sub(p, a.o);
+                let (u, v) = (near(dot(d, a.x)), near(dot(d, a.y)));
+                a.o = madd(madd(a.o, a.x, u), a.y, v);
+                (u, v)
+            }
+            Surface::Extrusion(c, d) => {
+                let o = match &**c {
+                    Curve::Nurbs(n) => [0, 1, 2].map(|k| n.pw[0][k] / n.pw[0][3]),
+                    c => c.at(0.0),
+                };
+                let v = near(dot(sub(p, o), *d));
+                if v != 0.0 {
+                    let by = mul(*d, v);
+                    **c = c.moved(&Motion { pt: &|p| add(p, by), dir: &|d| d });
+                }
+                (0.0, v)
+            }
+            _ => continue,
+        };
+        by[f] = [du, dv];
+    }
+    if by.iter().all(|x| *x == [0.0; 2]) {
+        return;
+    }
+    for x in g.edges.iter_mut().flat_map(|e| &mut e.pcs) {
+        let [u, v] = by[x.0];
+        if [u, v] != [0.0; 2] {
+            x.1 = x.1.shifted(-u, -v);
+            x.2 = x.2.as_ref().map(|c| c.shifted(-u, -v));
+        }
+    }
+}
+
 /// Parts of a solid that touch in a point get a vertex each there: every vertex is a manifold one
 /// for the operations.
 fn fans_apart(mut g: GBrep) -> GBrep {
+    origins_near(&mut g);
     if std::env::var_os("BZK_NO_IMPORT_FANS").is_none() {
         let second = g.second_fans();
         g.split_fans(second);

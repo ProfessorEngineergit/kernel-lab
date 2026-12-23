@@ -127,6 +127,24 @@ pub(super) struct Free {
     scale: f64,
     grid: Vec<(f64, Ball)>,
     seen: RefCell<HashMap<u64, Option<Ball>>>,
+    /// The end where the two faces become one.
+    fade: Option<Fade>,
+    /// The planes that hold the sections do not stand across the edge at each of its points, but turn
+    /// from the one at its start to that at its end: point and direction there.
+    fan: Option<[(P3, P3); 2]>,
+}
+
+/// An end of the edge where its faces have the same normal: the blend runs out in a point there. The
+/// path of the ball goes on smoothly through that point, only the equations for it are singular in it:
+/// next to it the ball comes from its neighbours on both sides.
+#[derive(Clone, Debug)]
+struct Fade {
+    x: f64,
+    /// Three on either side, `d` apart, in order.
+    nodes: Vec<(f64, Ball)>,
+    d: f64,
+    /// Others on the way there.
+    way: Vec<(f64, Ball)>,
 }
 
 const STEPS: usize = 64;
@@ -142,8 +160,41 @@ pub(super) fn solve3(m: [P3; 3], f: P3) -> Option<P3> {
     Some(mul(x, 1.0 / det))
 }
 
+/// Off: BZK_NO_BLEND_FAN.
+fn fans_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_FAN").is_none())
+}
+
+impl Fade {
+    /// The ball at x by the polynomial through those on both sides.
+    fn between(&self, x: f64) -> Ball {
+        let w: Vec<f64> = (0..self.nodes.len()).map(|i| (0..self.nodes.len()).filter(|&j| j != i).map(|j| (x - self.nodes[j].0) / (self.nodes[i].0 - self.nodes[j].0)).product()).collect();
+        let sum = |f: &dyn Fn(&Ball) -> f64| self.nodes.iter().zip(&w).map(|(n, w)| w * f(&n.1)).sum::<f64>();
+        let c = [0, 1, 2].map(|k| sum(&|b| b.c[k]));
+        Ball { c, m: c, q: self.nodes[0].1.q, p: [0, 1].map(|i| [0, 1, 2].map(|k| sum(&|b| b.p[i][k]))), uv: [0, 1].map(|i| [0, 1].map(|k| sum(&|b| b.uv[i][k]))) }
+    }
+}
+
 impl Free {
+    /// Across the edge at first. Those planes turn with the edge and meet at its centre of curvature: a
+    /// ball rolling further from the edge than that goes back in them, though it goes on between the
+    /// faces. Planes that only depend on the edge's ends do for it, unless the edge turns by more than
+    /// a right angle.
     pub(super) fn new(g: &GBrep, s: &Seg, scale: f64) -> R<Free> {
+        let first = Free::with(g, s, scale, false, None);
+        if first.is_ok() || !s.fillet || s.taper.is_some() || !fans_on() {
+            return first;
+        }
+        Free::with(g, s, scale, true, None)
+            .or_else(|e| if s.fade.is_none() { Free::with(g, s, scale, false, Some(1)).or_else(|_| Free::with(g, s, scale, false, Some(0))) } else { Err(e) })
+            .or(first)
+    }
+
+    /// `only`: from that end as far as the ball goes. Where the run changes faces, the ball may leave the
+    /// last face beside the edge later than the edge does, and there is none that touches the next one
+    /// yet: the two pairs of faces take turns where the contacts cross, not at the edge's vertex.
+    fn with(g: &GBrep, s: &Seg, scale: f64, fan: bool, only: Option<usize>) -> R<Free> {
         let ed = &g.edges[s.e];
         let c = ed.curve.as_ref().ok_or("blend: an edge without a curve")?;
         let fc = s.f.map(|f| &g.faces[f]);
@@ -162,24 +213,50 @@ impl Free {
             scale,
             grid: Vec::new(),
             seen: RefCell::new(HashMap::new()),
+            fade: None,
+            fan: None,
         };
-        // Along the edge from its start, where the faces' tangent planes give the first guess.
-        let (o, d) = b.edge(own[0]);
+        if fan {
+            let f = own.map(|x| b.edge(x));
+            if dot(f[0].1, f[1].1) < -1e-3 {
+                return Err("blend: a curved edge turns too far".into());
+            }
+            b.fan = Some(f);
+        }
+        // From the start; from the end where the blend runs out at the start.
+        let back = s.fade == Some(0) || only == Some(1);
+        let x0 = own[usize::from(back)];
+        // Along the edge from there, where the faces' tangent planes give the first guess.
+        let (o, d) = b.edge(x0);
         let uv = [0, 1].map(|i| {
             let us = fc[i].wires.iter().flatten().find(|u| u.0 == s.e).map_or(true, |u| u.1);
-            let h = ed.pcs.iter().find(|x| x.0 == s.f[i]).map(|x| (if us { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) }).at(if s.fwd { ed.t0 } else { ed.t1 }));
+            let h = ed.pcs.iter().find(|x| x.0 == s.f[i]).map(|x| (if us { &x.1 } else { x.2.as_ref().unwrap_or(&x.1) }).at(if s.fwd { x0 } else { -x0 }));
             b.s[i].invert(o, h)
         });
         let n = [0, 1].map(|i| b.normal(i, uv[i]));
         let near = if b.fillet {
-            madd(o, add(n[0], n[1]), -b.radius(own[0]) / (1.0 + dot(n[0], n[1])))
+            madd(o, add(n[0], n[1]), -b.radius(x0) / (1.0 + dot(n[0], n[1])))
         } else {
             o
         };
         let dirs = [cross(n[0], d), cross(d, n[1])];
         let mut ball = Ball { c: near, m: near, q: b.size, p: [0, 1].map(|i| madd(o, unit(dirs[i]), b.size)), uv };
         for k in 0..=STEPS {
+            let k = if back { STEPS - k } else { k };
             let x = own[0] + (own[1] - own[0]) * k as f64 / STEPS as f64;
+            if s.fade == Some(usize::from(k != 0)) && (k == 0 || k == STEPS) {
+                let last = b.grid[b.grid.len() - 1];
+                ball = b.fade_at(x, last)?;
+                b.grid.push((x, ball));
+                continue;
+            }
+            if only.is_some() && b.grid.len() > STEPS / 4 {
+                let last = b.grid[b.grid.len() - 1].0;
+                match b.ball(x, &ball) {
+                    Some(q) if b.advances_from(last.min(x), last.max(x), if back { [&q, &ball] } else { [&ball, &q] }).is_ok() => {}
+                    _ => break,
+                }
+            }
             ball = b.ball(x, &ball).ok_or_else(|| {
                 if dbg_on() {
                     eprintln!("  no ball at edge {} parameter {x} from {ball:?}, edge {:?}", s.e, b.edge(x));
@@ -191,10 +268,69 @@ impl Free {
             }
             b.grid.push((x, ball));
         }
+        if back {
+            b.grid.reverse();
+        }
+        if let Some(end) = only {
+            b.t[1 - end] = if end == 0 { b.grid[b.grid.len() - 1].0 } else { b.grid[0].0 };
+            if dbg_on() {
+                eprintln!("  the ball only goes from {:?} on edge {} of {:?}", b.t, s.e, b.own);
+            }
+        }
         for w in b.grid.windows(2) {
             b.advances(w[0].0, w[1].0)?;
         }
         Ok(b)
+    }
+
+    /// Looks at the end x of the edge, where the blend runs out: its ball there, and those next to it on
+    /// both sides from the last one before.
+    fn fade_at(&mut self, x: f64, last: (f64, Ball)) -> R<Ball> {
+        let bad = || "blend: a blend does not run out at the end of its edge".to_string();
+        if !self.fillet || self.taper.is_some() {
+            return Err(bad());
+        }
+        let d = 1e-3 * (self.own[1] - self.own[0]);
+        let side = if last.0 > x { 1.0 } else { -1.0 };
+        // The ball touches both faces in the end point itself.
+        let p = self.edge(x).0;
+        let uv = [0, 1].map(|i| self.s[i].invert(p, Some(last.1.uv[i])));
+        let n = unit(add(self.normal(0, uv[0]), self.normal(1, uv[1])));
+        let c = madd(p, n, -self.size);
+        let end = Ball { c, m: c, q: self.size, p: [p; 2], uv };
+        let mut way = Vec::new();
+        let (mut at, mut ball) = ((last.0 - x).abs(), last.1);
+        while at > 6.0 * d {
+            at *= 0.5;
+            ball = self.ball(x + side * at, &ball).ok_or_else(bad)?;
+            way.push((x + side * at, ball));
+        }
+        let mut nodes = Vec::new();
+        for k in [3.0, 2.0, 1.0] {
+            ball = self.ball(x + side * k * d, &ball).ok_or_else(bad)?;
+            nodes.push((x + side * k * d, ball));
+        }
+        for k in [1.0, 2.0, 3.0] {
+            // The first by the point's reflection, the next ones from there.
+            let b = nodes[nodes.len() - 1].1;
+            let to = |a: P3, m: P3| if k == 1.0 { sub(mul(m, 2.0), a) } else { a };
+            let uv2 = |i: usize| if k == 1.0 { [0, 1].map(|j| 2.0 * uv[i][j] - b.uv[i][j]) } else { b.uv[i] };
+            let from = Ball { c: to(b.c, c), m: to(b.c, c), q: b.q, p: [to(b.p[0], p), to(b.p[1], p)], uv: [uv2(0), uv2(1)] };
+            nodes.push((x - side * k * d, self.ball(x - side * k * d, &from).ok_or_else(bad)?));
+        }
+        if side > 0.0 {
+            nodes.reverse();
+        }
+        let f = Fade { x, nodes, d, way };
+        let near = f.between(x);
+        if dbg_on() {
+            eprintln!("  a blend runs out at {p:?}: off by {:e} {:e} {:e}", dist(near.c, c), dist(near.p[0], p), dist(near.p[1], p));
+        }
+        if !(dist(near.c, c).max(dist(near.p[0], p)).max(dist(near.p[1], p)) < 1e-9 * self.scale) {
+            return Err(bad());
+        }
+        self.fade = Some(f);
+        Ok(end)
     }
 
     fn radius(&self, x: f64) -> f64 {
@@ -229,6 +365,25 @@ impl Free {
         (p, mul(d, (if self.fwd { 1.0 } else { -1.0 }) / len(d)))
     }
 
+    /// The plane of the section at x: a point in it and its normal, forwards.
+    fn plane(&self, x: f64) -> (P3, P3) {
+        let Some([a, b]) = self.fan else { return self.edge(x) };
+        let s = (x - self.own[0]) / (self.own[1] - self.own[0]);
+        let n = add(mul(a.1, 1.0 - s), mul(b.1, s));
+        let l = len(n);
+        let d = mul(n, 1.0 / l);
+        (mul(d, ((1.0 - s) * dot(a.0, a.1) + s * dot(b.0, b.1)) / l), d)
+    }
+
+    /// The corner that the section at x cuts off.
+    fn corner(&self, x: f64, b: &Ball) -> P3 {
+        if self.fan.is_none() {
+            return self.edge(x).0;
+        }
+        let n = [0, 1].map(|i| self.normal(i, b.uv[i]));
+        madd(b.c, add(n[0], n[1]), self.size / (1.0 + dot(n[0], n[1])))
+    }
+
     fn normal(&self, i: usize, uv: P2) -> P3 {
         let n = self.s[i].normal(uv[0], uv[1]);
         mul(n, self.out[i] / len(n))
@@ -244,7 +399,7 @@ impl Free {
 
     /// The blend at parameter x, from a neighbour.
     fn ball(&self, x: f64, near: &Ball) -> Option<Ball> {
-        let (o, d) = self.edge(x);
+        let (o, d) = self.plane(x);
         let eps = 1e-14 * self.scale;
         let r = self.radius(x);
         if !(r > 0.0) {
@@ -298,16 +453,30 @@ impl Free {
             return *b;
         }
         let n = self.grid.len();
-        let h = (self.own[1] - self.own[0]) / (n - 1) as f64;
-        let k = (((x - self.own[0]) / h).round().max(0.0) as usize).min(n - 1);
-        let mut b = Some(self.grid[k].1);
+        let h = (self.own[1] - self.own[0]) / STEPS as f64;
+        let k = (((x - self.grid[0].0) / h).round().max(0.0) as usize).min(n - 1);
+        let mut from = self.grid[k];
+        if let Some(f) = &self.fade {
+            if x == f.x {
+                return Some(from.1);
+            }
+            if (x - f.x).abs() <= 3.0 * f.d {
+                return Some(f.between(x));
+            }
+            // Never from the end itself or from beyond it.
+            let same = |y: f64| (y - f.x) * (x - f.x) > 0.0;
+            if let Some(y) = f.nodes.iter().chain(&f.way).filter(|y| same(y.0) && (!same(from.0) || (y.0 - x).abs() < (from.0 - x).abs())).min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs())) {
+                from = *y;
+            }
+        }
+        let mut b = Some(from.1);
         // Far outside in steps.
-        let far = ((x - self.grid[k].0).abs() / h).ceil().max(1.0) as usize;
-        if far > 2 * n {
+        let far = ((x - from.0).abs() / h).ceil().max(1.0) as usize;
+        if far > 2 * STEPS {
             return None;
         }
         for j in 1..=far {
-            b = b.and_then(|b| self.ball(self.grid[k].0 + (x - self.grid[k].0) * j as f64 / far as f64, &b));
+            b = b.and_then(|b| self.ball(from.0 + (x - from.0) * j as f64 / far as f64, &b));
         }
         self.seen.borrow_mut().insert(x.to_bits(), b);
         b
@@ -328,15 +497,40 @@ impl Free {
     /// Between two parameters every part of the section goes forward, and the edge stays convex.
     fn advances(&self, a: f64, b: f64) -> R<()> {
         let bad = "blend: the ball does not fit along a curved edge";
-        let (p, q) = (self.at(a).ok_or(bad)?, self.at(b).ok_or(bad)?);
-        let d = self.edge(0.5 * (a + b)).1;
-        let step = dist(self.edge(a).0, self.edge(b).0);
-        if (0..=8).any(|k| dot(sub(self.across(&q, k as f64 / 8.0), self.across(&p, k as f64 / 8.0)), d) < 1e-2 * step) {
+        let (Some(p), Some(q)) = (self.at(a), self.at(b)) else {
+            if dbg_on() {
+                eprintln!("no ball at {a} ({}) or {b} ({}) of {:?}, runs out: {:?}", self.at(a).is_some(), self.at(b).is_some(), self.own, self.fade.as_ref().map(|f| (f.x, f.d)));
+            }
             return Err(bad.into());
+        };
+        self.advances_from(a, b, [&p, &q])
+    }
+
+    fn advances_from(&self, a: f64, b: f64, [p, q]: [&Ball; 2]) -> R<()> {
+        let bad = "blend: the ball does not fit along a curved edge";
+        let d = self.plane(0.5 * (a + b)).1;
+        let step = dist(self.edge(a).0, self.edge(b).0);
+        if (0..=8).any(|k| dot(sub(self.across(q, k as f64 / 8.0), self.across(p, k as f64 / 8.0)), d) < 1e-2 * step) {
+            if dbg_on() {
+                eprintln!("from {a} to {b} of {:?} a section goes back: {:?} of {step}", self.own, [0.0, 0.5, 1.0].map(|f| dot(sub(self.across(q, f), self.across(p, f)), d)));
+            }
+            return Err(bad.into());
+        }
+        // Next to the end where the blend runs out the section is as small as one likes; there the faces
+        // only have to turn the right way.
+        if let Some(f) = &self.fade {
+            let past = [a, b].iter().any(|x| (x - f.x) * (0.5 * (self.own[0] + self.own[1]) - f.x) < 0.0);
+            if a == f.x || past {
+                return Ok(());
+            }
+            if (a - f.x).abs().min((b - f.x).abs()) < 0.25 * (self.own[1] - self.own[0]) {
+                let turned = cross(self.normal(0, p.uv[0]), self.normal(1, p.uv[1]));
+                return if dot(turned, d) > 0.0 { Ok(()) } else { Err("blend: a curved edge is not convex all along".into()) };
+            }
         }
         // The section is a corner cut off: the edge on one side of the chord, the centre on the other.
         let m = mul(add(p.p[0], p.p[1]), 0.5);
-        let o1 = self.edge(a).0;
+        let o1 = self.corner(a, p);
         let w = sub(o1, m);
         let sharp = dist(p.p[0], p.p[1]) / self.radius(a);
         let turned = cross(self.normal(0, p.uv[0]), self.normal(1, p.uv[1]));
@@ -354,7 +548,7 @@ impl Free {
 
     /// The parameter near the end where contact i lies on the edge `side`.
     pub(super) fn crossing(&self, end: usize, i: usize, side: &Curve, near: f64) -> Option<f64> {
-        root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), 0.4 * (self.own[1] - self.own[0]))
+        root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), if self.grid.len() > STEPS { 0.4 } else { 0.9 } * (self.own[1] - self.own[0]))
     }
 
     pub(super) fn centre(&self, x: f64) -> Option<P3> {
@@ -455,10 +649,11 @@ impl Free {
     pub(super) fn holds(&self, p: P3) -> bool {
         let n = self.grid.len();
         // The plane across the edge that p lies in: nearest of those next to it.
-        let k = (0..n).min_by(|&a, &b| dist(self.edge(self.grid[a].0).0, p).total_cmp(&dist(self.edge(self.grid[b].0).0, p))).unwrap();
-        let h = (self.own[1] - self.own[0]) / (n - 1) as f64;
+        let on = |k: usize| if self.fan.is_some() { self.grid[k].1.c } else { self.edge(self.grid[k].0).0 };
+        let k = (0..n).min_by(|&a, &b| dist(on(a), p).total_cmp(&dist(on(b), p))).unwrap();
+        let h = (self.own[1] - self.own[0]) / STEPS as f64;
         let f = |x: f64| {
-            let (o, d) = self.edge(x);
+            let (o, d) = self.plane(x);
             dot(sub(p, o), d)
         };
         let (mut lo, mut hi) = (self.grid[k].0 - 2.0 * h, self.grid[k].0 + 2.0 * h);
@@ -479,7 +674,7 @@ impl Free {
             Some(q) => q.3 > m,
             None => false,
         });
-        let o = self.edge(x).0;
+        let o = self.corner(x, &b);
         let mid = mul(add(b.p[0], b.p[1]), 0.5);
         let past = dot(sub(p, mid), unit(sub(o, mid))) < -m;
         !(apart || past || (self.fillet && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
@@ -608,7 +803,13 @@ impl Ctx {
             if let Some(b) = &s.free {
                 let mut x = b.t[end];
                 for (n, (i, c, near)) in sides.iter().enumerate() {
-                    let y = b.crossing(end, *i, c, *near).ok_or(bad)?;
+                    let y = b.crossing(end, *i, c, *near).ok_or_else(|| {
+                        if dbg_on() {
+                            let h = 1e-3 * (b.own[1] - b.own[0]);
+                            eprintln!("no crossing at the end {end} of edge {}, side {i} with {} near {near}: {:?}", s.e, kind_c(c), [-8.0, -2.0, -1.0, 0.0, 1.0, 2.0, 8.0].map(|k| b.off(b.t[end] + k * h, *i, c, *near)));
+                        }
+                        bad
+                    })?;
                     if n > 0 && dist(b.edge(x).0, b.edge(y).0) > 10.0 * self.tol {
                         return Err("blend: the two sides of a run change faces at different places".into());
                     }
@@ -641,7 +842,7 @@ impl Ctx {
             }
             let mut walls: [Option<Box<dyn Fn(P3) -> f64>>; 2] = [None, None];
             for end in 0..2 {
-                if closed || [k == 0, k + 1 == n][end] == false {
+                if closed || [k == 0, k + 1 == n][end] == false || run[k].fade == Some(end) {
                     continue;
                 }
                 if self.corners.iter().any(|c| run[k].v.contains(&c.v)) {

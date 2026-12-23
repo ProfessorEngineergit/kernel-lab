@@ -18,7 +18,12 @@ development set (99 fresh ABC models).
   Tables by category at the end of results.md. Below 10x: drafts and concave blends (5x to 9x). Totals are lowest for import (3x to 7x) and drafts.
 - Third development set dev3: 93 fresh models, 1731 cases (`BENCH_SET=dev3`, fetched with `python3 corpus/fetch.py --dev3`).
 - Fourth development set dev4: 100 fresh models, all import valid, 1740 cases (`BENCH_SET=dev4`, fetched with
-  `python3 corpus/fetch.py --dev4`); first results pending.
+  `python3 corpus/fetch.py --dev4`); first run 1578 pass, 65 wrong, 97 refused; OCCT still
+  running on it, 943 of its first 992 solved here too. Most wrong ones come from files whose volume is no number: it depends on the point of
+  integration in OCCT's reading (`bench/tools/refspread`, results.md).
+- Blends now meet older rounds (run out in a point), go on over turns up to 0.1 rad where they cannot end; imports move far origins next to the faces.
+  Next: chamfer and end cases on dev4 (2753, 4024, 3452, 3743), then full regression with the LTO build, holdout, bridge rebuild with `bz.sh`-style run
+  of Bezier's suite, clean timings native and WASM, BENCHMARKS.md.
 - Checks repaired for all kernels (results.md): blends judged over their whole run, mesh complaints confirmed at finer meshes, missed volumes
   measured a second time along the edges (`bench/tools/edgevol`, `bench/results/edge-refs.json`).
 - **Bezier's own suite passes with bzk alone: 1912 of 1912**, the adapter's own tests 123 of 123. Run it:

@@ -106,6 +106,8 @@ struct Seg {
     mitre: [bool; 2],
     /// The radii at the segment's start and end, linear between them.
     taper: Option<[f64; 2]>,
+    /// The end where the two faces become one: the blend runs out in a point there.
+    fade: Option<usize>,
 }
 
 /// A piece of a hole's rim that takes a contact line's place.
@@ -457,6 +459,19 @@ fn away(g: &GBrep, e: usize, v: usize) -> Option<P3> {
     (l > 0.0).then(|| mul(d, s / l))
 }
 
+thread_local! {
+    /// Runs go on over turns of up to 0.1 rad, as OCCT's do.
+    static WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs f with runs that go on over turns of up to 0.1 rad.
+pub(crate) fn wide<T>(f: impl FnOnce() -> T) -> T {
+    WIDE.with(|w| w.set(true));
+    let r = f();
+    WIDE.with(|w| w.set(false));
+    r
+}
+
 /// The edge that continues e beyond v: in the same direction, every other edge there smooth. And whether it
 /// turns off slightly: then the two blends meet in a mitre.
 fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, bool)>> {
@@ -464,7 +479,8 @@ fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, b
     let at = at_vertex(g, live, v);
     // OCCT continues over turns of up to 0.1 rad, of the edges as of the faces beside them. Here an edge
     // that turns by more than 0.08 degrees starts something new, and the run ends before it.
-    let (near, flat) = if slight_turns() { (1.4e-3f64, 1.4e-2) } else { (0.1f64.sin(), 0.1f64.sin()) };
+    let wide = WIDE.with(|w| w.get());
+    let (near, flat) = if slight_turns() && !wide { (1.4e-3f64, 1.4e-2) } else { (0.1f64.sin(), 0.1f64.sin()) };
     let next: Vec<usize> = at.iter().copied().filter(|&x| x != e && away(g, x, v).is_some_and(|a| dot(a, d) < 0.0 && len(cross(a, d)) < near)).collect();
     let next: Vec<usize> = next.into_iter().filter(|&x| !smooth(g, x, v, 1e-2) && at.iter().all(|&y| y == e || y == x || smooth(g, y, v, flat))).collect();
     match next[..] {
@@ -475,7 +491,7 @@ fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, b
                 eprintln!("edge {e} to {x} at v{v}: turn {:e}", len(cross(a, d)));
             }
             let turn = len(cross(a, d)) > 1e-5;
-            if turn && (at.len() != 3 || !slight_turns()) || at.iter().any(|&y| y != e && y != x && !smooth(g, y, v, flat.min(1.4e-2))) {
+            if turn && (at.len() != 3 || !slight_turns()) || at.iter().any(|&y| y != e && y != x && !smooth(g, y, v, if wide { flat } else { flat.min(1.4e-2) })) {
                 if dbg_on() {
                     self::Ctx::show_at(g, v);
                 }
@@ -571,7 +587,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, fade: None };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -592,9 +608,27 @@ impl Ctx {
                 return Err("blend: a run over a face of another kind".into());
             }
         }
-        let n = [out_n(g, f[0], pa).ok_or("blend: no normal at the edge")?, out_n(g, f[1], pa).ok_or("blend: no normal at the edge")?];
+        let normals = |p: P3| -> R<[P3; 2]> { Ok([out_n(g, f[0], p).ok_or("blend: no normal at the edge")?, out_n(g, f[1], p).ok_or("blend: no normal at the edge")?]) };
+        let (mut n, mut tan) = (normals(pa)?, tan);
+        if s.bent && self.fillet && fades_on() {
+            // An edge between two rounds that meet in a mitre, where these reach a common flat face.
+            let one = |n: [P3; 2]| len(cross(n[0], n[1])) < 1e-6 && dot(n[0], n[1]) > 0.0;
+            let m = normals(pb)?;
+            if one(n) && !one(m) {
+                s.fade = Some(0);
+                n = m;
+                tan = mul(unit(c.d1(if fwd { ed.t1 } else { ed.t0 }).1), if fwd { 1.0 } else { -1.0 });
+                let ax = Ax::new(madd(pb, tan, -sl), tan, None);
+                s.path = Path::Line { p: ax.o, d: tan, x: ax.x, y: ax.y };
+            } else if one(m) && !one(n) {
+                s.fade = Some(1);
+            }
+        }
         let dd = [cross(n[0], tan), cross(tan, n[1])];
         if dot(dd[0], n[1]) >= -1e-9 || dot(dd[1], n[0]) >= -1e-9 {
+            if dbg_on() {
+                eprintln!("edge {e} {} {pa:?} to {pb:?} between {:?} and {:?}, picked {picked}: sides {:e} {:e}", kind_c(c), g.faces[f[0]].surf, g.faces[f[1]].surf, dot(dd[0], n[1]), dot(dd[1], n[0]));
+            }
             return Err("blend: the edge is not convex".into());
         }
         for i in 0..2 {
@@ -1644,6 +1678,9 @@ impl Ctx {
                 let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
                 let t = c.project(p[i], Some(if ed.v0 == v { ed.t0 } else { ed.t1 }));
                 if dist(c.at(t), p[i]) > 100.0 * self.tol {
+                    if dbg_on() {
+                        eprintln!("joint at v{v} of edges {} and {}, side {i}: {:?} is {:e} off side edge {x} {} ({:?} at {t})", s.e, q.e, p[i], dist(c.at(t), p[i]), kind_c(c), c.at(t));
+                    }
                     return Err("blend: a joint does not lie on the edge between its faces".into());
                 }
                 let nt = dist(c.at(t), p[i]);
@@ -1747,6 +1784,13 @@ impl Ctx {
                 break;
             }
             let cap = match self.corner_end(&run[k], end) {
+                _ if run[k].fade == Some(end) => {
+                    // The blend ends in the old vertex, with an edge that has no length.
+                    let v = run[k].v[end];
+                    self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: self.tol, pcs: Vec::new() });
+                    let p = vec![self.g.verts[v].p];
+                    Cap { v: [v; 2], a: [run[k].span[end]; 2], cuts: vec![(self.g.edges.len() - 1, true)], side: [p.clone(), p], skip: Vec::new() }
+                }
                 Some(c) => c?,
                 None => self.end(&run[k], end, &surfs[k].0, &lines[k], &mut regions)?,
             };
@@ -1894,7 +1938,10 @@ impl Ctx {
             for (e, fw) in lp {
                 let re = &self.g.edges[e];
                 let Some(c) = &re.curve else {
-                    let pc = tips[k].as_ref().and_then(|t| t.1.clone()).ok_or("blend: an edge without a curve")?;
+                    let pc = match (s.fade, &s.sweep) {
+                        (Some(end), Some(w)) => PCurve::Line { o: [w.t[end], 0.0], d: [0.0, 1.0] },
+                        _ => tips[k].as_ref().and_then(|t| t.1.clone()).ok_or("blend: an edge without a curve")?,
+                    };
                     let (a, b) = (pc.at(0.0), pc.at(1.0));
                     let (uv0, uv1) = if fw { (a, b) } else { (b, a) };
                     uses.push(Use { e, fw, pc, pc2: None, v0: re.v0, v1: re.v1, uv0, uv1 });
@@ -2896,6 +2943,12 @@ fn curved_walls() -> bool {
 fn spindles() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_SPINDLE").is_none())
+}
+
+/// Off: BZK_NO_BLEND_FADE.
+fn fades_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_BLEND_FADE").is_none())
 }
 
 fn rims_on() -> bool {

@@ -863,6 +863,11 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
                 roots.push(bisect(m, ts[i1], gm, gs[i1]));
                 continue;
             }
+            // A straight edge's distance from a plane changes evenly: it has no touch inside, only
+            // an end near the plane, however slowly the edge leaves it.
+            if matches!((c, s), (Curve::Line { .. }, Surface::Plane(_))) && !crate::budget::env_on!("BZK_NO_FLAT_TOUCH") {
+                continue;
+            }
             if g1.abs().min(g2.abs()) < ttol {
                 // Left to the caller, which knows the face: a touch outside it is no contact.
                 // Only an isolated touch (the edge clear of the surface at the neighbouring
@@ -3419,7 +3424,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             }
                             if same_side_on() && (lo > 10.0 * tau || hi < -10.0 * tau) { 0.0 } else { vtol }
                         });
-                        ENDS_TOUCH.with(|x| x.set(copl.is_none() && !crate::budget::env_on!("BZK_NO_ENDS_TOUCH")));
+                        ENDS_TOUCH.with(|x| x.set(!crate::budget::env_on!("BZK_NO_ENDS_TOUCH") && (copl.is_none() || !crate::budget::env_on!("BZK_NO_ENDS_TOUCH_COPL"))));
                         let roots = edge_roots(c, ed.t0, ed.t1, osurf, tau, scale, cover.as_deref(), hull, vtol);
                         ENDS_TOUCH.with(|x| x.set(false));
                         let Some(roots) = roots else {

@@ -59,7 +59,7 @@ function tightOfBrep(brep: string): number {
 
 const EDGEVOL = resolve(import.meta.dirname, '../tools/edgevol');
 const EDGE_REFS = resolve(import.meta.dirname, '../results/edge-refs.json');
-let edgeRefs: Record<string, [number, number, number] | null> | undefined;
+let edgeRefs: Record<string, [number | null, number, number]> | undefined;
 
 /**
  * The second look at a volume that missed. OCCT integrates along parameter curves, which in unclean files
@@ -71,7 +71,7 @@ let edgeRefs: Record<string, [number, number, number] | null> | undefined;
 function missByEdges(file: string, brep: string, want: number, tol: number): number | undefined {
   edgeRefs ??= existsSync(EDGE_REFS) ? JSON.parse(readFileSync(EDGE_REFS, 'utf8')) : {};
   const ref = edgeRefs![file];
-  if (!ref || !existsSync(EDGEVOL) || !(ref[1] < 0.1 * tol)) return undefined;
+  if (!ref || ref[0] === null || !existsSync(EDGEVOL) || !(ref[1] < 0.1 * tol)) return undefined;
   mkdirSync('/dev/shm/bench-tight', { recursive: true });
   const p = `/dev/shm/bench-tight/${process.pid}.ev.brep`;
   writeFileSync(p, brep);
@@ -81,6 +81,13 @@ function missByEdges(file: string, brep: string, want: number, tol: number): num
   } finally {
     rmSync(p, { force: true });
   }
+}
+
+/** How much larger the file's volume is by the tight integration than by the default one. */
+function tightShift(file: string): number | undefined {
+  edgeRefs ??= existsSync(EDGE_REFS) ? JSON.parse(readFileSync(EDGE_REFS, 'utf8')) : {};
+  const ref = edgeRefs![file];
+  return ref ? tightRef(file) - ref[2] : undefined;
 }
 
 /** Native BRepMesh with wire-start rotation for skipped faces (tools/meshretry.cpp). */
@@ -195,8 +202,12 @@ export class Checker {
         const fits = (x: number) => x >= lo && x <= hi;
         if (!fits(v.volume) && !fits((v.volumeTight ??= tightOfBrep(out.brep)))) {
           const tol = (hi - lo) / 2;
-          const off = first?.op === 'import' && c.category !== 'shell' ? missByEdges(first.file, out.brep, (lo + hi) / 2, tol) : undefined;
-          if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
+          // The range lies around the file's volume by the default integration; the tight volume is
+          // compared with one around the file's tight volume (dev2 703: they differ by 7e-5 of 0.017 taken).
+          const by = first?.op === 'import' && c.category !== 'shell' ? tightShift(first.file) : undefined;
+          const near = by !== undefined && fits(v.volumeTight! - by);
+          const off = !near && first?.op === 'import' && c.category !== 'shell' ? missByEdges(first.file, out.brep, (lo + hi) / 2, tol) : undefined;
+          if (!near && (off === undefined || !(Math.abs(off) <= tol))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
         }
       }
       if (e.area !== undefined) {
@@ -250,7 +261,10 @@ export class Checker {
       if (rep.selfIntersections > 0) reasons.push(`self-intersections: ${rep.selfIntersections}`);
       if (e.genus !== undefined && rep.genus !== e.genus) reasons.push(`genus ${rep.genus} != ${e.genus}`);
       const meshTol = 2 * defl * v.area + 1e-9 * Math.abs(v.volume);
-      if (!(Math.abs(rep.volume - v.volume) <= meshTol)) reasons.push(`mesh volume ${rep.volume} far from B-rep volume ${v.volume}`);
+      // OCCT's default integration can miss by a percent (dev4 2341: 5533.5 for 5472.66): a volume that
+      // does not agree is measured again, tightly, to the same tolerance, whatever the driver.
+      const near = (x: number, tol: number) => Math.abs(x - v.volume) <= tol || Math.abs(x - (v.volumeTight ??= tightOfBrep(out.brep))) <= tol;
+      if (!near(rep.volume, meshTol)) reasons.push(`mesh volume ${rep.volume} far from B-rep volume ${v.volume} (tight ${v.volumeTight})`);
       // The kernel's own display mesh, for the tessellate operation.
       if (out.mesh) {
         const own = analyseMesh(out.mesh, true);
@@ -260,8 +274,8 @@ export class Checker {
         if (own.selfIntersections > 0) reasons.push(`display mesh self-intersections: ${own.selfIntersections}`);
         const step = c.steps[c.timed as number];
         const d = step && step.op === 'tessellate' ? step.linearDeflection : defl;
-        if (!(Math.abs(own.volume - v.volume) <= 2 * d * v.area + 1e-9 * Math.abs(v.volume))) {
-          reasons.push(`display mesh volume ${own.volume} far from ${v.volume}`);
+        if (!near(own.volume, 2 * d * v.area + 1e-9 * Math.abs(v.volume))) {
+          reasons.push(`display mesh volume ${own.volume} far from ${v.volume} (tight ${v.volumeTight})`);
         }
       }
     } catch (err) {

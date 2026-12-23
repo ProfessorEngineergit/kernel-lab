@@ -5214,3 +5214,50 @@ Lost and found again:
 - `tests/blend_linear.rs` measured a blend's volume by a mesh of 1e-4; with strips the mesh uses all of that (farthest 1.00e-4) and
   the measure was off by 5e-3. The volume converges to the expected one (15.1600 against 15.1602 at 3e-6). Measured at 1e-5 now,
   with a tighter limit (5e-4 + 2e-5 V instead of 1e-3 + 2e-4 V).
+
+### 2026-12-23: blends that meet older rounds; dev4 against OCCT
+
+**dev4, before the changes below (1740 cases): 1578 pass, 65 wrong, 97 refused; of the 992 OCCT (native, still running) had solved so far we keep 943.**
+
+Kept:
+
+- **A blend that runs out in a point** (`Fade` in `gfillet_chain/free.rs`, off: BZK_NO_BLEND_FADE). The edge between two rounds that meet in a
+  mitre ends where both reach the floor; its faces have one normal there and the section shrinks to nothing. The ball's path is smooth through
+  that point, only its equations are singular in it: next to it the ball is interpolated from both sides. The end is a point with a
+  degenerate edge. Rounding an upright edge above two rounds is an everyday step. Refused before.
+- **Section planes from the edge's ends** (`fan`, off: BZK_NO_BLEND_FAN). Planes across the edge meet at its centre of curvature, so a ball that rolls
+  further out seemed to go back. The pencil (1-s) g0 + s g1 = 0 of the two end planes does not depend on the edge's curvature. Tried second.
+- **Blends that begin where the ball leaves the face before** (`only`): the ball touches a round later than the edge reaches it.
+- Block 20 x 14 x 10, two rounds of 2, upright edge rounded by r, against quadrature of what a ball inside cannot reach:
+
+  | r | quadrature | bzk | OCCT 7.6 |
+  |---|---|---|---|
+  | 0.5 | 2771.083324 | 2771.083324 | 2771.082993 |
+  | 1 | 2769.58602 | 2769.586027 | 2769.579418 |
+  | 1.9 | 2764.353300 | 2764.353301 | 2764.191436 |
+  | 2 | - | refused | fails |
+
+  dev4 1934 fillet: 436 faces and tight volume 34921.5909, both as OCCT. 1636 and 2934 fillet pass too.
+- **Origins next to the face at import** (`origins_near`, off: BZK_NO_IMPORT_ORIGINS): about one file in ten puts the origin of its cylinders and planes 500 m
+  away along them, which leaves 1e-10 of a double.
+- **A round taken out of a mitre** (`gedit::mitre`): dev4 1126 remove-round, 1.3 ms against 36 ms, volume as OCCT.
+- **Import**: vertices and curves may move as far as the file's own worst edge (`coarsest`); nist_ctc_02_asme1_rc imports, valid. 407 other models unchanged, ctc_05 closer
+  to OCCT. Still refused: dev3 2076, 3985.
+- **Exact boolean**: ends that touch a contact plane; a straight edge has no inner touch with a plane. Boss and pocket: dev 196/196, dev2 192/192.
+
+- **Runs over turns up to 0.1 rad where no end can be made** (`wide`, off: BZK_NO_BLEND_WIDE_TURNS): at a turn of 0.9 degrees the faces beside the edge turn as little and
+  offer no wall to end at. dev4 1500 fillet: 60 faces as OCCT, all of equal area and centre but one: OCCT's plane x = 0 is 0.13 larger. OCCT's volume depends on the
+  point by 2.08, ours by 0.04 (`refspread`).
+
+Checks, the same for every driver, no tolerance changed:
+
+- Mesh volumes that disagree with OCCT's default volume are compared again with the tight one (dev4 2341: 5533.5 against 5472.66).
+- Volume ranges lie around the file's volume by the default integration. A tight volume is now compared with one around the file's tight volume
+  (dev2 703 fillet: the two differ by 7e-5, the whole blend takes 0.017).
+
+Found, nothing changed for it: `tools/refspread` integrates about nine points. A closed solid's volume does not depend on the point. In the files whose cases fail in a
+row it does, in OCCT's reading: 88 by 0.33, 1895 0.07, 2843 0.59, 4024 0.13, 2307 13.6, 3028 49.9, 1190 24.4 (clean files: 1e-9 to 1e-5). Our readings of 88, 1895, 2307, 3028 and 3785
+depend on it by 7e-5 at most: they close better than the reference they are counted wrong against.
+
+Not built: 1269 boss (an edge of slope 1.7e-4 ends in the contact plane), 2238 and 2692 (a contact changes faces on one side of a joint only), chamfers along a mitre (they do not run out:
+OCCT itself fails three of four).

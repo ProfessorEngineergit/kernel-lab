@@ -1443,7 +1443,7 @@ fn corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<us
     for r in rs {
         h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
     }
-    finish(g, h, patch, &[(v, q)], None, sz)
+    finish(g, h, patch, &[(v, q)], &[], sz)
 }
 
 /// Closes a gap by letting the faces of two of its runs, `pair`, meet in a new edge; the faces
@@ -1465,6 +1465,10 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
     };
     // The new edge runs as the first face's wire did, from the corner beside the run's start.
     let mut start = rb.from;
+    // Runs of faces beside the gap that go on to one of the two faces with an edge of their own
+    // (which end of the first run, whether that face is the second one).
+    let mut mitres: Vec<(usize, usize)> = Vec::new();
+    let mut beside: Vec<&Run> = Vec::new();
     let (from, to) = if rs.len() == 2 {
         // A closed edge starts where a seam runs into it.
         let seam = [ra, rb].into_iter().find_map(|r| {
@@ -1493,10 +1497,20 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
         }
         start = if rc.from == ra.from { rc.to } else { rc.from };
         let mut at = [0, 0];
+        beside = vec![rc, rd];
         for (k, r) in [rc, rd].into_iter().enumerate() {
-            let q = common(g, &[ra.face, rb.face, r.face], middle(g, r), None, sz)?;
-            at[k] = new_corner(&mut h, q, &[r.from, r.to]);
-            h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
+            let ends = if k == 0 { [ra.from, rb.from, rb.to] } else { [ra.to, rb.from, rb.to] };
+            match common(g, &[ra.face, rb.face, r.face], middle(g, r), None, sz) {
+                Ok(q) => {
+                    at[k] = new_corner(&mut h, q, &[r.from, r.to]);
+                    h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
+                }
+                Err(why) => {
+                    let Some((q, over, stays)) = mitre(g, ef, patch, [ra, rb], r, ends[0], sz) else { return Err(why) };
+                    at[k] = new_corner(&mut h, q, &[over]);
+                    mitres.push((k, stays));
+                }
+            }
         }
         (at[0], at[1])
     };
@@ -1524,12 +1538,73 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
         w[k] = (id, f);
         w.retain(|u| !r.edges.contains(u));
     }
+    let mut fresh = vec![id];
+    for (k, on) in mitres {
+        // The edge the face beside the gap had with the patch now runs over the face it reaches.
+        let (r, s) = (beside[k], [ra, rb][on]);
+        let (e, fw) = r.edges[0];
+        let mut ed = h.edges[e].clone();
+        ed.pcs.retain(|x| x.0 == r.face);
+        let new = h.edges.len();
+        h.edges.push(ed);
+        fresh.push(new);
+        let w = &mut h.faces[r.face].wires[r.wire];
+        let i = w.iter().position(|u| *u == r.edges[0]).unwrap();
+        w[i].0 = new;
+        // In the other face's wire it lies between the new edge and the corner that stays.
+        let use_ = (new, !(fw ^ g.faces[r.face].rev) ^ g.faces[s.face].rev);
+        let first = r.from == s.from || r.to == s.from;
+        let w = &mut h.faces[s.face].wires[s.wire];
+        let i = w.iter().position(|u| u.0 == id).unwrap();
+        w.insert(if first { i } else { i + 1 }, use_);
+    }
     debug_assert!(set.iter().all(|x| x.0 >= nv));
-    finish(g, h, patch, &set, Some(id), sz)
+    finish(g, h, patch, &set, &fresh, sz)
+}
+
+/// The face of run `r` beside a gap touches one of the two faces that meet again and crosses the
+/// other, a plane (a round removed where it is mitred with the next one): the three have no
+/// corner of their own. The line of touch ends on the plane, and from there to the corner the
+/// run already has with the plane the face meets it in an edge. Returns that end, the corner that
+/// moves there and which of the two faces is the plane. `va`: the run's corner on the first face.
+fn mitre(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], pair: [&Run; 2], r: &Run, va: usize, sz: &Size) -> Option<(P3, usize, usize)> {
+    if r.edges.len() != 1 || crate::budget::env_on!("BZK_NO_MITRE") {
+        return None;
+    }
+    let vb = if r.from == va { r.to } else { r.from };
+    let mut found = None;
+    for (over, on) in [(va, 1), (vb, 0)] {
+        let (touched, plane) = (pair[1 - on].face, pair[on].face);
+        if !matches!(g.faces[plane].surf, Surface::Plane(_)) {
+            continue;
+        }
+        // The straight edge of touch that runs into the gap.
+        let line = g.edges.iter().enumerate().find_map(|(e, ed)| {
+            let of: Vec<usize> = ef[e].iter().map(|u| u.0).collect();
+            let c = ed.curve.as_ref()?;
+            let here = (ed.v0 == over || ed.v1 == over) && of.len() == 2 && of.contains(&touched) && of.contains(&r.face) && !of.iter().any(|f| patch.contains(f));
+            match c {
+                Curve::Line { d, .. } if here && kind_of(g, ed, c, &ef[e]) == Kind::Tangent => Some(*d),
+                _ => None,
+            }
+        });
+        let Some(d) = line else { continue };
+        let Surface::Plane(ax) = &g.faces[plane].surf else { continue };
+        let (p, across) = (g.verts[over].p, dot(d, ax.z));
+        if across.abs() < 1e-3 {
+            continue;
+        }
+        let q = add(p, mul(d, dot(sub(ax.o, p), ax.z) / across));
+        if dist(p, q) > sz.scale || found.is_some() {
+            return None;
+        }
+        found = Some((q, over, on));
+    }
+    found
 }
 
 /// Drops the patch, solves the edges at the new corners and checks the result.
-fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: Option<usize>, sz: &Size) -> R<(GBrep, Vec<usize>)> {
+fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: &[usize], sz: &Size) -> R<(GBrep, Vec<usize>)> {
     // Numbers after the unused corners and edges are gone: the new ones are the last.
     let (nv, ne) = (h.verts.len(), h.edges.len());
     let (h, was) = without(h, patch);
