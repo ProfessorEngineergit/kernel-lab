@@ -48,6 +48,7 @@ fn solve(m: &[P3; 3], b: P3) -> P3 {
 fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>) -> P3 {
     let mut p = p;
     let hold = 1e-3;
+    let mut last = f64::INFINITY;
     for _ in 0..40 {
         let mut m = [[hold, 0.0, 0.0], [0.0, hold, 0.0], [0.0, 0.0, hold]];
         let mut b = [0.0; 3];
@@ -80,9 +81,12 @@ fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>) -> P3 {
         }
         let step = solve(&m, b);
         p = add(p, step);
-        if len(step) < 1e-13 * (1.0 + len(p)) {
+        // Done, or as near as rounding lets it come: the steps no longer shrink.
+        let l = len(step);
+        if l < 1e-13 * (1.0 + len(p)) || l < 1e-11 * (1.0 + len(p)) && l > 0.5 * last {
             break;
         }
+        last = l;
     }
     p
 }

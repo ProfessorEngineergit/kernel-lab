@@ -151,19 +151,20 @@ pub(super) fn fit(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64) -> P3, ks: &[f64], tol
 fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
     let ((u0, u1), (v0, v1)) = (s.ku.domain(), s.kv.domain());
     let (lu, lv) = (u1 - u0, v1 - v0);
-    let normal = |u: f64, v: f64| -> Option<P3> {
+    let f = |u: f64, v: f64| -> Option<P3> {
         let at = |u: f64, v: f64| {
-            let (_, a, b) = s.d1(u, v);
+            let (p, a, b) = s.d1(u, v);
             let n = cross(a, b);
-            (len(n) > 1e-9 * (len(a) * len(b)).max(1e-300)).then(|| unit(n))
+            (p, (len(n) > 1e-9 * (len(a) * len(b)).max(1e-300)).then(|| unit(n)))
         };
+        let (p, n) = at(u, v);
         // Beside a pole the normal is that a little further in.
-        at(u, v).or_else(|| {
+        let n = n.or_else(|| {
             let toward = |x: f64, a: f64, b: f64| x + 1e-6 * (0.5 * (a + b) - x);
-            at(toward(u, u0, u1), toward(v, v0, v1))
-        })
+            at(toward(u, u0, u1), toward(v, v0, v1)).1
+        })?;
+        Some(madd(p, n, d))
     };
-    let f = |u: f64, v: f64| -> Option<P3> { Some(madd(s.at(u, v), normal(u, v)?, d)) };
     let lines = |k: &Knots| -> Vec<f64> {
         let (a, b) = k.domain();
         k.distinct().0.into_iter().filter(|x| *x >= a && *x <= b).collect()
@@ -182,12 +183,19 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
         Some(mul(sub(sub(mul(b, 4.0), mul(a, 3.0)), c), 0.5 / h))
     };
     let mid = |a: f64, b: f64, x: f64| a + (b - a) * x;
-    let cubic = |g: &dyn Fn(f64) -> Option<P3>, a: f64, b: f64, h: f64, x: f64| -> Option<P3> {
+    // Whether the cubic between a and b misses the curve g at one of three places.
+    let misses = |g: &dyn Fn(f64) -> Option<P3>, a: f64, b: f64, h: f64| -> Option<bool> {
         let w = b - a;
         let h = h.min(0.01 * w);
         let (p0, p1, d0, d1) = (g(a)?, g(b)?, slope(g, a, h)?, slope(g, b, -h)?);
-        let (x2, x3) = (x * x, x * x * x);
-        Some(add(add(mul(p0, 2.0 * x3 - 3.0 * x2 + 1.0), mul(d0, (x3 - 2.0 * x2 + x) * w)), add(mul(p1, 3.0 * x2 - 2.0 * x3), mul(d1, (x3 - x2) * w))))
+        for x in [0.25, 0.5, 0.75] {
+            let (x2, x3) = (x * x, x * x * x);
+            let c = add(add(mul(p0, 2.0 * x3 - 3.0 * x2 + 1.0), mul(d0, (x3 - 2.0 * x2 + x) * w)), add(mul(p1, 3.0 * x2 - 2.0 * x3), mul(d1, (x3 - x2) * w)));
+            if dist(c, g(mid(a, b, x))?) > 0.3 * tol {
+                return Some(true);
+            }
+        }
+        Some(false)
     };
     for _ in 0..8 {
         let mut more = false;
@@ -199,13 +207,11 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
             let mut out = vec![own[0]];
             for w in own.windows(2) {
                 let mut bad = false;
-                'line: for &y in &across {
+                for &y in &across {
                     let g = |x: f64| if dir == 0 { f(x, y) } else { f(y, x) };
-                    for x in [0.25, 0.5, 0.75] {
-                        if dist(cubic(&g, w[0], w[1], h, x)?, g(mid(w[0], w[1], x))?) > 0.3 * tol {
-                            bad = true;
-                            break 'line;
-                        }
+                    if misses(&g, w[0], w[1], h)? {
+                        bad = true;
+                        break;
                     }
                 }
                 if bad {
