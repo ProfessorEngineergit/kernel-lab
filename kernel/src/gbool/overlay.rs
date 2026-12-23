@@ -1616,6 +1616,18 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         out.edges.push(GEdge { curve: c.cloned(), t0, t1, v0: v[0], v1: v[1], tol, pcs: Vec::new() });
         emap.insert((k.id, k.copy), out.edges.len() - 1);
     }
+    // Edges that only touch each other in a flat face: the point becomes a corner of both.
+    let mut parts: Vec<Vec<usize>> = (0..out.edges.len()).map(|e| vec![e]).collect();
+    let mut i = 0;
+    while i < kept.len() {
+        let of = |k: &Kept| (k.s, k.f);
+        let j = i + kept[i..].iter().take_while(|k| of(k) == of(&kept[i])).count();
+        if matches!(o.g[kept[i].s].faces[kept[i].f].surf, Surface::Plane(_)) {
+            let es: Vec<usize> = kept[i..j].iter().map(|k| emap[&(k.id, k.copy)]).collect();
+            touches(&mut out, &mut parts, &es, o.eps, scale);
+        }
+        i = j;
+    }
     let mut from = Vec::new();
     let mut i = 0;
     while i < kept.len() {
@@ -1627,8 +1639,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         let f = &o.g[s].faces[fi];
         let plane = if let Surface::Plane(ax) = &f.surf { Some(*ax) } else { None };
         let mut uses: Vec<Use> = Vec::new();
-        for k in &kept[i..j] {
-            let e = emap[&(k.id, k.copy)];
+        for (k, e) in kept[i..j].iter().flat_map(|k| parts[emap[&(k.id, k.copy)]].iter().map(move |&e| (k, e))) {
             let (t0, t1, v0, v1) = { let x = &out.edges[e]; (x.t0, x.t1, x.v0, x.v1) };
             let pc = if let Some(ax) = plane {
                 let c = out.edges[e].curve.as_ref().unwrap();
@@ -1694,6 +1705,64 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         return Err("boolean: missing face origin".into());
     }
     Ok((out, from))
+}
+
+/// Finds where circles touch lines or circles among the edges `es` of a flat face, away from
+/// their ends, and splits both edges there. parts: what each edge has been split into.
+fn touches(out: &mut GBrep, parts: &mut [Vec<usize>], es: &[usize], eps: f64, scale: f64) {
+    let near = 1e-6 * scale;
+    let circle = |c: &Option<Curve>| if let Some(Curve::Circle { ax, r }) = c { Some((ax.o, *r)) } else { None };
+    for (i, &a) in es.iter().enumerate() {
+        let Some((o, r)) = circle(&out.edges[a].curve) else { continue };
+        for (j, &b) in es.iter().enumerate() {
+            let p = match &out.edges[b].curve {
+                Some(Curve::Line { p, d }) => {
+                    let d = unit(*d);
+                    let f = add(*p, mul(d, dot(sub(o, *p), d)));
+                    if (dist(o, f) - r).abs() > eps { continue }
+                    f
+                }
+                c => {
+                    let Some((q, s)) = circle(c) else { continue };
+                    let l = dist(o, q);
+                    if j <= i || l < near || ((l - r - s).abs() > eps && (l - (r - s).abs()).abs() > eps) { continue }
+                    let u = mul(sub(q, o), 1.0 / l);
+                    // Towards the other centre, or away from it where that circle holds this one.
+                    add(o, mul(u, if s > r && l < s { -r } else { r }))
+                }
+            };
+            // The part of each edge that holds the point, and the end there if it is one.
+            let find = |out: &GBrep, e: usize| -> Option<(usize, usize, f64, Option<usize>)> {
+                parts[e].iter().enumerate().find_map(|(k, &x)| {
+                    let ed = &out.edges[x];
+                    let (d, t) = near_curve(ed.curve.as_ref().unwrap(), ed.t0, ed.t1, p);
+                    let end = [ed.v0, ed.v1].into_iter().find(|&v| dist(out.verts[v].p, p) <= near);
+                    (d <= near && t >= ed.t0 && t <= ed.t1).then_some((k, x, t, end))
+                })
+            };
+            let (Some(x), Some(y)) = (find(out, a), find(out, b)) else { continue };
+            if x.3.is_some() && y.3.is_some() {
+                continue;
+            }
+            let v = x.3.or(y.3).unwrap_or_else(|| {
+                out.verts.push(GVert { p, tol: 1e-7 });
+                out.verts.len() - 1
+            });
+            for (e, x) in [(a, x), (b, y)] {
+                if x.3.is_none() {
+                    let mut second = out.edges[x.1].clone();
+                    second.v0 = v;
+                    second.t0 = x.2;
+                    out.edges[x.1].v1 = v;
+                    out.edges[x.1].t1 = x.2;
+                    let d = dist(second.curve.as_ref().unwrap().at(x.2), out.verts[v].p);
+                    out.verts[v].tol = out.verts[v].tol.max(1.01 * d).max(second.tol);
+                    out.edges.push(second);
+                    parts[e].insert(x.0 + 1, out.edges.len() - 1);
+                }
+            }
+        }
+    }
 }
 
 /// Least radius of an analytic surface.
