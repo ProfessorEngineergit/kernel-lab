@@ -169,10 +169,31 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    for &f in faces.iter().filter(|&&f| f < g.faces.len()) {
+        debug(|| {
+            let ef = edge_faces(g);
+            let mut t = format!("face {f} rev {} {:?}", g.faces[f].rev, g.faces[f].surf);
+            for &(e, fw) in g.faces[f].wires.iter().flatten() {
+                let ed = &g.edges[e];
+                for &(q, _) in ef[e].iter().filter(|x| x.0 != f) {
+                    let kind = ed.curve.as_ref().map(|c| kind_of(g, ed, c, &[ef[e][0], ef[e][1]]) == Kind::Tangent);
+                    t += &format!("\n   edge {e} {fw} {:?} -> {:?} smooth {kind:?} face {q}: {:?}", g.verts[ed.v0].p, g.verts[ed.v1].p, g.faces[q].surf);
+                }
+            }
+            t
+        });
+    }
     let e = match alone(g, faces, &edit) {
         Err(e) => e,
         ok => return ok,
     };
+    if let (&Edit::Offset(d), &[f]) = (&edit, faces) {
+        match by_slab(g, f, d) {
+            Some(Ok(h)) => return Ok(h),
+            Some(Err(x)) => debug(|| format!("by a slab: {x}")),
+            None => {}
+        }
+    }
     if matches!(edit, Edit::Onto(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
         return Err(e);
     }
@@ -193,6 +214,70 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         }
     }
     Err(e)
+}
+
+/// A flat face whose neighbours all stand square to it, pushed by d: a slab on the face put on or
+/// cut off. Edges may go then, and other parts of the solid be run into.
+fn by_slab(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
+    let face = &g.faces[f];
+    let Surface::Plane(ax) = &face.surf else { return None };
+    if crate::budget::env_on!("BZK_NO_SLAB") {
+        return None;
+    }
+    let n = if face.rev { mul(ax.z, -1.0) } else { ax.z };
+    let sz = size(g);
+    let ef = edge_faces(g);
+    // The neighbours, each with an edge towards it.
+    let mut sides: Vec<(usize, usize)> = Vec::new();
+    for &(e, _) in face.wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let c = ed.curve.as_ref()?;
+        let &[(a, _), (b, _)] = ef[e].as_slice() else { return None };
+        let q = if a == f { b } else { a };
+        let square = (0..=4).all(|i| {
+            let p = c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 4.0);
+            [0.5, 1.0].iter().all(|k| sdist(&g.faces[q].surf, madd(p, n, k * d)).is_some_and(|x| x.abs() <= 1e-9 * sz.scale))
+        });
+        if q == f || !square {
+            return None;
+        }
+        sides.push((e, q));
+    }
+    let run = || -> R<GBrep> {
+        let mut slab = crate::gcreate::extrude_face(g, f, d)?;
+        // Each face of the slab goes on from one of the solid's: marked by its number.
+        let mut h = g.clone();
+        h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+        for k in 0..slab.faces.len() {
+            let p = on_face(&slab, &slab.faces[k])?;
+            let up = dot(sub(p, ax.o), n);
+            let flat = matches!(&slab.faces[k].surf, Surface::Plane(a) if len(cross(a.z, n)) < 1e-9);
+            slab.faces[k].tag = if flat {
+                f as u32 + 1
+            } else {
+                let foot = madd(p, n, -up);
+                let off = |e: usize| {
+                    let ed = &g.edges[e];
+                    (0..=32).map(|i| dist(foot, ed.curve.as_ref().unwrap().at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 32.0))).fold(f64::INFINITY, f64::min)
+                };
+                let near = sides.iter().filter(|s| sdist(&g.faces[s.1].surf, p).is_some_and(|x| x.abs() <= 1e-7 * sz.scale)).min_by(|a, b| off(a.0).total_cmp(&off(b.0)));
+                near.map_or(0, |s| s.1 as u32 + 1)
+            };
+        }
+        let op = if d > 0.0 { crate::gbool::BoolOp::Fuse } else { crate::gbool::BoolOp::Cut };
+        let mut h = crate::gbool::boolean(&h, &slab, op)?;
+        if h.faces.is_empty() {
+            return no("nothing would be left");
+        }
+        let tags: Vec<u32> = h.faces.iter().map(|f| f.tag).collect();
+        h = crate::gunify::unify_where(&h, &|a, b| tags[a] > 0 && tags[a] == tags[b]).0;
+        crate::gunify::edges(&mut h, sz.scale);
+        for f in &mut h.faces {
+            f.tag = if f.tag == 0 { 0 } else { g.faces[f.tag as usize - 1].tag };
+        }
+        Ok(h)
+    };
+    Some(run())
 }
 
 /// The faces moved by d where some of them are rounds that this uses up: the edges below them
