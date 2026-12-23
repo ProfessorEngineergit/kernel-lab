@@ -380,7 +380,7 @@ pub fn tessellate(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
 /// As `tessellate`; where the boundary's sampling is too coarse for a narrow face, its edges are
 /// sampled more densely, as for the mesh for display.
 pub fn tessellate_dense(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    tessellate(b, defl, ang).or_else(|e| if e.contains("crosses itself") && dense_on() { tessellate_display(b, defl, ang) } else { Err(e) })
+    tessellate(b, defl, ang).or_else(|e| if e.contains("crosses itself") && dense_on() { mesh_dense(b, defl, ang, Output::Plain, f64::INFINITY, None, true) } else { Err(e) })
 }
 
 fn dense_on() -> bool {
@@ -483,6 +483,11 @@ fn grid_shift() -> bool {
 }
 
 fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
+    mesh_dense(b, defl, ang, output, maxlen, region, output != Output::Plain)
+}
+
+/// With `dense`, a boundary that crosses itself is sampled more densely.
+fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, dense: bool) -> Result<Mesh, String> {
     // A face whose sampled boundary crosses itself in its parameter plane (a coarse sampling of
     // nearby edges): its edges are sampled 4 times as densely and the mesh is made again (at most
     // three times); other faces keep their sampling. Only for the labelled meshes of booleans: a
@@ -490,10 +495,12 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Opt
     // that OCCT meshes non-manifold at the checker's deflection (results.md, r34).
     let mut mult = vec![1u32; b.edges.len()];
     let mut tries = 0;
+    // Spikes of a face's boundary to turn the right way round, for display only.
+    let mut spikes = vec![0u8; b.faces.len()];
     loop {
         let mut bad: Option<usize> = None;
-        match mesh_once(b, defl, ang, output, maxlen, region, &mult, &mut bad) {
-            Err(e) if output != Output::Plain && tries < 3 && bad.is_some() && edge_retry() => {
+        match mesh_once(b, defl, ang, output, maxlen, region, &mult, &spikes, &mut bad) {
+            Err(e) if dense && tries < 3 && bad.is_some() && edge_retry() => {
                 for &(ei, _) in b.faces[bad.unwrap()].wires.iter().flatten() {
                     mult[ei] *= 4;
                 }
@@ -502,12 +509,65 @@ fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Opt
                     eprintln!("tess retry {tries}: {e} (face {})", bad.unwrap());
                 }
             }
+            // Reached only when sampling the edges more densely did not help: their sampling is as before then.
+            Err(_) if dense && output != Output::Labeled && bad.is_some_and(|f| spikes[f] < 3) => {
+                let f = bad.unwrap();
+                spikes[f] += 1;
+                b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = 1);
+            }
             r => return r,
         }
     }
 }
 
 /// For debugging: which chords of a face's boundary cross.
+/// Turns the first spike that lies inside out the right way round: where a boundary runs past a corner and
+/// back beside itself, its two sides may cross in the parameter plane by less than the edges are exact, and no
+/// triangulation has them both. The points of the spike are mirrored at its axis, in the parameter
+/// plane only (the mesh keeps the points of the edges), if none moves by more than `tol` on the
+/// surface. False if there is no such spike.
+fn unfold(surf: &Surface, polys: &mut [Vec<(P2, u32)>], tol: f64) -> bool {
+    let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for p in polys.iter_mut() {
+        let n = p.len();
+        let at = |p: &[(P2, u32)], k: usize| p[k % n].0;
+        for i in 0..n {
+            // Short spikes only: the search stays linear in the boundary.
+            for j in i + 2..i + 24.min(n - 1) {
+                let (a, b, c, d) = (at(p, i), at(p, i + 1), at(p, j), at(p, j + 1));
+                let (s, t) = (side(c, d, a), side(c, d, b));
+                if !(s * t < 0.0 && side(a, b, c) * side(a, b, d) < 0.0) {
+                    continue;
+                }
+                let w = s / (s - t);
+                let x = [a[0] + w * (b[0] - a[0]), a[1] + w * (b[1] - a[1])];
+                let far = |k: &usize| { let q = at(p, *k); (q[0] - x[0]).hypot(q[1] - x[1]) };
+                let Some(tip) = (i + 1..=j).max_by(|k, l| far(k).total_cmp(&far(l))) else { continue };
+                let q = at(p, tip);
+                let (e, l2) = ([q[0] - x[0], q[1] - x[1]], (q[0] - x[0]).powi(2) + (q[1] - x[1]).powi(2));
+                if l2 == 0.0 {
+                    continue;
+                }
+                let mirrored: Vec<P2> = (i + 1..=j).map(|k| {
+                    let r = at(p, k);
+                    let o = [r[0] - x[0], r[1] - x[1]];
+                    let f = 2.0 * (o[0] * e[0] + o[1] * e[1]) / l2;
+                    [x[0] + f * e[0] - o[0], x[1] + f * e[1] - o[1]]
+                }).collect();
+                let near = |(k, m): (usize, &P2)| { let r = at(p, i + 1 + k); dist(surf.at(r[0], r[1]), surf.at(m[0], m[1])) <= tol };
+                if !mirrored.iter().enumerate().all(near) {
+                    continue;
+                }
+                for (k, m) in mirrored.into_iter().enumerate() {
+                    p[(i + 1 + k) % n].0 = m;
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn print_crossings(polys: &[Vec<(P2, u32)>], fi: usize) {
     let segs: Vec<(P2, P2)> = polys.iter().flat_map(|p| (0..p.len()).map(move |i| (p[i].0, p[(i + 1) % p.len()].0))).collect();
     let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -751,7 +811,7 @@ fn ellipse_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], bad: &mut Option<usize>) -> Result<Mesh, String> {
+fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], spikes: &[u8], bad: &mut Option<usize>) -> Result<Mesh, String> {
     let labels = output != Output::Plain;
     let mut m = Mesh::default();
     m.pos.extend(b.verts.iter().map(|v| v.p));
@@ -957,6 +1017,12 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         }
         if polys.is_empty() {
             continue;
+        }
+        for _ in 0..spikes[fi] {
+            if !unfold(surf, &mut polys, defl) {
+                *bad = None;
+                return Err("tessellate: boundary crosses itself in parameter space".into());
+            }
         }
         if output == Output::Display && spots.is_empty() && polys.len() == 1
             && display_disc(&mut m, b, &polys[0], fi)
@@ -1657,4 +1723,27 @@ mod ear_tests {
         assert_eq!(m.idx, vec![0, 1, 2, 1, 0, 3, 0, 2, 3, 1, 3, 2]);
         assert_eq!(m.tri_face, vec![0, 1, 2, 3]);
     }
+}
+
+#[test]
+fn a_spike_that_lies_inside_out_is_turned() {
+    let plane = Surface::Plane(Ax { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] });
+    // A square whose bottom side runs past the corner (1, 0) to (2, 0) and comes back a hair on the wrong side.
+    let ring = |w: f64| -> Vec<(P2, u32)> {
+        [[0.0, 0.0], [0.9, 0.0], [2.0, w], [2.0, -w], [1.0, 0.001], [1.0, 1.0], [0.0, 1.0]].iter().enumerate().map(|(i, &p)| (p, i as u32)).collect()
+    };
+    let cross = |p: &[(P2, u32)]| {
+        let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let q = |k: usize| p[k % p.len()].0;
+        (0..p.len()).any(|i| (0..i).any(|j| side(q(i), q(i + 1), q(j)) * side(q(i), q(i + 1), q(j + 1)) < 0.0 && side(q(j), q(j + 1), q(i)) * side(q(j), q(j + 1), q(i + 1)) < 0.0))
+    };
+    let mut p = vec![ring(1e-3)];
+    assert!(cross(&p[0]));
+    assert!(unfold(&plane, &mut p, 0.05));
+    assert!(!cross(&p[0]));
+    // Wider than the tolerance: left alone.
+    let mut p = vec![ring(0.3)];
+    let before: Vec<P2> = p[0].iter().map(|x| x.0).collect();
+    assert!(!unfold(&plane, &mut p, 0.05));
+    assert_eq!(before, p[0].iter().map(|x| x.0).collect::<Vec<_>>());
 }
