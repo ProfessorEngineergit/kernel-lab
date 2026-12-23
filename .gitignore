@@ -19,3 +19,4 @@ bench/tools/shellcontact
 bench/cases/*-parts/
 bench/tools/reproj
 bench/tools/fixvol
+bezier-adapter/native/bzk-glue/target/

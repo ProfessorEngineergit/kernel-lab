@@ -1,10 +1,17 @@
 diff --git a/packages/kernel/src/occt-kernel.ts b/packages/kernel/src/occt-kernel.ts
-index bb8486e..925f317 100644
+index bb8486e..f574266 100644
 --- a/packages/kernel/src/occt-kernel.ts
 +++ b/packages/kernel/src/occt-kernel.ts
-@@ -929,7 +929,34 @@ export async function createOcctKernel(
+@@ -928,8 +928,41 @@ export async function createOcctKernel(
+     stream?: (piece: MeshPiece) => void;
    } = {},
  ): Promise<GeometryKernel> {
++  if (process.env.KERNEL === 'bzk') {
++    const { readFileSync } = (process as any).getBuiltinModule('node:fs');
++    const { createBzkKernel } = await import('./bzk/bzk-kernel.js');
++    const k = await createBzkKernel(readFileSync(process.env.BZK_GLUE as string));
++    return process.env.KERNEL_REC ? recorded(k) : k;
++  }
    const occt = await loadOcct(options);
 -  return new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
 +  const made = new OcctGeometryKernel(occt, options.store, options.alive, options.stream);

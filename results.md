@@ -5125,3 +5125,11 @@ place is measured by them directly: this is the acceptance test for the drop-in.
 measureFaces 673, extrude 596, describeFaces 557, partition 438, tessellate 427, extractEdges 273, solidFaceGroups 260, massProperties 233,
 revolve 192, cut 127, fuse 62, importStep 55, fillet 39, chamfer 20, resizeCylinder 18, moveParts 15. Of OCCT's time cuts take 62 s, meshes 7.7 s,
 mass properties 6.4 s, intersections 4.5 s.
+
+### 2026-12-23: Bezier's own tests with bzk alone, first run
+
+The adapter and the bridge from codex/kern (4e02d78) are in `bezier-adapter/`, built against the kernel of this branch. `bench/bezier/test.sh <checkout>`
+runs Bezier's suite (public main 784182a) with bzk in place of OCCT, nothing behind it: **1718 of 1923 pass, 205 fail** (OCCT: all). By cause:
+74 revolving anything but a rectangle along the axis (all screws), 35 functions of a newer Bezier the adapter expects (visitStepSolids, motionOf,
+drawingBasis, partForFaces), 12 lofts and sweeps beyond two circles or a straight spine, 9 washers with four solids, the rest one to eight each.
+The bridge has its own narrow revolve, loft and sweep; the kernel's general ones (`gcreate`) are not wired yet.

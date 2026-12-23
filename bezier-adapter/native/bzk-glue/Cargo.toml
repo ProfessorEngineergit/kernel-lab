@@ -1,0 +1,19 @@
+# Bridge between the bzk kernel and Bezier's Kernel interface. Local branch only: it builds against
+# the kernel in this repository (in a Bezier checkout: ../../../bzk-bezier/kernel).
+[package]
+name = "bzk-glue"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bzk = { path = "../../../kernel" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[workspace]
