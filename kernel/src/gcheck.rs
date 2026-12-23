@@ -192,6 +192,8 @@ pub(crate) enum Closure {
     Import,
     /// With its poor edges recomputed: what is still open is where the file's own faces miss each other.
     Healed,
+    /// A result of this kernel, that was judged when it was made.
+    Own,
     Split,
 }
 
@@ -202,7 +204,7 @@ pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<P3, String> {
         total = add(total, area);
         if exceeds && closure_error(g, shell, 128, mode).1 {
             let op = match mode {
-                Closure::Import | Closure::Healed => "STEP",
+                Closure::Import | Closure::Healed | Closure::Own => "STEP",
                 Closure::Split => "split",
             };
             return Err(format!("{op}: shell closure exceeds tolerance"));
@@ -323,7 +325,7 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
     }
     let [x, y, z] = sub(hi, lo);
     let shift = match mode {
-        Closure::Import | Closure::Healed => len(area) * dist(lo, hi),
+        Closure::Import | Closure::Healed | Closure::Own => len(area) * dist(lo, hi),
         // A thin slice can have a very large diagonal relative to its
         // thickness. Use the actual worst corner of its box, rather than
         // a reference point outside the box along the area vector.
@@ -333,6 +335,7 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
     // here only what is open by much more is refused.
     let limit = match mode {
         Closure::Import => 6e-6,
+        Closure::Own => 2e-4,
         Closure::Healed | Closure::Split => 2e-5,
     };
     if std::env::var_os("BZK_DEBUG_HEAL").is_some() && shift > 1e-7 * x * y * z {

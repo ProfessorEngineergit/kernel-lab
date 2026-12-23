@@ -2715,6 +2715,8 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
     // Events at the crossings of boundaries in contact planes, made when a curve ends there.
     let mut xev: Vec<Option<usize>> = vec![None; copl.as_ref().map_or(0, |c| c.cv.len())];
     let mut evs: Vec<XEv> = Vec::new();
+    // Those where an edge only touches the face: a curve goes through there or stays away.
+    let mut grazed: std::collections::HashSet<usize> = Default::default();
     // Events of an edge against a face of the other solid, computed once.
     let mut ev_of: crate::fxhash::FxMap<(u8, usize, usize), Vec<usize>> = Default::default();
     let mut hulls: crate::fxhash::FxMap<(u8, usize), Option<crate::gfree::Hull>> = Default::default();
@@ -3448,6 +3450,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             return None;
                         };
                         let mut roots = roots;
+                        let mut grazes: Vec<f64> = Vec::new();
                         // Touches: refused unless clearly outside the other face.
                         for t in TOUCH_T.with(|x| x.borrow().clone()) {
                             let p = c.at(t);
@@ -3484,6 +3487,12 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                 eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl, None)).collect::<Vec<_>>()), osurf, c);
                             }
                             if cls.map(|r| r.0) != Some(false) {
+                                // Inside the face it is a point of both edge and section.
+                                if cls.map(|r| r.0) == Some(true) && crate::budget::env_on!("BZK_TOUCH_EVENT") {
+                                    roots.push(t);
+                                    grazes.push(t);
+                                    continue;
+                                }
                                 return dbg("an edge touches the other surface");
                             }
                         }
@@ -3527,6 +3536,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             if inside {
                                 evs.push(XEv { p, side: s, edge: e, t, face: of, uv });
                                 list.push(evs.len() - 1);
+                                if grazes.contains(&t) {
+                                    grazed.insert(evs.len() - 1);
+                                }
                             }
                         }
                     }
@@ -3894,7 +3906,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     }
                 }
             }
-            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
+            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else if grazed.contains(&list[i].1) { used[i] == 1 } else { used[i] != want(list[i].1) }) {
                 if crate::budget::debug_on() {
                     eprintln!("unpaired surfaces: {sa:?} {sb:?}; comp uv a {:?} b {:?}", c.pts.iter().map(|x| x.1).collect::<Vec<_>>(), c.pts.iter().map(|x| x.2).collect::<Vec<_>>());
                     if crate::budget::env_on!("BZK_DEBUG_POLY") {
@@ -4086,7 +4098,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
             // a crossing of one edge has the curve inside both faces on exactly one side, and an
             // open curve is outside beyond its first and last crossing.
             if alternate_on() && known.iter().any(|x| x.is_none()) {
-                let one = |i: usize| { let k = list[i].1; evs[k].side < 2 && want(k) == 1 };
+                let one = |i: usize| { let k = list[i].1; evs[k].side < 2 && want(k) == 1 && !grazed.contains(&k) };
                 for _ in 0..m {
                     for i in 0..m {
                         if known[i].is_some() {
@@ -4124,7 +4136,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     arcs.push(XArc { fa, fb, curve: c.clone(), t0, t1, ends: Some((k0, k1)), samples, hint });
                 }
             }
-            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else { used[i] != want(list[i].1) }) {
+            if (0..n).any(|i| if evs[list[i].1].side == 3 { used[i] > 1 } else if grazed.contains(&list[i].1) { used[i] == 1 } else { used[i] != want(list[i].1) }) {
                 if crate::budget::debug_on() {
                     eprintln!("pair {fa} {fb} ({:?} / {:?}) curve {c:?}", std::mem::discriminant(sa), std::mem::discriminant(sb));
                     for (i, &(t, k)) in list.iter().enumerate() {

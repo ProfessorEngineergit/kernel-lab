@@ -3,6 +3,7 @@
 #   tools/brepcheck out.brep   (BRepCheck per subshape)
 #   tools/badface out.brep     (invalid faces, their edges and edge status)
 #   tools/shells out.brep 1    (solids, shells, faces with area and centre)
+#   tools/picks out.brep  (edges and faces to pick from, for tools/fuzz/history_fuzz.py)
 #   tools/meshedges out.brep [defl] [ang]  (BRepMesh edges not shared by two triangles)
 #   tools/meshretry in.brep defl out.bin  (BRepMesh, rotating wire starts of faces it skips; checker)
 #   tools/tightvol a.step b.brep ...  (volume, tight integration; used by the checker)
@@ -29,3 +30,4 @@ g++ -w -O1 -std=c++17 voidclass.cpp -I/usr/include/opencascade $L -o voidclass |
 g++ -w -O1 -std=c++17 polewire.cpp -I/usr/include/opencascade $L -o polewire || exit 1
 g++ -w -O1 -std=c++17 wirexing.cpp -I/usr/include/opencascade $L -lTKShHealing -o wirexing || exit 1
 g++ -w -O1 -std=c++17 refspread.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o refspread || exit 1
+g++ -w -O1 -std=c++17 picks.cpp -I/usr/include/opencascade $L -o picks || exit 1

@@ -43,6 +43,8 @@ struct Imp<'a> {
     tol: f64,
     /// Edges were recomputed from the faces.
     healed: bool,
+    /// Read at last as a result of this kernel.
+    own: bool,
     /// Edges that end beside each other on a face are joined there.
     joined: bool,
     /// The file's own seam on the face at hand: across which parameter, and where.
@@ -78,7 +80,7 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 impl<'a> Imp<'a> {
     fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
         Self {
-            f, len, ang, tol, healed: false, joined: false, seam: None, b: GBrep::default(),
+            f, len, ang, tol, healed: false, own: false, joined: false, seam: None, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
             pcs: FxMap::default(), vuv: FxMap::default(),
             near: Vec::new(), sides: FxMap::default(), corners: FxMap::default(),
@@ -1909,6 +1911,13 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
     if let (Err(x), true) = (&healed, std::env::var_os("BZK_DEBUG_HEAL").is_some()) {
         eprintln!("heal: refused: {x}");
     }
+    // A part of a solid is smaller than the solid whose gaps it shares: a result of this kernel is
+    // not refused for them once it has been written.
+    if healed.is_err() && file.own && e.contains("shell closure") && std::env::var_os("BZK_NO_OWN_FILE").is_none() {
+        let mut im = Imp::new(file, len, ang, tol);
+        im.own = true;
+        return once(im, false).map_err(|_| e);
+    }
     if healed.is_ok() || !e.contains("not closed in parameter space") || std::env::var_os("BZK_NO_JOIN").is_some() {
         return healed.map_err(|_| e);
     }
@@ -2289,11 +2298,7 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
         crate::gfillet::compact(&mut im.b);
     }
     let mode = if im.healed { crate::gcheck::Closure::Healed } else { crate::gcheck::Closure::Import };
-    // A part of a solid is smaller than the solid whose gaps it shares: a result of this kernel is
-    // not refused for them once it has been written.
-    if !im.f.own || std::env::var_os("BZK_NO_OWN_FILE").is_some() {
-        crate::gcheck::check_closure(&im.b, mode)?;
-    }
+    crate::gcheck::check_closure(&im.b, if im.own { crate::gcheck::Closure::Own } else { mode })?;
     Ok(im.b)
 }
 

@@ -520,6 +520,20 @@ fn split_poly(a: &Solid, o: P3, n: P3) -> Result<Solid, Fail> {
 }
 
 fn run_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
+    // As the app's bridge does: every solid is a general B-rep from the start.
+    if std::env::var_os("BZK_APP").is_some() {
+        let mut t = Tok { it: line.split_whitespace() };
+        match t.word()? {
+            "extrude" | "revolve" | "loft" | "sweep" => return create(line),
+            "cylinder" => return known_step(&format!("g{line}"), shapes),
+            "box" => {
+                let (a, b) = (t.p3()?, t.p3()?);
+                let l = std::array::from_fn(|k| b[k] - a[k]);
+                return Ok(Shape::G(bzk::gprim::box_brep(a, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], l)));
+            }
+            _ => {}
+        }
+    }
     let r = known_step(line, shapes);
     // What the prisms and solids of revolution do not cover, or cannot trace: general solids.
     let open = match &r { Err(Fail::Unsupported(_)) => true, Err(Fail::Error(e)) => e.starts_with("2d:"), _ => false };
@@ -742,11 +756,17 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         "mirror" => {
             let a = s(t.int()?)?;
             let (o, n) = (t.p3()?, unit(t.p3()?));
+            if let Shape::G(g) = a {
+                return bzk::gmirror::mirror(g, o, n).map(Shape::G).map_err(Fail::Unsupported);
+            }
             transform(a, &|p| p.map(|q| sub(q, mul(n, 2.0 * dot(sub(q, o), n))), true), &|p| Some(p.mirrored(o, n)), &|l| Some(l.mirrored(o, n)))
         }
         "scale" => {
             let a = s(t.int()?)?;
             let (c, f) = (t.p3()?, t.num()?);
+            if let Shape::G(g) = a {
+                return bzk::gmirror::scale(g, c, [f; 3]).map(Shape::G).map_err(Fail::Unsupported);
+            }
             transform(a, &|p| p.map(|q| add(c, mul(sub(q, c), f)), f < 0.0), &|p| p.scaled(c, f), &|l| l.scaled(c, f))
         }
         "split" => {

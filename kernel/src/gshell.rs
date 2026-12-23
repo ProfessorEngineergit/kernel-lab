@@ -1673,10 +1673,55 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
         }
         parts.push(part);
     }
+    // Between two opened faces the hollow comes out over their common edge: of it only the parts
+    // beside the hollow are left, and neither rim goes on along the middle.
+    let mut between: Vec<usize> = Vec::new();
+    for (e, ed) in g.edges.iter().enumerate() {
+        if ef[e].len() != 2 || ef[e][0].0 == ef[e][1].0 || !ef[e].iter().all(|u| is_open(u.0)) || std::env::var_os("BZK_NO_SHELL_MOUTH").is_some() {
+            continue;
+        }
+        let c = ed.curve.as_ref().unwrap();
+        let ie = &ig.edges[e];
+        let ends = [(ed.v0, ed.t0, ie.v0), (ed.v1, ed.t1, ie.v1)];
+        let mut part = [None; 2];
+        let mut at = [0.0; 2];
+        for i in 0..2 {
+            let (v, t, w) = ends[i];
+            let p = ig.verts[w].p;
+            let near = margin.max(g.verts[v].tol);
+            at[i] = if dist(p, g.verts[v].p) <= near { t } else { c.project(p, Some(t)) };
+            if dist(c.at(at[i]), p) > 100.0 * tol + ed.tol {
+                return Err("shell: the opening leaves the edge between two opened faces".into());
+            }
+            if at[i] == t {
+                for e in out.edges.iter_mut() {
+                    for x in [&mut e.v0, &mut e.v1] {
+                        if *x == w + nvg {
+                            *x = v;
+                        }
+                    }
+                }
+                continue;
+            }
+            let (v0, v1, t0, t1) = if i == 0 { (v, w + nvg, t, at[0]) } else { (w + nvg, v, at[1], t) };
+            if t1 <= t0 {
+                return Err("shell: the opening goes past the edge between two opened faces".into());
+            }
+            out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new(), ..ed.clone() });
+            part[i] = Some(out.edges.len() - 1);
+        }
+        if at[1] <= at[0] {
+            return Err("shell: nothing is open between two opened faces".into());
+        }
+        between.push(e);
+        parts.push(part);
+    }
     // Rims: the opened face of g with the offset's outer wire as a hole, and per hole of the
     // opened face a ring between the offset's hole (outer) and the face's own hole.
     // (edge, face of g or offset) -> rim face, for the parameter curves.
     let mut rim_of: Vec<(usize, usize)> = Vec::new();
+    // Rim faces in several parts, with their opened face.
+    let mut rim_on: Vec<(usize, usize)> = Vec::new();
     for &fo in open {
         let f = &g.faces[fo];
         let fi = &ig.faces[fo];
@@ -1685,7 +1730,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
         }
         let rev_wire = |w: &Vec<(usize, bool)>| -> Vec<(usize, bool)> { w.iter().rev().map(|&(e, fw)| (e + neg, !fw)).collect() };
         // The outer wire: counter-clockwise in parameter space (not always stored first).
-        let ribbon_at = |e: usize| ribbons.iter().position(|r| r.e == e && r.o == fo);
+        let ribbon_at = |e: usize| ribbons.iter().position(|r| r.e == e && r.o == fo).or_else(|| Some(ribbons.len() + between.iter().position(|&x| x == e)?));
         let whole = |k: usize| !f.wires[k].iter().any(|u| ribbon_at(u.0).is_some());
         // A wire with ribbons leaves a rim along each run of the edges between them.
         for k in (0..f.wires.len()).filter(|&k| !whole(k)) {
@@ -1720,6 +1765,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
                 for &(e, _) in &rim.wires[0] {
                     rim_of.push((e, ri));
                 }
+                rim_on.push((ri, fo));
                 out.faces.push(rim);
             }
         }
@@ -1790,6 +1836,15 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             }
             if *f == rb.k {
                 out.edges[top + neg].pcs.push((gmap[rb.k], pc.clone(), pc2.clone()));
+            }
+        }
+    }
+    for (&x, part) in between.iter().zip(&parts[ribbons.len()..]) {
+        for (f, pc, pc2) in &g.edges[x].pcs {
+            for &e in part.iter().flatten() {
+                if let Some(&(_, to)) = rim_of.iter().find(|x| x.0 == e && rim_on.contains(&(x.1, *f))) {
+                    out.edges[e].pcs.push((to, pc.clone(), pc2.clone()));
+                }
             }
         }
     }
