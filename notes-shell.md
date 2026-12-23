@@ -87,3 +87,4 @@ ordinary way leaves the moved cone pointed, the new one rounds it with radius t.
   than t, which the clearance check rightly refused. Taken out again.
 - The file is not read at all: 0785, 2293, 2326, 2710, 3475, 4058, dev2 0790, 1042, 2146, 2834, 2928,
   3691, 3911.
+- NIST models: ctc_01, ctc_03, ftc_06, ftc_07, ftc_08, ftc_10. Not looked at for the new way.
