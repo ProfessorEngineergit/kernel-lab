@@ -6,7 +6,7 @@
 //! through more; one wall per piece.
 
 use super::build::*;
-use super::check::{finish, Expect};
+use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::sweep::push_wall;
 use super::track::{knit, knots, needs, spans, spline, surface};
@@ -75,7 +75,7 @@ pub fn loft(profiles: &[Profile], ruled: bool) -> Result<GBrep, String> {
         }
     };
     let g = assemble(&[vec![strip]], Some(caps))?;
-    finish(g, Expect { volume: None, apart: false })
+    finish(g, Expect { volume: None, apart: false, off: OFF })
 }
 
 /// The rotation that brings the direction a to b the short way.

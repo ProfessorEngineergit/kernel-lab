@@ -5,7 +5,7 @@
 //! before the corner and the one behind it have the same section.
 
 use super::build::*;
-use super::check::{finish, Expect};
+use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::track::Track;
 use super::turn::{self, on_track, Axis, Step};
@@ -14,6 +14,8 @@ use crate::gbrep::GBrep;
 use crate::geom::*;
 use std::f64::consts::PI;
 
+/// How far a line's end may lie from the section of the curve it meets.
+const SLANT: f64 = 1e-5;
 const SHARP: &str = "sweep: the path bends more sharply than the outline's reach";
 
 /// The outline pushed by the vector v.
@@ -37,7 +39,7 @@ pub(crate) fn straight(s: &Outline, v: P3) -> R<GBrep> {
     }
     let start = Ax { o: s.ax.o, z: mul(s.ax.z, -1.0), x: s.ax.x, y: mul(s.ax.y, -1.0) };
     let g = assemble(&shapes, Some([start, s.ax.moved(&m)]))?;
-    finish(g, Expect { volume: Some(h.abs() * s.moments()[0]), apart: true })
+    finish(g, Expect { volume: Some(h.abs() * s.moments()[0]), apart: true, off: OFF })
 }
 
 /// Where the piece, pushed along d, meets the plane through o with normal n: a piece again, and
@@ -300,12 +302,18 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
     };
     let joints = if ring { m } else { m - 1 };
     let mut mitre = vec![false; m];
+    // A line that meets a curve all but smoothly (an arc through a rounded point) ends in the
+    // curve's own section; the line's differs from it by half the angle squared times the reach.
+    let mut slant = vec![false; m];
     for k in 0..joints {
-        if bend(k).abs() * reach > 0.5 * TOL {
-            if !legs[k].p.is_line() || !legs[(k + 1) % m].p.is_line() {
-                return Err("sweep: a corner of the path at a curve".into());
+        let b = bend(k).abs();
+        if b * reach > 0.5 * TOL {
+            match (legs[k].p.is_line(), legs[(k + 1) % m].p.is_line()) {
+                (true, true) => mitre[k] = true,
+                (false, false) => return Err("sweep: a corner of the path between curves".into()),
+                _ if b * b * reach > 2.0 * SLANT => return Err("sweep: a corner of the path at a curve".into()),
+                _ => slant[k] = true,
             }
-            mitre[k] = true;
         }
     }
     let starts: Vec<Outline> = legs.iter().map(|l| at(l.p.a(), l.a0, &s)).collect();
@@ -314,6 +322,9 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
     let cut = |k: usize| -> (P3, P3) {
         if mitre[k] {
             (legs[k].p.b(), unit(add(legs[k].p.tangents().1, legs[(k + 1) % m].p.tangents().0)))
+        } else if slant[k] && legs[k].p.is_line() {
+            let q = &starts[(k + 1) % m].ax;
+            (q.o, q.z)
         } else {
             (ends[k].ax.o, ends[k].ax.z)
         }
@@ -333,7 +344,7 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
             // The section at the start: a mitre's when the path closes in one.
             let flat = |p: &Vec<Piece>| (p.clone(), vec![0.0; p.len()]);
             let project = |b: &[Piece], d: P3, c: (P3, P3)| -> R<(Vec<Piece>, Vec<f64>)> { Ok(b.iter().map(|p| onto(p, d, c.0, c.1)).collect::<R<Vec<_>>>()?.into_iter().unzip()) };
-            let first = if ring && mitre[m - 1] { project(&lp(&starts, 0), legs[0].p.tangents().0, cut(m - 1))? } else { flat(&lp(&starts, 0)) };
+            let first = if ring && (mitre[m - 1] || slant[m - 1] && legs[0].p.is_line()) { project(&lp(&starts, 0), legs[0].p.tangents().0, cut(m - 1))? } else { flat(&lp(&starts, 0)) };
             let mut strip = Strip { sec: vec![first.0.clone()], ..Default::default() };
             for k in 0..m {
                 let base = lp(&starts, k);
@@ -341,8 +352,8 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
                 let last = ring && k + 1 == m;
                 let (rails, walls, end) = match &l.p.c {
                     Curve::Line { d, .. } => {
-                        let before = if k == 0 { first.clone() } else if mitre[k - 1] { project(&base, *d, cut(k - 1))? } else { flat(&base) };
-                        let after = if mitre[k] { project(&base, *d, cut(k))? } else { flat(&lp(&ends, k)) };
+                        let before = if k == 0 { first.clone() } else if mitre[k - 1] || slant[k - 1] { project(&base, *d, cut(k - 1))? } else { flat(&base) };
+                        let after = if mitre[k] || slant[k] { project(&base, *d, cut(k))? } else { flat(&lp(&ends, k)) };
                         let (r, w) = pushed(&base, &before.0, &after.0, &before.1, &after.1, *d)?;
                         (r, w, after.0)
                     }
@@ -361,6 +372,8 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
                         (r, w, lp(&ends, k))
                     }
                 };
+                // The section shared with a curve is the curve's.
+                let end = if slant[k] && l.p.is_line() { lp(&starts, (k + 1) % m) } else { end };
                 strip.rail.push(rails);
                 strip.wall.push(walls);
                 if !last {
@@ -388,8 +401,12 @@ pub fn sweep(profile: &Profile, path: &Profile) -> Result<GBrep, String> {
         if mitre[k] && (ring || k + 1 < m) {
             v -= nx * 2.0 * b * (0.5 * bend(k)).tan();
         }
+        if slant[k] {
+            v -= nx * b * bend(k).tan();
+        }
     }
-    finish(g, Expect { volume: Some(area * v), apart: false })
+    let off = if slant.iter().any(|x| *x) { 2.0 * SLANT } else { OFF };
+    finish(g, Expect { volume: Some(area * v), apart: false, off })
 }
 
 impl Piece {

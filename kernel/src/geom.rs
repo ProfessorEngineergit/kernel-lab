@@ -183,7 +183,7 @@ impl Knots {
     /// Taylor coefficients at t of the p+1 basis functions nonzero on span s (deg <= 15):
     /// tc[k][r] is the coefficient of (x - t)^k of function s - p + r (derivatives of all orders
     /// up to p by the triangular table of The NURBS Book, algorithm A2.3, divided by k!).
-    fn taylor(&self, s: usize, t: f64) -> [[f64; 16]; 16] {
+    pub(crate) fn taylor(&self, s: usize, t: f64) -> [[f64; 16]; 16] {
         let p = self.deg;
         let k = &self.k;
         let mut ndu = [[0.0f64; 16]; 16];

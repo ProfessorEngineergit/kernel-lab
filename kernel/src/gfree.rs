@@ -996,6 +996,9 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
     while let Some((x, y)) = stack.pop() {
         work += 1;
         if work > cap {
+            if dbgv {
+                eprintln!("too large: {} x {} pieces, {} branches, at sizes {:e} {:e} {:?} boxes {ba:?} {bb:?} other {:?}", pa.len(), pb.len(), comps.len(), x.size(), y.size(), sa.at(x.mid()[0], x.mid()[1]), if elementary(sa) { sa } else { sb });
+            }
             return dbg("a freeform pair too large to enclose");
         }
         let (rx, ry) = (x.size(), y.size());

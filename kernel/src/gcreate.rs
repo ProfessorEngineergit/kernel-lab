@@ -114,7 +114,7 @@ pub(crate) fn chain(segs: &[Seg2], ax: &Ax) -> R<Vec<Piece>> {
                     if l > TOL && off < 0.01 * TOL && along.windows(2).all(|w| w[1] >= w[0]) {
                         line(q[0], q[3], &mut out);
                     } else {
-                        out.push(Piece { c: seg::cubic(q), t0: 0.0, t1: 1.0 });
+                        out.push(Piece { c: seg::cubic(started(q)), t0: 0.0, t1: 1.0 });
                     }
                 }
             }
@@ -225,6 +225,19 @@ impl Outline {
         let m = self.moments();
         add(self.ax.o, add(mul(self.ax.x, m[1] / m[0]), mul(self.ax.y, m[2] / m[0])))
     }
+}
+
+/// The poles of a cubic that sets off and arrives with some speed: a pole that sits on the end
+/// beside it (an involute drawn from its base circle) goes a tolerance towards the next, which
+/// moves the curve by less than half of that.
+fn started(mut q: [P3; 4]) -> [P3; 4] {
+    for (e, a, b, far) in [(0, 1, 2, 3), (3, 2, 1, 0)] {
+        if dist(q[a], q[e]) < TOL {
+            let to = if dist(q[b], q[e]) > 10.0 * TOL { q[b] } else { q[far] };
+            q[a] = madd(q[e], unit(sub(to, q[e])), TOL);
+        }
+    }
+    q
 }
 
 /// A loop run the other way round.

@@ -5,7 +5,7 @@
 //! corner moves on a straight line; elsewhere on the curve in which the two walls cut each other.
 
 use super::build::*;
-use super::check::{finish, Expect};
+use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::track::{spline, surface, taylor, Track, FIT};
 use super::{Outline, Profile};
@@ -241,7 +241,7 @@ pub fn taper(p: &Profile, d: f64, angle: f64) -> Result<GBrep, String> {
     let start = Ax { o: o.ax.o, z: mul(z, -1.0), x: o.ax.x, y: mul(o.ax.y, -1.0) };
     let m = Motion { pt: &|p| add(p, up), dir: &|d| d };
     let g = assemble(&shapes, Some([start, o.ax.moved(&m)]))?;
-    finish(g, Expect { volume: Some(volume), apart: false })
+    finish(g, Expect { volume: Some(volume), apart: false, off: OFF })
 }
 
 /// Twice the area between the parallel of a piece and the point o, halved: its part of a section.

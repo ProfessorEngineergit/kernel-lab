@@ -1,7 +1,7 @@
 //! An outline turned about an axis, in place or rising (a thread, a spring).
 
 use super::build::*;
-use super::check::{finish, Expect};
+use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::track::Track;
 use super::{Outline, Profile};
@@ -158,7 +158,7 @@ pub(crate) fn turned(s: &Outline, ax: &Axis, ang: f64) -> R<GBrep> {
     let c = [speed(s.ax.o), dot(s.ax.z, cross(ax.z, s.ax.x)), dot(s.ax.z, cross(ax.z, s.ax.y))];
     let v = ang * (c[0] * mo[0] + c[1] * mo[1] + c[2] * mo[2]);
     // Beside the axis a turn takes no point twice.
-    finish(g, Expect { volume: Some(v), apart: true })
+    finish(g, Expect { volume: Some(v), apart: true, off: OFF })
 }
 
 /// The outline brought to run counter-clockwise about the direction it moves in, for a motion
@@ -277,7 +277,7 @@ fn screw(s: Outline, ax: &Axis, ang: f64, rise: f64) -> R<GBrep> {
     let mo = s.moments();
     let speed = |p: P3| dot(s.ax.z, madd(cross(ax.z, sub(p, ax.o)), ax.z, rise));
     let c = [speed(s.ax.o), dot(s.ax.z, cross(ax.z, s.ax.x)), dot(s.ax.z, cross(ax.z, s.ax.y))];
-    finish(g, Expect { volume: Some(ang * (c[0] * mo[0] + c[1] * mo[1] + c[2] * mo[2])), apart: in_plane })
+    finish(g, Expect { volume: Some(ang * (c[0] * mo[0] + c[1] * mo[1] + c[2] * mo[2])), apart: in_plane, off: OFF })
 }
 
 /// One step of a motion on a track, and the track's frame at the outline's first station.

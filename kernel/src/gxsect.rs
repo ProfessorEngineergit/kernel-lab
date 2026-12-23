@@ -203,6 +203,33 @@ fn ssi(sa: &Surface, sb: &Surface, tau: f64) -> Ssi {
             }
             Ssi::Curves(vec![circle(sub(a.o, mul(p.z, d)), p.z, None, (r * r - d * d).sqrt())])
         }
+        // A plane through the apex, not across the axis: two rulings, or none.
+        (Plane(p), Cone(a, r, al)) | (Cone(a, r, al), Plane(p))
+            if dot(p.z, a.z).abs() < 1.0 - 1e-12 && al.abs() > 1e-9 && dot(sub(madd(a.o, a.z, -r / al.tan()), p.o), p.z).abs() < tau && !crate::budget::env_on!("BZK_NO_APEX_LINES") =>
+        {
+            let apex = madd(a.o, a.z, -r / al.tan());
+            let (sn, cs) = al.sin_cos();
+            // The ruling at u runs along z cos + (x cos u + y sin u) sin.
+            let (nx, ny) = (dot(p.z, a.x), dot(p.z, a.y));
+            let k = -dot(p.z, a.z) * cs / (sn * nx.hypot(ny));
+            if (k.abs() - 1.0).abs() < 1e-6 {
+                return Ssi::Unsupported("plane tangent to a cone");
+            }
+            if k.abs() > 1.0 {
+                return Ssi::Curves(vec![]);
+            }
+            let (mid, half) = (ny.atan2(nx), k.acos());
+            Ssi::Curves(
+                [mid - half, mid + half]
+                    .iter()
+                    .map(|u| {
+                        let d = unit(add(mul(a.z, cs), mul(add(mul(a.x, u.cos()), mul(a.y, u.sin())), sn)));
+                        // Based where the ruling is as wide as the cone's own circle.
+                        Curve::Line { p: madd(apex, d, r / sn), d }
+                    })
+                    .collect(),
+            )
+        }
         (Plane(p), Cone(a, _, _)) | (Cone(a, _, _), Plane(p)) | (Plane(p), Torus(a, _, _)) | (Torus(a, _, _), Plane(p)) => {
             let c = dot(p.z, a.z);
             if c.abs() < 1.0 - 1e-12 {
@@ -481,6 +508,8 @@ fn tight_cls() -> bool {
 }
 
 thread_local! {
+    /// Whether an edge's end on the surface is told as a touch (else: refused).
+    static ENDS_TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TOUCH_T: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -688,6 +717,13 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
     // edge against an implicit surface): the band is set by the tolerances of the edge and its
     // vertices, not by a fixed fraction of the size.
     let eband = etol.map(|x| if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(x) } else { 1e3 * tau });
+    // On the surface, but perhaps far from the face: a touch, which counts only inside the face.
+    for (i, j, t) in [(0, 1, t0), (n, n - 1, t1)] {
+        if gs[i].abs() < eband[(i > 0) as usize] && ENDS_TOUCH.with(|x| x.get()) && gs[j].abs() >= eband[(i > 0) as usize] {
+            TOUCH_T.with(|x| x.borrow_mut().push(t));
+            gs[i] = eband[(i > 0) as usize].copysign(gs[j]);
+        }
+    }
     if gs[0].abs() < eband[0] || gs[n].abs() < eband[1] {
         if crate::budget::debug_on() {
             eprintln!("edge end on surface: g {:e} {:e} tau {tau:e} curve {:?} surf {:?}", gs[0], gs[n], c, s);
@@ -2665,6 +2701,8 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
     let mut hulls: crate::fxhash::FxMap<(u8, usize), Option<crate::gfree::Hull>> = Default::default();
     // The enclosing pieces of each face's surface over its parameter box.
     let mut covers: crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>> = Default::default();
+    // The faces' parameter boxes, tight and for tracing.
+    let uvboxes: std::cell::RefCell<crate::fxhash::FxMap<(u8, usize), Option<([f64; 4], [f64; 4])>>> = Default::default();
     let mut arcs: Vec<XArc> = Vec::new();
     for &(fa, fb) in &pairs {
         let mut notches: Vec<Notch> = Vec::new();
@@ -3095,7 +3133,8 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                 let mut enclosed = |covers: &mut crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>>, first: bool| -> Option<Vec<Comp>> {
                     for (s, f, sf) in [(0u8, fa, sa), (1, fb, sb)] {
                         if !covers.contains_key(&(s, f)) {
-                            let c = uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale).map(|(bx, tx)| std::rc::Rc::new(crate::gfree::FaceCover::new(sf, bx, tx)));
+                            let b = *uvboxes.borrow_mut().entry((s, f)).or_insert_with(|| uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale));
+                            let c = b.map(|(bx, tx)| std::rc::Rc::new(crate::gfree::FaceCover::new(sf, bx, tx)));
                             covers.insert((s, f), c);
                         }
                     }
@@ -3106,6 +3145,23 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     }
                     Some(cs)
                 };
+                // A spline surface straight in one direction against a plane or quadric.
+                if ruled_cs.is_none() && !crate::budget::env_on!("BZK_NO_RULED_FREE") {
+                    for (s, f, sf, os) in [(0u8, fa, sa, sb), (1, fb, sb, sa)] {
+                        if crate::gruled::straight_way(sf).is_none() {
+                            continue;
+                        }
+                        let b = *uvboxes.borrow_mut().entry((s, f)).or_insert_with(|| uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale));
+                        let Some((_, tx)) = b else { continue };
+                        if let Some(mut cs) = crate::gruled::ruled_free_ssi(sf, os, tx, scale) {
+                            if s == 1 {
+                                cs.iter_mut().flat_map(|c| &mut c.pts).for_each(|x| std::mem::swap(&mut x.1, &mut x.2));
+                            }
+                            ruled_cs = Some(cs);
+                            break;
+                        }
+                    }
+                }
                 let tried = ruled_cs.is_none() && crate::gfree::hull_ssi_on() && hull_first_on();
                 if tried {
                     ruled_cs = enclosed(&mut covers, true);
@@ -3354,7 +3410,10 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             }
                             if same_side_on() && (lo > 10.0 * tau || hi < -10.0 * tau) { 0.0 } else { vtol }
                         });
-                        let Some(roots) = edge_roots(c, ed.t0, ed.t1, osurf, tau, scale, cover.as_deref(), hull, vtol) else {
+                        ENDS_TOUCH.with(|x| x.set(copl.is_none() && !crate::budget::env_on!("BZK_NO_ENDS_TOUCH")));
+                        let roots = edge_roots(c, ed.t0, ed.t1, osurf, tau, scale, cover.as_deref(), hull, vtol);
+                        ENDS_TOUCH.with(|x| x.set(false));
+                        let Some(roots) = roots else {
                             if crate::budget::debug_on() {
                                 eprintln!("edge roots refused: side {s} edge {e} {:?} [{} {}] face {of} {:?}", c, ed.t0, ed.t1, osurf);
                             }
@@ -3431,7 +3490,12 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             // Near the boundary: again on the face's boundary sampled to its own
                             // accuracy; on it within that accuracy refused.
-                            let (inside, uv) = dm.classify(osurf, p, margin).or_else(|| if edge_tight_on() { dm.classify_tight(osurf, p, scale) } else { None }).or_else(|| dbg("an edge crosses near the boundary of a face"))?;
+                            let (inside, uv) = dm.classify(osurf, p, margin).or_else(|| if edge_tight_on() { dm.classify_tight(osurf, p, scale) } else { None }).or_else(|| {
+                                if crate::budget::debug_on() {
+                                    eprintln!("near boundary: side {s} edge {e} ({:?} {}..{}) t {t} at {p:?} face {of} {osurf:?} tol {:e}", c, solids[s as usize].edges[e].t0, solids[s as usize].edges[e].t1, solids[s as usize].edges[e].tol);
+                                }
+                                dbg("an edge crosses near the boundary of a face")
+                            })?;
                             if inside {
                                 evs.push(XEv { p, side: s, edge: e, t, face: of, uv });
                                 list.push(evs.len() - 1);
@@ -3451,11 +3515,12 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
         // A line's base point taken next to the faces (a line from a surface frame far away
         // carries parameters of 5e5 into the result's edges).
         let curves: Vec<Curve> = if rebase_on() {
-            let c0 = mul(add(boxes[0][fa].0, boxes[0][fa].1), 0.5);
+            // (A cone's face through its apex can have an unbounded box.)
+            let c0 = [&boxes[0][fa], &boxes[1][fb]].iter().map(|b| mul(add(b.0, b.1), 0.5)).find(|c| c.iter().all(|x| x.is_finite()));
             curves
                 .into_iter()
                 .map(|c| match c {
-                    Curve::Line { p, d } => Curve::Line { p: add(p, mul(d, dot(sub(c0, p), d))), d },
+                    Curve::Line { p, d } => Curve::Line { p: c0.map_or(p, |c0| add(p, mul(d, dot(sub(c0, p), d)))), d },
                     c => c,
                 })
                 .collect()
@@ -3766,9 +3831,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     // Traced on past a spline surface's border: outside the face, also where the
                     // surface continued lies over the face itself (the next turn of a thread).
                     let past = |s: u8, f: usize, sf: &Surface, uv: P2| {
-                        matches!(sf, Surface::Nurbs(_)) && covers.get(&(s, f)).and_then(|c| c.as_ref()).is_some_and(|c| {
-                            let w = [1e-3 * (c.b[2] - c.b[0]), 1e-3 * (c.b[3] - c.b[1])];
-                            (0..2).any(|d| [sf.uperiod(), sf.vperiod()][d].is_none() && (uv[d] < c.b[d] - w[d] || uv[d] > c.b[d + 2] + w[d]))
+                        matches!(sf, Surface::Nurbs(_)) && uvboxes.borrow().get(&(s, f)).and_then(|c| c.as_ref()).is_some_and(|(b, _)| {
+                            let w = [1e-3 * (b[2] - b[0]), 1e-3 * (b[3] - b[1])];
+                            (0..2).any(|d| [sf.uperiod(), sf.vperiod()][d].is_none() && (uv[d] < b[d] - w[d] || uv[d] > b[d + 2] + w[d]))
                         })
                     };
                     let e = at(se)?;
@@ -3793,7 +3858,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                 }
                             }
                             eprintln!("  end params {:?} asked {ta}..{tb} crossings {:?}", at(se).map(|x| (x.1, x.2)), list.iter().map(|&(t, k)| (t, evs[k].side, evs[k].edge, evs[k].p, at(t).map(|x| (x.1, x.2)))).collect::<Vec<_>>());
-                            for k in 0..=8 { let t = ta + (tb - ta) * k as f64 / 8.0; let x = at(t).unwrap(); eprintln!("   at {t}: {:?} {:?} inside {:?}", x.1, x.2, inside_both(x.0)); }
+                            for k in 0..=8 { let t = ta + (tb - ta) * k as f64 / 8.0; let Some(x) = at(t) else { continue }; eprintln!("   at {t}: {:?} {:?} inside {:?}", x.1, x.2, inside_both(x.0)); }
                             eprintln!("  all crossings {:?}", evs.iter().map(|e| (e.side, e.edge, e.p)).collect::<Vec<_>>());
                             eprintln!("open end: pair {fa}/{fb} {sa:?} {sb:?} end {:?} first crossing {:?} span {span}", at(se)?.0, evs[k].p);
                         }
@@ -3915,6 +3980,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
         }
         for (ci, c) in curves.iter().enumerate() {
             let list = &mut on[ci];
+            if crate::budget::debug_on() && list.iter().any(|x| !x.0.is_finite()) {
+                eprintln!("no number: pair {fa}/{fb} {c:?} of {sa:?} {sb:?}: {list:?}");
+            }
             list.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
             for w in list.windows(2) {
                 // Apart by less than 1e4 tau along the curve (the parameter of a circle or

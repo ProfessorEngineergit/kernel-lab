@@ -9,20 +9,22 @@ use crate::geom::*;
 use std::f64::consts::PI;
 
 /// How far an edge may lie off a face it bounds. The splines are fitted closer by far.
-const OFF: f64 = 5e-7;
+pub(crate) const OFF: f64 = 5e-7;
 
 pub(crate) struct Expect {
     /// The volume in closed form.
     pub volume: Option<f64>,
     /// The walls cannot cross by construction: no mesh is made.
     pub apart: bool,
+    /// How far an edge may lie off its faces.
+    pub off: f64,
 }
 
 /// Sets the tolerances and checks the solid.
 pub(crate) fn finish(mut g: GBrep, e: Expect) -> R<GBrep> {
     drop_unused(&mut g);
     closed(&g)?;
-    on_faces(&mut g)?;
+    on_faces(&mut g, e.off)?;
     g.fix_tolerances();
     for fi in 0..g.faces.len() {
         no_fold(&g, fi)?;
@@ -171,7 +173,7 @@ fn fans(g: &GBrep, v: usize) -> usize {
 }
 
 /// Edge tolerances from the distance to their faces.
-fn on_faces(g: &mut GBrep) -> R<()> {
+fn on_faces(g: &mut GBrep, most: f64) -> R<()> {
     let mut on_planes: Vec<Vec<Ax>> = vec![Vec::new(); g.edges.len()];
     for f in &g.faces {
         if let Surface::Plane(ax) = &f.surf {
@@ -198,7 +200,7 @@ fn on_faces(g: &mut GBrep) -> R<()> {
                 }
             }
         }
-        if !(off <= OFF) {
+        if !(off <= most) {
             return Err(format!("an edge of the result lies {off:e} off its face"));
         }
         e.tol = e.tol.max(1.2 * off);

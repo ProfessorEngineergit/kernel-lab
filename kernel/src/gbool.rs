@@ -1844,12 +1844,28 @@ fn freeform_attempt(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> Option<Vec<BooleanRe
     }
     let t0 = std::time::Instant::now();
     let old = EXACT_MODE.with(|m| m.replace(true));
-    let r = crate::gxsect::with_freeform(|| boolean_ops(a, b, op, 1e-3, true));
+    let r = crate::gxsect::with_freeform(|| {
+        crate::gxsect::refused_at_edge();
+        boolean_ops(a, b, op, 1e-3, true).or_else(|e| seams_elsewhere(a, b, op).ok_or(e))
+    });
     EXACT_MODE.with(|m| m.set(old));
     if crate::budget::debug_on() || crate::budget::env_on!("BZK_TIME") {
         eprintln!("boolean exact with freeform faces: {} in {:.2} ms", r.as_ref().err().map_or("done", |x| x), t0.elapsed().as_secs_f64() * 1e3);
     }
     r.ok()
+}
+
+/// After a section refused at an edge in a special position: again with the seams of round parts
+/// turned out of the way. A thread starts in the plane its shank's seam lies in.
+fn seams_elsewhere(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> Option<Vec<BooleanResult>> {
+    if !crate::gxsect::refused_at_edge() || crate::budget::env_on!("BZK_NO_RESEAM") {
+        return None;
+    }
+    let (ta, tb) = (crate::gseam::turned(a, 0.7), crate::gseam::turned(b, 1.1));
+    if ta.is_none() && tb.is_none() {
+        return None;
+    }
+    boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true).ok()
 }
 
 /// Whether two edges of a solid lie in one place: parts of it touch there.
@@ -1896,17 +1912,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         EXACT_MODE.with(|m| m.set(true));
         let r = boolean_ops(a, b, op, 1e-3, true)
             .or_else(|e| contact::retry(a, b, op).ok_or(e))
-            .or_else(|e| {
-                if !crate::gxsect::refused_at_edge() || crate::budget::env_on!("BZK_NO_RESEAM") {
-                    return Err(e);
-                }
-                // Again with the seams of round parts elsewhere.
-                let (ta, tb) = (crate::gseam::turned(a, 0.7), crate::gseam::turned(b, 1.1));
-                if ta.is_none() && tb.is_none() {
-                    return Err(e);
-                }
-                boolean_ops(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, 1e-3, true).map_err(|_| e)
-            });
+            .or_else(|e| seams_elsewhere(a, b, op).ok_or(e));
         EXACT_MODE.with(|m| m.set(false));
         if crate::budget::env_on!("BZK_TIME") {
             eprintln!("bool exact: {} in {:.2} ms", if r.is_ok() { "done" } else { "failed" }, t0.elapsed().as_secs_f64() * 1e3);

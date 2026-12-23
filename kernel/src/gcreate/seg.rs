@@ -261,12 +261,37 @@ fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bo
                 let slow = len(v) - h * s.bend;
                 (mul(unit(v), if at_end { -1.0 } else { 1.0 }), if slow > 0.0 { h * s.bend / slow } else { f64::INFINITY })
             };
-            let ((vx, wx), (vy, wy)) = (away(&sx, ax, hx), away(&sy, ay, hy));
+            // The derivative of a cubic runs in the cone of its three Bézier vectors, so the
+            // curve leaves the corner inside it, however slowly it sets off.
+            let cone = |s: &Span, at_end: bool| -> Option<(P3, f64)> {
+                if poles(&s.p.c)?.len() > 4 {
+                    return None;
+                }
+                let d = |t: f64| s.p.c.d1(t).1;
+                let (d0, dm, d2) = (d(s.a), d(0.5 * (s.a + s.b)), d(s.b));
+                let d1 = sub(mul(dm, 2.0), mul(add(d0, d2), 0.5));
+                let v = add(add(d0, d1), d2);
+                let big = len(d0).max(len(d1)).max(len(d2));
+                if !(len(v) > 1e-3 * big) {
+                    return None;
+                }
+                let v = unit(v);
+                let w = [d0, d1, d2].iter().filter(|x| len(**x) > 1e-12 * big).map(|x| len(cross(*x, v)).atan2(dot(*x, v))).fold(0.0, f64::max);
+                (w < 1.5).then(|| (mul(v, if at_end { -1.0 } else { 1.0 }), w))
+            };
+            let pick = |s: &Span, at_end: bool, h: f64| {
+                let x = away(s, at_end, h);
+                match cone(s, at_end) {
+                    Some(y) if y.1 < x.1 => y,
+                    _ => x,
+                }
+            };
+            let ((vx, wx), (vy, wy)) = (pick(&sx, ax, hx), pick(&sy, ay, hy));
             let angle = len(sub(vx, vy)).atan2(len(add(vx, vy))) * 2.0;
             if angle > wx + wy + 1e-4 {
                 continue;
             }
-            if angle < 1e-3 {
+            if angle < 1e-3 && wx + wy < 0.1 {
                 return Ok(true);
             }
         } else {
