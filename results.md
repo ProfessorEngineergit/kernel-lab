@@ -5616,3 +5616,25 @@ under load (each to be run again alone).
   60.33.2 (a bore that touches the outer wall, no thickness), 60.35.2 (OCCT halves the volume for one face moved by 2).
 - Pushing a face with tangent rounds beside it moves the rounds along, as OCCT does (8022.654825 both). By as much as the round's radius inwards
   bzk gives the sharp block (4160), OCCT no solid.
+
+#### Faces of cavities taken away, a wrong collar, grooves in two halves, 2026-12-24
+
+- **Regression** of "shells whose walls touch" (build n29 against n28, 7293 cases): 0 changed.
+- **80 fresh random histories** (seeds 70 and 71): geometric mean 12.9 and 12.3 times native OCCT, no invalid solid, **one valid but wrong one** (70.7.2,
+  a fillet with a collar). The check against collars looked up edges by the numbers of the solid before the first of several bodies had been cut or put on.
+  It has the right solid now: 70.7.2 is refused, and 22.12.8, refused by mistake before, goes through (+34.336, which is 4 (1 - pi/4) 4 10).
+- **Removals that did nothing.** A groove cut by a round tool whose seam lies in the groove's bottom came out as two faces. Taking one of them away gave back
+  the same solid, and OCCT does the same, so the volumes agreed and 2.11.5, 11.16.8 and 22.47.8 were counted as right (they were in the unit tests too).
+  A matching volume says nothing when both kernels do nothing. **Kept: `gunify.rs::over_seams`** (off: BZK_NO_OVER_SEAMS): after a boolean the two halves
+  are one face, on cylinders and cones. Not on free-form faces (dev4 1190 and 1850 became invalid) and not on tori (dev3 3807: OCCT's mesher makes flaps).
+  Checked without OCCT's removal: 22.47.8 has the volume of the history built without that bore (1296.63457, both kernels), 12.4.8 that of a formula (168981.9971315).
+  2.11.5 and 11.16.8 are refused now; the unit tests keep them up to the step before.
+- **Kept: `gcavity.rs`** (off: BZK_NO_CAVITY) and a gap between two flat faces that meet between its two corners (`gedit.rs::corner_to_corner`, off: BZK_NO_BETWEEN).
+  One face of a pocket, a slot, a groove or a blind hole was refused; now the floor or the closed end goes on through the solid, and a wall takes the
+  whole cavity with it. Of 27 removals on simple solids OCCT really makes 13; bzk makes all of these but one (the floor of a slot open at both ends, which
+  would leave two solids), and two that OCCT gets wrong (the end of a groove, the wall of a blind hole: by hand 7846.4538 and 8000).
+  For a boss, a rib, a bracket or a stepped pocket OCCT returns the solid unchanged and calls it done; bzk refuses.
+  In the histories 24.25.9, 26.16.1, 51.14.7, 54.8.6 and 53.21.3 go through and agree with OCCT.
+- **A first form was wrong** and is a test now: it took a step (25.46.3) and a block's whole smooth outside (60.6.5) for a cavity. Every face of a cavity must
+  look at another one across it or have such faces on two sides.
+- **Tried and dropped:** taking the whole round away when one piece of it is picked. It broke five histories of the unit tests, where only that piece was meant.

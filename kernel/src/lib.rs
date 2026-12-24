@@ -18,6 +18,7 @@ pub mod gunify;
 pub mod gfree;
 pub mod gedit;
 mod gextend;
+mod gcavity;
 mod gunround;
 mod gapart;
 pub mod gfillet;

@@ -59,7 +59,7 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         }
         // All of them so, or those of which each stands alone and does not go the direct way.
         if let Ok(b) = bodies {
-            return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, inner));
+            return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner));
         }
         let mut h = g.clone();
         for m in edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)) {
@@ -67,7 +67,7 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
             let Some(e) = crate::gfillet::find_mark(&h, m) else { continue };
             h = match blend(&h, &[e]) {
                 Ok(x) => x,
-                Err(_) => Body::new(&h, e, size, fillet)?.apply(&h, inner)?,
+                Err(_) => Body::new(&h, e, size, fillet)?.apply(&h, &h, inner)?,
             };
         }
         Ok(h)
@@ -85,7 +85,7 @@ pub(crate) fn bodies(g: &GBrep, edges: &[usize], size: f64, inner: bool) -> R<GB
         }
     }
     // A wall that bends away slowly is left late.
-    all.iter().try_fold(g.clone(), |h, b| b.apply_by(&h, inner, &[0.11, 0.83, 3.1, 7.3, 17.0]))
+    all.iter().try_fold(g.clone(), |h, b| b.apply_by(&h, g, inner, &[0.11, 0.83, 3.1, 7.3, 17.0]))
 }
 
 fn note(s: impl Fn() -> String) {
@@ -545,18 +545,18 @@ impl Body {
         matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, _) | Body::Tip(_, _, edges, _) if edges.contains(&e))
     }
 
-    /// Cut from the solid, or joined to it.
-    fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
-        self.apply_by(g, inner, &[0.11, 0.37, 0.83, 1.7, 3.1])
+    /// Cut from the solid, or joined to it; `of` is the solid it was made for, whose edges it names.
+    fn apply(&self, g: &GBrep, of: &GBrep, inner: bool) -> R<GBrep> {
+        self.apply_by(g, of, inner, &[0.11, 0.37, 0.83, 1.7, 3.1])
     }
 
     /// The same, trying these lengths beyond the ends of a run, in its reach.
-    fn apply_by(&self, g: &GBrep, inner: bool, steps: &[f64]) -> R<GBrep> {
+    fn apply_by(&self, g: &GBrep, of: &GBrep, inner: bool, steps: &[f64]) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b, es, t) => return t.check(covered(crate::gbool::boolean(g, &hosted(b.clone(), g, es), op)?, inner)?),
+            Body::Ring(b, es, t) => return t.check(covered(crate::gbool::boolean(g, &hosted(b.clone(), of, es), op)?, inner)?),
             Body::Tip(b, left, es, t) => {
-                let r = crate::gbool::boolean(g, &hosted(b.clone(), g, es), op)?;
+                let r = crate::gbool::boolean(g, &hosted(b.clone(), of, es), op)?;
                 return t.check(covered(crate::gbool::boolean(&r, left, if inner { BoolOp::Cut } else { BoolOp::Fuse })?, inner)?);
             }
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
@@ -575,7 +575,7 @@ impl Body {
                 }
             }
             let changing = matches!(pieces[..], [Piece::Changing(_)]);
-            let body = hosted(joined(bodies, closed && !changing)?, g, edges);
+            let body = hosted(joined(bodies, closed && !changing)?, of, edges);
             let r = match if changing { crate::gbool::boolean_in_contact(g, &body, op) } else { crate::gbool::boolean(g, &body, op) } {
                 Ok(r) => r,
                 // An end that comes to lie close to an edge, say: once more with others.
@@ -604,7 +604,7 @@ impl Body {
     }
 }
 
-/// The body with those of its faces marked that lie on the faces beside the edges.
+/// The body with those of its faces marked that lie on the faces beside these edges of g.
 fn hosted(mut b: GBrep, g: &GBrep, edges: &[usize]) -> GBrep {
     let on: Vec<&Surface> = g.faces.iter().filter(|f| f.wires.iter().flatten().any(|u| edges.contains(&u.0))).map(|f| &f.surf).collect();
     for k in 0..b.faces.len() {

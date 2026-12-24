@@ -1,5 +1,6 @@
 //! Whole modelling histories through the program runner: every one is built, and its last step has
-//! the volume that OCCT gave for it.
+//! the volume that OCCT gave for it (for 12.4.8, 22.12.8 and 22.47.8, where OCCT's last step does nothing
+//! or fails, the volume by hand or that of the solid built without the hole).
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -47,12 +48,20 @@ fn histories_keep_their_volumes() {
 /// Shells that would have walls without thickness are refused, not returned.
 #[test]
 fn walls_that_touch_are_refused() {
-    let text = include_str!("histories/walls_touch.txt");
+    refused(include_str!("histories/walls_touch.txt"), "unsupported shell");
+}
+
+#[test]
+fn wrong_results_are_refused() {
+    refused(include_str!("histories/refused.txt"), "unsupported");
+}
+
+fn refused(text: &str, how: &str) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert_eq!(cases.len(), 3);
     for (n, case) in cases.iter().enumerate() {
         let (name, program) = case.split_once('\n').unwrap();
-        let out = std::env::temp_dir().join(format!("bzk-touch-{}-{n}.brep", std::process::id()));
+        let out = std::env::temp_dir().join(format!("bzk-refused-{}-{}-{n}.brep", std::process::id(), text.len()));
         let mut p = Command::new(env!("CARGO_BIN_EXE_bzk-run"))
             .args([".", out.to_str().unwrap()])
             .env("BZK_APP", "1")
@@ -65,6 +74,6 @@ fn walls_that_touch_are_refused() {
         let o = p.wait_with_output().unwrap();
         let _ = std::fs::remove_file(&out);
         let said = String::from_utf8_lossy(&o.stdout);
-        assert!(said.contains("unsupported shell"), "{name}: {}", said.trim());
+        assert!(said.contains(how), "{name}: {}", said.trim());
     }
 }

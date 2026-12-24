@@ -26,6 +26,44 @@ pub fn unify(g: &GBrep) -> (GBrep, Vec<Vec<usize>>) {
 
 /// As `unify`, joining only such pairs of faces as `pick` says.
 pub(crate) fn unify_where(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usize>>) {
+    let (mut out, was) = faces(g, pick);
+    let (lo, hi) = crate::gprim::bbox(g);
+    edges(&mut out, dist(lo, hi));
+    crate::gfillet::compact(&mut out);
+    out.fix_tolerances();
+    (out, was)
+}
+
+/// A groove whose bottom the seam of the round tool runs along is cut out of that tool's face in two
+/// parts, one on each side of the seam: they are one face. `from` is where each face comes from.
+pub(crate) fn over_seams(g: GBrep, from: Vec<(usize, usize)>) -> (GBrep, Vec<(usize, usize)>) {
+    if crate::budget::env_on!("BZK_NO_OVER_SEAMS") || from.len() != g.faces.len() {
+        return (g, from);
+    }
+    // (The parameters of a free-form face that closes on itself end at its seam. Long pieces of a
+    // torus stay in two: OCCT's mesher makes flaps of one that goes over the seam.)
+    let turns = |f: usize| matches!(g.faces[f].surf, Surface::Cyl(..) | Surface::Cone(..));
+    let mut first = vec![usize::MAX; g.edges.len()];
+    let mut any = false;
+    for f in (0..g.faces.len()).filter(|&f| turns(f)) {
+        for &(e, _) in g.faces[f].wires.iter().flatten() {
+            let a = std::mem::replace(&mut first[e], f);
+            any |= a != usize::MAX && a != f && from[a] == from[f];
+        }
+    }
+    if !any {
+        return (g, from);
+    }
+    let (mut out, was) = faces(&g, &|a, b| from[a] == from[b] && turns(a));
+    if out.faces.len() == g.faces.len() {
+        return (g, from);
+    }
+    crate::gfillet::compact(&mut out);
+    out.fix_tolerances();
+    (out, was.iter().map(|w| from[w[0]]).collect())
+}
+
+fn faces(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usize>>) {
     let (lo, hi) = crate::gprim::bbox(g);
     let scale = dist(lo, hi);
     let mut uses = vec![Vec::new(); g.edges.len()];
@@ -90,9 +128,6 @@ pub(crate) fn unify_where(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GB
         e.pcs.retain(|x| place[x.0] != usize::MAX);
         e.pcs.iter_mut().for_each(|x| x.0 = place[x.0]);
     }
-    edges(&mut out, scale);
-    crate::gfillet::compact(&mut out);
-    out.fix_tolerances();
     (out, was)
 }
 

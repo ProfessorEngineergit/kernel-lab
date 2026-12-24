@@ -7,14 +7,15 @@ experiments in results.md; `node src/run.ts --resume` continues an interrupted r
 development set (99 fresh ABC models).
 
 ### 2026-12-24, evening
-- 278 unit tests, among them 127 whole modelling histories. Bezier's suite with this kernel: all 1912 tests, the adapter's 123.
+- 282 unit tests, among them 135 whole modelling histories. Bezier's suite (1912) and the adapter's (123) passed with the kernel of this morning.
 - Holdout (build n24, 1700): 1573 pass, 37 wrong, 90 refused; 1401 of the 1457 that OCCT solves (96 %), 172 of its 243 failures, 21.1x geo. mean.
 - New: blends whose section changes are cut with a body of their own (`gfillet_chain/tool.rs`), shells with several openings side by side
   (`gshell.rs::one_by_one`), one piece of a round taken away (`gunround.rs`), a check against collars at concave fillets (`gfillet_cut.rs::covered`).
 - Regression of 8caaa94 (build n28, 7293 cases): none lost. Shells whose walls would touch are refused now (`gshell_check.rs::apart`).
 - 280 fresh histories: two invalid shells (walls that touch), refused now; about 3 % of the steps are refused where OCCT gives something, more where OCCT gives nothing.
-- **Next:** optimised build n29 over all four sets, fresh histories again, then on an idle machine the clean timings and the holdout,
-  then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
+- New: one face of a pocket, slot, groove or hole can be taken away (`gcavity.rs`); a groove cut by a round tool is one face (`gunify.rs::over_seams`).
+- **Running:** optimised build n30 over all four sets against n29. **Next:** fresh histories again, Bezier's suite with this kernel, then on an idle
+  machine the clean timings and the holdout, then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
 
 ### 2026-12-24
 - 270 unit tests pass, among them 110 whole modelling histories whose volume agrees with OCCT's (`kernel/tests/histories.rs`).

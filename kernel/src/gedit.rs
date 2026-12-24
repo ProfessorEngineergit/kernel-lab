@@ -1424,21 +1424,31 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    remove_plain(g, faces).or_else(|e| {
-        let &[f] = faces else { return Err(e) };
-        if crate::budget::env_on!("BZK_NO_UNROUND") {
-            return Err(e);
+    let said = |what: &str, x: &str| {
+        if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+            eprintln!("{what}: {x}");
         }
-        crate::gunround::remove(g, f).map_err(|x| {
-            if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
-                eprintln!("one piece of a round: {x}");
-            }
-            e
-        })
-    })
+    };
+    let e = match remove_plain(g, faces) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    if let (&[f], false) = (faces, crate::budget::env_on!("BZK_NO_UNROUND")) {
+        match crate::gunround::remove(g, f) {
+            Ok(r) => return Ok(r),
+            Err(x) => said("one piece of a round", &x),
+        }
+    }
+    if !faces.is_empty() && faces.iter().all(|&f| f < g.faces.len()) && !crate::budget::env_on!("BZK_NO_CAVITY") {
+        match crate::gcavity::remove(g, faces) {
+            Ok(r) => return Ok(r),
+            Err(x) => said("a cavity", &x),
+        }
+    }
+    Err(e)
 }
 
-fn remove_plain(g: &GBrep, faces: &[usize]) -> R<GBrep> {
+pub(crate) fn remove_plain(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     if faces.is_empty() || faces.iter().any(|&f| f >= g.faces.len()) {
         return no("no such face");
     }
@@ -1604,6 +1614,7 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
     let one = match rs.len() {
         // A round between two faces that go all the way round, each with one closed run.
         2 if rs.iter().all(|r| r.from == r.to) => join(g, ef, patch, &rs, [0, 1], sz),
+        2 if !crate::budget::env_on!("BZK_NO_BETWEEN") => corner_to_corner(g, patch, &rs, sz),
         3 => corner(g, patch, &rs, sz),
         4 => four(g, ef, patch, &rs, sz)
             .or_else(|x| flat_over(g, ef, patch, &rs, sz).or_else(|_| join_over(g, ef, patch, &rs, sz)).map_err(|_| x)),
@@ -1616,6 +1627,31 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
         debug(|| format!("round by round: {x}"));
         one
     })
+}
+
+/// Closes a gap between two flat faces that meet in the line between its two corners (a slot open
+/// at one end, between the top and the front).
+fn corner_to_corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<usize>)> {
+    const NOT: &str = "the faces around the gap do not close it";
+    let (a, b) = (&rs[0], &rs[1]);
+    let ends = (a.from, a.to);
+    if a.face == b.face || a.from == a.to || ends != (b.from, b.to) && ends != (b.to, b.from) {
+        return no(NOT);
+    }
+    let (Surface::Plane(x), Surface::Plane(y)) = (&g.faces[a.face].surf, &g.faces[b.face].surf) else { return no(NOT) };
+    let (p, q) = (g.verts[a.from].p, g.verts[a.to].p);
+    let long = dist(p, q);
+    let on = |x: &Ax, p: P3| dot(sub(p, x.o), x.z).abs() <= sz.tol;
+    if len(cross(x.z, y.z)) < 1e-6 || long < 10.0 * sz.tol || ![x, y].iter().all(|x| on(x, p) && on(x, q)) {
+        return no(NOT);
+    }
+    let mut h = g.clone();
+    let id = h.edges.len();
+    h.edges.push(GEdge { curve: Some(Curve::Line { p, d: mul(sub(q, p), 1.0 / long) }), t0: 0.0, t1: long, v0: a.from, v1: a.to, ..g.edges[a.edges[0].0].clone() });
+    h.edges[id].pcs.clear();
+    put(&mut h, a, &[(id, true)]);
+    put(&mut h, b, &[(id, b.from == a.from)]);
+    finish(g, h, patch, &[], &[id], sz)
 }
 
 /// Closes a gap with four faces around it: two that face each other meet again.

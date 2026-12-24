@@ -1850,7 +1850,8 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     }
     let _budget = crate::budget::guard();
     let mut tried = false;
-    boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) })
+    let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) })?;
+    Ok(r.into_iter().map(|(g, from)| crate::gunify::over_seams(g, from)).collect())
 }
 
 /// The freeform section before the first mesh level, which fails more often where freeform faces
