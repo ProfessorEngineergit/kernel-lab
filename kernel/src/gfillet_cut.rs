@@ -252,10 +252,10 @@ const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
 /// What the blend of an edge takes away (or, at a concave edge, puts on).
 enum Body {
     /// Of a full circle.
-    Ring(GBrep, Vec<usize>),
+    Ring(GBrep, Vec<usize>, Touch),
     /// Of a full circle, reaching its axis (the round bottom of a hole, the round end of a pin):
     /// all of it up to the axis, and what is put back of that.
-    Tip(GBrep, GBrep, Vec<usize>),
+    Tip(GBrep, GBrep, Vec<usize>, Touch),
     /// Of a run of edges that go on smoothly, straight ones and arcs, and the edges it goes over.
     Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2] },
 }
@@ -311,7 +311,41 @@ pub(crate) enum Piece {
     Turn { profile: Profile, ax: Ax, r: f64, angle: f64 },
 }
 
+/// Where a blend touches the two faces: the frame in which its section stands (turned about the
+/// axis, or moved along the normal) and the two contacts there.
+struct Touch(Vec<(Ax, bool, [P2; 2])>);
+
+impl Touch {
+    /// A blend that reaches one of its faces nowhere is none of that edge: the body would take away
+    /// far more than the corner.
+    fn check(&self, r: GBrep) -> R<GBrep> {
+        for i in 0..2 {
+            let on = |p: P3| {
+                self.0.iter().any(|(ax, turned, c)| {
+                    let q = ax.local(p);
+                    let q = if *turned { [q[0].hypot(q[1]), q[2]] } else { [q[0], q[1]] };
+                    (q[0] - c[i][0]).hypot(q[1] - c[i][1]) < 1e-5
+                })
+            };
+            let point = self.0.iter().any(|(_, turned, c)| *turned && c[i][0] == 0.0);
+            if !point && !r.edges.iter().any(|e| e.curve.as_ref().is_some_and(|c| [0.25, 0.5, 0.75].iter().all(|x| on(c.at(e.t0 + (e.t1 - e.t0) * x))))) {
+                return Err("the blend does not touch both faces".into());
+            }
+        }
+        Ok(r)
+    }
+}
+
 impl Piece {
+    fn touch(&self) -> Option<(Ax, bool, [P2; 2])> {
+        let (Piece::Bar { profile, .. } | Piece::Turn { profile, .. }) = self;
+        let (Seg2::Line { a, b } | Seg2::Arc { a, b, .. }) = profile.loops[0].first()? else { return None };
+        Some(match self {
+            Piece::Bar { .. } => (Ax { o: profile.o, z: profile.n, x: profile.x, y: cross(profile.n, profile.x) }, false, [*a, *b]),
+            Piece::Turn { ax, .. } => (*ax, true, [*a, *b]),
+        })
+    }
+
     /// The body, going on beyond its two ends by the given lengths, its ends marked where they do.
     fn body(&self, on: [f64; 2]) -> R<GBrep> {
         // An end: the edge's point there and the way through.
@@ -428,15 +462,15 @@ impl Body {
 
     /// Whether this goes over the edge.
     fn holds(&self, e: usize) -> bool {
-        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges) | Body::Tip(_, _, edges) if edges.contains(&e))
+        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, _) | Body::Tip(_, _, edges, _) if edges.contains(&e))
     }
 
     /// Cut from the solid, or joined to it.
     fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b, _) => return crate::gbool::boolean(g, b, op),
-            Body::Tip(b, left, _) => return crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse }),
+            Body::Ring(b, _, t) => return t.check(crate::gbool::boolean(g, b, op)?),
+            Body::Tip(b, left, _, t) => return t.check(crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse })?),
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
         };
         // Beyond each end until the body has left the solid (or is all within it): then nothing
@@ -455,7 +489,7 @@ impl Body {
             let r = crate::gbool::boolean(g, &joined(bodies, closed)?, op)?;
             let left = CAPS.map(|c| r.faces.iter().any(|f| f.tag == c));
             if left == [false; 2] {
-                return Ok(r);
+                return Touch(pieces.iter().filter_map(Piece::touch).collect()).check(r);
             }
             for k in 0..2 {
                 at[k] += usize::from(left[k]);
@@ -484,6 +518,7 @@ fn whole_ring(pieces: &[Piece], edges: &[usize]) -> Option<R<Body>> {
 /// The body of a section turned all round the axis, the y of the section's frame.
 fn turned(p: &Profile, ax: &Ax, edges: &[usize]) -> R<Body> {
     let all = |sides: Vec<Seg2>| crate::gcreate::revolve(&Profile { loops: vec![sides], ..p.clone() }, ax.o, ax.z, std::f64::consts::TAU, 0.0);
+    let touch = Touch(Piece::Turn { profile: p.clone(), ax: *ax, r: 0.0, angle: 0.0 }.touch().into_iter().collect());
     // The blend from a to b, then the sides by way of the edge.
     let ends = |s: &Seg2| match s { Seg2::Line { a, b } | Seg2::Arc { a, b, .. } => Some((*a, *b)), _ => None };
     let back = |s: &Seg2| match s {
@@ -494,7 +529,7 @@ fn turned(p: &Profile, ax: &Ax, edges: &[usize]) -> R<Body> {
     let mut sides = p.loops[0].clone();
     let Some((a, b)) = ends(&sides[0]) else { return Err("no section".into()) };
     if a[0] != 0.0 && b[0] != 0.0 {
-        return Ok(Body::Ring(all(sides)?, edges.to_vec()));
+        return Ok(Body::Ring(all(sides)?, edges.to_vec(), touch));
     }
     if a[0] != 0.0 {
         sides = vec![back(&sides[0]), back(&sides[2]), back(&sides[1])];
@@ -506,7 +541,7 @@ fn turned(p: &Profile, ax: &Ax, edges: &[usize]) -> R<Body> {
     // Up to the axis at the height of the other contact.
     let c = [0.0, b[1]];
     let flat = |a: P2, b: P2| Seg2::Line { a, b };
-    Ok(Body::Tip(all(vec![flat(a, c), flat(c, b), sides[1].clone(), sides[2].clone()])?, all(vec![sides[0].clone(), flat(b, c), flat(c, a)])?, edges.to_vec()))
+    Ok(Body::Tip(all(vec![flat(a, c), flat(c, b), sides[1].clone(), sides[2].clone()])?, all(vec![sides[0].clone(), flat(b, c), flat(c, a)])?, edges.to_vec(), touch))
 }
 
 /// Pieces in a row as one body: each ends with the face that the next one starts with. In a closed

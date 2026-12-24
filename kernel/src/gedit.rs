@@ -332,7 +332,14 @@ fn by_ring(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
                 _ => f,
             } as u32;
         }
-        with_body(g, ring, d > 0.0, &sz)
+        let h = with_body(g, ring, d > 0.0, &sz)?;
+        // The wall must still be there: a hole wider than the solid is none.
+        let wall = |q: &crate::gbrep::GFace| matches!(&q.surf, Surface::Cyl(a, x) if (x - r1).abs() < 1e-7 * sz.scale
+            && len(cross(a.z, ax.z)) < 1e-9 && len(cross(sub(a.o, ax.o), ax.z)) < 1e-7 * sz.scale);
+        if !h.faces.iter().any(wall) {
+            return no("the face would be gone");
+        }
+        Ok(h)
     };
     Some(run())
 }

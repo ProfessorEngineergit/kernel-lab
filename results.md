@@ -5389,3 +5389,15 @@ Still refused: a radius larger than that of the older rounds (23.45.7, 26.12.4, 
 
 Regression of build n22 (blends that reach the axis, cones in files) against n21 over 7293 cases: three refusals solved, none lost. One mesh case without an
 earlier verdict is wrong, dev2/3911; the reference file's volume there is 6786.99 or 6778.91 depending on how OCCT integrates it.
+
+### 2026-12-24: Sizes that do not fit
+
+Bezier's own suite with the current kernel first failed in 4 of 1912 tests, all from this week's fallbacks that go through the
+boolean. The bench never asks for a size that cannot work, so it had not shown it.
+
+- A fillet of 500 mm on a 15 mm box was answered: the blend's body cut away far more than the corner. A blend by way of a body must now
+  leave an edge on each of its two faces where it touches them, or it is refused.
+- A blind hole made wider than the block left the block's lower part. The resized wall must now still be there.
+
+Both are tests now (`kernel/tests/too_far.rs`). Bezier's suite: 1912 of 1912, the adapter's own 123 of 123, 265 unit tests.
+None of the 188 kept histories with a blend, a moved face, a hole, a boss or a pocket changed its result.
