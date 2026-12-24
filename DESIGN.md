@@ -418,3 +418,27 @@ all three and is never widened. Volumes of such files are a matter of reading; `
 a reading that follows the edges from one that follows OCCT's parameter curves.
 IGES (`iges.rs`, `stepin/iges*.rs`) goes the same way after sewing: free edges of trimmed surfaces are paired
 by their course in space, the rest is the STEP reader's own machinery.
+
+## Blends: several exact ways, in order (2026-12-24)
+
+No single construction covers what people round in practice, so `gfillet.rs::blend` tries them from the cheapest to the most general, and each
+one either gives a closed solid or refuses:
+
+1. **A plain rim** (`grim.rs`): one circle between coaxial faces.
+2. **Runs** (`gfillet_chain.rs`): the edge with its smooth continuation, one piece of surface per segment. The two faces are trimmed at the
+   contact lines, the ends walk over the faces that stand there. Where a ball cannot roll it may stand still: between older rounds of its own
+   radius the piece is part of a sphere (`still.rs`), and an end may run out in a point.
+3. **The same with edges in pieces joined**, since older rounds leave a straight edge in several parts.
+4. **Fill, blend, cut again** (`gfillet_cut.rs`): a hole in the way is filled, the blend made, the hole cut again; at a foot the hole goes on
+   up through the round.
+5. **The blend as a body** (`gfillet_cut.rs`, `gfillet_chain/body.rs`): the ring or the chain of bars that the blend takes away or adds, by the
+   ordinary boolean. Slower, but whatever stands in the way is the boolean's matter.
+
+The last two trust the boolean, and the boolean answers any question it is given, also a wrong one. So a blend by way of a body has to leave
+an edge on both of its faces where it should touch them. Without that check a radius of 500 on a box of 15 gave a solid.
+The proof used for new cases, where OCCT differs or fails: the same edges in another order, or all at once, must give the same solid, or a
+direct integral must give the volume.
+
+Moved faces work alike (`gedit.rs`): neighbours extended and trimmed first, then smooth neighbours taken along, then a slab or a ring put on or
+cut off by the boolean, with the check that the moved wall is still there.
+

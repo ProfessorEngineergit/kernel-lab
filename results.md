@@ -5446,3 +5446,17 @@ earlier rounds left in several pieces is joined before the blend is tried again 
 31.9.2: 127969.944942773 (OCCT 127969.944942292), 3.1.5: 21404.5355465 (21404.5355465). Radii 2, 3 and 4 against 1 agree with an integral to
 1e-8 (`kernel/tests/blend_order.rs`). Joined edges also bring 12.14.5 from 24 to 1.2 ms and 21.44.4 from 10.5 to 0.5 ms, off the
 slower way over a body. 24 of the kept blends are still refused where OCCT gives something. 267 unit tests.
+
+### 2026-12-24: Catching up on the log of the last two days
+
+Kept changes that had a commit but no entry here. Each went through the comparison over all sets; the case numbers are in the commits.
+
+- Contact in booleans (4f1fd07, f580b5e, d87770d): faces of revolution that touch about one axis or along a ruling, bores that touch a face, branches that cross where two
+  surfaces touch, tubes over their own axis known as tori. All of these were refusals of the exact way before.
+- Contact planes that part two solids (b59c318): where a common plane has one solid on each side, only what lies in that plane is
+  intersected.
+- Faces that go over into each other move together (b59c318), and tilted walls take their round corners along (05f0a4f). OCCT does so too.
+- Shell with two neighbouring faces opened (22e6f6f).
+- Own files are judged by their own limit (22e6f6f): what we wrote with an accuracy we state is read back with that accuracy.
+- Picks never hit a seam (b59c318): a seam is an edge of the data, not of the part.
+
