@@ -149,6 +149,12 @@ pub(super) fn fit(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64) -> P3, ks: &[f64], tol
 /// A bicubic spline through the offset of s: on a grid of its knots, halved where three places
 /// between two lines lie more than the tolerance off, with the exact slopes at the grid.
 fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
+    // Within a few nanometres; a surface that bends too much for that, within a hundredth of a
+    // micrometre or a tenth.
+    [1.0, 10.0, 100.0].into_iter().find_map(|k| within(s, d, k))
+}
+
+fn within(s: &NurbsS, d: f64, loose: f64) -> Option<NurbsS> {
     let ((u0, u1), (v0, v1)) = (s.ku.domain(), s.kv.domain());
     let (lu, lv) = (u1 - u0, v1 - v0);
     let f = |u: f64, v: f64| -> Option<P3> {
@@ -162,8 +168,11 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
         let n = n.or_else(|| {
             let toward = |x: f64, a: f64, b: f64| x + 1e-6 * (0.5 * (a + b) - x);
             at(toward(u, u0, u1), toward(v, v0, v1)).1
-        })?;
-        Some(madd(p, n, d))
+        });
+        if n.is_none() && std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("offset by {d}: no normal at {u} {v} of {:?} {:?}", (u0, u1), (v0, v1));
+        }
+        Some(madd(p, n?, d))
     };
     let lines = |k: &Knots| -> Vec<f64> {
         let (a, b) = k.domain();
@@ -171,11 +180,17 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
     };
     let (mut us, mut vs) = (lines(&s.ku), lines(&s.kv));
     if us.len() < 2 || vs.len() < 2 {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("offset by {d}: knots {:?} {:?}", s.ku, s.kv);
+        }
         return None;
     }
     let size = dist(s.at(u0, v0), s.at(u1, v1)).max(dist(s.at(u0, v1), s.at(u1, v0))).max(dist(s.at(u0, v0), s.at(0.5 * (u0 + u1), 0.5 * (v0 + v1))));
-    let tol = (1e-9 * size).max(2e-8);
+    let tol = loose * (1e-9 * size).max(2e-8);
     if !smooth(s, d, (3.0 * tol).max(1e-7)) {
+        if std::env::var_os("BZK_DEBUG").is_some() {
+            eprintln!("offset by {d}: creases at {:?} of {:?} {:?}", kinks(s, d, (3.0 * tol).max(1e-7)), s.ku.domain(), s.kv.domain());
+        }
         // Where the normal jumps no single surface is the offset.
         return None;
     }
@@ -224,7 +239,10 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
                 out.push(w[1]);
             }
             // A strip may need many lines one way when it has few the other.
-            if out.len() * other.len() > 90_000 || out.len() > 3000 {
+            if out.len() * other.len() > if loose < 100.0 { 30_000 } else { 90_000 } || out.len() > 3000 {
+                if std::env::var_os("BZK_DEBUG").is_some() {
+                    eprintln!("offset by {d}: not reached in {} by {} cells, tolerance {tol:e}", out.len(), other.len());
+                }
                 return None;
             }
             if dir == 0 { us = out } else { vs = out }
@@ -292,6 +310,65 @@ fn spline(s: &NurbsS, d: f64) -> Option<NurbsS> {
 
 /// Whether the offset by d of s does not tear at its knots by more than tol.
 fn smooth(s: &NurbsS, d: f64, tol: f64) -> bool {
+    kinks(s, d, tol).iter().all(Vec::is_empty)
+}
+
+/// The part of a spline with creases that the points lie on, between the creases beside them: a
+/// face on its offset lies on one such part, beyond which the offset has a gap.
+pub(super) fn between_creases(s: &NurbsS, d: f64, near: &[P3]) -> Option<NurbsS> {
+    let creases = kinks(s, d, 1e-7);
+    if creases.iter().all(Vec::is_empty) || near.is_empty() {
+        return None;
+    }
+    let whole = Surface::Nurbs(Box::new(s.clone()));
+    let feet: Vec<P2> = near.iter().map(|&p| whole.invert(p, None)).collect();
+    let mut out = s.clone();
+    for dir in 0..2 {
+        let (a, b) = if dir == 0 { s.ku.domain() } else { s.kv.domain() };
+        let mut x: Vec<f64> = feet.iter().map(|q| q[dir]).collect();
+        x.sort_by(f64::total_cmp);
+        // The middle tells the part; a corner's foot may lie on the crease itself.
+        let mid = 0.5 * (x[0] + x[x.len() - 1]);
+        let lo = creases[dir].iter().copied().filter(|&c| c <= mid).fold(a, f64::max);
+        let hi = creases[dir].iter().copied().filter(|&c| c > mid).fold(b, f64::min);
+        let eps = 1e-4 * (b - a);
+        if x[0] < lo - eps || x[x.len() - 1] > hi + eps {
+            if std::env::var_os("BZK_DEBUG").is_some() {
+                eprintln!("offset by {d}: a face over creases {creases:?}, corners {x:?}");
+            }
+            return None;
+        }
+        if (lo, hi) != (a, b) {
+            out = part(&out, dir, lo, hi)?;
+        }
+    }
+    Some(out)
+}
+
+/// The surface between two of its knots in one direction, each of full multiplicity or its end.
+fn part(s: &NurbsS, dir: usize, lo: f64, hi: f64) -> Option<NurbsS> {
+    let k = if dir == 0 { &s.ku } else { &s.kv };
+    let p = k.deg;
+    let first = k.k.iter().rposition(|&x| x <= lo)?.checked_sub(p)?;
+    let end = k.k.iter().position(|&x| x >= hi)?;
+    // Poles first..end carry it; at both ends the curve passes through a pole.
+    if end <= first + p || k.k[first + 1] != lo || k.k.get(end + p - 1) != Some(&hi) {
+        return None;
+    }
+    let mut knots = vec![lo];
+    knots.extend(&k.k[first + 1..end + p]);
+    knots.push(hi);
+    let kn = Knots { k: knots, deg: p };
+    let (nu, nv) = (s.ku.n(), s.kv.n());
+    let (rows, cols) = if dir == 0 { (first..end, 0..nv) } else { (0..nu, first..end) };
+    let pw = rows.flat_map(|i| cols.clone().map(move |j| s.pw[i * nv + j])).collect();
+    let (ku, kv) = if dir == 0 { (kn, s.kv.clone()) } else { (s.ku.clone(), kn) };
+    Some(NurbsS::new(ku, kv, pw, s.rational, 1e-7))
+}
+
+/// The knots of each direction across which the offset by d would jump by more than tol.
+fn kinks(s: &NurbsS, d: f64, tol: f64) -> [Vec<f64>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
     for dir in 0..2 {
         let (own, other) = if dir == 0 { (&s.ku, &s.kv) } else { (&s.kv, &s.ku) };
         let ((a, b), (c, e)) = (own.domain(), other.domain());
@@ -304,10 +381,11 @@ fn smooth(s: &NurbsS, d: f64, tol: f64) -> bool {
                 };
                 let h = 1e-9 * (b - a);
                 if d.abs() * dist(n(k - h), n(k + h)) > tol {
-                    return false;
+                    out[dir].push(k);
+                    break;
                 }
             }
         }
     }
-    true
+    out
 }

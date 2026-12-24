@@ -794,15 +794,19 @@ impl Curve {
                 let t0 = match hint {
                     Some(h) => h,
                     None => {
-                        let m = 8 * n.pw.len().max(4);
-                        let at = |i: usize| a + (b - a) * i as f64 / m as f64;
-                        let feet = n.spans.feet.get_or_init(|| Box::new(Feet::new((0..=m).map(|i| self.at(at(i))).collect())));
-                        at(feet.nearest(p))
+                        let feet = n.spans.feet.get_or_init(|| self.samples(n));
+                        a + (b - a) * feet.nearest(p) as f64 / (feet.p.len() - 1) as f64
                     }
                 };
                 self.newton(p, t0, Some((a, b)))
             }
         }
+    }
+    /// Points of a spline at even steps, eight for each pole.
+    fn samples(&self, n: &Nurbs) -> Box<Feet> {
+        let (a, b) = n.kn.domain();
+        let m = 8 * n.pw.len().max(4);
+        Box::new(Feet::new((0..=m).map(|i| self.at(a + (b - a) * i as f64 / m as f64)).collect()))
     }
     fn newton(&self, p: P3, mut t: f64, dom: Option<(f64, f64)>) -> f64 {
         for _ in 0..30 {
@@ -840,6 +844,11 @@ impl Curve {
             }
         }
     }
+}
+
+fn section_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SECTION_START").is_none())
 }
 
 #[derive(Clone, Debug)]
@@ -1077,6 +1086,32 @@ impl Surface {
         let (_, sq, sp) = self.invert_at(p, q);
         (sq, dist(sq, sp))
     }
+    /// Parameters near the foot of p on a swept or turned spline: of the section's samples the one
+    /// nearest p as the sweep carries it, so a section of many bends starts on the right one.
+    fn start_on_section(&self, p: P3) -> P2 {
+        let (Surface::Extrusion(c, _) | Surface::Revolution(c, ..)) = self else { return [0.0; 2] };
+        let Curve::Nurbs(n) = &**c else { return [0.0; 2] };
+        let feet = n.spans.feet.get_or_init(|| c.samples(n));
+        let (a, b) = n.kn.domain();
+        let at = |i: usize| a + (b - a) * i as f64 / (feet.p.len() - 1) as f64;
+        let nearest = |off: &dyn Fn(P3) -> f64| (0..feet.p.len()).map(|i| (off(feet.p[i]), i)).min_by(|x, y| x.0.total_cmp(&y.0)).map_or(0, |x| x.1);
+        match self {
+            Surface::Extrusion(_, d) => {
+                let dd = dot(*d, *d);
+                let i = nearest(&|q| { let r = sub(p, q); dot(r, r) - dot(r, *d).powi(2) / dd });
+                [at(i), dot(sub(p, feet.p[i]), *d) / dd]
+            }
+            Surface::Revolution(_, o, z) => {
+                let part = |q: P3| { let w = sub(q, *o); let h = dot(w, *z); (h, madd(w, *z, -h)) };
+                let (h, r) = part(p);
+                // The section may cross the axis: it is met on either side of it.
+                let i = nearest(&|q| { let (k, s) = part(q); (h - k).powi(2) + (len(r) - len(s)).powi(2) });
+                let (_, s) = part(feet.p[i]);
+                [dot(cross(s, r), *z).atan2(dot(s, r)).rem_euclid(TAU), at(i)]
+            }
+            _ => [0.0; 2],
+        }
+    }
     fn invert_numeric(&self, p: P3, hint: Option<P2>) -> P2 {
         self.invert_numeric_pts(p, hint).0
     }
@@ -1086,6 +1121,7 @@ impl Surface {
         let finite = |d: [f64; 2], c: f64| if d[0].is_finite() { d } else { [c - 1.0, c + 1.0] };
         let start = match hint {
             Some(h) => h,
+            None if section_on() && matches!(self, Surface::Extrusion(c, _) | Surface::Revolution(c, ..) if matches!(**c, Curve::Nurbs(_))) => self.start_on_section(p),
             None => {
                 // Grid search over the domain (for infinite directions, around the projection).
                 let (du2, dv2) = match self {
@@ -1529,7 +1565,6 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     // A first hint from a point just inside, so a singular end point (pole, apex) takes the u of
     // its neighbourhood.
     let inner = s.invert(c.at(t0 + 1e-3 * (t1 - t0)), start);
-    let uv_of = |t: f64, h: P2| s.invert(c.at(t), Some(h));
     let mut ts: Vec<f64> = Vec::new();
     let mut uvs: Vec<P2> = Vec::new();
     let n0 = match c {
@@ -1543,7 +1578,17 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     let mut h = inner;
     for i in 0..=n0 {
         let t = t0 + (t1 - t0) * i as f64 / n0 as f64;
-        let uv = uv_of(t, h);
+        let p = c.at(t);
+        let (mut uv, _, back) = s.invert_at(p, h);
+        let miss = dist(back, p);
+        if miss > 10.0 * tol.max(1e-7) {
+            // A long step may have led to another bend of the surface: the nearest foot of all.
+            let far = s.invert(p, None);
+            if dist(s.at(far[0], far[1]), p) < 0.1 * miss {
+                let near = |x: f64, h: f64, per: Option<f64>| per.map_or(x, |per| x + per * ((h - x) / per).round());
+                uv = [near(far[0], h[0], s.uperiod()), near(far[1], h[1], s.vperiod())];
+            }
+        }
         ts.push(t);
         uvs.push(uv);
         h = uv;
@@ -1639,8 +1684,11 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     const ROUNDS: usize = 12;
     const MORE_ROUNDS: usize = 40;
     let mut prev_adds = usize::MAX;
+    // At its knots a curve may change speed without changing direction. The parameter curve is C1:
+    // it takes such a corner in a piece short enough not to matter, one for every knot.
+    let mut corners = false;
     for round in 0..MORE_ROUNDS {
-        let last = round + 1 >= MORE_ROUNDS || (round + 1 >= ROUNDS && (prev_adds > 2 || !more_rounds_on()));
+        let last = round + 1 >= MORE_ROUNDS || (round + 1 >= ROUNDS && ((prev_adds > 2 && !corners) || !more_rounds_on()));
         let can_recheck = !last && pts.len() <= 2048;
         fit = 0.0;
         let mut add_at: Vec<usize> = Vec::new();
@@ -1688,7 +1736,7 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             let (ta, a) = pts[i];
             let (tb, _) = pts[i + 1];
             let t = 0.5 * (ta + tb);
-            let uv = uv_of(t, a);
+            let uv = s.invert(c.at(t), Some(a));
             pts.insert(i + 1, (t, uv));
             ders.insert(i + 1, deriv(t, uv));
             known[i] = None;
@@ -1704,6 +1752,10 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
         }
         pc = build(&pts, &ders);
         if last {
+            if !corners && fit > 1e-5 && prev_adds <= 64 && round + 1 < MORE_ROUNDS && pts.len() <= 1024 && more_rounds_on() {
+                corners = true;
+                continue;
+            }
             break;
         }
     }

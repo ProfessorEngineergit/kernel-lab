@@ -61,11 +61,16 @@ pub(super) fn curve_from(k: &Curve, c: f64) -> Option<Curve> {
     let pw = n.pw.iter().flat_map(|q| [*q, *q]).collect();
     let flat = NurbsS { ku: n.kn.clone(), kv: Knots::from_mults(1, &[0.0, 1.0], &[2, 2]), pw, rational: n.rational, uclosed: true, vclosed: false, patches: PatchCache::default() };
     let r = flat.reseamed(0, c)?;
+    // The ends of a closed curve in a file may miss each other a little.
+    let gap = dist(n.d1(a).0, n.d1(b).0);
+    if gap > 1e-6 {
+        return None;
+    }
     let nn = Nurbs { kn: r.ku.clone(), pw: r.pw.iter().step_by(2).copied().collect(), rational: n.rational, periodic: true, spans: SpanCache::default() };
     let same = (0..=16).all(|i| {
         let t = c + (b - a) * i as f64 / 16.0;
         let p = n.d1(if t > b { t - (b - a) } else { t }).0;
-        dist(p, nn.d1(t).0) <= 1e-9 * (1.0 + len(p))
+        dist(p, nn.d1(t).0) <= 1e-9 * (1.0 + len(p)) + 2.0 * gap
     });
     same.then(|| Curve::Nurbs(Box::new(nn)))
 }
@@ -504,6 +509,88 @@ impl Imp<'_> {
         Ok(out)
     }
 
+    /// An edge into a plane face and back again, on which nothing else stands, bounds nothing.
+    pub(super) fn drop_slits(&mut self, f: usize, wires: &mut Vec<Wire>) {
+        if !matches!(self.b.faces[f].surf, Surface::Plane(_)) {
+            return;
+        }
+        for w in wires.iter_mut() {
+            while let Some(i) = (0..w.len()).find(|&i| w.len() > 2 && { let j = (i + 1) % w.len(); w[i].0 == w[j].0 && w[i].1 != w[j].1 }) {
+                let j = (i + 1) % w.len();
+                w.remove(i.max(j));
+                w.remove(i.min(j));
+            }
+        }
+    }
+
+    /// Loops of a plane that turn the same way as the outer one, though they are holes: the file has
+    /// them the wrong way round, and what stands on them as well. True where one was turned.
+    pub(super) fn turn_holes(&mut self, f: usize, wires: &mut [Wire]) -> bool {
+        let Surface::Plane(ax) = self.b.faces[f].surf else { return false };
+        if wires.len() < 2 {
+            return false;
+        }
+        let areas: Vec<f64> = wires.iter().map(|w| self.flat_area(&ax, w)).collect();
+        let Some(o) = (0..wires.len()).max_by(|&a, &b| areas[a].abs().total_cmp(&areas[b].abs())) else { return false };
+        if (0..wires.len()).all(|i| i == o || !(areas[i] * areas[o] > 0.0)) {
+            return false;
+        }
+        let line = self.outline(f, &wires[o].clone());
+        let mut any = false;
+        if debug_apart() { eprintln!("holes: face {f} areas {areas:?} first {:?}", (0..wires.len()).map(|i| within(&line, self.outline(f, &wires[i].clone())[0])).collect::<Vec<_>>()); }
+        for i in 0..wires.len() {
+            if i == o || !(areas[i] * areas[o] > 1e-12 * areas[o] * areas[o]) || !within(&line, self.outline(f, &wires[i].clone())[0]) {
+                continue;
+            }
+            wires[i].reverse();
+            wires[i].iter_mut().for_each(|u| u.1 = !u.1);
+            any = true;
+        }
+        any
+    }
+
+    /// Loops that come back to a place they have been at, taken apart there; where that leaves
+    /// several outer loops, the regions they bound.
+    pub(super) fn apart(&mut self, f: usize, wires: &[Wire]) -> Option<Vec<Vec<Wire>>> {
+        let mut loops: Vec<Wire> = Vec::new();
+        for w in wires {
+            let (sh, wind, _) = self.chain(f, w);
+            if wind != [0, 0] {
+                return None;
+            }
+            let from: Vec<(usize, P2)> = w.iter().zip(&sh).map(|(&(e, fw), s)| {
+                let pc = self.base_pc(e, f).0.clone();
+                let ed = &self.b.edges[e];
+                let a = ends(&pc, ed, fw).0;
+                (if fw { ed.v0 } else { ed.v1 }, [a[0] + s[0], a[1] + s[1]])
+            }).collect();
+            let surf = self.b.faces[f].surf.clone();
+            let same = |a: &(usize, P2), b: &(usize, P2)| a.0 == b.0 && {
+                let (_, su, sv) = surf.d1(a.1[0], a.1[1]);
+                (a.1[0] - b.1[0]).abs() * len(su) + (a.1[1] - b.1[1]).abs() * len(sv) < 1e-3
+                    && (a.1[0] - b.1[0]).abs() < 1.0
+            };
+            let mut open: Vec<usize> = Vec::new();
+            for i in 0..w.len() {
+                if let Some(k) = open.iter().position(|&o| same(&from[o], &from[i])) {
+                    loops.push(open.split_off(k).into_iter().map(|j| w[j]).collect());
+                }
+                open.push(i);
+            }
+            loops.push(open.into_iter().map(|j| w[j]).collect());
+        }
+        // A slit's two sides, or a pole's line alone, are no loops of their own.
+        if loops.len() == wires.len() && loops.len() < 2 || loops.iter().any(|w| w.iter().all(|u| self.b.edges[u.0].curve.is_none())) {
+            return None;
+        }
+        let areas: Vec<f64> = loops.iter().map(|w| self.wire_area(f, w)).collect();
+        let most = areas.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+        if areas.iter().any(|a| a.abs() <= 1e-9 * most) || areas.iter().filter(|a| **a > 0.0).count() < 2 {
+            return None;
+        }
+        self.regions(f, loops).ok()
+    }
+
     /// Outer loops with the holes in them.
     fn regions(&mut self, f: usize, wires: Vec<Wire>) -> R<Vec<Vec<Wire>>> {
         let per = [self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod()];
@@ -535,12 +622,14 @@ impl Imp<'_> {
 
     fn outline(&mut self, f: usize, w: &Wire) -> Vec<P2> {
         let (sh, _, _) = self.chain(f, w);
+        // A ring may be narrow beside its size.
+        const STEPS: usize = 512;
         let mut out = Vec::new();
         for (k, &(e, fw)) in w.iter().enumerate() {
             let pc = self.base_pc(e, f).0.clone();
             let ed = &self.b.edges[e];
-            out.extend((0..32).map(|i| {
-                let x = i as f64 / 32.0;
+            out.extend((0..STEPS).map(|i| {
+                let x = i as f64 / STEPS as f64;
                 let p = pc.at(if fw { ed.t0 + (ed.t1 - ed.t0) * x } else { ed.t1 - (ed.t1 - ed.t0) * x });
                 [p[0] + sh[k][0], p[1] + sh[k][1]]
             }));
@@ -568,6 +657,10 @@ impl Imp<'_> {
         }
         Ok(())
     }
+}
+
+fn debug_apart() -> bool {
+    std::env::var_os("BZK_DEBUG_APART").is_some()
 }
 
 fn within(o: &[P2], q: P2) -> bool {

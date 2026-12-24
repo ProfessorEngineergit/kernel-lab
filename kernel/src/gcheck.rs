@@ -197,10 +197,15 @@ pub(crate) enum Closure {
     Split,
 }
 
+/// How far the worst shell is open: what its gaps can change in its volume, as a part of its box.
+pub(crate) fn open_by(g: &GBrep) -> f64 {
+    g.shells.iter().map(|s| closure_error(g, s, 128, Closure::Import).2).fold(0.0, f64::max)
+}
+
 pub(crate) fn check_closure(g: &GBrep, mode: Closure) -> Result<P3, String> {
     let mut total = [0.; 3];
     for shell in &g.shells {
-        let (area, exceeds) = closure_error(g, shell, 32, mode);
+        let (area, exceeds, _) = closure_error(g, shell, 32, mode);
         total = add(total, area);
         if exceeds && closure_error(g, shell, 128, mode).1 {
             let op = match mode {
@@ -272,10 +277,10 @@ pub(crate) fn check_partition(parent: &GBrep, parts: [&GBrep; 2]) -> Result<(), 
 /// shifting the origin by r changes volume by r dot area / 3. Refuse if
 /// a shift from the box centre can cost a part per million of
 /// the enclosing box. Sample twice to avoid coarse quadrature artefacts.
-fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (P3, bool) {
+fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (P3, bool, f64) {
     let suspect = |e: usize| g.edges[e].tol > 1.5e-7;
     if !shell.iter().any(|&i| g.faces[i].wires.iter().flatten().any(|&(e, _)| suspect(e))) {
-        return ([0.; 3], false);
+        return ([0.; 3], false, 0.0);
     }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -341,7 +346,7 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
     if std::env::var_os("BZK_DEBUG_HEAL").is_some() && shift > 1e-7 * x * y * z {
         eprintln!("closure: open by {:e} of the box, limit {limit:e}, area {area:?}, box {:?}", shift / (x * y * z), [x, y, z]);
     }
-    (area, shift > limit * x * y * z)
+    (area, shift > limit * x * y * z, if shift > 0.0 { shift / (x * y * z) } else { 0.0 })
 }
 
 #[test]

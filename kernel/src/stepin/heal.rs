@@ -104,6 +104,15 @@ struct Poor {
     len: f64,
 }
 
+/// How far a curve of this length may lie off its faces to be recomputed from them.
+fn allowed(c: &Curve, len: f64) -> f64 {
+    match c {
+        Curve::Nurbs(_) => f64::INFINITY,
+        Curve::Line { .. } => (1e-4 * len).min(1e-3),
+        Curve::Circle { .. } | Curve::Ellipse { .. } => (1e-4 * len).clamp(1e-5, 1e-3),
+    }
+}
+
 impl Imp<'_> {
     fn foot_curve(&mut self, e: usize, f: usize) -> Option<PCurve> {
         if let Surface::Plane(_) = self.b.faces[f].surf {
@@ -212,6 +221,18 @@ impl Imp<'_> {
             }
             poor.push(Some(Poor { faces: [*fa, *fb], off, err, len: length }));
         }
+        // What contradicts its faces is left as it is where the gaps are taken: edges, and their ends.
+        let gaps = self.gaps;
+        let mut stay = vec![false; self.b.verts.len()];
+        if gaps {
+            for (e, p) in poor.iter_mut().enumerate() {
+                let ed = &self.b.edges[e];
+                if p.as_ref().is_some_and(|p| p.err > CLEAN && !(p.err <= 5e-2 * p.len && p.off <= ed.curve.as_ref().map_or(0.0, |c| allowed(c, p.len)).max(CLEAN))) {
+                    *p = None;
+                    (stay[ed.v0], stay[ed.v1]) = (true, true);
+                }
+            }
+        }
         self.reach_out(&poor)?;
         let bad = |p: &Option<Poor>| p.as_ref().is_some_and(|p| p.err > CLEAN);
         if !poor.iter().any(bad) {
@@ -224,11 +245,7 @@ impl Imp<'_> {
         // exactly; one that misses its faces contradicts them, and neither is to be preferred.
         for (e, p) in poor.iter().enumerate() {
             let (Some(p), Some(c)) = (p, &self.b.edges[e].curve) else { continue };
-            let most = match c {
-                Curve::Nurbs(_) => f64::INFINITY,
-                Curve::Line { .. } => (1e-4 * p.len).min(1e-3),
-                Curve::Circle { .. } | Curve::Ellipse { .. } => (1e-4 * p.len).clamp(1e-5, 1e-3),
-            };
+            let most = allowed(c, p.len);
             if p.off > most.max(CLEAN) {
                 if debug() {
                     eprintln!("heal: edge {e} off {:e} of length {}, allowed {most:e}", p.off, p.len);
@@ -259,7 +276,8 @@ impl Imp<'_> {
             }
         }
         for v in 0..nv {
-            if allow[v] == 0.0 {
+            if allow[v] == 0.0 || stay[v] {
+                allow[v] = 0.0;
                 continue;
             }
             let p0 = self.b.verts[v].p;
@@ -286,11 +304,19 @@ impl Imp<'_> {
                 eprintln!("heal: vertex {v} moves {:e} of {:e}, still off {left:e}, faces {:?}", dist(p, p0), allow[v], around.iter().map(|x| x.0).collect::<Vec<_>>());
             }
             if !(dist(p, p0) <= (3.0 * allow[v] + CLEAN).max(coarsest)) {
+                if gaps {
+                    allow[v] = 0.0;
+                    continue;
+                }
                 return fail("a vertex moves too far");
             }
             // Faces that do not meet in a point leave a rest, never more than the file's error (a vertex
             // that is already best placed, in a file written from a healed solid, has just that).
             if left > 1.2 * allow[v].max(coarsest).min(loose) {
+                if gaps {
+                    allow[v] = 0.0;
+                    continue;
+                }
                 return fail("the faces of a vertex do not meet");
             }
             rest[v] = left;
@@ -337,6 +363,7 @@ impl Imp<'_> {
                     let x = &mut self.b.edges[e];
                     (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, 1e-7);
                 }
+                Err(_) if gaps => {}
                 Err(why) => return fail(&format!("edge {e} (faces {fa} {fb}, vertices {} {}): {why}", ed.v0, ed.v1)),
             }
         }

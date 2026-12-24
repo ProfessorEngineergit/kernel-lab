@@ -161,9 +161,14 @@ fn enclosed_voids_remain_in_their_host_on_round_trip() {
     assert_eq!(sources.len(), 1);
     assert_eq!(file.matches("=ORIENTED_CLOSED_SHELL(").count(), 2);
     let start = file.find("=ORIENTED_CLOSED_SHELL(").unwrap();
-    for flag in [".T.", "$", ".U."] {
-        let bad = file[..start].to_owned() + &file[start..].replacen(",.F.);", &format!(",{flag});"), 1);
-        assert!(stepin::import(bad.as_bytes()).is_err());
+    let flagged = |flag: &str| {
+        let text = file[..start].to_owned() + &file[start..].replacen(",.F.);", &format!(",{flag});"), 1);
+        stepin::import(text.as_bytes())
+    };
+    // Some systems give voids that face into the solid the wrong flag.
+    assert!((volume(&flagged(".T.").unwrap()).unwrap() - 984.).abs() < 1e-8);
+    for flag in ["$", ".U."] {
+        assert!(flagged(flag).is_err());
     }
     let outer = file.split_once("=BREP_WITH_VOIDS('',").unwrap().1.split(',').next().unwrap();
     let empty = replace_record(&file, "BREP_WITH_VOIDS", &format!("'',{outer},()"));

@@ -6,6 +6,11 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-24, night
+- STEP files of other systems: of 8383 public files in none of the sets 97.7 % import sound (92.9 % before); 189 are left, 29 of them without a solid (results.md).
+- Volumes that the file itself does not settle are marked in the results (`openReference`), and count as failed as before.
+- Booleans and splits on 350 random public models, checked by volume balance: about 30 of 1700 operations refused or wrong. Next: the same for blends, shells and face edits.
+
 ### 2026-12-24, evening
 - 284 unit tests, among them 136 whole modelling histories. Bezier's suite (1912) and the adapter's (123) passed with the kernel of this morning.
 - Holdout (build n24, 1700): 1573 pass, 37 wrong, 90 refused; 1401 of the 1457 that OCCT solves (96 %), 172 of its 243 failures, 21.1x geo. mean.

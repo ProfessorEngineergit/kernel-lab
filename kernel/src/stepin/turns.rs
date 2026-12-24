@@ -13,6 +13,13 @@ pub(super) fn on() -> bool {
 
 const TOO_LONG: &str = "STEP: a face winds more than once round its surface";
 
+fn too_long(f: usize, at: usize) -> String {
+    if std::env::var_os("BZK_DEBUG").is_some() {
+        eprintln!("winds: face {f} not cut into turns, at check {at}");
+    }
+    TOO_LONG.into()
+}
+
 /// Whether a spline surface that is c in truth goes round it more than once: a thread's crest.
 pub(super) fn more_than_one(s: &Surface, c: &Surface) -> bool {
     let (Surface::Nurbs(n), Some(per)) = (s, c.uperiod()) else { return false };
@@ -86,9 +93,9 @@ impl Imp<'_> {
             return Ok(());
         }
         // Where a hole belongs along the strip is ambiguous by whole turns: not handled.
-        let [wire] = wires.as_slice() else { return Err(TOO_LONG.into()) };
+        let [wire] = wires.as_slice() else { return Err(too_long(f, 1)) };
         if self.chain(f, wire).2 > 1e-4 {
-            return Err(TOO_LONG.into());
+            return Err(too_long(f, 2));
         }
         let (lo, hi) = self.wire_range(f, wire, 0, 32);
         let (sh, _, _) = self.chain(f, wire);
@@ -111,7 +118,7 @@ impl Imp<'_> {
         }
         let parts = ((hi - lo) / (0.9 * per)).floor() as usize + 1;
         if parts > 2000 {
-            return Err(TOO_LONG.into());
+            return Err(too_long(f, 3));
         }
         let step = (hi - lo) / parts as f64;
         let mut cuts: Vec<f64> = Vec::new();
@@ -120,7 +127,7 @@ impl Imp<'_> {
                 (blocked.iter().map(|b| (b - c).abs()).fold(f64::INFINITY, f64::min), c)
             }).fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
             if !(c.0 > 1e-4 * per) {
-                return Err(TOO_LONG.into());
+                return Err(too_long(f, 4));
             }
             cuts.push(c.1);
         }
@@ -143,7 +150,7 @@ impl Imp<'_> {
                 }
             }
             if !ts.is_empty() && wire.iter().filter(|u| u.0 == e).count() > 1 {
-                return Err(TOO_LONG.into());
+                return Err(too_long(f, 5));
             }
             ts.sort_by(f64::total_cmp);
             for &t in ts.iter().rev() {
@@ -168,7 +175,7 @@ impl Imp<'_> {
             if let Some(j) = cuts.iter().position(|c| (a[0] - c).abs() < 1e-7 * per) {
                 let before = place[(i + n - 1) % n].2;
                 if (before < cuts[j]) == (place[i].2 < cuts[j]) {
-                    return Err(TOO_LONG.into());
+                    return Err(too_long(f, 6));
                 }
                 on[j].push(Crossing { at: i, v: a[1], right: place[i].2 > cuts[j] });
             }
@@ -183,11 +190,11 @@ impl Imp<'_> {
         for (j, xs) in on.iter_mut().enumerate() {
             xs.sort_by(|a, b| a.v.total_cmp(&b.v));
             if xs.is_empty() || xs.len() % 2 != 0 {
-                return Err(TOO_LONG.into());
+                return Err(too_long(f, 7));
             }
             for p in xs.chunks(2) {
                 if !p[0].right || p[1].right || !(p[1].v > p[0].v) {
-                    return Err(TOO_LONG.into());
+                    return Err(too_long(f, 8));
                 }
                 let curve = iso(&surf, 0, cuts[j]).ok_or(TOO_LONG)?;
                 let (v0, v1) = (start(self, p[0].at), start(self, p[1].at));
@@ -214,7 +221,7 @@ impl Imp<'_> {
             }
             if !w.is_empty() {
                 if i != i0 {
-                    return Err(TOO_LONG.into());
+                    return Err(too_long(f, 9));
                 }
                 loops.push(w);
             }

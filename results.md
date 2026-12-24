@@ -5683,3 +5683,24 @@ under load (each to be run again alone).
   that reaches another edge of a face (14), gaps whose faces do not meet or close (16), a moved face tangent to one that
   stays (8).
 
+### 2026-12-24: STEP files of other systems
+
+- **Measure:** all 8383 STEP files of the first ABC chunk that are in none of the sets, imported once and checked with BRepCheck. Before (1eea076): 597 refused or
+  invalid, 92.9 % sound. Now 189 left, 97.7 % sound; 29 of the 189 are open surface models, which hold no solid. All of 410 files sampled from
+  those that were sound before still are.
+- **Kept**, each with its switch-off where it could matter (BZK_NO_GAPS, BZK_NO_NEAR_POLE, BZK_NO_APART, BZK_NO_SECTION_START, BZK_NO_TOUCHING_VOIDS):
+  - Closed surface models (`SHELL_BASED_SURFACE_MODEL` whose shells close) are solids.
+  - Voids whose shell is flagged `.T.` although it faces into the solid; which side a shell faces is decided by its volume, not by the flag.
+  - Knot vectors with repeated values given as separate knots, or with spans of no length; edges whose spline has no length at all are left out.
+  - Edges past the end of a closed spline that the file calls non-periodic: the curve is taken round once more.
+  - Slits (an edge there and back) bound nothing and are dropped; holes that run the wrong way are turned; faces whose wires bound separate regions become several faces.
+  - Offsets of splines with creases are built between the creases.
+  - Inversion on extrusions and revolutions of splines starts on the section's own samples.
+  - **Last resort `gaps`:** where nothing else reads the file and the faces miss each other by at most 2e-3 of the diagonal, the edges keep that gap as their tolerance, as OCCT does. Before, such
+    files were refused. Three unit tests asked for that and were changed with it: a cylinder wall 0.001 off its rims is read now and says so in its tolerances (0.1 off
+    is refused), a `.T.` void is hollow. The tilted lid (0.1 open on 10) stays refused.
+- **Tests:** `step_foreign.rs`.
+- **The check, not changed:** for a while a result passed if the file's own volume depends on the point of integration by more than the tolerance and the result lies within that range. That would be a
+  looser check, so it is only noted (`openReference` in the results); such cases count as failed as before.
+- **Regression** over the 7293 cases of the four development sets against 1eea076: 477 results changed, no case went from a result to a refusal. Of 420 judged, 22 went from wrong to
+  right, 2 from refused to right, 15 stayed wrong, none got worse (dev2 3299 and dev3 3276 tessellate were wrong before, with the same volumes).

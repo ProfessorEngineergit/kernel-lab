@@ -51,7 +51,7 @@ fn a_thin_slice_can_expose_a_gap_too_small_to_detect_on_the_whole_box() {
 }
 
 #[test]
-fn closing_the_seam_must_not_hide_a_detached_circular_boundary() {
+fn a_detached_circular_boundary_is_no_closed_seam() {
     let mut g = bzk::gprim::cylinder_brep([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 10.0, 15.0);
     let read = |g: &bzk::gbrep::GBrep| stepin::import(stepout::export(g).as_bytes());
     assert!(read(&g).is_ok());
@@ -60,8 +60,12 @@ fn closing_the_seam_must_not_hide_a_detached_circular_boundary() {
         unreachable!()
     };
     *radius += 0.001;
-    assert_eq!(
-        read(&g).err().as_deref(),
-        Some("STEP: a winding boundary is detached from its surface")
-    );
+    // Read with its gap: the edges say how wide it is.
+    let wide = read(&g).unwrap().edges.iter().map(|e| e.tol).fold(0.0, f64::max);
+    assert!(wide >= 0.001, "{wide}");
+    let Surface::Cyl(_, radius) = &mut g.faces[0].surf else {
+        unreachable!()
+    };
+    *radius += 0.1;
+    assert!(read(&g).is_err());
 }

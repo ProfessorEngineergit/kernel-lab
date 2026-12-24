@@ -83,6 +83,40 @@ function missByEdges(file: string, brep: string, want: number, tol: number): num
   }
 }
 
+const REFSPREAD = resolve(import.meta.dirname, '../tools/refspread');
+const spreads = new Map<string, [number, number]>();
+function spread(path: string): [number, number] | undefined {
+  const [, lo, hi] = (spawnSync(REFSPREAD, [path], { encoding: 'utf8', timeout: 120000 }).stdout ?? '').trim().split(' ').map(Number);
+  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo!, hi!] : undefined;
+}
+
+/**
+ * Whether the reference is no definite number. The volume integral of a closed solid is the same about every
+ * point. In unclean files the faces do not meet at their edges, and in OCCT's reading the volume then depends on
+ * the point by far more than the tolerance (dev4 88: 0.33, asked for 0.013). A failed result is marked, and still
+ * counted as failed, if it closes itself (its own volume depends on the point by no more than the tolerance) and
+ * its volume is one of those that the file has about the points of its box. The same for every driver.
+ */
+function closesWithin(file: string, brep: string, want: [number, number], from: number, tol: number): boolean {
+  if (!existsSync(REFSPREAD)) return false;
+  let ref = spreads.get(file);
+  if (!ref) {
+    ref = spread(resolve(CORPUS, file));
+    if (!ref) return false;
+    spreads.set(file, ref);
+  }
+  if (!(ref[1] - ref[0] > 2 * tol)) return false;
+  mkdirSync('/dev/shm/bench-tight', { recursive: true });
+  const p = `/dev/shm/bench-tight/${process.pid}.rs.brep`;
+  writeFileSync(p, brep);
+  try {
+    const own = spread(p);
+    return own !== undefined && own[1] - own[0] <= tol && own[0] >= want[0] + ref[0] - from && own[1] <= want[1] + ref[1] - from;
+  } finally {
+    rmSync(p, { force: true });
+  }
+}
+
 /** How much larger the file's volume is by the tight integration than by the default one. */
 function tightShift(file: string): number | undefined {
   edgeRefs ??= existsSync(EDGE_REFS) ? JSON.parse(readFileSync(EDGE_REFS, 'utf8')) : {};
@@ -124,6 +158,8 @@ export interface Verdict {
   solids?: number;
   valid?: boolean;
   volume?: number;
+  /** Failed on a volume that the file itself does not settle: see closesWithin. No influence on `pass`. */
+  openReference?: boolean;
   /** Tight integration, where the default one missed the expected volume. */
   volumeTight?: number;
   area?: number;
@@ -183,7 +219,10 @@ export class Checker {
         // wrong; a strict check cannot ask for less (results.md 2026-12-11).
         const tol = Math.max(e.volumeTol! * Math.abs(ref), 1e-7 * v.area);
         const off = Math.abs(got - ref) <= tol ? 0 : missByEdges(first.file, out.brep, e.volume, tol);
-        if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
+        if (off === undefined || !(Math.abs(off) <= tol)) {
+          v.openReference = closesWithin(first.file, out.brep, [ref - tol, ref + tol], ref, tol);
+          reasons.push(`tight volume ${got} != ${ref} (tolerance ${tol.toExponential(2)})`);
+        }
       } else if (e.volume !== undefined) {
         const want = e.volume, tol = (e.volumeTol ?? 1e-6) * Math.abs(want);
         const fits = (x: number) => Math.abs(x - want) <= tol;
@@ -191,7 +230,10 @@ export class Checker {
           // Only where the part itself is what is expected: other references do not come from the file's volume.
           const whole = first?.op === 'import' && (c.category === 'step' || c.category === 'split');
           const off = whole ? missByEdges(first.file, out.brep, want, tol) : undefined;
-          if (off === undefined || !(Math.abs(off) <= tol)) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) != ${want}`);
+          if (off === undefined || !(Math.abs(off) <= tol)) {
+            v.openReference = whole && closesWithin(first.file, out.brep, [want - tol, want + tol], tightRef(first.file), tol);
+            reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) != ${want}`);
+          }
         }
       }
       // The default integration can be off by up to 1 % on a trimmed face with holes, depending on
@@ -207,7 +249,10 @@ export class Checker {
           const by = first?.op === 'import' && c.category !== 'shell' ? tightShift(first.file) : undefined;
           const near = by !== undefined && fits(v.volumeTight! - by);
           const off = !near && first?.op === 'import' && c.category !== 'shell' ? missByEdges(first.file, out.brep, (lo + hi) / 2, tol) : undefined;
-          if (!near && (off === undefined || !(Math.abs(off) <= tol))) reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
+          if (!near && (off === undefined || !(Math.abs(off) <= tol))) {
+            v.openReference = first?.op === 'import' && c.category !== 'shell' && closesWithin(first.file, out.brep, [lo, hi], tightRef(first.file), tol);
+            reasons.push(`volume ${v.volume} (tight ${v.volumeTight}) outside [${lo}, ${hi}]`);
+          }
         }
       }
       if (e.area !== undefined) {
