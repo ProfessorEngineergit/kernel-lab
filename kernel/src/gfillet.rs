@@ -81,7 +81,21 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let mut edges = edges.to_vec();
     edges.sort_unstable();
     edges.dedup();
-    let r = blend_kinds(g, &edges, size, fillet);
+    let whole = |g: &GBrep| {
+        let r = blend_kinds(g, &edges, size, fillet);
+        if r.is_ok() || !edges.iter().any(|&e| g.edges[e].v0 == g.edges[e].v1) || crate::budget::env_on!("BZK_NO_BLEND_THIRDS") {
+            return r;
+        }
+        let (h, es) = thirds(g, &edges);
+        blend_kinds(&h, &es, size, fillet)
+    };
+    let mut r = whole(g);
+    if r.is_err() && !crate::budget::env_on!("BZK_NO_BLEND_SEAMS") {
+        // The seam of a round face may be what is in the way.
+        if let Some(h) = crate::gseam::into_gaps(g) {
+            r = whole(&h).or(r);
+        }
+    }
     if r.is_ok() || crate::budget::env_on!("BZK_NO_BLEND_JOINED") {
         return r;
     }
@@ -96,6 +110,35 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     es.sort_unstable();
     es.dedup();
     blend_kinds(&h, &es, size, fillet).or(r)
+}
+
+/// The solid with those of the edges that are closed (the rim of a hole in a slanted or a round face) in three
+/// pieces, as a run of edges, and the edges to blend there.
+fn thirds(g: &GBrep, edges: &[usize]) -> (GBrep, Vec<usize>) {
+    let mut h = g.clone();
+    let mut es = edges.to_vec();
+    for &e in edges.iter().filter(|&&e| g.edges[e].v0 == g.edges[e].v1) {
+        let ed = g.edges[e].clone();
+        let Some(c) = &ed.curve else { continue };
+        let at = [1.0, 2.0].map(|k| ed.t0 + (ed.t1 - ed.t0) * k / 3.0);
+        let [a, b] = at.map(|t| {
+            h.verts.push(GVert { p: c.at(t), tol: ed.tol });
+            h.verts.len() - 1
+        });
+        let n = h.edges.len();
+        h.edges[e] = GEdge { v1: a, t1: at[0], ..ed.clone() };
+        h.edges.push(GEdge { v0: a, v1: b, t0: at[0], t1: at[1], ..ed.clone() });
+        h.edges.push(GEdge { v0: b, t0: at[1], ..ed.clone() });
+        es.extend([n, n + 1]);
+        for w in h.faces.iter_mut().flat_map(|f| &mut f.wires) {
+            while let Some(k) = w.iter().position(|u| u.0 == e && !w.iter().any(|x| x.0 == n && x.1 == u.1)) {
+                let fw = w[k].1;
+                let new = if fw { [(e, true), (n, true), (n + 1, true)] } else { [(n + 1, false), (n, false), (e, false)] };
+                w.splice(k..=k, new);
+            }
+        }
+    }
+    (h, es)
 }
 
 fn blend_kinds(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {

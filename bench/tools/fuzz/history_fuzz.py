@@ -5,6 +5,8 @@
 # faces fall together and rounds touch, as they do in real parts). Every step is made by both
 # kernels from the start of the history and compared: volume, validity. A step that either kernel
 # cannot make or that they disagree on is reported and left out; the history goes on without it.
+# FUZZ_ROUND=1: more bars, holes and stubs through their round faces, and blends on the rims. OCCT
+# fits those fillets loosely: a volume within 2 % of what the step changes counts as "close".
 # Programs of reported steps are kept in $FUZZ_DIR (default /tmp/bzk-fuzz)/h.
 import math, os, random, subprocess, sys, collections
 HERE = os.path.dirname(os.path.abspath(__file__)); BENCH = os.path.join(HERE, "../..")
@@ -13,7 +15,7 @@ BZK, N, SEED = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); STEPS = int(sys.
 OCCT = BENCH + "/occt-native/runner"; T = BENCH + "/tools/"
 SHM = "/dev/shm/hist%d" % os.getpid()
 rnd = random.Random(SEED)
-env = dict(os.environ, BZK_APP="1")
+env = dict(os.environ, BZK_APP="1"); ROUND = os.environ.get("FUZZ_ROUND") == "1"
 
 def num(x): return "%.17g" % x
 def vec(p): return " ".join(num(x) for x in p)
@@ -70,6 +72,9 @@ def shape(cx, cy, w, h):
 def profile(o, n, x, loops): return "P %s %s %s %d %s" % (vec(o), vec(n), vec(x), len(loops), " ".join("%d %s" % (len(l), " ".join(l)) for l in loops))
 
 def base():
+    if ROUND and rnd.random() < .6:
+        r = float(rnd.choice([5, 8, 10, 15, 20])); ax = rnd.choice([[0,0,1], [1,0,0], [0,1,0]])
+        return "cylinder 0 0 0 %s %s %s" % (vec(ax), num(r), num(rnd.choice([20, 30, 40, 60])))
     n, x = rnd.choice([([0,0,1],[1,0,0]), ([0,-1,0],[1,0,0]), ([1,0,0],[0,1,0])])
     if rnd.random() < .15:
         # A turned part: steps of a shaft.
@@ -96,6 +101,16 @@ def near(ps): return "%d %s" % (len(ps), " ".join(vec(p) for p in ps))
 def feature(steps, cur, es, fs):
     """Name, the new steps, and the index of the resulting solid."""
     i = len(steps); planes = [f for f in fs if f["kind"] == 0 and f["room"] > 1.0]
+    barrel = [f for f in fs if f["kind"] == 1 and f["room"] > 1.0]
+    if ROUND and barrel and rnd.random() < .3:
+        f = rnd.choices(barrel, [p["area"] for p in barrel])[0]; n = f["n"]; d = max(1.0, grid(f["room"] * rnd.choice([.3, .5, .8, 1, 1.2]), 1.0))
+        if rnd.random() < .3: n = unit(add(n, unit([rnd.choice([-1, 0, 1]), rnd.choice([-1, 0, 1]), .5]), .4))
+        if rnd.random() < .6: return "cross-hole", ["cylinder %s %s %s %s" % (vec(add(f["p"], n, 50)), vec([-t for t in n]), num(d / 2), num(rnd.choice([52, 55, 200]))), "cut %d %d" % (cur, i)], i + 1
+        return "stub", ["cylinder %s %s %s %s" % (vec(add(f["p"], n, -d)), vec(n), num(d / 2), num(d + rnd.choice([5, 10, 20]))), "fuse %d %d" % (cur, i)], i + 1
+    curved = [e for e in es if e["kind"] > 1 and abs(e["turn"]) > 5 and e["len"] > .5]
+    if ROUND and curved and rnd.random() < .4:
+        op = rnd.choice(["fillet", "fillet", "chamfer"])
+        return "rim-" + op, ["%s %d %s %s" % (op, cur, num(rnd.choice([.3, .5, .5, 1, 1, 2])), near([rnd.choice(curved)["p"]]))], i
     k = rnd.random()
     if k < .47 and planes:
         # Sketch on a face, its origin on the drawing grid.
@@ -164,6 +179,7 @@ for h in range(N):
         elif good and b2 and b2[2] and abs(b2[1] - o2[1]) <= 1e-6 * abs(o2[1]): kind = "same"
         elif good and b2 is None: kind = "REFUSED"
         elif good and not b2[2]: kind = "INVALID"
+        elif good and ROUND and abs(b2[1] - o2[1]) <= .02 * abs(o2[1] - vol): kind = "close"
         elif good: kind = "DIFFERS"
         elif b2 and b2[2]: kind = "only bzk"
         elif b2: kind = "BOTH BAD"
@@ -175,7 +191,7 @@ for h in range(N):
             open(f, "w").write("1 1e12 %d %d\n%s\n" % (len(p) - 1, len(p), "\n".join(p)))
             print("%d.%d.%d %s %s: %s | bzk %s occt %s | %s" % (SEED, h, q, name, kind, wb[:90], b2 and "%.9g" % b2[1], o2 and "%.9g" % o2[1], new[-1][:80]), flush=True)
         o, _, _ = make(OCCT, steps)
-kinds = ["same", "nothing", "REFUSED", "INVALID", "DIFFERS", "BOTH BAD", "only bzk", "neither", "bad"]
+kinds = ["same", "close", "nothing", "REFUSED", "INVALID", "DIFFERS", "BOTH BAD", "only bzk", "neither", "bad"]
 print("%-12s" % "" + "".join("%10s" % k for k in kinds))
 for name in sorted(by): print("%-12s" % name + "".join("%10d" % by[name][k] for k in kinds))
 if ratio: print("time of steps both make: bzk %.0f ms, occt %.0f ms; geometric mean of the factor %.1f" % (tb, to, math.exp(sum(math.log(r) for r in ratio) / len(ratio))))

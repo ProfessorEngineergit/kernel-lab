@@ -5477,3 +5477,46 @@ All three equal OCCT's volumes (12.32.3 and 2.6.3 in every digit shown, 31.13.8 
 The refused moves were looked at too. OCCT returns something for them, but mostly not the asked part: 24.6.5 goes from 42793 to 1386 mm3 for a move of 2 mm,
 26.26.5 from 3819 to 50, 11.2.9 from 12409 to 18. Those refusals stay. Four moves (11.38.8, 22.3.8, 23.29.7, 24.12.6) and six
 removals (11.30.6, 12.3.7, 24.6.3, 24.24.7, 24.25.9, 25.6.5) look sound in OCCT and are open.
+
+### 2026-12-24: blends on closed rims that are no circles
+
+**Gap found by hand, missed by every corpus:** the rim of a cross hole through a round bar, of a stub on
+one, of a hole in a slanted face. All were refused ("a closed edge in a run").
+
+**Kept**
+- `gfillet.rs::thirds`: when the direct way fails, a closed picked edge is taken in three pieces, a closed
+  run whose joints are plain sections.
+- `free.rs`: a contact line that goes over a face's seam does so on the seam itself (the section there is
+  solved for it); beyond its end a closed edge goes round again instead of straight on (that was 3e-5 off).
+- `gseam.rs::into_gaps`: a last try with the seams of round faces moved into the widest gap between the
+  holes and bosses on them. A seam is bookkeeping, yet a contact line that ran over one was refused.
+- `free.rs`: the end of a changing blend on a wall is bracketed when Newton leaves (history 13.27.1).
+
+**Checked apart from the kernel.** Volume removed or added, by integrals over the ball's sections and over
+columns along the hole:
+
+| case | integral | bzk | OCCT 7.6 |
+|---|---|---|---|
+| bar 10, hole 3, fillet 0.5 | 1.6359783 | 1.6359792 | 1.63718 |
+| bar 10, hole 6, fillet 1 | 24.8276926 | 24.8276933 | 25.02714 |
+| bar 10, stub 3, fillet 0.5 | 0.7310786 | 0.7310775 | 0.73129 |
+| bar 10, stub 6, fillet 1 | 4.3260428 | 4.3260420 | 4.32984 |
+| bar 10, stub 9, fillet 0.5 | 1.2871084 | 1.2871082 | 1.28733 |
+| slanted hole 4, fillet 1 | 20.9987896 | 20.9987896 | 21.12903 |
+| slanted hole 1.5, fillet 0.5 | 1.9929329 | 1.9929329 | 2.00956 |
+| slanted hole 1.5, fillet 1 | 8.360481 | 8.360474 | 8.43779 |
+
+Chamfers agree with OCCT to 2e-8 of the volume. 13.27.1: the same rim on a thicker prism, then cut to its
+thickness, removes 2.0512; bzk 2.0512, OCCT 1.78. Still refused: a chamfer of 1 on a slanted hole of 1.5,
+whose contact line crosses itself (OCCT's result there is invalid), and bar 10 with hole 9 (both fail).
+OCCT's tight integration (relative 1e-12) is off by 2.7 on bzk's body for stub 9 while its default one and
+the integral agree with bzk: the checker's second measure along the edges covers that.
+
+**The history test gets such shapes:** `FUZZ_ROUND=1` starts mostly from bars, drills and stubs their round
+faces and blends curved rims.
+
+**Kernel a4179cc over everything:** 7293 development cases, none lost, two more solved. Models never seen:
+1401 of the 1457 cases OCCT solves (96.2 %, was 95.3 %), 172 of its 243 failures, 37 of 1700 counted wrong,
+90 refused, 21.1x by geometric mean. Bezier's own suite 1912 of 1912; in the browser 541 passed, 11 failed
+under load (each to be run again alone).
+

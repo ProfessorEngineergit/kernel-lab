@@ -351,7 +351,7 @@ impl Free {
         let p = n.map(|n| madd(c, n, r));
         let Some([_, k]) = self.taper else { return Some(Ball { c, m: c, q: r, p, uv }) };
         let (o, d) = self.edge(x);
-        let v = len(self.guide.d1(if self.fwd { x } else { -x }).1);
+        let v = len(self.guide.d1(self.turned(if self.fwd { x } else { -x })).1);
         // The plane across the edge that holds c turns along a circle.
         let turn = match &self.guide {
             Curve::Line { .. } => [0.0; 3],
@@ -366,8 +366,18 @@ impl Free {
         Some(Ball { c, m: madd(c, go, -r * k / l), q: r * (1.0 - k * k / l).sqrt(), p, uv })
     }
 
+    /// The parameter on a closed edge curve that ends where it starts: beyond its end it goes round again.
+    fn turned(&self, t: f64) -> f64 {
+        let Curve::Nurbs(n) = &self.guide else { return t };
+        let (a, b) = n.kn.domain();
+        if (a..=b).contains(&t) || dist(self.guide.at(a), self.guide.at(b)) > 1e-9 * self.scale {
+            return t;
+        }
+        a + (t - a).rem_euclid(b - a)
+    }
+
     fn edge(&self, x: f64) -> (P3, P3) {
-        let (p, d) = self.guide.d1(if self.fwd { x } else { -x });
+        let (p, d) = self.guide.d1(self.turned(if self.fwd { x } else { -x }));
         (p, mul(d, (if self.fwd { 1.0 } else { -1.0 }) / len(d)))
     }
 
@@ -572,7 +582,7 @@ impl Free {
             let h = 1e-6 * range;
             // Short edges go on by up to twice their length: the balls there hold by the faces alone, the
             // edge only says how they are counted.
-            let meet = |f: f64, near: f64| {
+            let newton = |f: f64, near: f64| {
                 let v = |x: f64| self.at(x).map_or(f64::NAN, |b| wall(self.across(&b, f)));
                 let mut x = near;
                 for _ in 0..50 {
@@ -586,6 +596,15 @@ impl Free {
                     }
                 }
                 if v(x).abs() < 1e-12 * self.scale.max(1.0) { x } else { f64::NAN }
+            };
+            // Where the edge nearly runs along the wall the steps leap over it: the nearest place then.
+            let meet = |f: f64, near: f64| {
+                let x = newton(f, near);
+                if !x.is_nan() || crate::budget::env_on!("BZK_NO_FREE_WALL") {
+                    return x;
+                }
+                let v = |x: f64| self.at(x).map(|b| wall(self.across(&b, f)));
+                root(&v, near, 0.02 * range, range).filter(|&x| v(x).is_some_and(|d| d.abs() < 1e-12 * self.scale.max(1.0))).unwrap_or(f64::NAN)
             };
             const M: usize = 32;
             let mut row = vec![meet(0.0, self.own[k])];
@@ -800,6 +819,16 @@ impl Ctx {
             }
         }
         if !self.fillet {
+            sides.clear();
+        }
+        // Within one face its seam may end there: the contact goes over it on the seam itself.
+        for i in (0..2).filter(|&i| run[k].f[i] == run[j].f[i] && !crate::budget::env_on!("BZK_NO_BLEND_SEAM")) {
+            let seam = at_vertex(g, &live, v).into_iter().find(|&x| uses_of(g, x).iter().filter(|u| u.0 == run[k].f[i]).count() == 2);
+            if let Some((ed, Some(c))) = seam.map(|x| (&g.edges[x], &g.edges[x].curve)) {
+                sides.push((i, crate::gextend::curve(c, self.size), if ed.v0 == v { ed.t0 } else { ed.t1 }));
+            }
+        }
+        if !self.fillet && sides.is_empty() {
             // The sections stand across the edges at their common vertex.
             return Ok(());
         }
