@@ -28,6 +28,7 @@ mod meet;
 mod oblique;
 mod over;
 mod round;
+mod still;
 mod tight;
 mod vary;
 
@@ -109,6 +110,10 @@ struct Seg {
     taper: Option<[f64; 2]>,
     /// The end where the two faces become one: the blend runs out in a point there.
     fade: Option<usize>,
+    /// The ball stands still and touches this one of the faces in a point (still.rs).
+    tip: Option<usize>,
+    /// It stands still (still.rs).
+    still: bool,
 }
 
 /// A piece of a hole's rim that takes a contact line's place.
@@ -588,7 +593,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, fade: None };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, fade: None, tip: None, still: false };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -652,6 +657,12 @@ impl Ctx {
             if (0..=8).any(|k| !h.holds(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0), 10.0 * self.tol.max(ed.tol))) {
                 return Err("blend: an elliptical edge off its faces".into());
             }
+            if let Some(w) = still::flat(g, &s, &h, 10.0 * self.tol) {
+                s.tip = Some(h.plane);
+                s.still = true;
+                s.sweep = Some(Box::new(w));
+                return Ok(s);
+            }
             let w = if self.fillet { h.fillet(pa, pb, tan, self.size, 0.1 * self.tol, [None, None])? } else { h.chamfer_edge(pa, pb, tan, self.size, 0.1 * self.tol, None, None)? };
             s.sweep = Some(Box::new(w));
         }
@@ -694,6 +705,13 @@ impl Ctx {
                 if run[k].sweep.take().is_some() {
                     run[k].bent = true;
                 }
+            }
+        }
+        for s in run.iter_mut().filter(|s| s.bent) {
+            if let Some(w) = still::sweep(&self.g, s, 10.0 * self.tol) {
+                s.sweep = Some(Box::new(w));
+                s.bent = false;
+                s.still = true;
             }
         }
         for s in run.iter_mut().filter(|s| s.bent) {
@@ -1600,7 +1618,11 @@ impl Ctx {
             }
             let (sf, rev, uv, line) = self.tipped(s, f)?;
             surfs.push((sf, rev, uv));
-            let p = s.point(0.0, if f == Fit::Tip(t) { s.contact(t) } else { s.on_blend(self.tip(s, t)?) });
+            let p = match f {
+                _ if s.tip.is_some() => s.end_point(0, t),
+                Fit::Tip(_) => s.point(0.0, s.contact(t)),
+                _ => s.point(0.0, s.on_blend(self.tip(s, t)?)),
+            };
             tips.push(Some((self.vert(p, 0.0), line)));
         }
         let mut creases: Vec<Option<Crease>> = Vec::new();
@@ -1633,7 +1655,7 @@ impl Ctx {
             let gap = (0..2).map(|i| dist(p[i], q.end_point(0, i))).fold(0.0, f64::max);
             // At a corner whose blend has a tip, the section starts there.
             let tight = [k, (k + 1) % n].into_iter().find(|&k| fits[k] != Fit::Free);
-            let mut section = s.end_section(1);
+            let mut section = if s.tip.is_some() { q.end_section(0) } else { s.end_section(1) };
             if let Some(m) = tight {
                 let (t, tv) = (fits[m].side().unwrap(), tips[m].as_ref().unwrap().0);
                 p[t] = self.g.verts[tv].p;
@@ -1951,7 +1973,7 @@ impl Ctx {
                 let pc = match surf {
                     Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
                     // Contact lines and surface share their parameter.
-                    _ if s.sweep.is_some() && l.contains(&e) => {
+                    _ if s.sweep.is_some() && s.tip.is_none() && l.contains(&e) => {
                         let i = usize::from(e != l[0]);
                         PCurve::Line { o: [0.0, i as f64], d: [if dir[i] { 1.0 } else { -1.0 }, 0.0] }
                     }
@@ -2259,7 +2281,7 @@ impl Ctx {
                     let near = b.iter().any(|b| (0..3).all(|j| p[j] >= b.0[j] && p[j] <= b.1[j]));
                     if s.sweep.is_some() {
                         // No simple test in the section: nothing may come near.
-                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) {
+                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) {
                             return Err("blend: another part of the solid is near a rounded corner".into());
                         }
                         continue;

@@ -38,7 +38,7 @@ impl Ctx {
         let n = run.len();
         for k in 0..n {
             let s = &run[k];
-            let open = [k == 0, k + 1 == n].map(|x| x && s.sweep.is_some());
+            let open = [(k == 0, 0), (k + 1 == n, 1)].map(|(x, end)| x && s.sweep.is_some() && s.fade != Some(end));
             if open == [false; 2] || !on() || self.corners.iter().any(|c| s.v.contains(&c.v)) {
                 continue;
             }

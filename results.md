@@ -5365,3 +5365,27 @@ After that, from the same histories:
 - Still the largest group of refused blends: a run through a piece whose section changes (14 of the 16 looked at).
   The direct way has no end or joint there, and the tool bodies know bars and turned pieces only. They need a third piece:
   the free blend's surface, the solid's own two faces and flat ends.
+
+### 2026-12-24: An upright edge between rounds of the same radius
+
+The commonest refused blend of the history test was no changing section after all: the rim of a face was rounded
+first, then an upright edge with the same radius. The ball, as large as the rounds it runs into, stands still where their axes cross and
+leaves a piece of a sphere (`gfillet_chain/still.rs`). With both sides of the corner round the blend runs out in a point on the flat
+face; with only one it touches the other, flat side in a point and goes on along that side's edge.
+
+Proof independent of OCCT: the same three edges of a prism (4, 6 and 8 sides, radius 2) rounded at once, both rim edges
+first, or one rim edge first, give one volume to 1e-9 (`kernel/tests/blend_order.rs`). For 8 sides:
+
+| order | bzk | OCCT 7.6 |
+|---|---|---|
+| at once | 5070.378561 | 5070.378490 |
+| both rim edges, then the upright one | 5070.378561 | 5070.378096 |
+| one rim edge, then the upright one | 5070.378561 | 5070.527648 |
+
+OCCT puts two spline patches at such a corner. So 26.47.3 (3899.3166 against 3899.9122) and 26.14.9 (4078.8727 against
+4078.8263) differ from it by more than the bench's tolerance and are not kept as agreed histories. 23.45.6 agrees to 5e-9. 0.5 to 6 ms, against 7 to 40 ms.
+
+Still refused: a radius larger than that of the older rounds (23.45.7, 26.12.4, 26.12.8).
+
+Regression of build n22 (blends that reach the axis, cones in files) against n21 over 7293 cases: three refusals solved, none lost. One mesh case without an
+earlier verdict is wrong, dev2/3911; the reference file's volume there is 6786.99 or 6778.91 depending on how OCCT integrates it.

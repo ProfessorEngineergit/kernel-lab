@@ -36,11 +36,20 @@ pub(super) struct Crease {
     pub(super) at: [f64; 2],
 }
 
+/// The sphere for a piece that lies in the direction x, its seam and poles away from it.
+pub(super) fn ball(c: P3, x: P3, r: f64) -> Surface {
+    let z = unit(cross(x, if x[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+    Surface::Sphere(Ax { o: c, z, x, y: cross(z, x) }, r)
+}
+
 const WIDE: &str = "blend: the ball does not fit round a curved edge";
 
 impl Ctx {
     /// How the blend fits round a segment.
     pub(super) fn fits(&self, s: &Seg) -> Fit {
+        if let Some(t) = s.tip {
+            return Fit::Tip(t);
+        }
         let Path::Arc { ax, r } = &s.path else { return Fit::Free };
         if s.sweep.is_some() || !spindles() {
             return Fit::Free;
@@ -69,6 +78,12 @@ impl Ctx {
     /// The blend's face round the corner from the tip on, turned or not, parameters near its middle, and
     /// the line of parameters that is the tip, as the run goes.
     pub(super) fn tipped(&self, s: &Seg, fit: Fit) -> R<(Surface, bool, P2, Option<PCurve>)> {
+        if let (Some(t), Some(w)) = (s.tip, &s.sweep) {
+            let c = w.mid[0].ok_or(WIDE)?;
+            let l = &w.lines[1 - t];
+            let x = unit(add(unit(sub(w.ends[0][t], c)), unit(sub(l.at(0.5), c))));
+            return Ok((ball(c, x, s.size), false, [0.0; 2], None));
+        }
         let (t, Path::Arc { ax, r }) = (fit.side().ok_or(WIDE)?, &s.path) else { return Err(WIDE.into()) };
         let o = 1 - t;
         if !s.fillet {
@@ -90,10 +105,8 @@ impl Ctx {
         }
         if fit == Fit::Tip(t) {
             let c = s.point(0.5 * s.len, s.c);
-            // Seam and poles away from the piece.
             let x = unit(sub(s.point(0.5 * s.len, [0.0; 2]), c));
-            let z = unit(cross(x, if x[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
-            return Ok((Surface::Sphere(Ax { o: c, z, x, y: cross(z, x) }, s.size), false, [0.0; 2], None));
+            return Ok((ball(c, x, s.size), false, [0.0; 2], None));
         }
         let f = self.tip(s, t)?;
         let (surf, rev, uv) = s.revolved(if t == 0 { [f, 1.0] } else { [0.0, f] });
