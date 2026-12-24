@@ -127,3 +127,20 @@ fn only_picked_edges_after_a_fill() {
         assert!((vol(&h) - vol(&g) - a - b).abs() < 0.02, "{a} {b} {}", vol(&h) - vol(&g));
     }
 }
+
+/// The fillet at the foot of a step that is wider than the step's floor: it must not stand out as a collar.
+#[test]
+fn no_collar_past_the_edge() {
+    let (post, base) = (cylinder([0.; 3], Z, 8., 14.), cylinder([0.; 3], Z, 10., 5.));
+    let base = {
+        // The base's rim is round, so that the floor goes on smoothly into it.
+        let e = (0..base.edges.len()).find(|&e| base.edges[e].curve.as_ref().is_some_and(|c| c.at(0.)[2] > 4.9 && c.at(0.)[2] < 5.1 && c.at(1.)[2] > 4.9)).unwrap();
+        blend(&base, &[e], 0.5, true).unwrap()
+    };
+    let g = boolean(&base, &post, BoolOp::Fuse).unwrap();
+    let foot = (0..g.edges.len()).find(|&e| g.edges[e].curve.as_ref().is_some_and(|c| [0., 1., 2.].iter().all(|&t| { let p = c.at(t); (p[2] - 5.).abs() < 1e-9 && (p[0].hypot(p[1]) - 8.).abs() < 1e-9 }))).unwrap();
+    assert!(blend(&g, &[foot], 1., true).is_ok());
+    if let Ok(h) = blend(&g, &[foot], 3., true) {
+        assert!(vol(&h) - vol(&g) < 60., "{}", vol(&h) - vol(&g));
+    }
+}

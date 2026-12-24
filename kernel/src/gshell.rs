@@ -699,13 +699,67 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
             return Err(e);
         }
-        without_rounds(g, open, t).map_err(|x| {
+        let said = |way: &str, x: String| {
             if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
-                eprintln!("without its rounds: {x}");
+                eprintln!("{way}: {x}");
             }
+        };
+        without_rounds(g, open, t).or_else(|x| {
+            said("without its rounds", x);
+            one_by_one(g, open, t)
+        }).map_err(|x| {
+            said("one opening at a time", x);
             e
         })
     })
+}
+
+/// The shell of a solid with openings side by side: all but one of them are pushed out until the wall
+/// behind them lies outside, the solid is opened at that one, and what sticks out is cut off again.
+fn one_by_one(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
+    if open.len() < 2 || crate::budget::env_on!("BZK_NO_SHELL_ONE") {
+        return Err("one opening only".into());
+    }
+    let ef = edge_faces(g);
+    // Where an opening meets a kept face in a concave edge, the wall ends there in its own way.
+    let free = |f: usize| {
+        g.faces[f].wires.iter().flatten().all(|&(e, _)| {
+            let ed = &g.edges[e];
+            let Some(c) = &ed.curve else { return false };
+            ef[e].iter().all(|x| open.contains(&x.0)) || matches!(kind_of(g, ed, c, &ef[e]), Kind::Convex)
+        })
+    };
+    // The faces by number, to know them again.
+    let mut marked = g.clone();
+    marked.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let mut last = "an opening beside a concave edge".to_string();
+    for &stays in open {
+        let out: Vec<usize> = open.iter().copied().filter(|&f| f != stays).collect();
+        if !out.iter().all(|&f| free(f)) {
+            continue;
+        }
+        for by in [2.0, 1.25] {
+            let one = || -> R<GBrep> {
+                let h = crate::gedit::edit(&marked, &out, crate::gedit::Edit::Offset(by * t))?;
+                let at: Vec<usize> = (0..h.faces.len()).filter(|&f| h.faces[f].tag as usize == stays + 1).collect();
+                if at.is_empty() {
+                    return Err("the opening is not found again".into());
+                }
+                let s = shell(&h, &at, t)?;
+                let mut r = crate::gbool::boolean(&s, &marked, crate::gbool::BoolOp::Common)?;
+                if r.solids.len() != 1 {
+                    return Err("shell: the result falls into separate solids".into());
+                }
+                r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| g.faces[k].tag));
+                Ok(r)
+            };
+            match one() {
+                Ok(r) => return Ok(r),
+                Err(x) => last = x,
+            }
+        }
+    }
+    Err(last)
 }
 
 /// The shell of a solid whose opened face ends in rounds that the wall swallows: the hollow goes on

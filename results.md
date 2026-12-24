@@ -5572,3 +5572,20 @@ under load (each to be run again alone).
   13.9.6 1400 -> 857 ms.
 - **Still refused:** sections that truly jump at a corner (42.33.4, 13.9.7), corners nearly on an edge (41.9.7), near
   misses of 5e-6 (11.30.3), something standing beside the edge (42.1.7).
+
+#### Fresh histories, openings side by side, a collar
+
+- **Regression** of the above (build n27, 7293 cases): 4 changed, none lost; dev3 1244 fuse, cut and intersect go through now.
+- **200 fresh random histories** (seeds 50, 52 to 54 plain, 51 with more round bars and rims; about 1900 steps): no
+  invalid solid, 55 steps refused where OCCT gives something. In several of these OCCT's own result is wrong (54.6.3: a shell with more volume than
+  the solid). Of the steps that differ, looked at so far: 53.20.3 and 54.5.8, a face moved on a solid with a pocket or bosses, where
+  OCCT loses the pocket and the bosses; fillets larger than the round of a corner, where no form is the right one (see "as large as the rounded corner").
+- **A wrong result found and stopped:** the fillet at the foot of a step wider than the step's floor (52.14.9, 53.15.4, 31.34.7): the body put on
+  went past the rim and stood out as a collar. Refused now: no face of the body that lies on the solid's own may be left
+  (off: BZK_NO_COLLAR_CHECK). A first form of the check, for cuts too and before a tip was complete, refused
+  seven right ones; hence only for what is put on.
+- **Shells with openings side by side, kept** (off: BZK_NO_SHELL_ONE): where an opening meets another one beside a concave
+  corner of the walls (an L-shaped tray open at the bottom and in front) the shell was refused. Now all openings but one are pushed out by twice the wall, the solid is
+  opened at the remaining one, and the result cut back to the solid. Five such shells: 2.5 to 7 ms, the three that OCCT makes agree
+  to 1e-15 (OCCT 18 to 25 ms), two OCCT does not make.
+

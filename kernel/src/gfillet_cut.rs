@@ -307,6 +307,8 @@ fn points(g: &GBrep, w: &[(usize, bool)]) -> Vec<P3> {
 
 /// The marks of a body's two ends among its faces.
 const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
+/// That of its faces along the solid's own.
+const HOST: u32 = u32::MAX - 2;
 
 /// What the blend of an edge takes away (or, at a concave edge, puts on).
 enum Body {
@@ -532,10 +534,14 @@ impl Body {
     fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b, _, t) => return t.check(crate::gbool::boolean(g, b, op)?),
-            Body::Tip(b, left, _, t) => return t.check(crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse })?),
+            Body::Ring(b, es, t) => return t.check(covered(crate::gbool::boolean(g, &hosted(b.clone(), g, es), op)?, inner)?),
+            Body::Tip(b, left, es, t) => {
+                let r = crate::gbool::boolean(g, &hosted(b.clone(), g, es), op)?;
+                return t.check(covered(crate::gbool::boolean(&r, left, if inner { BoolOp::Cut } else { BoolOp::Fuse })?, inner)?);
+            }
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
         };
+        let Body::Run { edges, .. } = self else { unreachable!() };
         // Beyond each end until the body has left the solid (or is all within it): then nothing
         // of its end is left in the result.
         const STEPS: [f64; 5] = [0.11, 0.37, 0.83, 1.7, 3.1];
@@ -550,10 +556,11 @@ impl Body {
                 }
             }
             let changing = matches!(pieces[..], [Piece::Changing(_)]);
-            let body = joined(bodies, closed && !changing)?;
+            let body = hosted(joined(bodies, closed && !changing)?, g, edges);
             let r = if changing { crate::gbool::boolean_in_contact(g, &body, op)? } else { crate::gbool::boolean(g, &body, op)? };
             let left = CAPS.map(|c| r.faces.iter().any(|f| f.tag == c));
             if left == [false; 2] {
+                let r = covered(r, inner)?;
                 let lines = pieces.iter().filter_map(|p| if let Piece::Changing(c) = p { Some(c.contacts()) } else { None }).collect::<R<Vec<_>>>()?.concat();
                 return Touch(pieces.iter().filter_map(Piece::touch).collect(), lines).check(r);
             }
@@ -565,6 +572,30 @@ impl Body {
             }
         }
     }
+}
+
+/// The body with those of its faces marked that lie on the faces beside the edges.
+fn hosted(mut b: GBrep, g: &GBrep, edges: &[usize]) -> GBrep {
+    let on: Vec<&Surface> = g.faces.iter().filter(|f| f.wires.iter().flatten().any(|u| edges.contains(&u.0))).map(|f| &f.surf).collect();
+    for k in 0..b.faces.len() {
+        let ps: Vec<P3> = b.faces[k].wires.iter().flatten().filter_map(|&(e, _)| { let x = &b.edges[e]; x.curve.as_ref().map(|c| (c, x)) })
+            .flat_map(|(c, x)| [0.0, 0.31, 0.77].map(|y| c.at(x.t0 + (x.t1 - x.t0) * y))).collect();
+        let lies = |s: &Surface| ps.iter().all(|&p| crate::gshell::sdist(s, p).is_some_and(|d| d.abs() < 1e-6));
+        if !CAPS.contains(&b.faces[k].tag) && !ps.is_empty() && on.iter().any(|s| lies(s)) {
+            b.faces[k].tag = HOST;
+        }
+    }
+    b
+}
+
+/// A part of such a face in the result: what is put on goes farther than the face it stands on, and
+/// sticks out as a collar. (What is cut away may go into the solid behind the end of a face.)
+fn covered(mut r: GBrep, inner: bool) -> R<GBrep> {
+    if inner && !crate::budget::env_on!("BZK_NO_COLLAR_CHECK") && r.faces.iter().any(|f| f.tag == HOST) {
+        return Err("the blend leaves its face".into());
+    }
+    r.faces.iter_mut().filter(|f| f.tag == HOST).for_each(|f| f.tag = 0);
+    Ok(r)
 }
 
 /// A closed row of pieces that is one section turned all round one axis.
