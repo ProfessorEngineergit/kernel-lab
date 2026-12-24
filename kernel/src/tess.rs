@@ -286,22 +286,6 @@ fn pole_rows(b: &GBrep, fi: usize, ang: f64) -> Option<(usize, usize)> {
     best
 }
 
-fn point_in(polys: &[Vec<P2>], p: P2) -> bool {
-    let mut inside = false;
-    for poly in polys {
-        let n = poly.len();
-        let mut j = n - 1;
-        for i in 0..n {
-            let (a, b) = (poly[i], poly[j]);
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-                inside = !inside;
-            }
-            j = i;
-        }
-    }
-    inside
-}
-
 fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let l2 = ab[0] * ab[0] + ab[1] * ab[1];

@@ -415,7 +415,6 @@ fn o3(a: P3, b: P3, c: P3, d: P3) -> f64 {
 struct Side<'a> {
     b: &'a GBrep,
     m: Mesh,
-    edge_tris: FxMap<(u32, u32), [u32; 2]>,
     /// Per ray direction of inside_tris, the triangles by cells of their projection (on demand).
     rays: [std::cell::OnceCell<RayGrid>; 4],
 }
@@ -505,24 +504,17 @@ impl RayGrid {
 
 fn side<'a>(b: &'a GBrep, defl: f64, ang: f64, maxlen: f64, region: Option<&[(P3, P3)]>) -> R<Side<'a>> {
     let m = tessellate_labeled(b, defl, ang, maxlen, region)?;
-    let mut edge_tris: FxMap<(u32, u32), [u32; 2]> = FxMap::default();
     let mut count: FxMap<(u32, u32), u32> = FxMap::default();
     for t in 0..m.idx.len() / 3 {
         for k in 0..3 {
             let (a, c) = (m.idx[3 * t + k], m.idx[3 * t + (k + 1) % 3]);
-            let key = (a.min(c), a.max(c));
-            let n = count.entry(key).or_insert(0);
-            let e = edge_tris.entry(key).or_insert([u32::MAX; 2]);
-            if *n < 2 {
-                e[*n as usize] = t as u32;
-            }
-            *n += 1;
+            *count.entry((a.min(c), a.max(c))).or_insert(0) += 1;
         }
     }
     if count.values().any(|&n| n != 2) {
         return Err("boolean: input mesh is not a closed manifold".into());
     }
-    Ok(Side { b, m, edge_tris, rays: Default::default() })
+    Ok(Side { b, m, rays: Default::default() })
 }
 
 impl Side<'_> {
@@ -2096,10 +2088,6 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     or_contact(last)
 }
 
-fn boolean_at(a: &GBrep, b: &GBrep, op: BoolOp, rel: f64, exact: bool) -> R<GBrep> {
-    boolean_ops(a, b, &[op], rel, exact).map(|mut v| v.remove(0).0)
-}
-
 /// The boolean of a and b for each of ops: the section and the face pieces once, then each
 /// result's selection and assembly.
 fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R<Vec<BooleanResult>> {
@@ -2149,7 +2137,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
     let lap = |what: &str| if tm { eprintln!("bool rel {rel}: {what} at {:.2} ms", t0.elapsed().as_secs_f64() * 1e3) };
     // Result under construction.
     let mut out = GBrep::default();
-    let mut vmap: [Vec<Option<usize>>; 2] = [vec![None; a.verts.len()], vec![None; b.verts.len()]];
+    let vmap: [Vec<Option<usize>>; 2] = [vec![None; a.verts.len()], vec![None; b.verts.len()]];
     // Event vertices, keyed by loop point (by event, from the exact section).
     let mut evv: FxMap<usize, EvV> = FxMap::default();
     let tol = 1e-7_f64.max(1e-10 * scale);

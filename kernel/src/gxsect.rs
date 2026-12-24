@@ -1032,24 +1032,6 @@ fn census(a: &GBrep, b: &GBrep, tau: f64) {
     }
 }
 
-/// Whether the segment p0-p1 stays farther than clr from every boundary polyline of dm.
-fn seg_clear(dm: &FDom, p0: P3, p1: P3, clr: f64) -> bool {
-    let lo = [p0[0].min(p1[0]) - clr, p0[1].min(p1[1]) - clr, p0[2].min(p1[2]) - clr];
-    let hi = [p0[0].max(p1[0]) + clr, p0[1].max(p1[1]) + clr, p0[2].max(p1[2]) + clr];
-    for &(wi, k0, k1, b) in &dm.pbox {
-        if (0..3).any(|d| hi[d] < b[d] || lo[d] > b[d + 3]) {
-            continue;
-        }
-        let w = &dm.pts[wi];
-        for k in k0..k1 {
-            if seg_seg(p0, p1, w[k], w[k + 1]) <= clr {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// Distance between segments a0-a1 and b0-b1.
 fn seg_seg(a0: P3, a1: P3, b0: P3, b1: P3) -> f64 {
     let (d1, d2, r) = (sub(a1, a0), sub(b1, b0), sub(a0, b0));
@@ -3308,7 +3290,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                 }
                 // The enclosures of both faces first: cheap where the faces are apart and general
                 // where they meet. What they refuse goes to the special methods.
-                let mut enclosed = |covers: &mut crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>>, first: bool| -> Option<Vec<Comp>> {
+                let enclosed = |covers: &mut crate::fxhash::FxMap<(u8, usize), Option<std::rc::Rc<crate::gfree::FaceCover>>>, first: bool| -> Option<Vec<Comp>> {
                     for (s, f, sf) in [(0u8, fa, sa), (1, fb, sb)] {
                         if !covers.contains_key(&(s, f)) {
                             let b = *uvboxes.borrow_mut().entry((s, f)).or_insert_with(|| uv_box(sf, doms[s as usize][f].as_ref().unwrap(), wpad, scale));

@@ -7,14 +7,18 @@ experiments in results.md; `node src/run.ts --resume` continues an interrupted r
 development set (99 fresh ABC models).
 
 ### 2026-12-24
-- 262 unit tests pass. New among them: `kernel/tests/histories.rs`, 110 whole modelling histories whose volume agrees with OCCT's.
-- `BZK_CHECK_PCURVES=1` in the runner says which parameter curves do not lie on their edges; `bench/tools/facecrash` finds the
-  face on which OCCT's checker crashes. No kept history gives an invalid solid any more.
-- History test (`bench/tools/fuzz/history_fuzz.py`, seeds up to 26): what is still refused is mostly blends.
-- **Next step:** a third kind of piece for the tool bodies of blends (`gfillet_chain/body.rs::pieces`, `gfillet_cut.rs::Piece`), with a
-  changing section: the free blend's surface (`free::Free::sweep`), the solid's own two faces, flat ends. Cases: 23.45.6, 26.12.4, 26.47.3 (a
-  straight edge and an ellipse), 11.30.3, 13.27.1, 22.39.7, 26.8.9. After that: bridge rebuild and Bezier's suites, holdout, warm WASM
-  and clean native timings, `BENCHMARKS.md`.
+- 270 unit tests pass, among them 110 whole modelling histories whose volume agrees with OCCT's (`kernel/tests/histories.rs`).
+- **Bezier's own suite with this kernel (a4179cc) and nothing else: 1912 of 1912**, the adapter's tests 123 of 123. The browser suite runs against it.
+- 60 fresh modelling histories (600 steps, `bench/tools/fuzz/history_fuzz.py`, seed 31): bzk makes 493, OCCT 456; 8 only OCCT, 45 only
+  bzk; no invalid result; 10.7x.
+- Regression over all four sets (7293 cases), 8ff3fb0 against the build before: nothing lost, 4 wrong ones right.
+- New: larger rounds end at smaller ones, fillets at a foot over a hole, removals whose gap ends on several faces (`gedit.rs::join_over`,
+  `flat_over`), checks against blends and holes that are too large. The ways of a blend are described in DESIGN.md.
+- Tools: `BZK_CHECK_PCURVES=1` in the runner says which parameter curves do not lie on their edges; `bench/tools/facecrash` finds the
+  face on which OCCT's checker crashes; `bench/src/benchmarks.cjs` writes the tables for BENCHMARKS.md.
+- **Running:** optimised build a4179cc over the holdout and all sets. **Next step:** on an idle machine clean timings, bzk and OCCT, native and WASM,
+  then `BENCHMARKS.md`. After that: blends with a changing section (11.30.3, 13.27.1, 22.39.7, 26.8.9), the six open removals in results.md,
+  then the repository's clean-up (PLAN.md phase 5; the licence is the owner's choice).
 
 ### 2026-12-23
 - **Merged into this branch:** booleans, shells (`gshell_hollow.rs`, `gshell_free.rs`), blends along any smooth edge (`gfillet_chain/free.rs`),

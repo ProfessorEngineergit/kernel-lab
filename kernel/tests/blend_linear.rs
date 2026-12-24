@@ -171,10 +171,6 @@ fn a_changing_radius_up_to_round_walls() {
     }
 }
 
-fn meshed(g: &GBrep) -> f64 {
-    meshed_at(g, 1e-4)
-}
-
 /// The volume from a mesh that keeps d from the faces.
 fn meshed_at(g: &GBrep, d: f64) -> f64 {
     let m = tessellate(g, d, 0.02).unwrap();

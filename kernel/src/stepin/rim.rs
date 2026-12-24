@@ -68,7 +68,7 @@ fn coarse_on() -> bool {
 /// that lies off its face by h may run past the surface's end by as much, and its projection
 /// then has a corner there that no smooth piece follows. An error of a hundredth of h changes
 /// nothing; the edge's distance is measured on the parameter curve itself.
-fn coarse(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, fit: (PCurve, f64)) -> (PCurve, f64) {
+fn coarse(c: &Curve, t1: f64, s: &Surface, tol: f64, fit: (PCurve, f64)) -> (PCurve, f64) {
     if fit.1.is_finite() || !coarse_on() {
         return fit;
     }
@@ -92,7 +92,7 @@ fn coarse(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, fit: (PCurve, f64)
 /// The projection of an edge; a long one (a helix of many turns) that needs more pieces than one
 /// fit may have is fitted in several parts, each starting where the last one ended.
 fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
-    let whole = coarse(c, t0, t1, s, tol, pcurve(c, t0, t1, s, tol, hint));
+    let whole = coarse(c, t1, s, tol, pcurve(c, t0, t1, s, tol, hint));
     let Curve::Nurbs(nb) = c else { return whole };
     let full = |pc: &PCurve| matches!(pc, PCurve::Spline { knots, .. } if knots.len() > 2000);
     if whole.1.is_finite() || !full(&whole.0) || !search_on() {

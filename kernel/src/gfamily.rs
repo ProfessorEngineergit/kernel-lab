@@ -331,7 +331,6 @@ struct Track {
 }
 
 struct Fam<'a> {
-    ta: &'a Surface,
     rb: &'a Surface,
     ax: Ax,
     rr: f64,
@@ -499,14 +498,6 @@ impl<'a> Fam<'a> {
         }
         out.sort_by(|x, y| x.partial_cmp(y).unwrap());
         out
-    }
-
-    fn min_gap(vs: &[f64]) -> f64 {
-        let m = vs.len();
-        if m < 2 {
-            return TAU;
-        }
-        (0..m).map(|j| cdist(vs[j], vs[(j + 1) % m])).fold(f64::INFINITY, f64::min)
     }
 
     fn step(&mut self, a: &At, b: &At, depth: u32) -> Option<()> {
@@ -844,7 +835,7 @@ pub(crate) fn torus_ssi(ta: &Surface, rb: &Surface, bx: [f64; 4], tau: f64, scal
             return Some(Vec::new());
         }
     }
-    let mut f = Fam { ta, rb, ax: *ax, rr: *rr, r: *r, hmax: 0.01 * scale, tracks: Vec::new(), active: Vec::new(), evals: 0 };
+    let mut f = Fam { rb, ax: *ax, rr: *rr, r: *r, hmax: 0.01 * scale, tracks: Vec::new(), active: Vec::new(), evals: 0 };
     let n = 128;
     let mut grid: Vec<At> = Vec::with_capacity(n + 1);
     for i in 0..=n {

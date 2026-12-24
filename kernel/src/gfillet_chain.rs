@@ -922,7 +922,6 @@ pub(crate) fn kind_c(c: &Curve) -> &'static str {
         Curve::Circle { .. } => "circle",
         Curve::Ellipse { .. } => "ellipse",
         Curve::Nurbs(_) => "spline",
-        _ => "curve",
     }
 }
 

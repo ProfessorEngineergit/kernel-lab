@@ -106,7 +106,7 @@ pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) 
     // The contacts and what the piece reaches.
     let mut ends: Vec<[[P3; 2]; 2]> = Vec::new();
     let mut reach = 0.0f64;
-    for (k, s) in run.iter().enumerate() {
+    for s in run.iter() {
         if s.sweep.is_some() || s.mitre != [false; 2] {
             return Err("a piece without one section".into());
         }

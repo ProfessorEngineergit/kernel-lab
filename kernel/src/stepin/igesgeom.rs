@@ -30,8 +30,6 @@ impl Piece {
         };
         Piece { t0: turn(self.t1), t1: turn(self.t0), own: (self.own.1, self.own.0), c }
     }
-    /// The parameter of the kernel's curve at the file's.
-    fn at_own(&self, x: f64) -> f64 { self.t0 + (x - self.own.0) * (self.t1 - self.t0) / (self.own.1 - self.own.0) }
 }
 
 /// A matrix with orthonormal rows, and a translation.
