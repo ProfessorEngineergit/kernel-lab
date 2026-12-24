@@ -40,8 +40,8 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
     if !on() {
         return None;
     }
-    let way = IN_WAY.with(|x| x.take()).filter(|_| !inner);
-    let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, p, blend)).or_else(|e| {
+    let way = IN_WAY.with(|x| x.take());
+    let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, p, inner.then_some(size), blend)).or_else(|e| {
         note(|| format!("filling: {e}"));
         // More than two at a corner need a patch there.
         let ends = |v: usize| edges.iter().filter(|&&e| g.edges[e].v0 == v || g.edges[e].v1 == v).count();
@@ -81,15 +81,21 @@ fn note(s: impl Fn() -> String) {
     }
 }
 
-/// With the recesses in the way filled, blended, and cut out again.
-fn filled(g: &GBrep, edges: &[usize], first: P3, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+/// With the recesses in the way filled, blended, and cut out again. A blend that fills a corner (of
+/// this size: `up`) lies over their mouths: they go on through it.
+fn filled(g: &GBrep, edges: &[usize], first: P3, up: Option<f64>, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
     let marks: Vec<_> = edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)).collect();
-    let (mut h, mut plugs, mut at) = (g.clone(), Vec::new(), first);
+    let (mut h, mut plugs, mut at, mut shafts) = (g.clone(), Vec::new(), first, Vec::new());
     let mut r = loop {
         if plugs.len() == 32 {
             return Err("too much in the way".into());
         }
-        let (rest, plug) = fill(&h, at)?;
+        let (rest, plug, walls) = fill(&h, at)?;
+        if up.is_some() {
+            for f in walls..plug.faces.len() {
+                shafts.push(upright(&plug, f, walls)?);
+            }
+        }
         plugs.push(plug);
         h = rest;
         let es = marks.iter().map(|m| crate::gfillet::find_mark(&h, *m).ok_or_else(|| "the edge itself is in the way".to_string())).collect::<R<Vec<_>>>()?;
@@ -103,11 +109,55 @@ fn filled(g: &GBrep, edges: &[usize], first: P3, blend: &dyn Fn(&GBrep, &[usize]
     for p in &plugs {
         r = crate::gbool::boolean(&r, p, BoolOp::Cut)?;
     }
+    for (lid, n) in shafts {
+        r = through(g, &r, &lid, n, up.unwrap_or(0.0))?;
+    }
     Ok(r)
 }
 
-/// The solid without the recess whose edge runs through p, and the recess as a solid.
-fn fill(g: &GBrep, p: P3) -> R<(GBrep, GBrep)> {
+/// The mouth f of a recess (its first faces are its walls) as a solid of no height worth speaking of
+/// yet: its outline alone, with the way up. Its walls must stand upright on it.
+fn upright(plug: &GBrep, f: usize, walls: usize) -> R<(GBrep, P3)> {
+    let Surface::Plane(_) = &plug.faces[f].surf else { return Err("a mouth that is not flat".into()) };
+    let e0 = plug.faces[f].wires.iter().flatten().next().ok_or("no mouth")?.0;
+    let at = |e: usize, x: f64| { let ed = &plug.edges[e]; ed.curve.as_ref().map(|c| c.at(ed.t0 + (ed.t1 - ed.t0) * x)) };
+    let n = at(e0, 0.5).and_then(|p| crate::gfillet_chain::out_n(plug, f, p)).ok_or("no normal")?;
+    for &(e, _) in plug.faces[f].wires.iter().flatten() {
+        let w = (0..walls).find(|&w| plug.faces[w].wires.iter().flatten().any(|u| u.0 == e)).ok_or("a mouth without a wall")?;
+        let up = (0..=8).all(|k| at(e, k as f64 / 8.0).and_then(|p| crate::gfillet_chain::out_n(plug, w, p)).is_some_and(|m| dot(m, n).abs() < 1e-9));
+        if !up || !matches!(plug.faces[w].surf, Surface::Plane(_) | Surface::Cyl(..)) {
+            return Err("a recess whose walls are not upright".into());
+        }
+    }
+    Ok((crate::gcreate::extrude_face(plug, f, 1.0)?, n))
+}
+
+/// The recess with this mouth cut on through a blend over it.
+fn through(g: &GBrep, r: &GBrep, lid: &GBrep, n: P3, size: f64) -> R<GBrep> {
+    let foot = lid.verts.iter().map(|v| dot(v.p, n)).fold(f64::INFINITY, f64::min);
+    for h in [1.001, 4.0] {
+        let cap = (0..lid.faces.len())
+            .find(|&f| matches!(&lid.faces[f].surf, Surface::Plane(a) if len(cross(a.z, n)) < 1e-9 && dot(a.o, n) > foot + 0.5))
+            .ok_or("no lid")?;
+        let mut shaft = crate::gedit::edit(lid, &[cap], crate::gedit::Edit::Offset(h * size - 1.0))?;
+        for f in &mut shaft.faces {
+            f.tag = if matches!(&f.surf, Surface::Plane(a) if len(cross(a.z, n)) < 1e-9 && dot(a.o, n) > foot + 0.5 * h * size) { CAPS[0] } else { 0 };
+        }
+        // Nothing else may stand over the mouth.
+        if !crate::gbool::boolean(g, &shaft, BoolOp::Common)?.solids.is_empty() {
+            return Err("something stands over a recess".into());
+        }
+        let x = crate::gbool::boolean(r, &shaft, BoolOp::Cut)?;
+        if !x.faces.iter().any(|f| f.tag == CAPS[0]) {
+            return Ok(x);
+        }
+    }
+    Err("a blend too high over a recess".into())
+}
+
+/// The solid without the recess whose edge runs through p, and the recess as a solid with the number
+/// of its walls: they are its first faces.
+fn fill(g: &GBrep, p: P3) -> R<(GBrep, GBrep, usize)> {
     let e = (0..g.edges.len())
         .filter_map(|e| g.edges[e].curve.as_ref().map(|c| (crate::gbool::near_curve(c, g.edges[e].t0, g.edges[e].t1, p).0, e)))
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -190,7 +240,7 @@ fn fill(g: &GBrep, p: P3) -> R<(GBrep, GBrep)> {
     }
     crate::gfillet::compact(&mut rest);
     crate::gbool::assemble(&mut rest, 1e-3 * size)?;
-    Ok((rest, plug))
+    Ok((rest, plug, walls.len()))
 }
 
 /// Whether wire w of face f bounds a hole in it. None where that is not plain.
