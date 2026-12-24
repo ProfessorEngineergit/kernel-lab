@@ -17,7 +17,8 @@ development set (99 fresh ABC models).
 - New: blends exactly as large as a face has room for leave no face without width (`gnarrow.rs`); two blends along one wall that would have to go round a
   corner as separate bodies are refused (`gfillet_cut.rs`); a wider second step in `overlay.rs::side_of`.
 - Regression n30 (7293 cases): one lost (abc 2920), fixed after it; one wrong one right. Bezier's suite with ef0e0b1: 1912 of 1912, adapter 123 of 123.
-- **Running:** optimised build n31 against n30. **Next:** then on an idle
+- Regression n31 (029176c, 7293 cases): 2920 right again; dev4 1269 pocket newly counted as wrong, the same solid as OCCT's.
+- **Next:** then on an idle
   machine the clean timings and the holdout, then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
 
 ### 2026-12-24

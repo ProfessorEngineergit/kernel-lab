@@ -1461,7 +1461,14 @@ pub(crate) fn remove_plain(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     if !crate::budget::env_on!("BZK_NO_JOIN_REMOVED") {
         let (h, was) = crate::gunify::unify_where(&g, &|a, b| left.contains(&a) != left.contains(&b));
         if h.faces.len() < g.faces.len() {
-            left = (0..h.faces.len()).filter(|&f| was[f].iter().all(|x| left.contains(x))).collect();
+            // Except a piece of a bore, whose rest beside it would cover the gap as if nothing had been
+            // taken away: the whole bore goes.
+            let bore = |f: usize| {
+                let (x, whole) = (&h.faces[f], !crate::budget::env_on!("BZK_NO_WHOLE_BORE"));
+                whole && x.rev && matches!(x.surf, Surface::Cyl(..) | Surface::Cone(..)) && was[f].iter().any(|x| left.contains(x))
+            };
+            let rest: Vec<usize> = (0..h.faces.len()).filter(|&f| was[f].iter().all(|x| left.contains(x))).collect();
+            left = if rest.is_empty() { (0..h.faces.len()).filter(|&f| bore(f)).collect() } else { rest };
             g = h;
         }
     }

@@ -64,8 +64,8 @@ pub(crate) fn over_seams(g: GBrep, from: Vec<(usize, usize)>) -> (GBrep, Vec<(us
     if out.faces.len() == g.faces.len() {
         return (g, from);
     }
+    // (Its tolerances are those of the boolean: nothing but an edge has gone.)
     crate::gfillet::compact(&mut out);
-    out.fix_tolerances();
     (out, was.iter().map(|w| from[w[0]]).collect())
 }
 
@@ -100,7 +100,6 @@ fn faces(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usiz
     let mut was: Vec<Vec<usize>> = (0..g.faces.len()).map(|f| vec![f]).collect();
     let mut gone = vec![false; g.faces.len()];
     for fs in groups.iter().filter(|x| x.len() > 1) {
-        let kept = out.clone();
         match joined(&mut out, fs, scale) {
             Ok(()) => {
                 was[fs[0]] = fs.clone();
@@ -110,7 +109,6 @@ fn faces(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usiz
                 if crate::budget::debug_on() {
                     eprintln!("unify: faces {fs:?} stay apart: {e}");
                 }
-                out = kept;
             }
         }
     }
@@ -145,7 +143,7 @@ fn same(a: &Surface, b: &Surface, p: P3, scale: f64) -> bool {
     }
 }
 
-/// The faces fs of one surface as the first of them.
+/// The faces fs of one surface as the first of them; or nothing changes (but tolerances may have grown).
 fn joined(g: &mut GBrep, fs: &[usize], scale: f64) -> R<()> {
     let first = fs[0];
     let (surf, rev) = (g.faces[first].surf.clone(), g.faces[first].rev);
@@ -193,16 +191,18 @@ fn joined(g: &mut GBrep, fs: &[usize], scale: f64) -> R<()> {
     let tol = fs.iter().map(|&f| g.faces[f].tol).fold(0.0, f64::max);
     let n = g.faces.len();
     // The chain finder reads and writes parameter curves by face number.
-    let before: Vec<_> = g.edges.iter().map(|e| e.pcs.clone()).collect();
-    for e in &mut g.edges {
+    let mut before = Vec::new();
+    for (i, e) in g.edges.iter_mut().enumerate().filter(|x| x.1.pcs.iter().any(|x| fs.contains(&x.0))) {
+        before.push((i, e.pcs.clone()));
         e.pcs.retain(|x| !fs.contains(&x.0));
     }
-    let made = faces_from_uses(g, &surf, rev, tol, &uses, scale)?;
-    if made.len() != 1 || made[0] != n {
-        for (e, p) in g.edges.iter_mut().zip(before) {
-            e.pcs = p;
+    let made = faces_from_uses(g, &surf, rev, tol, &uses, scale).and_then(|m| if m[..] == [n] { Ok(()) } else { Err(format!("{} faces come out", m.len())) });
+    if made.is_err() {
+        for (e, p) in before {
+            g.edges[e].pcs = p;
         }
-        return Err(format!("{} faces come out", made.len()));
+        g.faces.truncate(n);
+        return made;
     }
     let mut f = g.faces.pop().unwrap();
     f.tag = g.faces[first].tag;

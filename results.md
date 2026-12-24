@@ -5658,3 +5658,10 @@ under load (each to be run again alone).
   became invalid** (abc 2920 cut-turned-copy: two parts of a bore that touch the seam in several places were joined). **Narrowed:** `over_seams` joins only two halves with
   one edge between them, neither of which has a seam of its own or a third part beside it. 2920 is valid again, no kept history loses anything.
 - Bezier's suite with ef0e0b1: 1912 of 1912, the adapter's tests 123 of 123.
+- **Another removal that did nothing** (71.25.3): a piece of a bore whose other piece covered the gap again. **Kept** (`gedit.rs::remove_plain`, off: BZK_NO_WHOLE_BORE):
+  then the whole bore is to go, and where that cannot be closed, as here, the step is refused. A search over all kept removals finds two more without a change
+  of volume, both outer faces parted by a mirror plane, for which that is right (OCCT the same).
+- **Regression n31** (029176c against n30, 7293 cases): 104 changed; 2920 right again, one refused before goes through, one refused before is **counted as wrong** (dev4 1269 pocket-in-face,
+  by the wider step): the pocket touches another edge of the solid from inside, so four faces meet there. Native OCCT returns the same solid (volumes equal to 2e-12, both valid)
+  and is counted as wrong for the same reason.
+- **Speed:** joining over a seam cost up to 16 % of a boolean (instructions, 3047 cut-12-holes). Without copies of the solid and a second round of tolerances 4 %.
