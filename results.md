@@ -5654,3 +5654,7 @@ under load (each to be run again alone).
   has to agree with the normal one. 71.32.5 goes through: 9.5375 taken away, 9.5372 by an independent integral, OCCT 7.98.
 - All kept histories against the build before: only these change.
 - Looked at and left: 80.4.8, 80.29.7, 81.28.5 (other forms of a corner or an end, both solids valid), 80.32.7 (2e-5 apart).
+- **Regression n30** (00128df against n29, 7293 cases): 959 changed, because grooves have fewer faces now. One wrong one is right (dev3 2543 fuse), **one right one
+  became invalid** (abc 2920 cut-turned-copy: two parts of a bore that touch the seam in several places were joined). **Narrowed:** `over_seams` joins only two halves with
+  one edge between them, neither of which has a seam of its own or a third part beside it. 2920 is valid again, no kept history loses anything.
+- Bezier's suite with ef0e0b1: 1912 of 1912, the adapter's tests 123 of 123.

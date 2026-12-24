@@ -43,18 +43,24 @@ pub(crate) fn over_seams(g: GBrep, from: Vec<(usize, usize)>) -> (GBrep, Vec<(us
     // (The parameters of a free-form face that closes on itself end at its seam. Long pieces of a
     // torus stay in two: OCCT's mesher makes flaps of one that goes over the seam.)
     let turns = |f: usize| matches!(g.faces[f].surf, Surface::Cyl(..) | Surface::Cone(..));
+    // Only two halves with one edge between them, neither of which goes round to itself or to a third:
+    // others touch the seam in more than one place.
     let mut first = vec![usize::MAX; g.edges.len()];
-    let mut any = false;
+    let mut beside: Vec<Vec<usize>> = vec![Vec::new(); g.faces.len()];
     for f in (0..g.faces.len()).filter(|&f| turns(f)) {
         for &(e, _) in g.faces[f].wires.iter().flatten() {
             let a = std::mem::replace(&mut first[e], f);
-            any |= a != usize::MAX && a != f && from[a] == from[f];
+            if a != usize::MAX && from[a] == from[f] {
+                beside[a].push(f);
+                beside[f].push(a);
+            }
         }
     }
-    if !any {
+    let halves = |a: usize, b: usize| a != b && beside[a] == [b] && beside[b] == [a];
+    if !(0..g.faces.len()).any(|a| beside[a].first().is_some_and(|&b| halves(a, b))) {
         return (g, from);
     }
-    let (mut out, was) = faces(&g, &|a, b| from[a] == from[b] && turns(a));
+    let (mut out, was) = faces(&g, &halves);
     if out.faces.len() == g.faces.len() {
         return (g, from);
     }

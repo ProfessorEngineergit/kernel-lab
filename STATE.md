@@ -16,7 +16,8 @@ development set (99 fresh ABC models).
 - New: one face of a pocket, slot, groove or hole can be taken away (`gcavity.rs`); a groove cut by a round tool is one face (`gunify.rs::over_seams`).
 - New: blends exactly as large as a face has room for leave no face without width (`gnarrow.rs`); two blends along one wall that would have to go round a
   corner as separate bodies are refused (`gfillet_cut.rs`); a wider second step in `overlay.rs::side_of`.
-- **Running:** optimised build n30 over all four sets against n29. So far 700 of 959 changed cases judged: none worse, one wrong one right. **Next:** fresh histories again, Bezier's suite with this kernel, then on an idle
+- Regression n30 (7293 cases): one lost (abc 2920), fixed after it; one wrong one right. Bezier's suite with ef0e0b1: 1912 of 1912, adapter 123 of 123.
+- **Running:** optimised build n31 against n30. **Next:** then on an idle
   machine the clean timings and the holdout, then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
 
 ### 2026-12-24
