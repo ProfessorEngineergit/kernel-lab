@@ -33,6 +33,17 @@ fn walls(g: &GBrep, live: &[bool], run: &[Seg], s: &Seg, end: usize) -> R<Vec<St
             }
         }
     }
+    // Two parts of one flat wall are one.
+    if let [a, b] = at[..] {
+        if let (Surface::Plane(x), Surface::Plane(y)) = (&g.faces[a].surf, &g.faces[b].surf) {
+            let p = g.verts[v].p;
+            if let (Some(m), Some(n)) = (out_n(g, a, p), out_n(g, b, p)) {
+                if dot(m, n) > 1.0 - 1e-12 && dot(sub(x.o, y.o), n).abs() < 1e-7 {
+                    at.pop();
+                }
+            }
+        }
+    }
     if let [a, b] = at[..] {
         // What is behind both of them only is less than what is behind either.
         let x = at_vertex(g, live, v).into_iter().find(|&x| { let us = uses_of(g, x); us.iter().any(|u| u.0 == a) && us.iter().any(|u| u.0 == b) });

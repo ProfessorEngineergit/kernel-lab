@@ -6,6 +6,16 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-24
+- 262 unit tests pass. New among them: `kernel/tests/histories.rs`, 110 whole modelling histories whose volume agrees with OCCT's.
+- `BZK_CHECK_PCURVES=1` in the runner says which parameter curves do not lie on their edges; `bench/tools/facecrash` finds the
+  face on which OCCT's checker crashes. No kept history gives an invalid solid any more.
+- History test (`bench/tools/fuzz/history_fuzz.py`, seeds up to 26): what is still refused is mostly blends.
+- **Next step:** a third kind of piece for the tool bodies of blends (`gfillet_chain/body.rs::pieces`, `gfillet_cut.rs::Piece`), with a
+  changing section: the free blend's surface (`free::Free::sweep`), the solid's own two faces, flat ends. Cases: 23.45.6, 26.12.4, 26.47.3 (a
+  straight edge and an ellipse), 11.30.3, 13.27.1, 22.39.7, 26.8.9. After that: bridge rebuild and Bezier's suites, holdout, warm WASM
+  and clean native timings, `BENCHMARKS.md`.
+
 ### 2026-12-23
 - **Merged into this branch:** booleans, shells (`gshell_hollow.rs`, `gshell_free.rs`), blends along any smooth edge (`gfillet_chain/free.rs`),
   STEP repair, IGES (`iges.rs`). 239 unit tests pass (before the last import change, whose output is byte-identical on three files).

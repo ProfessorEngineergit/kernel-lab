@@ -77,6 +77,11 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    // Several picks may hit one edge.
+    let mut edges = edges.to_vec();
+    edges.sort_unstable();
+    edges.dedup();
+    let edges = edges.as_slice();
     let (inner, outer): (Vec<usize>, Vec<usize>) = edges.iter().partition(|&&e| inner_edge(g, e) == Some(true));
     if inner.is_empty() {
         return blend_outer(g, edges, size, fillet);

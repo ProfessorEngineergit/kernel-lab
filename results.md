@@ -5354,3 +5354,14 @@ The histories whose volume agrees with OCCT's are kept as a test, `kernel/tests/
 second, volume within 2e-6 and all parameter curves on their edges.
 
 In several refused moves OCCT's own answer is no reference: 11.2.9 leaves 17.5 of 12409 mm3.
+
+After that, from the same histories:
+
+- Several picks on one edge count once (a circle picked three times was taken for a corner of three blends).
+- Two parts of one flat wall at the end of a run are one wall. 26.20.5 agrees with OCCT to 6e-8. 26.20.2 is valid but
+  differs by 6.6e-6 of the volume: its straight edge alone agrees to 6e-11, the arc of the rim alone differs by 1.1e-6, since we
+  close the end of a run that stops on a smooth rim with a flat face and OCCT with a spline patch. It is not kept
+  as an agreed history.
+- Still the largest group of refused blends: a run through a piece whose section changes (14 of the 16 looked at).
+  The direct way has no end or joint there, and the tool bodies know bars and turned pieces only. They need a third piece:
+  the free blend's surface, the solid's own two faces and flat ends.

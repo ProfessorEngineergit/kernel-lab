@@ -252,10 +252,10 @@ const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
 /// What the blend of an edge takes away (or, at a concave edge, puts on).
 enum Body {
     /// Of a full circle.
-    Ring(GBrep),
+    Ring(GBrep, Vec<usize>),
     /// Of a full circle, reaching its axis (the round bottom of a hole, the round end of a pin):
     /// all of it up to the axis, and what is put back of that.
-    Tip(GBrep, GBrep),
+    Tip(GBrep, GBrep, Vec<usize>),
     /// Of a run of edges that go on smoothly, straight ones and arcs, and the edges it goes over.
     Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2] },
 }
@@ -365,7 +365,7 @@ impl Body {
                 let run = crate::gfillet_chain::pieces(g, e, inner, size, fillet)?;
                 let far = 1.001 * run.reach.max(size);
                 clear(g, &run.faces, &run.edges, inner, &|q| (run.off)(q) < far && run.stops.iter().flatten().all(|s| s.before(q) > 1e-6 * size))?;
-                if let (true, Some(ring)) = (run.closed, whole_ring(&run.pieces)) {
+                if let (true, Some(ring)) = (run.closed, whole_ring(&run.pieces, &run.edges)) {
                     return ring;
                 }
                 Ok(Body::Run { pieces: run.pieces, closed: run.closed, reach: run.reach, edges: run.edges, stops: run.stops })
@@ -423,20 +423,20 @@ impl Body {
         let flat = |q: P3| [dot(sub(q, o), x), dot(sub(q, o), y)].map(|c| if c.abs() < 1e-9 * r { 0.0 } else { c });
         let mid = fillet.then(|| flat(madd(p, unit(add(da, db)), size / half.sin() - size)));
         let profile = Profile { o, n: cross(x, y), x, loops: vec![corner(flat(qa), mid, flat(qb), flat(p), [None; 2])] };
-        turned(&profile, ax)
+        turned(&profile, ax, &[e])
     }
 
     /// Whether this goes over the edge.
     fn holds(&self, e: usize) -> bool {
-        matches!(self, Body::Run { edges, .. } if edges.contains(&e))
+        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges) | Body::Tip(_, _, edges) if edges.contains(&e))
     }
 
     /// Cut from the solid, or joined to it.
     fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b) => return crate::gbool::boolean(g, b, op),
-            Body::Tip(b, left) => return crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse }),
+            Body::Ring(b, _) => return crate::gbool::boolean(g, b, op),
+            Body::Tip(b, left, _) => return crate::gbool::boolean(&crate::gbool::boolean(g, b, op)?, left, if inner { BoolOp::Cut } else { BoolOp::Fuse }),
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
         };
         // Beyond each end until the body has left the solid (or is all within it): then nothing
@@ -468,7 +468,7 @@ impl Body {
 }
 
 /// A closed row of pieces that is one section turned all round one axis.
-fn whole_ring(pieces: &[Piece]) -> Option<R<Body>> {
+fn whole_ring(pieces: &[Piece], edges: &[usize]) -> Option<R<Body>> {
     let Piece::Turn { profile, ax, r, .. } = &pieces[0] else { return None };
     let mut all = 0.0;
     for p in pieces {
@@ -478,11 +478,11 @@ fn whole_ring(pieces: &[Piece]) -> Option<R<Body>> {
         }
         all += angle;
     }
-    ((all - std::f64::consts::TAU).abs() < 1e-6).then(|| turned(profile, ax))
+    ((all - std::f64::consts::TAU).abs() < 1e-6).then(|| turned(profile, ax, edges))
 }
 
 /// The body of a section turned all round the axis, the y of the section's frame.
-fn turned(p: &Profile, ax: &Ax) -> R<Body> {
+fn turned(p: &Profile, ax: &Ax, edges: &[usize]) -> R<Body> {
     let all = |sides: Vec<Seg2>| crate::gcreate::revolve(&Profile { loops: vec![sides], ..p.clone() }, ax.o, ax.z, std::f64::consts::TAU, 0.0);
     // The blend from a to b, then the sides by way of the edge.
     let ends = |s: &Seg2| match s { Seg2::Line { a, b } | Seg2::Arc { a, b, .. } => Some((*a, *b)), _ => None };
@@ -494,7 +494,7 @@ fn turned(p: &Profile, ax: &Ax) -> R<Body> {
     let mut sides = p.loops[0].clone();
     let Some((a, b)) = ends(&sides[0]) else { return Err("no section".into()) };
     if a[0] != 0.0 && b[0] != 0.0 {
-        return all(sides).map(Body::Ring);
+        return Ok(Body::Ring(all(sides)?, edges.to_vec()));
     }
     if a[0] != 0.0 {
         sides = vec![back(&sides[0]), back(&sides[2]), back(&sides[1])];
@@ -506,7 +506,7 @@ fn turned(p: &Profile, ax: &Ax) -> R<Body> {
     // Up to the axis at the height of the other contact.
     let c = [0.0, b[1]];
     let flat = |a: P2, b: P2| Seg2::Line { a, b };
-    Ok(Body::Tip(all(vec![flat(a, c), flat(c, b), sides[1].clone(), sides[2].clone()])?, all(vec![sides[0].clone(), flat(b, c), flat(c, a)])?))
+    Ok(Body::Tip(all(vec![flat(a, c), flat(c, b), sides[1].clone(), sides[2].clone()])?, all(vec![sides[0].clone(), flat(b, c), flat(c, a)])?, edges.to_vec()))
 }
 
 /// Pieces in a row as one body: each ends with the face that the next one starts with. In a closed
