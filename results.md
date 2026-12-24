@@ -5424,3 +5424,14 @@ parts after the cut, and removing one of them changes nothing; Bezier's bridge j
 31.8.9 and 31.34.7 are open: no independent proof of either side.
 
 The refusals: 31.9.2, 31.10.9, 31.14.5, 31.42.4 (fillets), 31.39.2 (chamfer), 31.13.8, 31.14.8 (removals), 31.38.9 (a taper).
+
+### 2026-12-24: A fillet at a foot over a hole beside it; regression n23
+
+A hole near a boss, and the round at the boss's foot reaches over the hole's rim: refused so far, now the way that border rounds over
+holes already go. The hole is filled, the round made, the hole cut again and carried on upwards through the round
+(`gfillet_cut.rs::through`), if its walls are upright on the face and nothing else stands over it. Tested against a direct integral, through and
+blind holes, fillet and chamfer, to 1e-7 (`kernel/tests/blend_over_hole.rs`). History case 31.42.4: 5853.0640780 by this kernel and by
+integration (5853.0640780), OCCT 5851.9856. 23 ms.
+
+Regression of n23 (commit 8ff3fb0) against n22 over 7293 cases: 543 changed in some digit and were judged again. None lost, four that were
+wrong are right (dev4/2307 and dev4/2341, fillets and chamfers inside), nine wrong ones stay wrong. 266 unit tests.
