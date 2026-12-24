@@ -5460,3 +5460,20 @@ Kept changes that had a commit but no entry here. Each went through the comparis
 - Own files are judged by their own limit (22e6f6f): what we wrote with an accuracy we state is read back with that accuracy.
 - Picks never hit a seam (b59c318): a seam is an edge of the data, not of the part.
 
+### 2026-12-24: Removing faces whose gap ends on several others
+
+Three patterns `gedit.rs` refused, each a normal request while modelling:
+
+- **An end over several faces** (12.32.3): a rounded corner of a boss that stands half beside its base ends on the base's top and on the boss's
+  own underside. `join_over` closes such a gap: the new corner is tried on each face of the end, the edges between them run on to the face they
+  come to, and exactly one way may close.
+- **A bevel round a rounded corner** (31.13.8): the bevel's cone touches the two walls only in points. The points stay, and the cone goes on
+  to both walls in new edges.
+- **A groove right through a flat face** (2.6.3): the two halves are one face again (`flat_over`).
+
+All three equal OCCT's volumes (12.32.3 and 2.6.3 in every digit shown, 31.13.8 to 7e-12). Tests against known volumes and an integral: `kernel/tests/remove_over.rs`.
+270 unit tests.
+
+The refused moves were looked at too. OCCT returns something for them, but mostly not the asked part: 24.6.5 goes from 42793 to 1386 mm3 for a move of 2 mm,
+26.26.5 from 3819 to 50, 11.2.9 from 12409 to 18. Those refusals stay. Four moves (11.38.8, 22.3.8, 23.29.7, 24.12.6) and six
+removals (11.30.6, 12.3.7, 24.6.3, 24.24.7, 24.25.9, 25.6.5) look sound in OCCT and are open.
