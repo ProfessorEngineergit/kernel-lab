@@ -1,6 +1,6 @@
 //! Whole modelling histories through the program runner: every one is built, and its last step has
-//! the volume that OCCT gave for it (for 12.4.8, 22.12.8 and 22.47.8, where OCCT's last step does nothing
-//! or fails, the volume by hand or that of the solid built without the hole).
+//! the volume that OCCT gave for it (for 12.4.8, 22.12.8, 22.47.8 and 60.6.5, where OCCT's last step does nothing,
+//! fails or is wrong, the volume by hand or that of the solid built without the hole).
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -53,7 +53,7 @@ fn walls_that_touch_are_refused() {
 
 #[test]
 fn wrong_results_are_refused() {
-    refused(include_str!("histories/refused.txt"), 5, "unsupported");
+    refused(include_str!("histories/refused.txt"), 2, "unsupported");
 }
 
 fn refused(text: &str, count: usize, how: &str) {

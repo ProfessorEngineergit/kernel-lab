@@ -888,13 +888,17 @@ pub(crate) fn surf_surf(sa: &Surface, sb: &Surface, mut ua: P2, mut ub: P2, g: P
         ua = [ua[0] + x[0], ua[1] + x[1]];
         ub = [ub[0] + x[2], ub[1] + x[3]];
         let step = len(add(mul(au, x[0]), mul(av, x[1]))) + len(add(mul(bu, x[2]), mul(bv, x[3])));
-        if step < 1e-13 * scale.max(1.0) || (it > 8 && len(r) < 1e-11 * scale.max(1.0) && dot(sub(pa, g), n).abs() < 1e-11 * scale.max(1.0)) {
+        // Far from the origin of its parameters (a surface swept from 2e5 away) a point is no better
+        // than the rounding of those: no step gets smaller than that.
+        let round = 4.0 * f64::EPSILON * (ua[0].abs() * len(au) + ua[1].abs() * len(av) + ub[0].abs() * len(bu) + ub[1].abs() * len(bv));
+        let least = (1e-13 * scale.max(1.0)).max(round.min(1e-10 * scale.max(1.0)));
+        if step < least || (it > 8 && len(r) < 1e-11 * scale.max(1.0) && dot(sub(pa, g), n).abs() < 1e-11 * scale.max(1.0)) {
             let pa = sa.at(ua[0], ua[1]);
             let pb = sb.at(ub[0], ub[1]);
             if dist(pa, pb) < 1e-9 * scale.max(1.0) {
                 return Some((ua, ub, mul(add(pa, pb), 0.5)));
             }
-            if step < 1e-13 * scale.max(1.0) {
+            if step < least {
                 return None;
             }
         }

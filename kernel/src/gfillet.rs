@@ -260,8 +260,14 @@ fn forward(g: &GBrep, mut h: GBrep) -> R<GBrep> {
 
 /// Those, and where something is in the way, round it (gfillet_cut.rs).
 fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
-    crate::gfillet_cut::in_way(None);
-    blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, false, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
+    let outer = || {
+        crate::gfillet_cut::in_way(None);
+        blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, false, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
+    };
+    if fillet || crate::budget::env_on!("BZK_NO_BOSS_IN_WAY") {
+        return outer();
+    }
+    crate::gfillet_cut::keeping_bosses(outer).or_else(|e| if e.contains("a boss stands over the chamfer") { outer() } else { Err(e) })
 }
 
 fn wide_turns() -> bool {

@@ -33,10 +33,13 @@ pub fn loft(profiles: &[Profile], ruled: bool) -> Result<GBrep, String> {
     let mut out = Vec::new();
     for p in profiles {
         let s = Outline::new(p)?;
-        if s.shapes.len() != 1 || s.shapes[0].len() != 1 {
-            return Err("loft: an outline of several loops".into());
+        if s.shapes.len() != 1 {
+            return Err("loft: an outline of several regions".into());
         }
         out.push(s);
+    }
+    if out.iter().any(|s| s.shapes[0].len() != out[0].shapes[0].len()) {
+        return Err("loft: outlines with different numbers of holes".into());
     }
     let c: Vec<P3> = out.iter().map(|s| s.centre()).collect();
     let mut secs = Vec::new();
@@ -48,18 +51,71 @@ pub fn loft(profiles: &[Profile], ruled: bool) -> Result<GBrep, String> {
             return Err("loft: the way of the loft lies in an outline's plane".into());
         }
         let s = if f < 0.0 { s.flipped() } else { s };
-        let l = s.shapes[0][0].clone();
-        let r = l.iter().map(|p| dist(p.a(), c[k]) + dist(p.mid(), c[k])).sum::<f64>() / (2 * l.len()) as f64;
-        secs.push(Section { ax: s.ax, c: c[k], r, l });
+        secs.push(s);
     }
+    let caps = [Ax { o: secs[0].ax.o, z: mul(secs[0].ax.z, -1.0), x: secs[0].ax.x, y: mul(secs[0].ax.y, -1.0) }, secs[n - 1].ax];
+    let strips = around(secs, &c)?.into_iter().map(|s| strip(s, ruled)).collect::<R<Vec<_>>>()?;
+    let g = assemble(&[strips], Some(caps))?;
+    finish(g, Expect { volume: None, apart: false, off: OFF })
+}
+
+/// The sections of each loop: the outer ones, then those of each hole, which goes to the hole
+/// that lies as it does in the next outline, seen from the outline's middle and by its size.
+fn around(outs: Vec<Outline>, c: &[P3]) -> R<Vec<Vec<Section>>> {
+    let size = |l: &[Piece], c: P3| l.iter().map(|p| dist(p.a(), c) + dist(p.mid(), c)).sum::<f64>() / (2 * l.len()) as f64;
+    let one = |ax: Ax, l: &[Piece], c: P3| Section { ax, c, r: size(l, c), l: l.to_vec() };
+    let holes: Vec<Vec<Section>> = outs.iter().map(|s| s.shapes[0][1..].iter().map(|l| {
+        // Whole curves have their middle at the centre, others at the mean along the outline.
+        let c = match l.as_slice() {
+            [p] if p.whole() => conic_parts(&p.c).map_or(p.mid(), |x| x.0),
+            _ => {
+                let len: f64 = l.iter().map(|p| p.length()).sum();
+                l.iter().fold([0.0; 3], |m, p| madd(m, add(add(p.a(), p.b()), mul(p.mid(), 2.0)), 0.25 * p.length() / len))
+            }
+        };
+        one(s.ax, l, c)
+    }).collect()).collect();
+    let mut all: Vec<Vec<Section>> = vec![outs.iter().zip(c).map(|(s, c)| one(s.ax, &s.shapes[0][0], *c)).collect()];
+    let m = holes[0].len();
+    let mut last: Vec<usize> = Vec::new();
+    for (k, hs) in holes.into_iter().enumerate() {
+        let mut order: Vec<usize> = (0..m).collect();
+        if k > 0 && m > 0 {
+            let before: Vec<(P3, f64)> = last.iter().map(|&i| { let s: &Section = &all[1 + i][k - 1]; (s.c, s.r) }).collect();
+            let turn = tilt(outs[k - 1].ax.z, outs[k].ax.z);
+            let (r0, r1) = (all[0][k - 1].r, all[0][k].r);
+            let off = |i: usize, j: usize| {
+                let (p, q) = (mul(turn(sub(before[i].0, c[k - 1])), 1.0 / r0), mul(sub(hs[j].c, c[k]), 1.0 / r1));
+                dist(p, q) + (before[i].1 / r0 - hs[j].r / r1).abs()
+            };
+            let (mut from, mut to): (Vec<usize>, Vec<usize>) = ((0..m).collect(), (0..m).collect());
+            while !from.is_empty() {
+                let (a, b) = (0..from.len()).flat_map(|a| (0..to.len()).map(move |b| (a, b))).min_by(|x, y| off(from[x.0], to[x.1]).total_cmp(&off(from[y.0], to[y.1]))).unwrap();
+                order[from.remove(a)] = to.remove(b);
+            }
+        }
+        if k == 0 {
+            all.extend((0..m).map(|_| Vec::new()));
+            last = (0..m).collect();
+        }
+        let mut hs: Vec<Option<Section>> = hs.into_iter().map(Some).collect();
+        for i in 0..m {
+            all[1 + i].extend(hs[order[i]].take());
+        }
+    }
+    Ok(all)
+}
+
+/// The walls through one loop's sections.
+fn strip(mut secs: Vec<Section>, ruled: bool) -> R<Strip> {
+    let n = secs.len();
     matched(&mut secs)?;
     let secs2: Vec<&Vec<Piece>> = secs.iter().map(|s| &s.l).collect();
-    let caps = [Ax { o: secs[0].ax.o, z: mul(secs[0].ax.z, -1.0), x: secs[0].ax.x, y: mul(secs[0].ax.y, -1.0) }, secs[n - 1].ax];
     let mut strip = None;
     if !ruled && n > 2 {
         strip = smooth(&secs2)?;
     }
-    let strip = match strip {
+    Ok(match strip {
         Some(s) => s,
         None => {
             // Outlines a straight loft passes anyway leave no trace in a smooth one.
@@ -73,9 +129,7 @@ pub fn loft(profiles: &[Profile], ruled: bool) -> Result<GBrep, String> {
             }
             s
         }
-    };
-    let g = assemble(&[vec![strip]], Some(caps))?;
-    finish(g, Expect { volume: None, apart: false, off: OFF })
+    })
 }
 
 /// The rotation that brings the direction a to b the short way.

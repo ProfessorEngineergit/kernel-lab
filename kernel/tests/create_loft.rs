@@ -115,3 +115,27 @@ fn refused() {
     assert!(loft(&[flat(0.0, vec![square(10.0)]), at([50.0, 0.0, 0.0], Z, X, vec![square(10.0)])], true).is_err());
     assert!(loft(&[flat(0.0, vec![square(10.0), circle(0.0, 0.0, 3.0)]), flat(9.0, vec![square(10.0)])], true).is_err());
 }
+
+#[test]
+fn holes_go_with_their_outlines() {
+    // A square pipe that narrows; round holes that swap their places in the list.
+    let ring = |z: f64, a: f64, b: f64| flat(z, vec![square(a), square(b)]);
+    for ruled in [true, false] {
+        let g = loft(&[ring(0.0, 10.0, 6.0), ring(10.0, 5.0, 3.0)], ruled).unwrap();
+        near(volume(&g).unwrap(), 7000.0 / 3.0 * (1.0 - 0.36), 1e-12);
+        assert_eq!(g.faces.len(), 10);
+        let holes = |z: f64, f: f64, swap: bool| {
+            let mut l = vec![square(10.0 * f), circle(-5.0 * f, 0.0, 2.0 * f), circle(5.0 * f, 0.0, 3.0 * f)];
+            if swap { l.swap(1, 2) }
+            flat(z, l)
+        };
+        let g = loft(&[holes(0.0, 1.0, false), holes(10.0, 0.5, true)], ruled).unwrap();
+        near(meshed(&g), 7.0 / 12.0 * 10.0 * (400.0 - 13.0 * PI), 1e-3);
+        assert_eq!(g.faces.len(), 8);
+    }
+    // Smooth through three.
+    let g = loft(&[ring(0.0, 10.0, 6.0), ring(10.0, 5.0, 3.0), ring(20.0, 10.0, 6.0)], false).unwrap();
+    // The side at height 10 (1 + x) is 5 (1 + x²).
+    near(meshed(&g), 0.64 * 4.0 * 25.0 * 10.0 * 2.0 * (1.0 + 2.0 / 3.0 + 0.2), 1e-3);
+    assert!(loft(&[ring(0.0, 10.0, 6.0), flat(10.0, vec![square(5.0)])], true).is_err());
+}

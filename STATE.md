@@ -9,7 +9,12 @@ development set (99 fresh ABC models).
 ### 2026-12-24, night
 - STEP files of other systems: of 8383 public files in none of the sets 97.7 % import sound (92.9 % before); 189 are left, 29 of them without a solid (results.md).
 - Volumes that the file itself does not settle are marked in the results (`openReference`), and count as failed as before.
-- Booleans and splits on 350 random public models, checked by volume balance: about 30 of 1700 operations refused or wrong. Next: the same for blends, shells and face edits.
+- Booleans and splits on 350 random public models, checked by volume balance: about 30 of 1700 operations refused or wrong. Blends, shells and face edits on 200 more: table in results.md.
+- New: gaps closed by the faces around them (`gfill.rs`), blends larger than the face beside them (`gfillet_cut/narrow.rs`), shells opened at a wall that goes all the way
+  round, bosses kept whole beside fillets and chamfers, lofts with holes. Wrong removals and offsets are refused or right now.
+- 299 unit tests, among them 139 whole modelling histories. Regression i1 against a7cce5c (7293 cases): 50 changed, 49 right before and after, `too-big` fixed after it.
+- **Next:** blends beside a wall that reaches the face's border (cut the blend's body behind the wall), changing sections that do not converge (3303, 3594, 3079), then a
+  holdout run, Bezier's suite with this kernel, clean timings on an idle machine and `BENCHMARKS.md`.
 
 ### 2026-12-24, evening
 - 284 unit tests, among them 136 whole modelling histories. Bezier's suite (1912) and the adapter's (123) passed with the kernel of this morning.

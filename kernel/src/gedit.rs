@@ -1182,6 +1182,7 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
                 ne.pcs.push((f, pcurve(&nc, t0, t1, &surfs[f], 1e-9 * scale, Some(near)).0, None));
             }
         }
+        let mut fitted = 0.0f64;
         for (fi, pc, pc2) in ne.pcs.iter_mut() {
             let start = pc.at(ed.t0);
             if let Some(g) = &given {
@@ -1189,14 +1190,18 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
                 *pc = g[k].clone();
                 continue;
             }
-            let (np, _) = pcurve(&nc, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
+            let (np, d) = pcurve(&nc, t0, t1, &surfs[*fi], 1e-9 * scale, Some(start));
+            // The fit is measured at some places only.
+            if d <= 10.0 * tol {
+                fitted = fitted.max(1.5 * d);
+            }
             if let Some(p2) = pc2 {
                 let a = p2.at(ed.t0);
                 *p2 = np.shifted(a[0] - start[0], a[1] - start[1]);
             }
             *pc = np;
         }
-        (ne.curve, ne.t0, ne.t1, ne.tol) = (Some(nc), t0, t1, if anew { off } else { ne.tol });
+        (ne.curve, ne.t0, ne.t1, ne.tol) = (Some(nc), t0, t1, if anew { off } else { ne.tol }.max(fitted));
         let ends_off = [(ed.v0, t0), (ed.v1, t1)].map(|(v, t)| (v, 1.1 * dist(h.verts[v].p, h.edges[e].curve.as_ref().unwrap().at(t)) + h.edges[e].tol));
         for (v, d) in ends_off {
             h.verts[v].tol = h.verts[v].tol.max(d);
@@ -1366,6 +1371,11 @@ fn sound(g: &GBrep, (h, touched): (GBrep, Vec<bool>), was: &[usize], grows: f64,
             return no("a face would turn");
         }
     }
+    // Edges that no longer run into their corners: the corner's tolerance hides that.
+    let loose = 1e3 * g.verts.iter().fold(sz.tol, |m, v| m.max(v.tol));
+    if h.verts.iter().any(|v| v.tol > loose) && !crate::budget::env_on!("BZK_NO_LOOSE_CORNER") {
+        return no("an edge ends beside its corner");
+    }
     // The edited faces and their neighbours against all others and among each other.
     let (mine, rest): (Vec<usize>, Vec<usize>) = (0..h.faces.len()).partition(|&f| touched[f]);
     let mut pairs = crate::gcheck::near_pairs(&h, &mine, &rest, sz.tol);
@@ -1429,7 +1439,10 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
             eprintln!("{what}: {x}");
         }
     };
+    // What is left of a thin wall without its outer face is the hollow behind it, inside out.
+    let turned = |r: &GBrep| !crate::budget::env_on!("BZK_NO_TURNED_CHECK") && crate::gmass::volume(r).is_some_and(|v| !(v > 0.0)) && crate::gmass::volume(g).is_some_and(|v| v > 0.0);
     let e = match remove_plain(g, faces) {
+        Ok(r) if turned(&r) => return no("the solid would turn inside out"),
         Ok(r) => return Ok(r),
         Err(e) => e,
     };
@@ -1443,6 +1456,12 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         match crate::gcavity::remove(g, faces) {
             Ok(r) => return Ok(r),
             Err(x) => said("a cavity", &x),
+        }
+    }
+    if !faces.is_empty() && faces.iter().all(|&f| f < g.faces.len()) && !crate::budget::env_on!("BZK_NO_CELL") {
+        match crate::gfill::remove(g, faces) {
+            Ok(r) => return Ok(r),
+            Err(x) => said("a cell", &x),
         }
     }
     Err(e)

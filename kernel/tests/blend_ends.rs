@@ -125,8 +125,8 @@ fn a_blend_opens_into_a_slot_beside_the_edge() {
     }
 }
 
-/// A chamfer over a hole is cut by the hole's wall, a chamfer beside a boss passes under it; on both
-/// sides of a narrow bar, so that the second one finds the face's own boundary in its way.
+/// A chamfer over a hole is cut by the hole's wall, a chamfer beside a boss ends at its wall, which goes
+/// on down to it; on both sides of a narrow bar, so that the second one finds the face's own boundary in its way.
 #[test]
 fn a_chamfer_crosses_holes_and_bosses() {
     let (c, w) = (1.5f64, 8f64);
@@ -141,7 +141,7 @@ fn a_chamfer_crosses_holes_and_bosses() {
     let g = boolean(&bar, &cylinder_brep([14., w / 2., 10.], Z, X, 3., 5.), BoolOp::Fuse).unwrap();
     let e = [edge_at(&g, [3., 0., 10.]), edge_at(&g, [3., w, 10.])];
     for n in [1, 2] {
-        assert!((taken(&g, &e[..n], c, false) - n as f64 * 30. * area(c, false)).abs() < 1e-6);
+        assert!((taken(&g, &e[..n], c, false) - n as f64 * (30. * area(c, false) - chord)).abs() < 1e-6);
     }
 }
 

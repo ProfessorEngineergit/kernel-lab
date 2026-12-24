@@ -4526,6 +4526,12 @@ fn uv_box(sf: &Surface, dm: &FDom, wpad: f64, scale: f64) -> Option<([f64; 4], [
         } else if !angle && d[0].is_finite() {
             bx[k] = bx[k].max(d[0]);
             bx[k + 2] = bx[k + 2].min(d[1]);
+            // Where the surface is too slow for a width (a narrow blend), not without end: a rational
+            // patch goes on beyond its domain towards a point that no curve reaches.
+            if pad.is_infinite() && d[1].is_finite() && !crate::budget::env_on!("BZK_NO_TRACE_END") {
+                let w = 0.25 * (d[1] - d[0]);
+                (tx[k], tx[k + 2]) = (d[0] - w, d[1] + w);
+            }
         }
         if !(bx[k].is_finite() && bx[k + 2].is_finite()) {
             return None;

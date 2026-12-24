@@ -1903,7 +1903,48 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             return Err("shell: an opened face without a single outer wire".into());
         }
         let ko = outs[0];
-        if whole(ko) {
+        // A wall that goes all the way round (a bore, say): its boundary runs along its seam from one end to
+        // the other, and a band of its own is left at each end.
+        let round = {
+            let w = &f.wires[ko];
+            let twice = |e: usize| w.iter().filter(|u| u.0 == e).count() == 2;
+            let pair = (0..w.len()).filter(|&k| twice(w[k].0)).count() == 2;
+            let same = fi.wires[ko].len() == w.len() && w.iter().zip(&fi.wires[ko]).all(|(a, b)| a == b);
+            w.len() == 4 && pair && same && twice(w[0].0) == twice(w[2].0) && twice(w[0].0) != twice(w[1].0) && !crate::budget::env_on!("BZK_NO_SHELL_BANDS")
+        };
+        if whole(ko) && round {
+            let w = &f.wires[ko];
+            let first = if w[0].0 == w[2].0 { 1 } else { 0 };
+            let seam = &g.edges[w[1 - first].0];
+            let sc = seam.curve.as_ref().ok_or("shell: a seam without a curve")?;
+            let mut stops = Vec::new();
+            for k in [first, first + 2] {
+                let ((e, fw), (_, along)) = (w[k], w[(k + 1) % 4]);
+                let (v, vi) = (g.edges[e].v0, ig.edges[e].v0);
+                if g.edges[e].v1 != v || ig.edges[e].v1 != vi {
+                    return Err("shell: the end of an opened round wall is not closed".into());
+                }
+                let t = if along { seam.t0 } else { seam.t1 };
+                let ti = sc.project(ig.verts[vi].p, Some(t));
+                if dist(sc.at(ti), ig.verts[vi].p) > 100.0 * tol + seam.tol {
+                    return Err("shell: the opening leaves the seam of a round wall".into());
+                }
+                if (ti > t) != along || ti == t {
+                    return Err("shell: the rim of an opened face is not a ring".into());
+                }
+                stops.push(if along { (t, ti) } else { (ti, t) });
+                let (v0, v1, t0, t1) = if along { (v, vi + nvg, t, ti) } else { (vi + nvg, v, ti, t) };
+                out.edges.push(GEdge { v0, v1, t0, t1, ..seam.clone() });
+                let s = out.edges.len() - 1;
+                let ri = out.faces.len();
+                rim_of.extend([(e, ri), (e + neg, ri), (s, ri)]);
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![vec![(e, fw), (s, along), (e + neg, !fw), (s, !along)]], tol: f.tol, tag: f.tag });
+            }
+            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if stops[0].1 >= stops[1].0 {
+                return Err("shell: nothing is open in a round wall".into());
+            }
+        } else if whole(ko) {
         let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol, tag: f.tag };
         let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {

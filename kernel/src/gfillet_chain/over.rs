@@ -3,7 +3,8 @@
 //!
 //! - A boss standing on the blended face: the chamfer passes under it. What the strip takes away
 //!   from the face lays bare the boss's underside there: a flat piece between the contact line and
-//!   the boss's foot, looking the other way.
+//!   the boss's foot, looking the other way. (Only where the boss cannot be kept whole down to the
+//!   chamfer, see `gfillet_cut::filled`.)
 //! - A hole: the chamfer's surface goes on to the hole's wall and is cut by it.
 //!
 //! A ball rolls on the hole's rim or the boss's foot instead: `rims`.
@@ -164,6 +165,11 @@ impl Ctx {
                     }
                     if c[1].2 - c[0].2 < 100.0 * self.tol {
                         return Err("blend: a hole barely touches the contact line".into());
+                    }
+                    if boss && !crate::gfillet_cut::under_bosses() {
+                        let ed = &self.g.edges[c[0].0];
+                        crate::gfillet_cut::in_way(ed.curve.as_ref().map(|x| x.at(0.5 * (ed.t0 + ed.t1))));
+                        return Err("blend: a boss stands over the chamfer".into());
                     }
                     out.push(Over { k, i, hole, cross: c, boss });
                 }

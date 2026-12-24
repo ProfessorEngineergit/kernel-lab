@@ -26,9 +26,17 @@ fn a_blend_larger_than_its_faces() {
     let e = edge_at(&b, [10., 0., 15.]);
     for fillet in [true, false] {
         assert!(blend(&b, &[e], 14., fillet).is_ok());
-        for r in [16., 25., 500.] {
-            assert!(blend(&b, &[e], r, fillet).is_err(), "{r} {fillet}");
+        // Past the block's height (15) and depth (20) the blend stays tangent to the sides as if they went
+        // on, and is cut off by the block: what stays, by the section's formula.
+        for r in [16f64, 25.] {
+            let n = 200_000;
+            let left = |x: f64| if x >= r { 15. } else if fillet { 15. - r + (r * r - (r - x) * (r - x)).sqrt() } else { 15. - r + x };
+            let want = 20. * (0..n).map(|k| left(20. * (k as f64 + 0.5) / n as f64).max(0.)).sum::<f64>() * 20. / n as f64;
+            let got = bzk::gmass::volume(&blend(&b, &[e], r, fillet).unwrap()).unwrap();
+            assert!((got - want).abs() < 1e-6 * want, "{r} {fillet}: {got} for {want}");
         }
+        // Nothing would stay.
+        assert!(blend(&b, &[e], 500., fillet).is_err());
     }
 }
 

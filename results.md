@@ -5702,5 +5702,45 @@ under load (each to be run again alone).
 - **Tests:** `step_foreign.rs`.
 - **The check, not changed:** for a while a result passed if the file's own volume depends on the point of integration by more than the tolerance and the result lies within that range. That would be a
   looser check, so it is only noted (`openReference` in the results); such cases count as failed as before.
-- **Regression** over the 7293 cases of the four development sets against 1eea076: 477 results changed, no case went from a result to a refusal. Of 420 judged, 22 went from wrong to
-  right, 2 from refused to right, 15 stayed wrong, none got worse (dev2 3299 and dev3 3276 tessellate were wrong before, with the same volumes).
+- **Regression** over the 7293 cases of the four development sets against 1eea076: 477 results changed, no case went from a result to a refusal. Judged, 22 went from wrong to
+  right, 4 from refused to right, 19 stayed wrong, none got worse (dev2 3299 and dev3 3276 tessellate were wrong before, with the same volumes).
+
+### 2026-12-24: blends larger than the face beside them
+
+- Radius 4 on a plate 3 thick, on a ledge 2 wide, on a step of 2 by 3, on a ledge that ends in a round: all refused before. **Kept: `gfillet_cut/narrow.rs`** (off:
+  BZK_NO_NARROW_FACE), for blends with one section all along: what comes behind the narrow face's far edge decides. A smooth face goes on (the ball touches that); an edge that turns the same way leaves
+  the blend tangent to the face as if it went on; an edge that turns the other way stays, the ball rolls on it.
+- By formula to 1e-8 (tests/blend_wide.rs). OCCT 7.6 fails on the plate, the ledge and the step; where it has a result (52.14.9, 53.15.4, 70.7.2) ours is the same
+  to 2e-9 of the volume.
+- The body goes to the contact path of the boolean directly: 5 ms instead of 230 for the ring.
+- Lofts through sections with holes: each hole goes to the one that lies as it does in the next section. Volumes by formula (tests/create_loft.rs).
+
+### 2026-12-24: booleans and splits on random public models
+
+- **Measure:** 350 files of the first ABC chunk, in none of the sets: two splits, and fuse, intersect and cut with a turned copy, checked with BRepCheck and by the balance of
+  the volumes (a + b = fuse + intersect, a = cut + intersect), with the file's own openness as the tolerance. About 30 of 1700 operations fail, on a dozen models.
+- **Kept:** a curve on a spline patch too slow for a width of its own (a narrow blend) was traced without end beyond the patch, where a rational patch goes on towards a point. The box ends a
+  quarter beyond the domain now (off: BZK_NO_TRACE_END). On 00000309 nine tracings that stalled are done; one near-miss of 1e-5 still refuses it.
+- **Kept:** Newton for a common point of two surfaces stops at the rounding of its parameters, where these are large (2e5) and 1e-13 of the size is out of reach.
+
+### 2026-12-24: gaps closed by the faces around them, shells opened at round walls, bosses beside a blend
+
+- **Measure:** on about 200 random public models in none of the sets, two fillets, a chamfer, a shell, two offsets and a removal each, against OCCT 7.6 (build before this entry).
+  Solved by ours / by OCCT / by both: fillets 331 / 312 / 294 of 405, chamfers 161 / 152 / 139 of 203, shells 78 / 56 / 41 of 203, offsets 305 / 218 / 210 of 406, removals
+  57 / 86 / 49 of 203. Three of our results were invalid.
+- **Kept: `gfill.rs`**, for removals no other way closes: a cell around the gap, cut by the planes and rounds around it, is put on or taken off the solid. Closes it both ways, one is as good as
+  the other: refused. 14 of the 79 refused removals are solved, 11 of 25 from the histories (seven the same as OCCT's; the others differ where OCCT carries a cone past its tip).
+  Taking the smaller change when both ways close was tried first and dropped: on 3118 it took the wrong one. Off: BZK_NO_CELL.
+- **Kept: refusals** for results that were wrong: a solid turned inside out by a removal (3888), an edge that ends beside its corner with the corner's tolerance hiding it (5682).
+  Offsets take an edge's tolerance from the fit of its curve (1289 was 1.23e-7 off at 1e-7 stated).
+- **Kept: shells opened at a wall that goes all the way round** (a bore): the rim is a band at each end. All eight tried agree with OCCT, 7 to 28 times as fast. Off: BZK_NO_SHELL_BANDS.
+- **Kept: a boss beside a blended edge** keeps its shape: it is taken off, the edge blended, and it is put back reaching down to the blend. OCCT agrees on the round boss; it
+  fails with a square one and with chamfers. Off: BZK_NO_BOSS_IN_WAY.
+- **Changed: a chamfer beside a boss** used to pass under it and lay a flat piece of its underside bare. A fillet kept the boss whole, as OCCT does;
+  now chamfers do too, and the old way is only the last resort. The unit test that asked for the old volume was changed with it: 30 a minus the piece under the boss, by formula.
+- None of the refused blends of the foreign models is solved by the boss: there the obstacle reaches the face's border. Next: cut the blend's body behind such a wall.
+- **Tests:** `remove_cell.rs`, `blend_wide.rs`, `blend_ends.rs`.
+- **Tests that asked for a refusal and are changed with it**, each to an exact volume: blends of 16 and 25 on a block of 20 by 20 by 15 (by formula to 1e-6; 500 stays refused), the fillet
+  at a step's foot that reaches the rim's round (65.53833 by formula), and three histories: 25.46.3 and 70.7.2 (OCCT's volume to 1e-9), 60.6.5 (17780.93549 by formula; OCCT has
+  17809.23, its cones run past each other).
+- **Regression i1** (7293 cases) against a7cce5c: 50 changed, 49 right before and after. `fillet/too-big` said "not supported" instead of "too big"; fixed.

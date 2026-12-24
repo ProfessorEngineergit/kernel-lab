@@ -1054,10 +1054,11 @@ fn drilled_prism(p: &Prism) -> Option<bzk::gbrep::GBrep> {
 /// circular edges of a solid of revolution.
 fn corner_op(a: &Shape, picks: &[P3], fillet: bool, size: f64) -> Result<Shape, Fail> {
     match corner_short(a, picks, fillet, size) {
-        // What the short way for prisms does not do, the general one may.
-        Err(Fail::Unsupported(why)) if !matches!(a, Shape::G(_)) => match as_g(a)? {
-            Some(g) => corner_short(&Shape::G(g), picks, fillet, size),
-            None => Err(Fail::Unsupported(why)),
+        // What the short way for prisms does not do, the general one may. Too big for it may still go (a
+        // face beside the edge that is narrower than the blend); what then is too big stays an error.
+        Err(e) if !matches!(a, Shape::G(_)) && !matches!(&e, Fail::Error(why) if why.contains("ambiguous")) => match as_g(a)? {
+            Some(g) => corner_short(&Shape::G(g), picks, fillet, size).map_err(|x| if matches!(e, Fail::Error(_)) { e } else { x }),
+            None => Err(e),
         },
         r => r,
     }

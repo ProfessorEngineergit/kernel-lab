@@ -140,7 +140,14 @@ fn no_collar_past_the_edge() {
     let g = boolean(&base, &post, BoolOp::Fuse).unwrap();
     let foot = (0..g.edges.len()).find(|&e| g.edges[e].curve.as_ref().is_some_and(|c| [0., 1., 2.].iter().all(|&t| { let p = c.at(t); (p[2] - 5.).abs() < 1e-9 && (p[0].hypot(p[1]) - 8.).abs() < 1e-9 }))).unwrap();
     assert!(blend(&g, &[foot], 1., true).is_ok());
-    if let Ok(h) = blend(&g, &[foot], 3., true) {
-        assert!(vol(&h) - vol(&g) < 60., "{}", vol(&h) - vol(&g));
-    }
+    // Radius 3: the ball touches the post and the rim's round. By formula, in rings from the post on.
+    let (c, end) = (4.5 + 10f64.sqrt(), 9.5 + 0.5 * 1.5 / 3.5);
+    let ring = |r: f64| {
+        let floor = if r <= 9.5 { 5. } else { 4.5 + (0.25 - (r - 9.5) * (r - 9.5)).sqrt() };
+        2. * std::f64::consts::PI * r * (c - (9. - (11. - r) * (11. - r)).sqrt() - floor)
+    };
+    let (n, w) = (200_000, end - 8.);
+    let want = (0..n).map(|k| ring(8. + w * (k as f64 + 0.5) / n as f64)).sum::<f64>() * w / n as f64;
+    let got = vol(&blend(&g, &[foot], 3., true).unwrap()) - vol(&g);
+    assert!((got - want).abs() < 1e-5 * want, "{got} for {want}");
 }
