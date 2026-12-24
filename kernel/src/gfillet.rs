@@ -81,7 +81,24 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let mut edges = edges.to_vec();
     edges.sort_unstable();
     edges.dedup();
-    let edges = edges.as_slice();
+    let r = blend_kinds(g, &edges, size, fillet);
+    if r.is_ok() || crate::budget::env_on!("BZK_NO_BLEND_JOINED") {
+        return r;
+    }
+    // An edge in several pieces, as earlier rounds leave it: again with it whole.
+    let mut h = g.clone();
+    crate::gunify::edges(&mut h, sizes(g).0);
+    compact(&mut h);
+    if h.edges.len() == g.edges.len() {
+        return r;
+    }
+    let mut es: Vec<usize> = edges.iter().filter_map(|&e| mark(g, e)).filter_map(|m| find_mark(&h, m)).collect();
+    es.sort_unstable();
+    es.dedup();
+    blend_kinds(&h, &es, size, fillet).or(r)
+}
+
+fn blend_kinds(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let (inner, outer): (Vec<usize>, Vec<usize>) = edges.iter().partition(|&&e| inner_edge(g, e) == Some(true));
     if inner.is_empty() {
         return blend_outer(g, edges, size, fillet);

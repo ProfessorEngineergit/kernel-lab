@@ -1177,7 +1177,9 @@ impl Ctx {
                     if inside {
                         return Err("blend: an end uses up an edge between two end faces".into());
                     }
-                    if other.is_some() {
+                    // Into a wall, by way of what the first side's exit left behind.
+                    let round = other.is_none() && u != v && !ex.skipped.is_empty() && !crate::budget::env_on!("BZK_NO_WALL_ROUND");
+                    if other.is_some() || round {
                         // The edge leaves the corner at once, away from the blend: the blend lays
                         // bare more of the two faces, and their edge goes on to meet it.
                         if let Some(o) = other.filter(|o| o.u == u && self.other_face(o.a, s.f[last]).is_ok_and(|x| x == yo)) {
@@ -1214,7 +1216,8 @@ impl Ctx {
                     }
                 }
                 // The blend runs into this face: extended up to the second contact line.
-                if other.is_some() || u != v || !gone.is_empty() {
+                let passed = !crate::budget::env_on!("BZK_NO_WALL_ROUND") && gone.iter().all(|y| ex.skipped.contains(y));
+                if other.is_some() || u != v || !(gone.is_empty() || passed) {
                     return Err("blend: an end does not close".into());
                 }
                 let q = self.wall_point(s, end, last, f, p)?;
@@ -2507,9 +2510,20 @@ impl Ctx {
             path.push((e, true));
             // The next edge of the face at the old vertex, when the walk does not cut one.
             let beside = || -> R<usize> {
-                let w = old.faces[p.f].wires.iter().find(|w| w.iter().any(|x| x.0 == p.by)).unwrap();
-                let (k, a_first) = arrive(&old, w, v, p.by).ok_or("blend: a wall without a corner")?;
+                let by = p.gone.last().copied().unwrap_or(p.by);
+                let w = old.faces[p.f].wires.iter().find(|w| w.iter().any(|x| x.0 == by)).unwrap();
+                let (k, a_first) = arrive(&old, w, v, by).ok_or("blend: a wall without a corner")?;
                 Ok(if a_first { w[(k + 1) % w.len()].0 } else { w[k].0 })
+            };
+            // Back along the removed edges.
+            let back = |poly: &mut Vec<P3>, mut u: usize| {
+                for &e in p.gone.iter().rev() {
+                    let ed = &old.edges[e];
+                    let c = ed.curve.as_ref().unwrap();
+                    let (a, z) = if ed.v0 == u { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };
+                    poly.extend((1..=16).map(|k| c.at(a + (z - a) * k as f64 / 16.0)));
+                    u = if ed.v0 == u { ed.v1 } else { ed.v0 };
+                }
             };
             match p.to.2 {
                 Some(FRESH) => {
@@ -2526,15 +2540,7 @@ impl Ctx {
                 Some(b) => {
                     let ub = corner(b, p.to.1)?;
                     poly.extend(piece(b, ub, p.to.1).into_iter().rev());
-                    // Back along the removed edges.
-                    let mut u = ub;
-                    for &e in p.gone.iter().rev() {
-                        let ed = &old.edges[e];
-                        let c = ed.curve.as_ref().unwrap();
-                        let (a, z) = if ed.v0 == u { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };
-                        poly.extend((1..=16).map(|k| c.at(a + (z - a) * k as f64 / 16.0)));
-                        u = if ed.v0 == u { ed.v1 } else { ed.v0 };
-                    }
+                    back(&mut poly, ub);
                     skip.push(b);
                     self.trim(b, ub, par(b, ub, p.to.1), nv)?;
                     self.splice(p.f, p.by, b, &p.gone, &path)?;
@@ -2546,18 +2552,22 @@ impl Ctx {
                     if dist(p.to.1, old.verts[v].p) < 10.0 * self.tol {
                         return Err("blend: the blend ends at a wall's corner".into());
                     }
+                    if !p.gone.is_empty() {
+                        poly.push(old.verts[v].p);
+                        back(&mut poly, v);
+                    }
                     let b = beside()?;
                     if let Some((o, m, ne)) = self.wall_in_line(&old, s, last, p.f, b, v, nv, p.to.1)? {
                         skip.push(b);
                         side_skip = Some(o);
                         path.push(ne);
-                        self.splice(p.f, p.by, b, &[], &path)?;
+                        self.splice(p.f, p.by, b, &p.gone, &path)?;
                         self.splice(m.0, o, m.1, &[], &[ne])?;
                     } else {
                         let ne = self.wall_edge(&old, p.f, s.f[last], b, v, nv, p.to.1)?;
                         skip.push(b);
                         path.push(ne);
-                        self.splice(p.f, p.by, b, &[], &path)?;
+                        self.splice(p.f, p.by, b, &p.gone, &path)?;
                         wall = Some(ne);
                     }
                 }

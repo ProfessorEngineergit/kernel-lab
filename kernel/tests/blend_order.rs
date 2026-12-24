@@ -49,3 +49,30 @@ fn an_upright_edge_between_rounds_of_the_same_radius() {
         }
     }
 }
+
+#[test]
+fn a_larger_round_ends_at_a_smaller_one() {
+    use bzk::gbool::{BoolOp, boolean};
+    use bzk::gprim::box_brep;
+    let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    // A bracket on a wall: the foot of its upper face rounded with 1, then that of its side with r.
+    let wall = box_brep([-20., 0., -20.], x, y, z, [40., 5., 40.]);
+    let body = boolean(&wall, &box_brep([-6., -12., -20.], x, y, z, [12., 12., 26.]), BoolOp::Fuse).unwrap();
+    let small = round(&body, &[[0., 0., 6.]], 1.);
+    for r in [2., 3., 4.] {
+        let got = round(&small, &[[6., 0., 0.]], r);
+        // Up to the bracket's upper face the whole section, above it what the smaller round has under it there.
+        let whole = r * r * (1. - std::f64::consts::FRAC_PI_4) * 26.;
+        let n = 200_000;
+        let above: f64 = (0..n)
+            .map(|k| {
+                let d = (k as f64 + 0.5) / n as f64;
+                // At the distance d from the wall: how far the large round reaches out, the small one up.
+                (r - (r * r - (r - d) * (r - d)).sqrt()) * (1. - (1. - (1. - d) * (1. - d)).sqrt()) / n as f64
+            })
+            .sum();
+        let want = vol(&small) + whole + above;
+        assert!((vol(&got) - want).abs() < 1e-8 * want, "{r}: {} for {want}", vol(&got));
+        assert!(bzk::gcheck::pcurves_off(&got, 1e-6).is_empty());
+    }
+}

@@ -5435,3 +5435,14 @@ integration (5853.0640780), OCCT 5851.9856. 23 ms.
 
 Regression of n23 (commit 8ff3fb0) against n22 over 7293 cases: 543 changed in some digit and were judged again. None lost, four that were
 wrong are right (dev4/2307 and dev4/2341, fillets and chamfers inside), nine wrong ones stay wrong. 266 unit tests.
+
+### 2026-12-24: A larger round at the foot of a wall ends at a smaller one
+
+First a round of radius 1 along one edge at a wall, then a larger one along the edge next to it: common in brackets and refused so far. The
+end of the larger one goes over two faces (the flat top and the older round) and into the wall. Two parts were missing in
+`gfillet_chain.rs`: the walk round an end may lengthen the edge between two end faces also when its far side runs into a wall, and an edge that
+earlier rounds left in several pieces is joined before the blend is tried again (`gfillet.rs::blend`).
+
+31.9.2: 127969.944942773 (OCCT 127969.944942292), 3.1.5: 21404.5355465 (21404.5355465). Radii 2, 3 and 4 against 1 agree with an integral to
+1e-8 (`kernel/tests/blend_order.rs`). Joined edges also bring 12.14.5 from 24 to 1.2 ms and 21.44.4 from 10.5 to 0.5 ms, off the
+slower way over a body. 24 of the kept blends are still refused where OCCT gives something. 267 unit tests.
