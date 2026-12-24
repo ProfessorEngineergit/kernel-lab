@@ -5665,3 +5665,6 @@ under load (each to be run again alone).
   by the wider step): the pocket touches another edge of the solid from inside, so four faces meet there. Native OCCT returns the same solid (volumes equal to 2e-12, both valid)
   and is counted as wrong for the same reason.
 - **Speed:** joining over a seam cost up to 16 % of a boolean (instructions, 3047 cut-12-holes). Without copies of the solid and a second round of tolerances 4 %.
+- **Bezier in the browser** (Chromium, bridge from 1eea076): of the 11 tests that failed under load in the last full run (541 of 554 passed), 8 pass one at a time. The other three
+  (backup-all:39, items-tree:83, workspace-corrections:11) fail with OCCT in the same place too: a button that is replaced while it is clicked, a file dialog that does not
+  come, a layout 17 pixels off. No browser test is left that passes with OCCT and fails with bzk.

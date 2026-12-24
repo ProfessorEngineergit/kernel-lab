@@ -18,8 +18,9 @@ development set (99 fresh ABC models).
   corner as separate bodies are refused (`gfillet_cut.rs`); a wider second step in `overlay.rs::side_of`.
 - Regression n30 (7293 cases): one lost (abc 2920), fixed after it; one wrong one right. Bezier's suite with ef0e0b1: 1912 of 1912, adapter 123 of 123.
 - Regression n31 (029176c, 7293 cases): 2920 right again; dev4 1269 pocket newly counted as wrong, the same solid as OCCT's.
-- **Next:** then on an idle
-  machine the clean timings and the holdout, then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
+- Browser suite: no test left that passes with OCCT and fails with bzk (three fail with both here, see results.md).
+- **Next:** on an idle
+  machine the clean timings and the holdout, then `BENCHMARKS.md`. Open cases are listed in results.md.
 
 ### 2026-12-24
 - 270 unit tests pass, among them 110 whole modelling histories whose volume agrees with OCCT's (`kernel/tests/histories.rs`).
