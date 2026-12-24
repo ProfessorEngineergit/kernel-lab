@@ -5401,3 +5401,26 @@ boolean. The bench never asks for a size that cannot work, so it had not shown i
 
 Both are tests now (`kernel/tests/too_far.rs`). Bezier's suite: 1912 of 1912, the adapter's own 123 of 123, 265 unit tests.
 None of the 188 kept histories with a blend, a moved face, a hole, a boss or a pocket changed its result.
+
+### 2026-12-24: 60 fresh modelling histories (seed 31), 600 steps
+
+Counted with the kernel of commit 8ff3fb0 on histories it had not seen, from the test's own table:
+
+| | steps |
+|---|---|
+| both make it, same volume | 430 |
+| removing a face that both leave in place | 8 |
+| both make it, volumes differ | 10 |
+| only bzk | 45 |
+| only OCCT 7.6 native | 8 |
+| neither (mostly radii and walls that do not fit) | 99 |
+
+So bzk makes 493 of 600 and OCCT 456. No result of bzk is invalid. Geometric mean of the factor in time 10.7 on steps of a few milliseconds.
+
+The ten that differ, looked at one by one as far as said here: in 31.42.6, 31.57.4 and 31.44.7 OCCT drops holes, pockets or a whole boss that the moved
+face has nothing to do with. In 31.48.2 OCCT's shell drops the inner round faces. 31.35.5, 31.35.6 and 31.40.7 are corners where a blend
+meets rounds of another radius; the two kernels fill them differently and both are valid. In 31.27.6 the bore's wall is still in three
+parts after the cut, and removing one of them changes nothing; Bezier's bridge joins such parts after a boolean, the runner does not.
+31.8.9 and 31.34.7 are open: no independent proof of either side.
+
+The refusals: 31.9.2, 31.10.9, 31.14.5, 31.42.4 (fillets), 31.39.2 (chamfer), 31.13.8, 31.14.8 (removals), 31.38.9 (a taper).
