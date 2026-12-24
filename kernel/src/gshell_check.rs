@@ -142,6 +142,9 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
             return Err("shell: walls of the result touch in a point".into());
         }
     }
+    if !crate::budget::env_on!("BZK_NO_SHELL_TOUCH") {
+        apart(out, g.edges.len())?;
+    }
     // The volume in closed form, where every face has one.
     if let Some(v) = crate::gmass::volume(out) {
         if !(v > 0.0) || crate::gmass::volume(g).is_some_and(|w| !(v < w * (1.0 + 1e-9))) {
@@ -149,6 +152,65 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
                 eprintln!("volume {v} of {:?}", crate::gmass::volume(g));
             }
             return Err("shell: the volume of the result is out of range".into());
+        }
+    }
+    Ok(())
+}
+
+/// No new edge of a face touches another edge of that face but in a common corner: there two walls
+/// would lie on each other.
+fn apart(out: &GBrep, from: usize) -> R<()> {
+    let (lo, hi) = crate::gprim::bbox(out);
+    let tol = 1e-8 * dist(lo, hi);
+    let rails = crate::gshell_clear::rails(out, &[]);
+    for f in &out.faces {
+        if f.wires.iter().flatten().any(|u| u.0 >= from) {
+            let polys = crate::gshell::aligned(&f.surf, crate::gshell::wire_polys(out, f, 1e5 * tol));
+            if crate::gbool::polys_cross(&polys.iter().collect::<Vec<_>>()) {
+                return Err("shell: a wall's boundary crosses itself".into());
+            }
+        }
+        let mut es: Vec<usize> = f.wires.iter().flatten().map(|u| u.0).filter(|&e| rails[e].is_some()).collect();
+        es.sort_unstable();
+        es.dedup();
+        for &a in &es {
+            let (ea, ra) = (&out.edges[a], rails[a].as_ref().unwrap());
+            for &b in es.iter().filter(|&&b| b != a && (a >= from || b >= from)) {
+                let (eb, rb) = (&out.edges[b], rails[b].as_ref().unwrap());
+                if crate::gshell_clear::apart(&ra.bx, &rb.bx, tol) {
+                    continue;
+                }
+                let cb = eb.curve.as_ref().unwrap();
+                // Between its ends: where it comes nearest.
+                let next = [ea.v0, ea.v1].iter().any(|v| *v == eb.v0 || *v == eb.v1);
+                let (ca, line) = (ea.curve.as_ref().unwrap(), |c: &Curve| matches!(c, Curve::Line { .. }));
+                if !next && !(line(ca) && line(cb)) {
+                    let n = ra.pts.len() - 1;
+                    let at = |x: f64| crate::gshell_clear::nearest(eb, cb, ca.at(ea.t0 + (ea.t1 - ea.t0) * x)).0;
+                    let d: Vec<f64> = ra.pts.iter().map(|&p| crate::gshell_clear::nearest(eb, cb, p).0).collect();
+                    for k in (0..=n).filter(|&k| (k == 0 || d[k] <= d[k - 1]) && (k == n || d[k] <= d[k + 1]) && d[k] < dist(ra.pts[0], ra.pts[n])) {
+                        let (mut l, mut h) = (k.saturating_sub(1) as f64 / n as f64, (k + 1).min(n) as f64 / n as f64);
+                        for _ in 0..40 {
+                            let (x, y) = (h - 0.618 * (h - l), l + 0.618 * (h - l));
+                            if at(x) < at(y) { h = y } else { l = x }
+                        }
+                        if at(0.5 * (l + h)) < 10.0 * tol {
+                            return Err("shell: walls of the result touch".into());
+                        }
+                    }
+                }
+                // Its two ends and its middle, where they are not corners of the other one.
+                let n = ra.pts.len() - 1;
+                for (k, v) in [(0, Some(ea.v0)), (n / 2, None), (n, Some(ea.v1))] {
+                    if v.is_some_and(|v| v == eb.v0 || v == eb.v1) {
+                        continue;
+                    }
+                    let p = ra.pts[k];
+                    if !crate::gshell_clear::apart(&[p, p], &rb.bx, tol) && crate::gshell_clear::nearest(eb, cb, p).0 < tol {
+                        return Err("shell: walls of the result touch".into());
+                    }
+                }
+            }
         }
     }
     Ok(())

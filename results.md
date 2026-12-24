@@ -5602,3 +5602,17 @@ under load (each to be run again alone).
 - All 400 kept histories against the build before: 7 more go through; the four now refused are collars (see above).
 - Bezier's own suite with this kernel: all 1912 tests (one timed out under load and passes alone), the adapter's own 123.
 
+#### Shells whose walls touch, 2026-12-24
+
+- **Regression** of "one piece of a round" (build n28 against n27, 7293 cases): 2 changed, none lost; dev4 869 chamfer goes through now.
+- **80 fresh random histories** (seeds 60 and 61, about 740 steps): geometric mean 11.3 and 13.6 times native OCCT; 14 steps refused where OCCT
+  gives something, and **two invalid shells of ours** (61.22.4, 61.12.4), with an older one (50.12.3) that had been counted as solved.
+- **Cause:** where two walls stand exactly twice the wall thickness apart, the hollow's faces lie on each other or touch along a line. Every edge
+  and every volume is right, but a face's boundary runs into itself.
+- **Kept:** no new edge of a shell's face may touch another edge of that face but in a common corner, nor may a boundary cross itself
+  (off: BZK_NO_SHELL_TOUCH). The three are refused; no other of the 475 kept histories and none of the shells with rounds changes. OCCT's
+  own results for 61.22.4 and 50.12.3 are invalid too (its checker), for 61.12.4 it gives none.
+- Looked at and left: 60.4.3 (a ledge exactly as wide as fillet and wall together: the offset face has no width; OCCT's result lacks the hollow's floor),
+  60.33.2 (a bore that touches the outer wall, no thickness), 60.35.2 (OCCT halves the volume for one face moved by 2).
+- Pushing a face with tangent rounds beside it moves the rounds along, as OCCT does (8022.654825 both). By as much as the round's radius inwards
+  bzk gives the sharp block (4160), OCCT no solid.

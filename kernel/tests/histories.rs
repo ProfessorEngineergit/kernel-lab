@@ -43,3 +43,28 @@ fn histories_keep_their_volumes() {
     let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
+
+/// Shells that would have walls without thickness are refused, not returned.
+#[test]
+fn walls_that_touch_are_refused() {
+    let text = include_str!("histories/walls_touch.txt");
+    let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
+    assert_eq!(cases.len(), 3);
+    for (n, case) in cases.iter().enumerate() {
+        let (name, program) = case.split_once('\n').unwrap();
+        let out = std::env::temp_dir().join(format!("bzk-touch-{}-{n}.brep", std::process::id()));
+        let mut p = Command::new(env!("CARGO_BIN_EXE_bzk-run"))
+            .args([".", out.to_str().unwrap()])
+            .env("BZK_APP", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        p.stdin.take().unwrap().write_all(format!("{program}\n").as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        let _ = std::fs::remove_file(&out);
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(said.contains("unsupported shell"), "{name}: {}", said.trim());
+    }
+}

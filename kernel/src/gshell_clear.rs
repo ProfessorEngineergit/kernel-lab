@@ -38,8 +38,8 @@ pub(crate) struct Side<'a> {
 
 /// Points along an edge and their box.
 pub(crate) struct Rail {
-    pts: Vec<P3>,
-    bx: Bx,
+    pub pts: Vec<P3>,
+    pub bx: Bx,
 }
 
 const GRID: usize = 8;
