@@ -77,6 +77,10 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    blend_any(g, edges, size, fillet).and_then(crate::gnarrow::without)
+}
+
+fn blend_any(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     // Several picks may hit one edge.
     let mut edges = edges.to_vec();
     edges.sort_unstable();
@@ -244,7 +248,8 @@ fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
 
 /// A blend as long as an edge that runs into it, or longer, leaves that edge running backwards.
 fn forward(g: &GBrep, mut h: GBrep) -> R<GBrep> {
-    let back = |g: &GBrep| g.edges.iter().any(|e| e.curve.is_some() && e.t0 >= e.t1);
+    // (A straight one of no length at all goes with what `gnarrow.rs` clears away.)
+    let back = |g: &GBrep| g.edges.iter().any(|e| e.t0 >= e.t1 && match e.curve { None => false, Some(Curve::Line { .. }) => e.t0 - e.t1 > 1e-9, _ => true });
     if back(&h) && !back(g) && !crate::budget::env_on!("BZK_NO_BLEND_FORWARD") {
         return Err("blend: the blend uses up a side edge".into());
     }

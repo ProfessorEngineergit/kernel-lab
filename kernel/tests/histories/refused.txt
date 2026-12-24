@@ -1,5 +1,5 @@
 Steps whose result would not be what was asked for: a step or a whole outside taken for a cavity,
-a collar where a round is cut.
+a collar where a round is cut, a chamfer that ends bluntly at a corner it should go round.
 = 25.46.3-remove-face
 1 1e12 6 7
 revolve P 0 0 0 0 0 1 1 0 0 1 6 l 0 0 5 0 l 5 0 5 4 l 5 4 7 4 l 7 4 7 9 l 7 9 0 9 l 0 9 0 0 0 0 0 0 1 0 6.2831853071795862 0
@@ -26,3 +26,17 @@ revolve P 0 0 0 0 -1 0 1 0 0 1 8 l 0 0 8 0 l 8 0 8 5 l 8 5 5 5 l 5 5 5 15 l 5 15
 fillet 0 1 2 -8 -1.3231137275884121e-14 0 -8 -1.3231137275884121e-14 5
 fillet 1 4 2 -20 -3.30778431897103e-14 15 -20 -3.30778431897103e-14 30
 fillet 2 4 2 -5 -8.269460797427575e-15 5 -5 -8.269460797427575e-15 15
+= 80.3.8-chamfer
+1 1e12 11 12
+revolve P 0 0 0 0 0 1 1 0 0 1 10 l 0 0 20 0 l 20 0 20 4 l 20 4 12 4 l 12 4 12 9 l 12 9 15 9 l 15 9 15 13 l 15 13 20 13 l 20 13 20 23 l 20 23 0 23 l 0 23 0 0 0 0 0 0 1 0 6.2831853071795862 0
+fillet 0 1 2 -12 4 1.9846705913826181e-14 -12 9 1.9846705913826181e-14
+offsetFaces 1 -2 1 18.019377358048381 2 -8.6776747823511666
+extrude P -15 4 0 0 1 0 -1 0 0 1 6 l -1 -1 1 -1 l 1 -1 1 0 l 1 0 0 0 l 0 0 0 1 l 0 1 -1 1 l -1 1 -1 -1 5 5
+fuse 2 3
+mirror 4 0 4 15.428571428571429 -0 1 0
+fuse 4 5
+extrude P 0 -15 0 -0 1 -0 1 0 0 1 4 l -20 -14 20 -14 l 20 -14 20 14 l 20 14 -20 14 l -20 14 -20 -14 3 0
+cut 6 7
+extrude P 15 8 0 0 1 0 -1 0 0 1 8 l -1.5 -1 1.5 -1 l 1.5 -1 1.5 1 l 1.5 1 0.5 1 l 0.5 1 0.5 0 l 0.5 0 -0.5 0 l -0.5 0 -0.5 1 l -0.5 1 -1.5 1 l -1.5 1 -1.5 -1 10 0
+fuse 8 9
+chamfer 10 1 2 16 8 1 15.5 8 0.5

@@ -57,6 +57,19 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         if let Err(e) = &bodies {
             note(|| format!("together: {e}"));
         }
+        // Bodies end straight. Where two along the same face meet at a corner they would have to go
+        // round, a piece would be missing between them.
+        let beside = |a: usize, b: usize| g.faces.iter().any(|f| [a, b].iter().all(|x| f.wires.iter().flatten().any(|u| u.0 == *x)));
+        let apart = |a: usize, b: usize| a != b && !bodies.as_ref().is_ok_and(|all| all.iter().any(|x| x.holds(a) && x.holds(b)));
+        let round = |v: usize| {
+            let at: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].curve.is_some() && (g.edges[e].v0 == v || g.edges[e].v1 == v)).collect();
+            let mine: Vec<usize> = at.iter().copied().filter(|e| edges.contains(e)).collect();
+            let [a, b] = mine[..] else { return false };
+            apart(a, b) && beside(a, b) && at.iter().any(|e| !mine.contains(e) && !crate::gfillet::smooth_edge(g, *e) && crate::gfillet::inner_edge(g, *e) == Some(!inner))
+        };
+        if !crate::budget::env_on!("BZK_NO_ROUND_CORNER") && edges.iter().any(|&e| round(g.edges[e].v0) || round(g.edges[e].v1)) {
+            return Err("two blends that go round a corner".into());
+        }
         // All of them so, or those of which each stands alone and does not go the direct way.
         if let Ok(b) = bodies {
             return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner));

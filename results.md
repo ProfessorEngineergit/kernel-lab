@@ -5638,3 +5638,19 @@ under load (each to be run again alone).
 - **A first form was wrong** and is a test now: it took a step (25.46.3) and a block's whole smooth outside (60.6.5) for a cavity. Every face of a cavity must
   look at another one across it or have such faces on two sides.
 - **Tried and dropped:** taking the whole round away when one piece of it is picked. It broke five histories of the unit tests, where only that piece was meant.
+
+#### Blends that use up a face, a corner that must be gone round, 2026-12-24
+
+- **80 fresh random histories** (seeds 80 and 81): geometric mean 11.3 and 14.9 times native OCCT. **One invalid solid** (80.21.2) and **one valid but
+  wrong one** (80.3.8), both below. In 11 steps bzk refuses and OCCT gives something.
+- **Invalid: blends exactly as large as a face has room for.** The rounds of a square end meet in a point, those of a longer one in a line, and the face between them
+  stayed as a face without width. **Kept: `gnarrow.rs`** (off: BZK_NO_NARROW): after a blend, corners in one place become one, edges on each other too, and the
+  face goes. By formula: cloister vault 1833.3333, with a half cylinder between 2968.9528, pyramid 1666.6667 (tests/blend_narrow.rs).
+  OCCT gives nothing for the rounds and an invalid solid for the pyramid.
+- **Wrong: a chamfer round an outer corner that ended bluntly.** Two foot edges along the same wall, chamfer as wide as the slot beside it: the direct way refuses, and the
+  separate bodies for the two edges left out the piece between them (+1.0; right is +1.3333). **Kept:** such a pair is refused (off: BZK_NO_ROUND_CORNER).
+  A first form without "along the same face" also refused 12.4.8, 23.10.9 and 26.20.2, whose edges only meet in a point; narrowed.
+- **Kept: a wider second step when deciding on which side of a face a piece lies** (`overlay.rs::side_of`, off: BZK_NO_WIDER_STEP). If the short step is undecidable, one four times as long
+  has to agree with the normal one. 71.32.5 goes through: 9.5375 taken away, 9.5372 by an independent integral, OCCT 7.98.
+- All kept histories against the build before: only these change.
+- Looked at and left: 80.4.8, 80.29.7, 81.28.5 (other forms of a corner or an end, both solids valid), 80.32.7 (2e-5 apart).

@@ -48,17 +48,17 @@ fn histories_keep_their_volumes() {
 /// Shells that would have walls without thickness are refused, not returned.
 #[test]
 fn walls_that_touch_are_refused() {
-    refused(include_str!("histories/walls_touch.txt"), "unsupported shell");
+    refused(include_str!("histories/walls_touch.txt"), 3, "unsupported shell");
 }
 
 #[test]
 fn wrong_results_are_refused() {
-    refused(include_str!("histories/refused.txt"), "unsupported");
+    refused(include_str!("histories/refused.txt"), 4, "unsupported");
 }
 
-fn refused(text: &str, how: &str) {
+fn refused(text: &str, count: usize, how: &str) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), count);
     for (n, case) in cases.iter().enumerate() {
         let (name, program) = case.split_once('\n').unwrap();
         let out = std::env::temp_dir().join(format!("bzk-refused-{}-{}-{n}.brep", std::process::id(), text.len()));

@@ -1440,7 +1440,12 @@ impl<'a> Overlay<'a> {
     /// normal nf there) lies against what of solid o is at p. h: a length small against every radius.
     fn side_of(&self, o: usize, at: Side, p: P3, t: P3, sf: &Surface, w: P3, nf: P3, h: f64) -> R<Loc> {
         let r = self.side_at(o, at, p, t, sf, w, nf, h);
-        let near = self.side_at(o, at, p, t, sf, w, nf, 0.25 * h);
+        let mut near = self.side_at(o, at, p, t, sf, w, nf, 0.25 * h);
+        // Beside a very short piece the smaller step can be below what the arithmetic tells
+        // (where faces touch the distance falls with its square): two steps have to agree all the same.
+        if r.is_ok() && near.is_err() && !crate::budget::env_on!("BZK_NO_WIDER_STEP") {
+            near = self.side_at(o, at, p, t, sf, w, nf, 4.0 * h);
+        }
         if r.is_err() || r != near {
             note(|| format!("side of {sf:?} at {p:?} going {w:?} against {at:?} {:?} of solid {o}: {r:?}, {near:?} (h {h:e})", match at { Side::Face(f) => vec![&self.g[o].faces[f].surf], Side::Edge(e, _) => self.ef[o][e].iter().map(|x| &self.g[o].faces[x.0].surf).collect() }));
             return r.and(near).and(Err("overlay: faces too flat to each other".into()));
