@@ -6,6 +6,15 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-24, evening
+- 277 unit tests, among them 127 whole modelling histories. Bezier's suite with this kernel: all 1912 tests, the adapter's 123.
+- Holdout (build n24, 1700): 1573 pass, 37 wrong, 90 refused; 1401 of the 1457 that OCCT solves (96 %), 172 of its 243 failures, 21.1x geo. mean.
+- New: blends whose section changes are cut with a body of their own (`gfillet_chain/tool.rs`), shells with several openings side by side
+  (`gshell.rs::one_by_one`), one piece of a round taken away (`gunround.rs`), a check against collars at concave fillets (`gfillet_cut.rs::covered`).
+- 200 fresh histories: no invalid solid; about 3 % of the steps are refused where OCCT gives something, more where OCCT gives nothing.
+- **Running:** regression of the build n28 over all four sets. **Next:** fresh histories again, then on an idle machine the clean timings and the holdout,
+  then `BENCHMARKS.md`; the browser suite's 11 failures under load singly. Open cases are listed in results.md.
+
 ### 2026-12-24
 - 270 unit tests pass, among them 110 whole modelling histories whose volume agrees with OCCT's (`kernel/tests/histories.rs`).
 - **Bezier's own suite with this kernel (a4179cc) and nothing else: 1912 of 1912**, the adapter's tests 123 of 123. The browser suite runs against it.

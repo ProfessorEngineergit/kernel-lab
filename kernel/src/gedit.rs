@@ -1424,6 +1424,21 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    remove_plain(g, faces).or_else(|e| {
+        let &[f] = faces else { return Err(e) };
+        if crate::budget::env_on!("BZK_NO_UNROUND") {
+            return Err(e);
+        }
+        crate::gunround::remove(g, f).map_err(|x| {
+            if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+                eprintln!("one piece of a round: {x}");
+            }
+            e
+        })
+    })
+}
+
+fn remove_plain(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     if faces.is_empty() || faces.iter().any(|&f| f >= g.faces.len()) {
         return no("no such face");
     }

@@ -75,6 +75,19 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
     r.map_err(|e| note(|| format!("cutting: {e}"))).ok()
 }
 
+/// The blend of the run through each of the edges, as a body cut off (or put on) that goes on beyond the
+/// run's ends as its last pieces do.
+pub(crate) fn bodies(g: &GBrep, edges: &[usize], size: f64, inner: bool) -> R<GBrep> {
+    let mut all: Vec<Body> = Vec::new();
+    for &e in edges {
+        if !all.iter().any(|b| b.holds(e)) {
+            all.push(Body::new(g, e, size, true)?);
+        }
+    }
+    // A wall that bends away slowly is left late.
+    all.iter().try_fold(g.clone(), |h, b| b.apply_by(&h, inner, &[0.11, 0.83, 3.1, 7.3, 17.0]))
+}
+
 fn note(s: impl Fn() -> String) {
     if std::env::var_os("BZK_DEBUG_BLEND").is_some() {
         eprintln!("blend over: {}", s());
@@ -309,6 +322,8 @@ fn points(g: &GBrep, w: &[(usize, bool)]) -> Vec<P3> {
 const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
 /// That of its faces along the solid's own.
 const HOST: u32 = u32::MAX - 2;
+/// The tag of the body's other faces.
+const BODY: u32 = u32::MAX - 3;
 
 /// What the blend of an edge takes away (or, at a concave edge, puts on).
 enum Body {
@@ -532,6 +547,11 @@ impl Body {
 
     /// Cut from the solid, or joined to it.
     fn apply(&self, g: &GBrep, inner: bool) -> R<GBrep> {
+        self.apply_by(g, inner, &[0.11, 0.37, 0.83, 1.7, 3.1])
+    }
+
+    /// The same, trying these lengths beyond the ends of a run, in its reach.
+    fn apply_by(&self, g: &GBrep, inner: bool, steps: &[f64]) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
             Body::Ring(b, es, t) => return t.check(covered(crate::gbool::boolean(g, &hosted(b.clone(), g, es), op)?, inner)?),
@@ -544,11 +564,10 @@ impl Body {
         let Body::Run { edges, .. } = self else { unreachable!() };
         // Beyond each end until the body has left the solid (or is all within it): then nothing
         // of its end is left in the result.
-        const STEPS: [f64; 5] = [0.11, 0.37, 0.83, 1.7, 3.1];
         let mut at = [0, 0];
         let n = pieces.len();
         loop {
-            let on = |k: usize| [if k == 0 && !closed { STEPS[at[0]] * reach } else { 0.0 }, if k + 1 == n && !closed { STEPS[at[1]] * reach } else { 0.0 }];
+            let on = |k: usize| [if k == 0 && !closed { steps[at[0]] * reach } else { 0.0 }, if k + 1 == n && !closed { steps[at[1]] * reach } else { 0.0 }];
             let mut bodies = pieces.iter().enumerate().map(|(k, p)| p.body(on(k))).collect::<R<Vec<_>>>()?;
             for (k, stops) in [0, n - 1].into_iter().zip(stops) {
                 for s in stops {
@@ -557,7 +576,18 @@ impl Body {
             }
             let changing = matches!(pieces[..], [Piece::Changing(_)]);
             let body = hosted(joined(bodies, closed && !changing)?, g, edges);
-            let r = if changing { crate::gbool::boolean_in_contact(g, &body, op)? } else { crate::gbool::boolean(g, &body, op)? };
+            let r = match if changing { crate::gbool::boolean_in_contact(g, &body, op) } else { crate::gbool::boolean(g, &body, op) } {
+                Ok(r) => r,
+                // An end that comes to lie close to an edge, say: once more with others.
+                Err(e) if !closed && !crate::budget::env_on!("BZK_NO_NEXT_END") => {
+                    if at.iter().any(|a| a + 1 >= steps.len()) {
+                        return Err(e);
+                    }
+                    at = at.map(|a| a + 1);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let left = CAPS.map(|c| r.faces.iter().any(|f| f.tag == c));
             if left == [false; 2] {
                 let r = covered(r, inner)?;
@@ -566,7 +596,7 @@ impl Body {
             }
             for k in 0..2 {
                 at[k] += usize::from(left[k]);
-                if at[k] == STEPS.len() {
+                if at[k] == steps.len() {
                     return Err("an end within the solid".into());
                 }
             }
@@ -581,8 +611,8 @@ fn hosted(mut b: GBrep, g: &GBrep, edges: &[usize]) -> GBrep {
         let ps: Vec<P3> = b.faces[k].wires.iter().flatten().filter_map(|&(e, _)| { let x = &b.edges[e]; x.curve.as_ref().map(|c| (c, x)) })
             .flat_map(|(c, x)| [0.0, 0.31, 0.77].map(|y| c.at(x.t0 + (x.t1 - x.t0) * y))).collect();
         let lies = |s: &Surface| ps.iter().all(|&p| crate::gshell::sdist(s, p).is_some_and(|d| d.abs() < 1e-6));
-        if !CAPS.contains(&b.faces[k].tag) && !ps.is_empty() && on.iter().any(|s| lies(s)) {
-            b.faces[k].tag = HOST;
+        if !CAPS.contains(&b.faces[k].tag) {
+            b.faces[k].tag = if !ps.is_empty() && on.iter().any(|s| lies(s)) { HOST } else { BODY };
         }
     }
     b
@@ -594,7 +624,17 @@ fn covered(mut r: GBrep, inner: bool) -> R<GBrep> {
     if inner && !crate::budget::env_on!("BZK_NO_COLLAR_CHECK") && r.faces.iter().any(|f| f.tag == HOST) {
         return Err("the blend leaves its face".into());
     }
-    r.faces.iter_mut().filter(|f| f.tag == HOST).for_each(|f| f.tag = 0);
+    // An end of the body in a flat face of the solid is a part of that face.
+    let ours = |f: usize| [HOST, BODY].contains(&r.faces[f].tag);
+    let flat = |f: usize| matches!(r.faces[f].surf, Surface::Plane(_));
+    if !crate::budget::env_on!("BZK_NO_JOIN_ENDS") && (0..r.faces.len()).any(|f| ours(f) && flat(f)) {
+        let (mut h, was) = crate::gunify::unify_where(&r, &|a, b| flat(a) && flat(b) && ours(a) != ours(b));
+        for (f, w) in h.faces.iter_mut().zip(&was) {
+            f.tag = w.iter().map(|&k| r.faces[k].tag).find(|t| ![HOST, BODY].contains(t)).unwrap_or(0);
+        }
+        r = h;
+    }
+    r.faces.iter_mut().filter(|f| [HOST, BODY].contains(&f.tag)).for_each(|f| f.tag = 0);
     Ok(r)
 }
 

@@ -498,6 +498,19 @@ pub(crate) fn onward(g: &GBrep, edges: &[usize]) -> Vec<usize> {
     r
 }
 
+thread_local! {
+    /// The middles of edges that a run does not go on to.
+    static BOUND: std::cell::RefCell<Vec<P3>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What f makes while runs end before the edges with these middles.
+pub(crate) fn ending_before<T>(middles: Vec<P3>, f: impl FnOnce() -> T) -> T {
+    let old = BOUND.with(|b| b.replace(middles));
+    let r = f();
+    BOUND.with(|b| b.replace(old));
+    r
+}
+
 /// The edge that continues e beyond v: in the same direction, every other edge there smooth. And whether it
 /// turns off slightly: then the two blends meet in a mitre.
 fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, bool)>> {
@@ -511,6 +524,7 @@ fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, b
     let next: Vec<usize> = next.into_iter().filter(|&x| !smooth(g, x, v, 1e-2) && at.iter().all(|&y| y == e || y == x || smooth(g, y, v, flat))).collect();
     match next[..] {
         [] => Ok(None),
+        [x] if crate::gfillet::mark(g, x).is_some_and(|(p, _)| BOUND.with(|b| b.borrow().iter().any(|q| dist(*q, p) < 1e-6))) => Ok(None),
         [x] => {
             let a = away(g, x, v).unwrap();
             if dbg_on() && len(cross(a, d)) > 1e-5 {

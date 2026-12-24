@@ -5589,3 +5589,16 @@ under load (each to be run again alone).
   opened at the remaining one, and the result cut back to the solid. Five such shells: 2.5 to 7 ms, the three that OCCT makes agree
   to 1e-15 (OCCT 18 to 25 ms), two OCCT does not make.
 
+#### One piece of a round taken away, 2026-12-24
+
+- **Kept: `gunround.rs`** (off: BZK_NO_UNROUND). A user picks one face of a fillet that goes round several edges and deletes it. The faces beside
+  the gap do not close it, for the round's next pieces have to go on until they run out at the edge that comes back. So the whole round is taken away,
+  and the pieces that stay are cut anew, going on beyond their ends. 50.0.2, 52.1.5, 52.38.1, 22.14.2 and 31.14.8 go through, 40 to 80 ms.
+  50.0.2 agrees with OCCT (40234.865776 against .865772). For 52.38.1 a formula gives 11655.52889686714, bzk 11655.528896867141; OCCT gives
+  11663.29, more than the block has without that round at all. 52.4.2 (a round of a leaning wall, a B-spline) is still refused.
+- **Kept: a blend's body with other ends when a boolean fails** (off: BZK_NO_NEXT_END). An end that comes to lie close to an edge made the boolean refuse; the
+  next length is tried. Solves 50.22.1 too (the round of a concave edge and the rims beside it at once; bzk and OCCT close the end of the rim differently).
+- **Kept: flat ends of a blend's body joined with the face they lie in** (off: BZK_NO_JOIN_ENDS): no needless line on a flat face.
+- All 400 kept histories against the build before: 7 more go through; the four now refused are collars (see above).
+- Bezier's own suite with this kernel: all 1912 tests (one timed out under load and passes alone), the adapter's own 123.
+
