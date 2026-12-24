@@ -194,8 +194,9 @@ impl Host {
         let mut cut = [None, None];
         for (k, wall) in walls.iter().enumerate() {
             let Some(wall) = wall else { continue };
+            let k_end = k;
             // Where the arcs' points at x meet the wall, by Newton from a neighbour.
-            let meet = |x: f64, near: f64| {
+            let newton = |x: f64, near: f64| {
                 let f = |t: f64| wall(on_arc(t, x));
                 let mut t = near;
                 for _ in 0..50 {
@@ -210,6 +211,30 @@ impl Host {
                     }
                 }
                 if f(t).abs() < 1e-12 * (1.0 + self.r + size) { t } else { f64::NAN }
+            };
+            // A short edge that comes to the wall steeply: its blend goes on well beyond it. The nearest place.
+            let meet = |x: f64, near: f64| {
+                let t = newton(x, near);
+                if !t.is_nan() || crate::budget::env_on!("BZK_NO_SWEEP_WALL") {
+                    return t;
+                }
+                let f = |t: f64| wall(on_arc(t, x));
+                let f0 = f(near);
+                for k in 1..=60 {
+                    for h in [0.025, -0.025] {
+                        let (a, b) = (near + h * (k - 1) as f64, near + h * k as f64);
+                        if (b - own[k_end]).abs() > 1.5 || f(b) * f0 > 0.0 {
+                            continue;
+                        }
+                        let (mut lo, mut hi) = (a, b);
+                        for _ in 0..80 {
+                            let m = 0.5 * (lo + hi);
+                            if f(m) * f0 > 0.0 { lo = m } else { hi = m }
+                        }
+                        return 0.5 * (lo + hi);
+                    }
+                }
+                f64::NAN
             };
             const M: usize = 32;
             let mut row = vec![meet(0.0, own[k])];

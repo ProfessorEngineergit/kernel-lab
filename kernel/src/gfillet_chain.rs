@@ -30,6 +30,7 @@ mod over;
 mod round;
 mod still;
 mod tight;
+mod tool;
 mod vary;
 
 type R<T> = Result<T, String>;
@@ -3037,6 +3038,7 @@ fn bounded() -> bool {
 }
 
 pub(crate) use body::pieces;
+pub(crate) use tool::Changing;
 pub(crate) use free::{Level, carried, traced};
 pub(crate) use vary::blend_linear;
 

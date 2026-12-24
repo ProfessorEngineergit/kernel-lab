@@ -88,20 +88,8 @@ fn along_cylinders(g: &GBrep, s: &Seg, scale: f64) -> R<(P2, P2, Option<P2>, [Op
     Ok((p, q, mid, [on(0, p), on(1, q)]))
 }
 
-/// The run through the edge e, all straight edges and arcs between flat faces and coaxial round
-/// ones. A concave edge (`inner`) is a convex one of what lies outside.
-pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) -> R<Pieces> {
-    let mut g = g.clone();
-    if inner {
-        g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
-    }
-    let (lo, hi) = crate::gprim::bbox(&g);
-    let scale = dist(lo, hi).max(1e-9);
-    let c = Ctx { g, fillet, size, scale, tol: (1e-9 * scale).max(1e-7), made: Vec::new(), touched: Vec::new(), fresh: Vec::new(), corners: Vec::new(), legs: None, opened: Vec::new() };
-    let (run, closed) = c.run(e, &[e])?;
-    if dbg_on() {
-        eprintln!("bodies of a run, closed {closed}, inner {inner}: {:?}", run.iter().map(|s| (s.e, if s.bent { "bent" } else if s.sweep.is_some() { "sweep" } else if matches!(s.path, Path::Arc { .. }) { "arc" } else { "line" }, s.mitre, s.len, s.t)).collect::<Vec<_>>());
-    }
+/// The pieces of a run each of which has one section all along, and how far they reach from the edge.
+fn sections(c: &Ctx, run: &[Seg], closed: bool) -> R<(Vec<Piece>, f64)> {
     let mut pieces = Vec::new();
     // The contacts and what the piece reaches.
     let mut ends: Vec<[[P3; 2]; 2]> = Vec::new();
@@ -110,7 +98,7 @@ pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) 
         if s.sweep.is_some() || s.mitre != [false; 2] {
             return Err("a piece without one section".into());
         }
-        let (a, b, mid, sides) = if s.bent { along_cylinders(&c.g, s, scale)? } else { (s.contact(0), s.contact(1), fillet.then(|| s.on_blend(0.5)), [None; 2]) };
+        let (a, b, mid, sides) = if s.bent { along_cylinders(&c.g, s, c.scale)? } else { (s.contact(0), s.contact(1), s.fillet.then(|| s.on_blend(0.5)), [None; 2]) };
         reach = reach.max(a[0].hypot(a[1])).max(b[0].hypot(b[1]));
         ends.push([0.0, s.len].map(|x| [a, b].map(|q| s.point(x, q))));
         pieces.push(match &s.path {
@@ -126,10 +114,35 @@ pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) 
     }
     for k in 0..if closed { run.len() } else { run.len() - 1 } {
         let (a, b) = (ends[k][1], ends[(k + 1) % run.len()][0]);
-        if (0..2).any(|i| dist(a[i], b[i]) > 1e-6 * size) {
+        if (0..2).any(|i| dist(a[i], b[i]) > 1e-6 * c.size) {
             return Err("two pieces with different sections".into());
         }
     }
+    Ok((pieces, reach))
+}
+
+/// The run through the edge e, all straight edges and arcs between flat faces and coaxial round
+/// ones. A concave edge (`inner`) is a convex one of what lies outside.
+pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) -> R<Pieces> {
+    let mut g = g.clone();
+    if inner {
+        g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+    }
+    let (lo, hi) = crate::gprim::bbox(&g);
+    let scale = dist(lo, hi).max(1e-9);
+    let c = Ctx { g, fillet, size, scale, tol: (1e-9 * scale).max(1e-7), made: Vec::new(), touched: Vec::new(), fresh: Vec::new(), corners: Vec::new(), legs: None, opened: Vec::new() };
+    let (run, closed) = c.run(e, &[e])?;
+    if dbg_on() {
+        eprintln!("bodies of a run, closed {closed}, inner {inner}: {:?}", run.iter().map(|s| (s.e, if s.bent { "bent" } else if s.sweep.is_some() { "sweep" } else if matches!(s.path, Path::Arc { .. }) { "arc" } else { "line" }, s.mitre, s.len, s.t)).collect::<Vec<_>>());
+    }
+    let (pieces, reach) = match sections(&c, &run, closed) {
+        Err(_) if run.iter().any(|s| s.bent || s.sweep.is_some()) && !crate::budget::env_on!("BZK_NO_CHANGING_BODY") => {
+            let w = c.changing(&run, closed)?;
+            let reach = w.reach();
+            (vec![Piece::Changing(w)], reach)
+        }
+        r => r?,
+    };
     let stops = if closed {
         Default::default()
     } else {
@@ -140,11 +153,29 @@ pub(crate) fn pieces(g: &GBrep, e: usize, inner: bool, size: f64, fillet: bool) 
     faces.sort_unstable();
     faces.dedup();
     let edges = run.iter().map(|s| s.e).collect();
+    // The edges with a changing section, for the distance from them.
+    type Along = (Curve, f64, f64, Vec<Box<free::Free>>);
+    let along: Vec<Option<Along>> = run.iter().map(|s| {
+        let ed = &c.g.edges[s.e];
+        let [Piece::Changing(w)] = &pieces[..] else { return None };
+        let f = w.free(s.e);
+        if f.is_empty() { None } else { Some((ed.curve.clone()?, ed.t0, ed.t1, f)) }
+    }).collect();
     let off = move |p: P3| {
         run.iter()
-            .map(|s| match s.coords(p) {
+            .zip(&along)
+            .map(|(s, along)| match along {
+                Some((c, t0, t1, free)) => {
+                    let near = [*t0, *t1].map(|t| dist(c.at(t), p)).into_iter().fold(f64::INFINITY, f64::min);
+                    let t = c.project(p, None);
+                    let t = if let Some(w) = c.period() { t + w * ((0.5 * (t0 + t1) - t) / w).round() } else { t };
+                    let d = if t >= *t0 && t <= *t1 { dist(c.at(t), p).min(near) } else { near };
+                    if free.iter().any(|f| f.holds(p)) { d } else { f64::INFINITY }
+                }
+                None => match s.coords(p) {
                 (a, q) if a >= 0.0 && a <= s.len => q[0].hypot(q[1]),
                 _ => dist(p, s.point(0.0, [0.0; 2])).min(dist(p, s.point(s.len, [0.0; 2]))),
+                },
             })
             .fold(f64::INFINITY, f64::min)
     };

@@ -368,11 +368,13 @@ pub(crate) enum Piece {
     Bar { profile: Profile, along: P3, length: f64 },
     /// The arc's radius, and the angle.
     Turn { profile: Profile, ax: Ax, r: f64, angle: f64 },
+    /// A whole run whose section changes.
+    Changing(crate::gfillet_chain::Changing),
 }
 
 /// Where a blend touches the two faces: the frame in which its section stands (turned about the
 /// axis, or moved along the normal) and the two contacts there.
-struct Touch(Vec<(Ax, bool, [P2; 2])>);
+struct Touch(Vec<(Ax, bool, [P2; 2])>, Vec<[Curve; 2]>);
 
 impl Touch {
     /// A blend that reaches one of its faces nowhere is none of that edge: the body would take away
@@ -384,7 +386,7 @@ impl Touch {
                     let q = ax.local(p);
                     let q = if *turned { [q[0].hypot(q[1]), q[2]] } else { [q[0], q[1]] };
                     (q[0] - c[i][0]).hypot(q[1] - c[i][1]) < 1e-5
-                })
+                }) || self.1.iter().any(|c| dist(c[i].at(c[i].project(p, None)), p) < 1e-5)
             };
             let point = self.0.iter().any(|(_, turned, c)| *turned && c[i][0] == 0.0);
             if !point && !r.edges.iter().any(|e| e.curve.as_ref().is_some_and(|c| [0.25, 0.5, 0.75].iter().all(|x| on(c.at(e.t0 + (e.t1 - e.t0) * x))))) {
@@ -397,11 +399,12 @@ impl Touch {
 
 impl Piece {
     fn touch(&self) -> Option<(Ax, bool, [P2; 2])> {
-        let (Piece::Bar { profile, .. } | Piece::Turn { profile, .. }) = self;
+        let (Piece::Bar { profile, .. } | Piece::Turn { profile, .. }) = self else { return None };
         let (Seg2::Line { a, b } | Seg2::Arc { a, b, .. }) = profile.loops[0].first()? else { return None };
         Some(match self {
             Piece::Bar { .. } => (Ax { o: profile.o, z: profile.n, x: profile.x, y: cross(profile.n, profile.x) }, false, [*a, *b]),
             Piece::Turn { ax, .. } => (*ax, true, [*a, *b]),
+            Piece::Changing(_) => return None,
         })
     }
 
@@ -409,6 +412,7 @@ impl Piece {
     fn body(&self, on: [f64; 2]) -> R<GBrep> {
         // An end: the edge's point there and the way through.
         let (mut b, ends) = match self {
+            Piece::Changing(c) => return c.body(on, CAPS),
             Piece::Bar { profile, along, length } => {
                 let mut p = profile.clone();
                 p.o = madd(p.o, *along, -on[0]);
@@ -545,10 +549,13 @@ impl Body {
                     bodies[k] = s.trim(&bodies[k])?;
                 }
             }
-            let r = crate::gbool::boolean(g, &joined(bodies, closed)?, op)?;
+            let changing = matches!(pieces[..], [Piece::Changing(_)]);
+            let body = joined(bodies, closed && !changing)?;
+            let r = if changing { crate::gbool::boolean_in_contact(g, &body, op)? } else { crate::gbool::boolean(g, &body, op)? };
             let left = CAPS.map(|c| r.faces.iter().any(|f| f.tag == c));
             if left == [false; 2] {
-                return Touch(pieces.iter().filter_map(Piece::touch).collect()).check(r);
+                let lines = pieces.iter().filter_map(|p| if let Piece::Changing(c) = p { Some(c.contacts()) } else { None }).collect::<R<Vec<_>>>()?.concat();
+                return Touch(pieces.iter().filter_map(Piece::touch).collect(), lines).check(r);
             }
             for k in 0..2 {
                 at[k] += usize::from(left[k]);
@@ -577,7 +584,7 @@ fn whole_ring(pieces: &[Piece], edges: &[usize]) -> Option<R<Body>> {
 /// The body of a section turned all round the axis, the y of the section's frame.
 fn turned(p: &Profile, ax: &Ax, edges: &[usize]) -> R<Body> {
     let all = |sides: Vec<Seg2>| crate::gcreate::revolve(&Profile { loops: vec![sides], ..p.clone() }, ax.o, ax.z, std::f64::consts::TAU, 0.0);
-    let touch = Touch(Piece::Turn { profile: p.clone(), ax: *ax, r: 0.0, angle: 0.0 }.touch().into_iter().collect());
+    let touch = Touch(Piece::Turn { profile: p.clone(), ax: *ax, r: 0.0, angle: 0.0 }.touch().into_iter().collect(), Vec::new());
     // The blend from a to b, then the sides by way of the edge.
     let ends = |s: &Seg2| match s { Seg2::Line { a, b } | Seg2::Arc { a, b, .. } => Some((*a, *b)), _ => None };
     let back = |s: &Seg2| match s {

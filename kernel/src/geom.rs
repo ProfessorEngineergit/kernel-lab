@@ -323,6 +323,13 @@ struct Feet {
 const FEET: usize = 16;
 
 impl Feet {
+    fn new(p: Vec<P3>) -> Feet {
+        let ball = |q: &[P3]| {
+            let c = mul(q.iter().fold([0.0; 3], |c, x| add(c, *x)), 1.0 / q.len() as f64);
+            (c, q.iter().map(|x| dist(*x, c)).fold(0.0, f64::max) * (1.0 + 1e-12))
+        };
+        Feet { balls: p.chunks(FEET).map(ball).collect(), p }
+    }
     /// The number of the first of the points nearest to q.
     fn nearest(&self, q: P3) -> usize {
         let mut best = (f64::INFINITY, 0);
@@ -453,6 +460,8 @@ pub struct PatchCache {
     /// The spans last evaluated (most evaluations follow one another closely).
     last_u: std::sync::atomic::AtomicUsize,
     last_v: std::sync::atomic::AtomicUsize,
+    /// Points on a grid all over the surface: the start of a projection onto it.
+    feet: std::sync::OnceLock<Box<Feet>>,
 }
 
 impl Clone for PatchCache {
@@ -787,14 +796,7 @@ impl Curve {
                     None => {
                         let m = 8 * n.pw.len().max(4);
                         let at = |i: usize| a + (b - a) * i as f64 / m as f64;
-                        let feet = n.spans.feet.get_or_init(|| {
-                            let p: Vec<P3> = (0..=m).map(|i| self.at(at(i))).collect();
-                            let ball = |q: &[P3]| {
-                                let c = mul(q.iter().fold([0.0; 3], |c, x| add(c, *x)), 1.0 / q.len() as f64);
-                                (c, q.iter().map(|x| dist(*x, c)).fold(0.0, f64::max) * (1.0 + 1e-12))
-                            };
-                            Box::new(Feet { balls: p.chunks(FEET).map(ball).collect(), p })
-                        });
+                        let feet = n.spans.feet.get_or_init(|| Box::new(Feet::new((0..=m).map(|i| self.at(at(i))).collect())));
                         at(feet.nearest(p))
                     }
                 };
@@ -1113,17 +1115,26 @@ impl Surface {
                     }
                     _ => (24, 24),
                 };
-                let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
-                for i in 0..=mu {
-                    for j in 0..=mv {
-                        let uv = [du2[0] + (du2[1] - du2[0]) * i as f64 / mu as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / mv as f64];
-                        let d = dist(self.at(uv[0], uv[1]), p);
-                        if d < best.0 {
-                            best = (d, uv);
+                let grid = |i: usize, j: usize| [du2[0] + (du2[1] - du2[0]) * i as f64 / mu as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / mv as f64];
+                if let Surface::Nurbs(n) = self {
+                    let feet = n.patches.feet.get_or_init(|| {
+                        Box::new(Feet::new((0..=mu).flat_map(|i| (0..=mv).map(move |j| (i, j))).map(|(i, j)| { let q = grid(i, j); self.at(q[0], q[1]) }).collect()))
+                    });
+                    let k = feet.nearest(p);
+                    grid(k / (mv + 1), k % (mv + 1))
+                } else {
+                    let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
+                    for i in 0..=mu {
+                        for j in 0..=mv {
+                            let uv = grid(i, j);
+                            let d = dist(self.at(uv[0], uv[1]), p);
+                            if d < best.0 {
+                                best = (d, uv);
+                            }
                         }
                     }
+                    best.1
                 }
-                best.1
             }
         };
         let (up, vp) = (self.uperiod().is_some(), self.vperiod().is_some());

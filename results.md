@@ -5547,3 +5547,28 @@ under load (each to be run again alone).
 - Regression of the blend changes: 7293 cases, 15 changed by a little, none lost. 40 more round histories
   (seed 42): 21 refusals where OCCT gives something, 14 of them fillets on rims.
 
+### 2026-12-24: cutting with a blend's own body where its section changes
+
+- **Idea, kept:** a blend that the direct way refuses (something stands beside the edge, a hole crosses the rim) was
+  cut with a body of the blend only where that body has one section all along: bars and turned rings. Now also where
+  the section changes along the edge (`gfillet_chain/tool.rs`): the blend surface, the two faces from the contacts to
+  the edge, the ball's circle at both ends as caps. The body goes on beyond its open ends, as the faces' surfaces do.
+  Off: BZK_NO_CHANGING_BODY.
+- **Whole runs as one body:** where a side face goes over smoothly into the next one, the ball hands over at that
+  smooth edge, not at the vertex. The pieces are joined there without a cap between them.
+- **Joints of edges short against the ball** were looked for within 0.9 of the edge's length; now within three balls
+  (off: BZK_NO_FAR_JOINT).
+- **Overlay:** a blend's surface touches the faces beside it along its own border; that is recognised (off:
+  BZK_NO_TOUCH_ALONG) instead of being refused as a touch without a curve.
+- **Result:** 11 of the kept problem histories go through and are valid. Eight agree with OCCT within 1e-6 (42.15.4,
+  42.20.3, 42.27.5, 42.27.6, 42.27.7, 2.41.5, 13.9.6) or 4e-6 (42.14.6, not checked by a third way). In 42.36.5 an
+  independent count (opening with the ball on a grid) gives 2.3446 removed: ours 2.3431, OCCT 2.3695. In 42.18.7
+  17.53: ours 17.56, OCCT 13.88. 42.36.7 differs from OCCT by 0.05, not checked by a third way.
+- **What did not work:** a first integral over columns for these volumes is wrong where the sections fold beyond the
+  centre curve; hence the opening.
+- **Speed:** a cut with such a body took 0.2 to 1.3 s. Going straight to the way made for contact instead of trying
+  the others first, and keeping the grid a projection onto a freeform surface starts from with the surface (same
+  points, blocks with a ball round each, same results): 42.27.6 4418 -> 211 ms, 42.18.7 934 -> 223 ms,
+  13.9.6 1400 -> 857 ms.
+- **Still refused:** sections that truly jump at a corner (42.33.4, 13.9.7), corners nearly on an edge (41.9.7), near
+  misses of 5e-6 (11.30.3), something standing beside the edge (42.1.7).

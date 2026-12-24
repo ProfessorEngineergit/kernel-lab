@@ -17,7 +17,7 @@ development set (99 fresh ABC models).
 - Tools: `BZK_CHECK_PCURVES=1` in the runner says which parameter curves do not lie on their edges; `bench/tools/facecrash` finds the
   face on which OCCT's checker crashes; `bench/src/benchmarks.cjs` writes the tables for BENCHMARKS.md.
 - **Running:** optimised build a4179cc over the holdout and all sets. **Next step:** on an idle machine clean timings, bzk and OCCT, native and WASM,
-  then `BENCHMARKS.md`. After that: blends with a changing section (11.30.3, 13.27.1, 22.39.7, 26.8.9), the six open removals in results.md,
+  then `BENCHMARKS.md`. After that: blends with a changing section (left: 11.30.3, 22.39.7, 41.9.7; sections that jump: 42.33.4, 13.9.7), the six open removals in results.md,
   then the repository's clean-up (PLAN.md phase 5; the licence is the owner's choice).
 
 ### 2026-12-23

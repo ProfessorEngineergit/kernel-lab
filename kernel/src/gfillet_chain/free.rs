@@ -151,6 +151,8 @@ struct Fade {
 }
 
 const STEPS: usize = 64;
+/// How many lengths of its edge a blend is followed beyond it at most.
+const FAR: usize = 4;
 
 /// The solution x of dot(m[i], x) = f[i].
 pub(super) fn solve3(m: [P3; 3], f: P3) -> Option<P3> {
@@ -498,7 +500,7 @@ impl Free {
         let mut b = Some(from.1);
         // Far outside in steps.
         let far = ((x - from.0).abs() / h).ceil().max(1.0) as usize;
-        if far > 2 * STEPS {
+        if far > FAR * STEPS {
             return None;
         }
         for j in 1..=far {
@@ -574,7 +576,10 @@ impl Free {
 
     /// The parameter near the end where contact i lies on the edge `side`.
     pub(super) fn crossing(&self, end: usize, i: usize, side: &Curve, near: f64) -> Option<f64> {
-        root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), if self.grid.len() > STEPS { 0.4 } else { 0.9 } * (self.own[1] - self.own[0]))
+        // An edge short against the ball: the place may lie several of its lengths away.
+        let l: f64 = self.grid.windows(2).map(|w| dist(self.edge(w[0].0).0, self.edge(w[1].0).0)).sum();
+        let far = if self.grid.len() <= STEPS { 0.9 } else if crate::budget::env_on!("BZK_NO_FAR_JOINT") { 0.4 } else { (3.0 * self.size / l).clamp(0.4, FAR as f64 - 0.1) };
+        root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), far * (self.own[1] - self.own[0]))
     }
 
     /// From x to the end of the edge with contact i on the surface that `next` has there.
@@ -699,6 +704,98 @@ impl Free {
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
         let mid = [self.at(self.t[0]).ok_or(none)?.m, self.at(self.t[1]).ok_or(none)?.m].map(|c| self.fillet.then_some(c));
         Ok(Sweep { lines, t, lt, cut, surf, rev, ends, mid })
+    }
+
+    /// How far the contacts lie from the edge at most.
+    pub(super) fn reach(&self) -> f64 {
+        self.grid.iter().flat_map(|(x, b)| { let o = self.edge(*x).0; b.p.map(|p| dist(p, o)) }).fold(0.0, f64::max)
+    }
+
+    pub(super) fn own(&self) -> [f64; 2] {
+        self.own
+    }
+
+    /// The same blend, going on beyond ends of its edge by the lengths `on`.
+    pub(super) fn longer(&self, on: [Option<f64>; 2]) -> R<Free> {
+        let bad = "blend: a blend does not go on beyond its edge";
+        if self.fade.is_some() || self.taper.is_some() || (0..2).any(|k| on[k].is_some() && self.t[k] != self.own[k]) {
+            return Err(bad.into());
+        }
+        let mut b = Free { grid: self.grid.clone(), seen: RefCell::new(HashMap::new()), ..self.clone() };
+        let h = (self.own[1] - self.own[0]) / STEPS as f64;
+        for k in 0..2 {
+            let Some(on) = on[k] else { continue };
+            let x = self.own[k];
+            let by = on / len(self.guide.d1(self.turned(if self.fwd { x } else { -x })).1);
+            let n = (by / h).ceil() as usize;
+            if n > 20 * STEPS {
+                return Err(bad.into());
+            }
+            let to = if k == 0 { x - by } else { x + by };
+            if let Curve::Nurbs(c) = &self.guide {
+                let (lo, hi) = c.kn.domain();
+                let at = if self.fwd { to } else { -to };
+                if self.turned(at) == at && !(lo..=hi).contains(&at) {
+                    return Err(bad.into());
+                }
+            }
+            if k == 0 {
+                b.grid.reverse();
+            }
+            for _ in 0..n {
+                let (y, last) = b.grid[b.grid.len() - 1];
+                let y = if k == 0 { y - h } else { y + h };
+                let q = b.ball(y, &last).ok_or(bad)?;
+                if k == 0 { b.advances_from(y, y + h, [&q, &last])? } else { b.advances_from(y - h, y, [&last, &q])? }
+                b.grid.push((y, q));
+            }
+            if k == 0 {
+                b.grid.reverse();
+            }
+            b.t[k] = to;
+        }
+        Ok(b)
+    }
+
+    /// The point of the edge in the plane of the section at x.
+    fn rim_at(&self, x: f64) -> Option<P3> {
+        let (o, d) = self.plane(x);
+        if self.rim.is_none() && self.fan.is_none() && !matches!(self.guide, Curve::Nurbs(_)) {
+            return Some(o);
+        }
+        let b = self.at(x)?;
+        // In a fan's plane from the corner of the faces' tangents, else from the edge.
+        meeting(&self.s, if self.fan.is_some() { let c = self.corner(x, &b); madd(c, d, dot(sub(o, c), d)) } else { o }, d, b.uv, 1e-14 * self.scale)
+    }
+
+    /// The section at x. A round's lies in the plane of the circle in which the ball touches it, which stands
+    /// across the ball's path: that meets the edge elsewhere than the plane across the edge does.
+    pub(super) fn section(&self, x: f64) -> Option<super::tool::Section> {
+        let b = self.at(x)?;
+        let d = self.plane(x).1;
+        if !self.fillet {
+            return Some(super::tool::Section { p: b.p, e: self.rim_at(x)?, x, round: None, d });
+        }
+        let n = unit(cross(sub(b.p[0], b.m), sub(b.p[1], b.m)));
+        let n = if dot(n, d) < 0.0 { mul(n, -1.0) } else { n };
+        let range = self.own[1] - self.own[0];
+        let f = |y: f64| self.rim_at(y).map(|p| dot(sub(p, b.m), n));
+        let y = root(&f, x, 1e-2 * range, range)?;
+        Some(super::tool::Section { p: b.p, e: self.rim_at(y)?, x: y, round: Some((b.m, b.q)), d: n })
+    }
+
+    /// The edge over t, forwards.
+    pub(super) fn rim_curve(&self, t: [f64; 2], tol: f64) -> R<(Curve, f64, f64)> {
+        let back = |ax: &Ax| if self.fwd { *ax } else { Ax { o: ax.o, z: mul(ax.z, -1.0), x: ax.x, y: mul(ax.y, -1.0) } };
+        if self.rim.is_none() && self.fan.is_none() {
+            match &self.guide {
+                Curve::Line { p, d } => return Ok((Curve::Line { p: *p, d: if self.fwd { *d } else { mul(*d, -1.0) } }, t[0], t[1])),
+                Curve::Circle { ax, r } => return Ok((Curve::Circle { ax: back(ax), r: *r }, t[0], t[1])),
+                Curve::Ellipse { ax, a, b } => return Ok((Curve::Ellipse { ax: back(ax), a: *a, b: *b }, t[0], t[1])),
+                Curve::Nurbs(_) => {}
+            }
+        }
+        sw::through(&|x| self.rim_at(t[0] + (t[1] - t[0]) * x).unwrap_or([f64::NAN; 3]), tol)
     }
 
     /// Whether p may lie in the corner taken away: between the faces and the blend.
@@ -964,7 +1061,7 @@ impl Ctx {
                     let y = b.crossing(end, *i, c, *near).ok_or_else(|| {
                         if dbg_on() {
                             let h = 1e-3 * (b.own[1] - b.own[0]);
-                            eprintln!("no crossing at the end {end} of edge {}, side {i} with {} near {near}: {:?}", s.e, kind_c(c), [-8.0, -2.0, -1.0, 0.0, 1.0, 2.0, 8.0].map(|k| b.off(b.t[end] + k * h, *i, c, *near)));
+                            eprintln!("no crossing at the end {end} of edge {}, side {i} with {} near {near}: {:?}", s.e, kind_c(c), [-900.0, -600.0, -400.0, -200.0, -100.0, -30.0, 0.0, 30.0, 100.0, 200.0, 400.0, 600.0].map(|k| b.off(b.t[end] + k * h, *i, c, *near)));
                         }
                         bad
                     })?;

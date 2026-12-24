@@ -447,6 +447,50 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
     Ok(false)
 }
 
+/// Whether a freeform face meets an elementary surface along one of its own edges only, as a blend or a
+/// chamfer does the face it starts from: nothing new comes of the two there.
+fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
+    let sf = &g.faces[f].surf;
+    let Surface::Nurbs(n) = sf else { return false };
+    if crate::gxsect::implicit(s, [0.0; 3]).is_none() || crate::budget::env_on!("BZK_NO_TOUCH_ALONG") {
+        return false;
+    }
+    let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or(f64::INFINITY);
+    // An edge along one side of the surface, on the other one.
+    let mut side = None;
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let Some((c, pc)) = ed.curve.as_ref().zip(ed.pcs.iter().find(|x| x.0 == f).map(|x| &x.1)) else { continue };
+        let at = |k: usize| ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0;
+        if (0..=16).any(|k| off(c.at(at(k))).abs() > eps) {
+            continue;
+        }
+        let v = [pc.at(ed.t0)[1], pc.at(ed.t1)[1]];
+        let (v0, v1) = n.kv.domain();
+        let on = [v0, v1].into_iter().position(|w| v.iter().all(|v| (v - w).abs() < 1e-6 * (v1 - v0)));
+        if side.is_some() || on.is_none() {
+            return false;
+        }
+        side = on;
+    }
+    let Some(side) = side else { return false };
+    // Everywhere else it is clear of it, on one side.
+    let ((u0, u1), (v0, v1)) = (n.ku.domain(), n.kv.domain());
+    let m = 4 * (n.ku.k.windows(2).filter(|w| w[1] > w[0]).count()).clamp(4, 64);
+    let mut way = 0.0;
+    for i in 0..=m {
+        for j in 1..=16 {
+            let y = j as f64 / 16.0;
+            let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, if side == 0 { v0 + (v1 - v0) * y } else { v1 - (v1 - v0) * y }));
+            if d.abs() < GREY * eps || d * way < 0.0 {
+                return false;
+            }
+            way = d;
+        }
+    }
+    true
+}
+
 impl<'a> Overlay<'a> {
     fn new(a: &'a GBrep, b: &'a GBrep, scale: f64, free: bool) -> R<Overlay<'a>> {
         let g = [a, b];
@@ -665,6 +709,7 @@ impl<'a> Overlay<'a> {
                         continue;
                     }
                     if d <= reach {
+                        note(|| format!("corner {v} of solid {s} {d:e} from edge {e} at {p:?} (eps {:e}, vertex {:e}, edge {:e})", self.eps, self.g[s].verts[v].tol, ed.tol));
                         return Err("overlay: a corner nearly on an edge".into());
                     }
                 }
@@ -1029,6 +1074,9 @@ impl<'a> Overlay<'a> {
                 let flat = |s: &Surface| matches!(s, Surface::Plane(_));
                 // Two planes meet in a line, which has no loops.
                 if cand.len() < 2 && flat(sa) && flat(sb) {
+                    continue;
+                }
+                if meets_along_edge(g[1], fb, sa, self.eps) || meets_along_edge(g[0], fa, sb, self.eps) {
                     continue;
                 }
                 match surfaces_meet(self.dom(0, fa)?, self.dom(1, fb)?, ba, bb, self.eps, self.scale)? {
@@ -1415,7 +1463,8 @@ impl<'a> Overlay<'a> {
             let d = off_surface(s, x).unwrap() - off_surface(s, p).unwrap();
             if up { d } else { -d }
         };
-        let same = |f: usize| same_surface(sf, &g.faces[f].surf, p, 10.0 * h, self.eps);
+        // Over a stretch along which a turn would show against the accuracy.
+        let same = |f: usize| same_surface(sf, &g.faces[f].surf, p, (10.0 * h).max(1e4 * self.eps), self.eps);
         let alike = |n: P3| if dot(nf, n) > 0.0 { Loc::Same } else { Loc::Opp };
         let by = |d: f64| if d > least { Ok(Loc::Out) } else if d < -least { Ok(Loc::In) } else { Err("overlay: faces too flat to each other".to_string()) };
         match at {

@@ -1804,6 +1804,19 @@ pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult
     boolean_with_ops(a, b, &[op], false).map(|mut v| v.remove(0))
 }
 
+thread_local! {
+    static ONLY_CONTACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The boolean with a tool whose faces lie on those of a and touch them (a blend's body): straight the
+/// way made for that, `overlay.rs`.
+pub(crate) fn boolean_in_contact(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
+    let old = ONLY_CONTACT.with(|x| x.replace(true));
+    let r = boolean(a, b, op);
+    ONLY_CONTACT.with(|x| x.set(old));
+    r
+}
+
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
     boolean_with(a, b, op, false)
 }
@@ -1956,7 +1969,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         r
     };
     // Only that one knows of solids that touch themselves along an edge.
-    if doubled_edges(a) || doubled_edges(b) {
+    if ONLY_CONTACT.with(|x| x.get()) || doubled_edges(a) || doubled_edges(b) {
         return with_contact(true);
     }
     // First the exact section (no mesh), where the faces meet along lines, circles and ellipses.
