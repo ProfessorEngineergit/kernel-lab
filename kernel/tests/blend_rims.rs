@@ -93,3 +93,37 @@ fn a_hole_in_a_slanted_face() {
         assert!((v + want).abs() < tol, "r {r}, size {size}: {v} for {want}");
     }
 }
+
+/// A hole slanted against the bar's axis, where the seam of the hole's face runs through the rim.
+#[test]
+fn a_slanted_hole_through_a_round_bar() {
+    let (bar, hole) = (
+        cylinder([0.; 3], Z, 15., 20.),
+        cylinder([-49.579440190872873, 39.087543654707844, 21.54155395408339], [0.80454186325983712, -0.54720142835374819, -0.23083107908166778], 5., 200.),
+    );
+    let g = boolean(&bar, &hole, BoolOp::Cut).unwrap();
+    // Integrated over columns along the hole.
+    let v = change(&g, [-12.699243539601174, 7.9830579293115163, 10.633970359722458], 2., true);
+    assert!((v + 78.43524).abs() < 2e-4, "{v}");
+}
+
+/// A groove's fill joins the edges beside it smoothly to others: those were not picked and stay sharp.
+#[test]
+fn only_picked_edges_after_a_fill() {
+    let (boss, foot) = (cylinder([0.; 3], Z, 10., 4.), cylinder([0., 0., -10.], Z, 20., 10.));
+    let g = boolean(&boolean(&foot, &boss, BoolOp::Fuse).unwrap(), &cylinder([9., 0., -5.], Z, 1.5, 20.), BoolOp::Cut).unwrap();
+    // Where the hole's wall leaves the boss.
+    let x: f64 = (100. + 81. - 2.25) / 18.;
+    let near = |p: [f64; 3]| {
+        let d = |e: usize| {
+            let ed = &g.edges[e];
+            ed.curve.as_ref().map_or(f64::INFINITY, |c| bzk::geom::dist(c.at(0.5 * (ed.t0 + ed.t1)), p))
+        };
+        (0..g.edges.len()).min_by(|&a, &b| d(a).total_cmp(&d(b))).unwrap()
+    };
+    let (line, groove) = (near([x, (100. - x * x).sqrt(), 2.]), near([-10., 0., 0.]));
+    let [a, b] = [line, groove].map(|e| vol(&blend(&g, &[e], 0.3, true).unwrap()) - vol(&g));
+    if let Ok(h) = blend(&g, &[line, groove], 0.3, true) {
+        assert!((vol(&h) - vol(&g) - a - b).abs() < 0.02, "{a} {b} {}", vol(&h) - vol(&g));
+    }
+}

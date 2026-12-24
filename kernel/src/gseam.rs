@@ -263,3 +263,232 @@ pub(crate) fn into_gaps(g: &GBrep) -> Option<GBrep> {
     }
     out
 }
+
+/// The solid with the seams of cylinders and cones moved away from what is on them, also where the
+/// boundary the seam ends in is no circle; None if no seam moves. The surfaces stay, the edges
+/// under the new seam's ends are split. With it the given edges as they are there.
+pub(crate) fn reseated(g: &GBrep, edges: &[usize]) -> Option<(GBrep, Vec<usize>)> {
+    let mut out: Option<GBrep> = None;
+    let mut es = edges.to_vec();
+    for f in 0..g.faces.len() {
+        if matches!(g.faces[f].surf, Surface::Cyl(..) | Surface::Cone(..)) {
+            if let Some((h, split)) = reseat(out.as_ref().unwrap_or(g), f) {
+                out = Some(h);
+                es.extend(split.iter().filter(|x| es.contains(&x.0)).map(|x| x.1).collect::<Vec<_>>());
+            }
+        }
+    }
+    let mut h = out?;
+    let mut used = vec![false; h.edges.len()];
+    h.faces.iter().flat_map(|f| f.wires.iter().flatten()).for_each(|u| used[u.0] = true);
+    let es = es.into_iter().filter(|&e| used[e]).map(|e| used[..e].iter().filter(|x| **x).count()).collect();
+    crate::gfillet::compact(&mut h);
+    Some((h, es))
+}
+
+/// The parameters at which an edge's curve on face f crosses the line u (or its turns).
+fn crossings(g: &GBrep, e: usize, f: usize, u: f64) -> Option<Vec<f64>> {
+    use std::f64::consts::TAU;
+    let ed = &g.edges[e];
+    let (_, pc, None) = ed.pcs.iter().find(|p| p.0 == f)? else { return None };
+    const N: usize = 64;
+    let at = |k: usize| ed.t0 + (ed.t1 - ed.t0) * k as f64 / N as f64;
+    let off = |t: f64| (pc.at(t)[0] - u) / TAU;
+    let mut r = Vec::new();
+    for k in 0..N {
+        let (a, b) = (at(k), at(k + 1));
+        let (x, y) = (off(a), off(b));
+        if (x - y).abs() > 0.4 {
+            return None;
+        }
+        let n = x.max(y).floor();
+        if (x - n) * (y - n) > 0.0 {
+            continue;
+        }
+        let (mut a, mut b) = (a, b);
+        for _ in 0..60 {
+            let m = 0.5 * (a + b);
+            if (off(m) - n) * (off(a) - n) > 0.0 { a = m } else { b = m }
+        }
+        r.push(0.5 * (a + b));
+    }
+    Some(r)
+}
+
+fn reseat(g: &GBrep, f: usize) -> Option<(GBrep, [(usize, usize); 2])> {
+    use crate::gbrep::{GEdge, GVert};
+    use std::f64::consts::TAU;
+    let fc = &g.faces[f];
+    let twice = |w: &[(usize, bool)], e: usize| w.iter().filter(|x| x.0 == e).count() == 2;
+    let wi = fc.wires.iter().position(|w| w.iter().any(|x| twice(w, x.0)))?;
+    let w = &fc.wires[wi];
+    // Without the seam, or its pieces between holes that lie on it, the wire falls into loops: those round the
+    // face at both ends, and the holes.
+    let start = |x: (usize, bool)| if x.1 { g.edges[x.0].v0 } else { g.edges[x.0].v1 };
+    let end = |x: (usize, bool)| start((x.0, !x.1));
+    let mut seams: Vec<usize> = w.iter().map(|x| x.0).filter(|&e| twice(w, e)).collect();
+    seams.sort_unstable();
+    seams.dedup();
+    let first = (0..w.len()).find(|&i| twice(w, w[i].0) && !twice(w, w[(i + 1) % w.len()].0))?;
+    let mut runs: Vec<Vec<(usize, bool)>> = vec![Vec::new()];
+    for k in 1..=w.len() {
+        let x = w[(first + k) % w.len()];
+        if !twice(w, x.0) {
+            runs.last_mut().unwrap().push(x);
+        } else if !runs.last().unwrap().is_empty() {
+            runs.push(Vec::new());
+        }
+    }
+    runs.retain(|r| !r.is_empty());
+    let wind = |l: &[(usize, bool)]| -> f64 {
+        l.iter().filter_map(|x| { let ed = &g.edges[x.0]; let pc = &ed.pcs.iter().find(|p| p.0 == f)?.1; Some((pc.at(ed.t1)[0] - pc.at(ed.t0)[0]) * if x.1 { 1.0 } else { -1.0 }) }).sum()
+    };
+    let mut loops: Vec<Vec<(usize, bool)>> = Vec::new();
+    let mut holes: Vec<Vec<(usize, bool)>> = Vec::new();
+    while let Some(mut l) = runs.pop() {
+        while end(*l.last()?) != start(l[0]) {
+            let q = runs.iter().position(|r| start(r[0]) == end(*l.last().unwrap()))?;
+            l.extend(runs.swap_remove(q));
+        }
+        if (wind(&l).abs() - TAU).abs() < 1e-6 {
+            loops.push(l);
+        } else {
+            holes.push(l);
+        }
+    }
+    let loops: [Vec<(usize, bool)>; 2] = loops.try_into().ok()?;
+    holes.extend(fc.wires.iter().enumerate().filter(|x| x.0 != wi).map(|x| x.1.clone()));
+    let others: Vec<usize> = holes.iter().flatten().map(|x| x.0).collect();
+    let on_seam: Vec<usize> = seams.iter().flat_map(|&e| [g.edges[e].v0, g.edges[e].v1]).collect();
+    // As far as can be from the holes, from the ends of the edges that go round, and where those are steep.
+    let mut taken: Vec<f64> = Vec::new();
+    for e in loops.iter().flatten().map(|x| x.0).chain(others.iter().copied()) {
+        let ed = &g.edges[e];
+        let pc = &ed.pcs.iter().find(|p| p.0 == f)?.1;
+        let old = |v: usize| on_seam.contains(&v);
+        if !others.contains(&e) {
+            taken.extend([(ed.t0, ed.v0), (ed.t1, ed.v1)].iter().filter(|x| !old(x.1)).map(|x| pc.at(x.0)[0]));
+            for k in 0..32 {
+                let [a, b] = [k, k + 1].map(|k| pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 32.0));
+                let (_, du, dv) = fc.surf.d1(a[0], a[1]);
+                if (b[1] - a[1]).abs() * len(dv) > (b[0] - a[0]).abs() * len(du) {
+                    taken.push(a[0]);
+                }
+            }
+        } else {
+            taken.extend((0..=32).map(|k| pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 32.0)[0]));
+        }
+    }
+    let seam = seams[0];
+    let u0 = g.edges[seam].pcs.iter().find(|p| p.0 == f)?.1.at(g.edges[seam].t0)[0];
+    let round = |a: f64| (a - (a / TAU).round() * TAU).abs();
+    let room = |u: f64| taken.iter().map(|&x| round(x - u)).fold(f64::INFINITY, f64::min);
+    let once = |u: f64| -> Option<[(usize, f64); 2]> {
+        let mut r = [(0, 0.0); 2];
+        for (l, r) in loops.iter().zip(&mut r) {
+            let mut all = Vec::new();
+            for &(e, _) in l {
+                all.extend(crossings(g, e, f, u)?.into_iter().map(|t| (e, t)));
+            }
+            let &[one] = &all[..] else { return None };
+            *r = one;
+        }
+        others.iter().all(|&e| crossings(g, e, f, u).is_some_and(|x| x.is_empty())).then_some(r)
+    };
+    let (u, at) = (1..48)
+        .map(|k| u0 + TAU * k as f64 / 48.0)
+        .filter_map(|u| once(u).map(|x| (u, x)))
+        .max_by(|a, b| room(a.0).total_cmp(&room(b.0)))?;
+    if room(u) < 1.2 * room(u0) || room(u) < 0.05 {
+        return None;
+    }
+    let mut h = g.clone();
+    let mut split = [(0, 0); 2];
+    let mut ends = [0; 2];
+    let mut new: Vec<Vec<(usize, bool)>> = Vec::new();
+    for (k, l) in loops.iter().enumerate() {
+        let (e, t) = at[k];
+        let ed = h.edges[e].clone();
+        let range = ed.t1 - ed.t0;
+        if (t - ed.t0).min(ed.t1 - t) < 1e-6 * range {
+            return None;
+        }
+        h.verts.push(GVert { p: ed.curve.as_ref()?.at(t), tol: ed.tol });
+        let (v, n) = (h.verts.len() - 1, h.edges.len());
+        ends[k] = v;
+        split[k] = (e, n);
+        h.edges[e] = GEdge { v1: v, t1: t, ..ed.clone() };
+        h.edges.push(GEdge { v0: v, t0: t, ..ed });
+        for w in h.faces.iter_mut().flat_map(|f| &mut f.wires) {
+            if let Some(q) = w.iter().position(|x| x.0 == e) {
+                let fw = w[q].1;
+                w.splice(q..=q, if fw { [(e, true), (n, true)] } else { [(n, false), (e, false)] });
+            }
+        }
+        // The loop from the new vertex on.
+        let q = l.iter().position(|x| x.0 == e)?;
+        let (a, b) = if l[q].1 { ((n, true), (e, true)) } else { ((e, false), (n, false)) };
+        new.push([&[a], &l[q + 1..], &l[..q], &[b]].concat());
+    }
+    // The parameters along each loop go on from edge to edge.
+    let from_to = |g: &GBrep, x: (usize, bool)| {
+        let ed = &g.edges[x.0];
+        let pc = &ed.pcs.iter().find(|p| p.0 == f).unwrap().1;
+        if x.1 { [pc.at(ed.t0), pc.at(ed.t1)] } else { [pc.at(ed.t1), pc.at(ed.t0)] }
+    };
+    let shift = |h: &mut GBrep, e: usize, du: f64| {
+        for p in h.edges[e].pcs.iter_mut().filter(|p| p.0 == f) {
+            p.1 = p.1.shifted(du, 0.0);
+        }
+    };
+    let mut span = [[0.0; 2]; 2];
+    for (k, l) in new.iter().chain(&holes).enumerate() {
+        // The loops run against each other: one from u, the other from a turn further on.
+        let go: f64 = l.iter().map(|&x| from_to(&h, x)).map(|p| p[1][0] - p[0][0]).sum();
+        let turns = if k < 2 { 1.0 } else { 0.0 };
+        if (go.abs() - turns * TAU).abs() > 1e-6 {
+            return None;
+        }
+        let from = if k >= 2 { from_to(&h, l[0])[0][0] } else if go > 0.0 { u } else { u + TAU };
+        if k < 2 {
+            span[k] = [from, from + go];
+        }
+        let (mut next, mut lo) = (from, from);
+        for &x in l {
+            let p = from_to(&h, x);
+            let du = ((next - p[0][0]) / TAU).round() * TAU;
+            if (p[0][0] + du - next).abs() > 1e-6 {
+                return None;
+            }
+            shift(&mut h, x.0, du);
+            next = p[1][0] + du;
+            lo = lo.min(next);
+        }
+        if k >= 2 {
+            let du = -((lo - u) / TAU).floor() * TAU;
+            l.iter().for_each(|x| shift(&mut h, x.0, du));
+        }
+    }
+    if span[0][0] == span[1][0] {
+        return None;
+    }
+    // The new seam from the end of the first loop to the start of the second.
+    let (a, b) = (from_to(&h, *new[0].last()?)[1], from_to(&h, *new[1].last()?)[1]);
+    let v = [a[1], b[1]];
+    let p = v.map(|v| g.faces[f].surf.at(u, v));
+    let l = dist(p[0], p[1]);
+    let line = |u: f64| PCurve::Line { o: [u, v[0]], d: [0.0, (v[1] - v[0]) / l] };
+    let old = &g.edges[seam];
+    h.edges[seam] = GEdge {
+        curve: Some(Curve::Line { p: p[0], d: mul(sub(p[1], p[0]), 1.0 / l) }),
+        t0: 0.0,
+        t1: l,
+        v0: ends[0],
+        v1: ends[1],
+        tol: old.tol,
+        pcs: vec![(f, line(a[0]), Some(line(b[0])))],
+    };
+    h.faces[f].wires = vec![[&new[0][..], &[(seam, true)], &new[1], &[(seam, false)]].concat()];
+    h.faces[f].wires.extend(holes);
+    Some((h, split))
+}

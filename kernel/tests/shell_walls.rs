@@ -177,3 +177,33 @@ fn bores_grow_into_each_other_beside_spline_rounds() {
     let v = volume(&s).unwrap();
     assert!((v - want).abs() < 1e-5 * want, "{v} instead of {want}");
 }
+
+/// Rounds at the opened face that are smaller than the wall is thick: the hollow goes on straight.
+#[test]
+fn a_wall_thicker_than_the_rounds_at_its_opening() {
+    let near = |g: &GBrep, ps: &[P3]| -> Vec<usize> {
+        let d = |e: usize, p: P3| {
+            let ed = &g.edges[e];
+            ed.curve.as_ref().map_or(f64::INFINITY, |c| (0..=32).map(|k| bzk::geom::dist(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 32.0), p)).fold(f64::INFINITY, f64::min))
+        };
+        ps.iter().map(|&p| (0..g.edges.len()).min_by(|&a, &b| d(a, p).total_cmp(&d(b, p))).unwrap()).collect()
+    };
+    let bar = cylinder_brep([0.0; 3], Z, X, 5.0, 40.0);
+    let round = blend(&bar, &near(&bar, &[[5.0, 0.0, 40.0]]), 1.0, true).unwrap();
+    check(&round, 40.0, 2.0, PI * 9.0 * 38.0);
+    let b = block([0.0; 3], [40.0, 30.0, 20.0]);
+    let rim = [[20.0, 0.0, 20.0], [20.0, 30.0, 20.0], [0.0, 15.0, 20.0], [40.0, 15.0, 20.0]];
+    check(&blend(&b, &near(&b, &rim), 1.0, true).unwrap(), 20.0, 2.0, 36.0 * 26.0 * 18.0);
+    // Round on all its edges; and with a slanted hole through both ends.
+    let mut all = rim.to_vec();
+    all.extend(rim.map(|p| [p[0], p[1], 0.0]));
+    all.extend([[0.0, 0.0, 10.0], [40.0, 0.0, 10.0], [0.0, 30.0, 10.0], [40.0, 30.0, 10.0]]);
+    check(&blend(&b, &near(&b, &all), 1.0, true).unwrap(), 20.0, 2.0, 36.0 * 26.0 * 18.0);
+    let a = unit([0.1, 0.0, 1.0]);
+    let hole = |r: f64| cylinder_brep(madd([0.0, 0.0, 20.0], a, -40.0), a, Y, r, 80.0);
+    let g = cut(&round, &hole(0.8));
+    let s = shell(&g, &[flat(&g, 40.0), flat(&g, 0.0)], 2.0);
+    let hollow = volume(&cut(&cylinder_brep([0.0; 3], Z, X, 3.0, 40.0), &hole(2.8))).unwrap();
+    let (v, want) = (volume(&s.unwrap()).unwrap(), volume(&g).unwrap() - hollow);
+    assert!((v - want).abs() < 1e-6 * want, "{v} instead of {want}");
+}

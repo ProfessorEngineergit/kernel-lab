@@ -81,19 +81,24 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let mut edges = edges.to_vec();
     edges.sort_unstable();
     edges.dedup();
-    let whole = |g: &GBrep| {
-        let r = blend_kinds(g, &edges, size, fillet);
+    let whole = |g: &GBrep, edges: &[usize]| {
+        let r = blend_kinds(g, edges, size, fillet);
         if r.is_ok() || !edges.iter().any(|&e| g.edges[e].v0 == g.edges[e].v1) || crate::budget::env_on!("BZK_NO_BLEND_THIRDS") {
             return r;
         }
-        let (h, es) = thirds(g, &edges);
+        let (h, es) = thirds(g, edges);
         blend_kinds(&h, &es, size, fillet)
     };
-    let mut r = whole(g);
+    let mut r = whole(g, &edges);
     if r.is_err() && !crate::budget::env_on!("BZK_NO_BLEND_SEAMS") {
         // The seam of a round face may be what is in the way.
         if let Some(h) = crate::gseam::into_gaps(g) {
-            r = whole(&h).or(r);
+            r = whole(&h, &edges).or(r);
+        }
+        if r.is_err() {
+            if let Some((h, es)) = crate::gseam::reseated(g, &edges) {
+                r = whole(&h, &es).or(r);
+            }
         }
     }
     if r.is_ok() || crate::budget::env_on!("BZK_NO_BLEND_JOINED") {
@@ -151,14 +156,21 @@ fn blend_kinds(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
     }
     // Both kinds: the convex ones first, so that a concave edge goes on round a rounded corner.
     let marks = |es: &[usize]| es.iter().filter_map(|&e| mark(g, e)).collect::<Vec<_>>();
-    let again = |h: &GBrep, m: Vec<(P3, P3)>| -> R<Vec<usize>> {
-        let mut v = m.into_iter().map(|m| find_mark(h, m).ok_or_else(|| "blend: an edge is gone after the others".to_string())).collect::<R<Vec<_>>>()?;
+    let again = |h: &GBrep, m0: &[usize]| -> R<Vec<usize>> {
+        let mut v = marks(m0).into_iter().map(|m| find_mark(h, m).ok_or_else(|| "blend: an edge is gone after the others".to_string())).collect::<R<Vec<_>>>()?;
         v.sort_unstable();
         v.dedup();
+        // The first blends may join picked edges smoothly to others that the run did not reach before.
+        let onward = |g: &GBrep, es: &[usize]| crate::gfillet_chain::wide(|| crate::gfillet_chain::onward(g, es));
+        let own = onward(g, m0);
+        let more = onward(h, &v).into_iter().filter_map(|e| mark(h, e)).filter_map(|m| find_mark(g, m)).any(|e| !own.contains(&e));
+        if more && !crate::budget::env_on!("BZK_NO_BLEND_ONWARD") {
+            return Err("blend: the blends of the other edges lead on to edges not picked".into());
+        }
         Ok(v)
     };
-    let first = blend_outer(g, &outer, size, fillet).and_then(|h| blend_inner(&h, &again(&h, marks(&inner))?, size, fillet));
-    first.or_else(|e| blend_inner(g, &inner, size, fillet).and_then(|h| blend_outer(&h, &again(&h, marks(&outer))?, size, fillet)).map_err(|_| e))
+    let first = blend_outer(g, &outer, size, fillet).and_then(|h| blend_inner(&h, &again(&h, &inner)?, size, fillet));
+    first.or_else(|e| blend_inner(g, &inner, size, fillet).and_then(|h| blend_outer(&h, &again(&h, &outer)?, size, fillet)).map_err(|_| e))
 }
 
 /// Whether the solid fills more than half of the space round an edge, in its middle.

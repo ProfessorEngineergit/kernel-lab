@@ -5520,3 +5520,30 @@ faces and blends curved rims.
 90 refused, 21.1x by geometric mean. Bezier's own suite 1912 of 1912; in the browser 541 passed, 11 failed
 under load (each to be run again alone).
 
+### 2026-12-24: seams that go out of the way, lighter blends, shells with a wall thicker than the round at the opening
+
+- **Lighter surfaces, kept.** A blend with a changing section followed the section curve of its edge, knots and
+  rounding included: 1077 spans for the rim of a stub of radius 9, 28 to 240 ms. Quintics instead of cubics alone did
+  nothing (881 spans): the guide's own knots were the limit. Now the guide is a smoother curve with few knots
+  within 1e-4 of the radius, the points themselves still come from the two surfaces: 205 spans, 12 ms, the volumes
+  as before (off: BZK_NO_BLEND_SMOOTH).
+- **Chamfers over a smooth border that stands slanted to the edge, kept:** an extra piece between the two (off:
+  BZK_NO_CHAMFER_BETWEEN). Two histories, 1e-7 of OCCT's volume.
+- **The seam of any cylinder or cone moves, kept** (`gseam::reseated`), also where the rim is no circle and where
+  the seam lies in pieces between holes. Two histories more. Whether the new place helps still depends on where it
+  is: 41.18.2 went through with one rule and not with the other (a cut through a blend beside its end misses a
+  vertex by 3.3; open).
+- **A wrong result found and stopped:** with a convex and a concave edge picked at one corner, the second blend ran
+  on over edges that only the first had joined smoothly to it, and rounded two edges nobody picked (24.48.2: 0.4
+  too much removed). Refused now (off: BZK_NO_BLEND_ONWARD).
+- **Who is right:** the fillet on a slanted hole through a bar (41.18.5, 41.18.2) removes 78.43524 by an integral
+  over columns; we 78.43517, OCCT 80.27. In 41.13.5 OCCT loses a pocket of 3 x 1 x 5 when its wall is moved.
+- **Shells where the wall is thicker than the round at the opened face, kept** (off: BZK_NO_SHELL_ROUNDS): refused
+  before; OCCT fails on the box and gives nonsense on the bar. The shell is built without the rounds, the hollow goes
+  on straight, and the result is cut back to the solid. Against closed volumes: bar, box with a round rim, box
+  round all over, with holes. Open: a round of half the radius of the corner beside it.
+- **Projection on splines, kept:** the points a projection starts from are kept with the curve, in blocks with
+  a ball round each. Same results; a boolean with coinciding faces and long section curves 929 -> 80 ms.
+- Regression of the blend changes: 7293 cases, 15 changed by a little, none lost. 40 more round histories
+  (seed 42): 21 refusals where OCCT gives something, 14 of them fillets on rims.
+

@@ -311,6 +311,34 @@ pub struct SpanPoly {
 pub struct SpanCache {
     cells: std::sync::OnceLock<Vec<std::sync::OnceLock<Box<SpanPoly>>>>,
     last: std::sync::atomic::AtomicUsize,
+    feet: std::sync::OnceLock<Box<Feet>>,
+}
+
+/// Points all along a curve, in blocks with a ball round each: the start of a projection onto it.
+struct Feet {
+    p: Vec<P3>,
+    balls: Vec<(P3, f64)>,
+}
+
+const FEET: usize = 16;
+
+impl Feet {
+    /// The number of the first of the points nearest to q.
+    fn nearest(&self, q: P3) -> usize {
+        let mut best = (f64::INFINITY, 0);
+        for (b, (c, r)) in self.balls.iter().enumerate() {
+            if dist(*c, q) - r > best.0 {
+                continue;
+            }
+            for (k, x) in self.p[b * FEET..].iter().take(FEET).enumerate() {
+                let d = dist(*x, q);
+                if d < best.0 {
+                    best = (d, b * FEET + k);
+                }
+            }
+        }
+        best.1
+    }
 }
 
 impl Clone for SpanCache {
@@ -758,15 +786,16 @@ impl Curve {
                     Some(h) => h,
                     None => {
                         let m = 8 * n.pw.len().max(4);
-                        let mut best = (f64::INFINITY, a);
-                        for i in 0..=m {
-                            let t = a + (b - a) * i as f64 / m as f64;
-                            let d = dist(self.at(t), p);
-                            if d < best.0 {
-                                best = (d, t);
-                            }
-                        }
-                        best.1
+                        let at = |i: usize| a + (b - a) * i as f64 / m as f64;
+                        let feet = n.spans.feet.get_or_init(|| {
+                            let p: Vec<P3> = (0..=m).map(|i| self.at(at(i))).collect();
+                            let ball = |q: &[P3]| {
+                                let c = mul(q.iter().fold([0.0; 3], |c, x| add(c, *x)), 1.0 / q.len() as f64);
+                                (c, q.iter().map(|x| dist(*x, c)).fold(0.0, f64::max) * (1.0 + 1e-12))
+                            };
+                            Box::new(Feet { balls: p.chunks(FEET).map(ball).collect(), p })
+                        });
+                        at(feet.nearest(p))
                     }
                 };
                 self.newton(p, t0, Some((a, b)))

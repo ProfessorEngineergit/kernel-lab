@@ -41,7 +41,7 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         return None;
     }
     let way = IN_WAY.with(|x| x.take());
-    let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, p, inner.then_some(size), blend)).or_else(|e| {
+    let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, size, p, inner.then_some(size), blend)).or_else(|e| {
         note(|| format!("filling: {e}"));
         // More than two at a corner need a patch there.
         let ends = |v: usize| edges.iter().filter(|&&e| g.edges[e].v0 == v || g.edges[e].v1 == v).count();
@@ -83,7 +83,7 @@ fn note(s: impl Fn() -> String) {
 
 /// With the recesses in the way filled, blended, and cut out again. A blend that fills a corner (of
 /// this size: `up`) lies over their mouths: they go on through it.
-fn filled(g: &GBrep, edges: &[usize], first: P3, up: Option<f64>, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+fn filled(g: &GBrep, edges: &[usize], size: f64, first: P3, up: Option<f64>, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
     let marks: Vec<_> = edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)).collect();
     let (mut h, mut plugs, mut at, mut shafts) = (g.clone(), Vec::new(), first, Vec::new());
     let mut r = loop {
@@ -96,7 +96,7 @@ fn filled(g: &GBrep, edges: &[usize], first: P3, up: Option<f64>, blend: &dyn Fn
                 shafts.push(upright(&plug, f, walls)?);
             }
         }
-        plugs.push(plug);
+        plugs.push((plug, walls));
         h = rest;
         let es = marks.iter().map(|m| crate::gfillet::find_mark(&h, *m).ok_or_else(|| "the edge itself is in the way".to_string())).collect::<R<Vec<_>>>()?;
         in_way(None);
@@ -106,8 +106,17 @@ fn filled(g: &GBrep, edges: &[usize], first: P3, up: Option<f64>, blend: &dyn Fn
         }
     };
     note(|| format!("{} recesses filled", plugs.len()));
-    for p in &plugs {
-        r = crate::gbool::boolean(&r, p, BoolOp::Cut)?;
+    for (p, walls) in &plugs {
+        r = crate::gbool::boolean(&r, p, BoolOp::Cut).or_else(|e| {
+            // Its mouth lies on the faces beside the blend: once more with the mouth raised, where nothing
+            // stands over it.
+            let lids: Vec<usize> = (*walls..p.faces.len()).collect();
+            let up = crate::gedit::edit(p, &lids, crate::gedit::Edit::Offset(0.25 * size))?;
+            if crate::budget::env_on!("BZK_NO_PLUG_RAISED") || !crate::gbool::boolean(g, &up, BoolOp::Common)?.solids.is_empty() {
+                return Err(e);
+            }
+            crate::gbool::boolean(&r, &up, BoolOp::Cut)
+        })?;
     }
     for (lid, n) in shafts {
         r = through(g, &r, &lid, n, up.unwrap_or(0.0))?;

@@ -478,6 +478,25 @@ pub(crate) fn wide<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// The edges a blend of the given ones goes on over, where they go on smoothly.
+pub(crate) fn onward(g: &GBrep, edges: &[usize]) -> Vec<usize> {
+    let live = live_edges(g);
+    let mut r = edges.to_vec();
+    for &e0 in edges {
+        for v0 in [g.edges[e0].v0, g.edges[e0].v1] {
+            let (mut e, mut v) = (e0, v0);
+            while let Ok(Some((n, _))) = next_edge(g, &live, e, v) {
+                if r.contains(&n) {
+                    break;
+                }
+                r.push(n);
+                (e, v) = (n, if g.edges[n].v0 == v { g.edges[n].v1 } else { g.edges[n].v0 });
+            }
+        }
+    }
+    r
+}
+
 /// The edge that continues e beyond v: in the same direction, every other edge there smooth. And whether it
 /// turns off slightly: then the two blends meet in a mitre.
 fn next_edge(g: &GBrep, live: &[bool], e: usize, v: usize) -> R<Option<(usize, bool)>> {
@@ -728,6 +747,13 @@ impl Ctx {
         let mut after: Vec<Option<Seg>> = vec![None; n];
         for k in 0..n {
             let j = (k + 1) % n;
+            if !self.fillet && (k + 1 < n || closed) && run[k].bent && run[j].bent && !run[k].mitre[1] && !crate::budget::env_on!("BZK_NO_CHAMFER_BETWEEN") {
+                match self.between(&mut run, k, j)? {
+                    Some((q, true)) => before[j] = Some(q),
+                    Some((q, false)) => after[k] = Some(q),
+                    None => {}
+                }
+            }
             if (k + 1 == n && !closed) || run[k].bent || run[j].bent || run[k].sweep.is_some() == run[j].sweep.is_some() {
                 continue;
             }

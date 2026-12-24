@@ -116,6 +116,9 @@ pub(super) struct Free {
     out: [f64; 2],
     /// The edge continued; the blend's parameter is its own, or its negative against its direction.
     guide: Curve,
+    /// Where the guide only stands for an edge with many knots (`smooth`): the surfaces that meet there,
+    /// for the edge's own points, and the guide's knots.
+    rim: Option<(Box<[Surface; 2]>, Vec<f64>)>,
     fwd: bool,
     /// The parameters of the edge's ends, and those between which the blend runs.
     own: [f64; 2],
@@ -200,10 +203,13 @@ impl Free {
         let fc = s.f.map(|f| &g.faces[f]);
         let by = 4.0 * s.size;
         let own = if s.fwd { [ed.t0, ed.t1] } else { [-ed.t1, -ed.t0] };
+        let sf = fc.map(|f| crate::gextend::surface(&f.surf, by));
+        let calm = smooth(c, 1e-4 * s.size);
         let mut b = Free {
-            s: fc.map(|f| crate::gextend::surface(&f.surf, by)),
+            rim: calm.as_ref().map(|(_, k)| (Box::new(sf.clone()), k.clone())),
+            s: sf,
             out: fc.map(|f| if f.rev { -1.0 } else { 1.0 }),
-            guide: crate::gextend::curve(c, by),
+            guide: crate::gextend::curve(calm.as_ref().map_or(c, |x| &x.0), by),
             fwd: s.fwd,
             own,
             t: own,
@@ -439,6 +445,10 @@ impl Free {
             return None;
         }
         let mut b = *near;
+        let o = match &self.rim {
+            Some((s, _)) => meeting(s, o, d, near.uv, eps)?,
+            None => o,
+        };
         for i in 0..2 {
             let mut done = false;
             for k in 0..40 {
@@ -567,6 +577,26 @@ impl Free {
         root(&|x| self.off(x, i, side, near), self.t[end], 1e-3 * (self.own[1] - self.own[0]), if self.grid.len() > STEPS { 0.4 } else { 0.9 } * (self.own[1] - self.own[0]))
     }
 
+    /// From x to the end of the edge with contact i on the surface that `next` has there.
+    fn onto(&self, x: f64, end: usize, i: usize, next: &Free) -> Option<Free> {
+        let own = if end == 1 { [x, self.own[1]] } else { [self.own[0], x] };
+        let mut b = Free { own, t: own, grid: Vec::new(), seen: RefCell::new(HashMap::new()), ..self.clone() };
+        b.s[i] = next.s[i].clone();
+        b.out[i] = next.out[i];
+        let mut ball = self.at(x)?;
+        ball.uv[i] = b.s[i].invert(ball.p[i], next.grid.get(if end == 1 { 0 } else { next.grid.len() - 1 }).map(|g| g.1.uv[i]));
+        for k in 0..=STEPS {
+            let k = if end == 1 { k } else { STEPS - k };
+            let y = own[0] + (own[1] - own[0]) * k as f64 / STEPS as f64;
+            ball = b.ball(y, &ball)?;
+            b.grid.push((y, ball));
+        }
+        if end == 0 {
+            b.grid.reverse();
+        }
+        b.grid.windows(2).all(|w| b.advances(w[0].0, w[1].0).is_ok()).then_some(b)
+    }
+
     pub(super) fn centre(&self, x: f64) -> Option<P3> {
         self.at(x).map(|b| b.c)
     }
@@ -648,21 +678,22 @@ impl Free {
             let w = 0.5 * len(s) / b.q;
             sw::hom(madd(b.m, s, 0.5 / (w * w)), w)
         };
-        let (p, k) = if self.fillet { fit(&[&ca, &cm, &cb], t, tol)? } else { fit(&[&ca, &cb], t, tol)? };
+        let knots: Vec<f64> = self.rim.iter().flat_map(|r| &r.1).map(|&x| if self.fwd { x } else { -x }).collect();
+        let (p, k) = if self.fillet { fit(&[&ca, &cm, &cb], t, &knots, tol)? } else { fit(&[&ca, &cb], t, &knots, tol)? };
         if self.fillet && p[1].iter().any(|x| !(x[3] > 0.2)) {
             return Err("blend: the faces at a curved edge nearly fold back".into());
         }
-        let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 4 } else { 2 }).collect();
+        let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 6 } else { 3 }).collect();
         let deg = p.len() - 1;
         let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| p.iter().map(move |q| q[r])).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(deg, &[0.0, 1.0], &[deg + 1, deg + 1]), pw, self.fillet, tol)));
+        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(5, &k, &mu), Knots::from_mults(deg, &[0.0, 1.0], &[deg + 1, deg + 1]), pw, self.fillet, tol)));
         let tm = 0.5 * (t[0] + t[1]);
         let b = self.at(tm).ok_or(none)?;
         let inside = if self.fillet { sub(surf.at(tm, 0.5), b.m) } else { sub(self.edge(tm).0, surf.at(tm, 0.5)) };
         let rev = dot(surf.normal(tm, 0.5), inside) < 0.0;
         let line = |q: &[[f64; 4]]| {
             let q: Vec<P3> = q.iter().map(|x| [x[0], x[1], x[2]]).collect();
-            Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)))
+            Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &k, &mu)))
         };
         let lines = [line(&p[0]), line(&p[deg])];
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
@@ -706,31 +737,114 @@ impl Free {
     }
 }
 
-/// Fits several homogeneous curves by cubics on common spans, tangents from the curves, each span halved
-/// until its middle and quarter points lie within `tol`: the poles and the knots.
-fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64; 4]>>, Vec<f64>)> {
+/// Where two surfaces meet in the plane through o across d, near o.
+fn meeting(s: &[Surface; 2], o: P3, d: P3, uv: [P2; 2], eps: f64) -> Option<P3> {
+    let (mut p, mut uv) = (o, uv);
+    for k in 0..40 {
+        let f = [0, 1].map(|i| {
+            uv[i] = foot(&s[i], p, Some(uv[i]));
+            let n = unit(s[i].normal(uv[i][0], uv[i][1]));
+            (n, dot(sub(p, s[i].at(uv[i][0], uv[i][1])), n))
+        });
+        let q = solve3([f[0].0, f[1].0, d], [-f[0].1, -f[1].1, -dot(sub(p, o), d)])?;
+        p = add(p, q);
+        if len(q) < eps || (k > 6 && len(q) < 100.0 * eps) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// A smoother curve with far fewer knots within `tol` of a spline, over the same parameters and with the same
+/// ends and directions there; and its knots. The knots of a section curve carry its rounding: a blend
+/// that follows it needs as many.
+fn smooth(c: &Curve, tol: f64) -> Option<(Curve, Vec<f64>)> {
+    let Curve::Nurbs(n) = c else { return None };
+    let old = n.kn.k.windows(2).filter(|w| w[1] > w[0]).count();
+    if old < 24 || crate::budget::env_on!("BZK_NO_BLEND_SMOOTH") {
+        return None;
+    }
+    let (a, b) = n.kn.domain();
+    let closed = dist(c.at(a), c.at(b)) < 1e-9 * (1.0 + len(c.at(a)));
+    let d1 = |x: f64| c.d1(if closed { a + (x - a).rem_euclid(b - a) } else { x }).1;
+    let node = |x: f64, h: f64| {
+        let e = 0.05 * h;
+        let (l, r) = if closed { (x - e, x + e) } else { ((x - e).max(a), (x + e).min(b)) };
+        let (p, d) = c.d1(x);
+        (p, d, mul(sub(d1(r), d1(l)), 1.0 / (r - l)))
+    };
+    let mut x: Vec<f64> = (0..=8).map(|k| if k == 8 { b } else { a + (b - a) * k as f64 / 8.0 }).collect();
+    loop {
+        let m = x.len();
+        if 3 * m > old {
+            return None;
+        }
+        let v: Vec<(P3, P3, P3)> = (0..m).map(|k| node(x[k], (x[(k + 1).min(m - 1)] - x[k.max(1) - 1]).min(if k > 0 && k + 1 < m { 2.0 * (x[k + 1] - x[k]).min(x[k] - x[k - 1]) } else { f64::INFINITY }))).collect();
+        let mut q = vec![v[0].0];
+        let mut open = vec![false; m - 1];
+        for k in 0..m - 1 {
+            let h = x[k + 1] - x[k];
+            let to = |j: usize, h: f64| (madd(v[j].0, v[j].1, h / 5.0), madd(madd(v[j].0, v[j].1, 0.4 * h), v[j].2, h * h / 20.0));
+            let ((b1, b2), (b4, b3)) = (to(k, h), to(k + 1, -h));
+            let bs = [v[k].0, b1, b2, b3, b4, v[k + 1].0];
+            for s in [0.25, 0.5, 0.75] {
+                let w = [1.0, 5.0, 10.0, 10.0, 5.0, 1.0];
+                let p = (0..6).fold([0.0; 3], |p, j| madd(p, bs[j], w[j] * f64::powi(s, j as i32) * f64::powi(1.0 - s, 5 - j as i32)));
+                open[k] |= !(dist(p, c.at(x[k] + h * s)) < tol);
+            }
+            if k == 0 {
+                q.push(b1);
+            }
+            q.extend([b2, b3]);
+            q.push(if k + 2 < m { madd(b3, sub(b4, b3), (x[k + 2] - x[k]) / h) } else { b4 });
+        }
+        q.push(v[m - 1].0);
+        if open.iter().all(|x| !x) {
+            let mu: Vec<usize> = (0..m).map(|j| if j == 0 || j + 1 == m { 6 } else { 3 }).collect();
+            return Some((Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &x, &mu))), x));
+        }
+        x = (0..m - 1).flat_map(|k| if open[k] { vec![x[k], 0.5 * (x[k] + x[k + 1])] } else { vec![x[k]] }).chain([b]).collect();
+    }
+}
+
+/// Fits several homogeneous curves by quintics on common spans, two derivatives from the curves, each span halved
+/// until its middle and quarter points lie within `tol`: the poles and the knots. The first spans end `at`
+/// the places where the curves are less smooth.
+fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], at: &[f64], tol: f64) -> R<(Vec<Vec<[f64; 4]>>, Vec<f64>)> {
     let range = t[1] - t[0];
-    let der = |f: &dyn Fn(f64) -> [f64; 4], x: f64, h: f64| {
+    let der = |f: &dyn Fn(f64) -> [f64; 4], x: f64, m: [f64; 4], h: f64| {
         let e = 1e-2 * h;
         let (a, b, c, d) = (f(x - 2.0 * e), f(x - e), f(x + e), f(x + 2.0 * e));
-        [0, 1, 2, 3].map(|i| (a[i] - 8.0 * b[i] + 8.0 * c[i] - d[i]) / (12.0 * e))
+        [
+            [0, 1, 2, 3].map(|i| (a[i] - 8.0 * b[i] + 8.0 * c[i] - d[i]) / (12.0 * e)),
+            [0, 1, 2, 3].map(|i| (16.0 * (b[i] + c[i]) - a[i] - d[i] - 30.0 * m[i]) / (12.0 * e * e)),
+        ]
     };
-    let mut x: Vec<f64> = (0..=4).map(|k| if k == 4 { t[1] } else { t[0] + 0.25 * range * k as f64 }).collect();
+    let mut x: Vec<f64> = vec![t[0]];
+    for y in at.iter().copied().filter(|y| y - t[0] > 1e-3 * range && t[1] - y > 1e-3 * range) {
+        x.push(y);
+    }
+    x.push(t[1]);
+    x.sort_by(f64::total_cmp);
+    while x.len() < 5 {
+        x = x.windows(2).flat_map(|w| [w[0], 0.5 * (w[0] + w[1])]).chain([t[1]]).collect();
+    }
     loop {
         let n = x.len();
         let mut p: Vec<Vec<[f64; 4]>> = Vec::new();
         let mut open = vec![false; n - 1];
         for g in f {
             let v: Vec<[f64; 4]> = x.iter().map(|&x| g(x)).collect();
-            let d: Vec<[f64; 4]> = (0..n).map(|k| der(g, x[k], (x[(k + 1).min(n - 1)] - x[k.max(1) - 1]).min(if k > 0 && k + 1 < n { (x[k] - x[k - 1]).min(x[k + 1] - x[k]) } else { f64::INFINITY }))).collect();
+            let d: Vec<[[f64; 4]; 2]> = (0..n).map(|k| der(g, x[k], v[k], (x[(k + 1).min(n - 1)] - x[k.max(1) - 1]).min(if k > 0 && k + 1 < n { (x[k] - x[k - 1]).min(x[k + 1] - x[k]) } else { f64::INFINITY }))).collect();
             let mut q = vec![v[0]];
             for k in 0..n - 1 {
                 let h = x[k + 1] - x[k];
-                let b = [0, 1, 2, 3].map(|i| v[k][i] + d[k][i] * h / 3.0);
-                let c = [0, 1, 2, 3].map(|i| v[k + 1][i] - d[k + 1][i] * h / 3.0);
+                let to = |j: usize, h: f64| [[0, 1, 2, 3].map(|i| v[j][i] + d[j][0][i] * h / 5.0), [0, 1, 2, 3].map(|i| v[j][i] + d[j][0][i] * h * 0.4 + d[j][1][i] * h * h / 20.0)];
+                let ([b1, b2], [b4, b3]) = (to(k, h), to(k + 1, -h));
+                let bs = [v[k], b1, b2, b3, b4, v[k + 1]];
                 for s in [0.25, 0.5, 0.75] {
                     let r = 1.0 - s;
-                    let a = [0, 1, 2, 3].map(|i| r * r * r * v[k][i] + 3.0 * r * r * s * b[i] + 3.0 * r * s * s * c[i] + s * s * s * v[k + 1][i]);
+                    let a = [0, 1, 2, 3].map(|i| (0..6).map(|j| [1.0, 5.0, 10.0, 10.0, 5.0, 1.0][j] * f64::powi(s, j as i32) * f64::powi(r, 5 - j as i32) * bs[j][i]).sum::<f64>());
                     let w = g(x[k] + h * s);
                     let e = len([0, 1, 2].map(|i| a[i] / a[3] - w[i] / w[3])).max((a[3] - w[3]).abs());
                     if !e.is_finite() {
@@ -738,7 +852,13 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64
                     }
                     open[k] |= e > tol;
                 }
-                q.extend([b, c]);
+                // Two smooth derivatives at the knots: each span has its two middle poles, each knot one
+                // more on the line through the poles next to it.
+                if k == 0 {
+                    q.push(b1);
+                }
+                q.extend([b2, b3]);
+                q.push(if k + 2 < n { let t = (x[k + 2] - x[k]) / h; [0, 1, 2, 3].map(|i| b3[i] + t * (b4[i] - b3[i])) } else { b4 });
             }
             q.push(v[n - 1]);
             p.push(q);
@@ -778,7 +898,7 @@ fn root(f: &dyn Fn(f64) -> Option<f64>, x: f64, step: f64, reach: f64) -> Option
     }
     let (mut a, mut b) = ((x, f0), (x, f0));
     let mut h = step;
-    while h < reach {
+    while h <= reach {
         for (side, e) in [(1.0, &mut a), (-1.0, &mut b)] {
             let y = x + side * h;
             let Some(fy) = f(y) else { continue };
@@ -795,7 +915,10 @@ fn root(f: &dyn Fn(f64) -> Option<f64>, x: f64, step: f64, reach: f64) -> Option
             }
             *e = (y, fy);
         }
-        h *= 1.5;
+        if h == reach {
+            break;
+        }
+        h = (1.5 * h).min(reach);
     }
     None
 }
@@ -866,6 +989,38 @@ impl Ctx {
             run[q].span[end] = run[q].coords(c).0;
         }
         Ok(())
+    }
+
+    /// Between two chamfers at a smooth edge between their faces on one side that does not stand
+    /// across the blended edge: from where the contact goes over it to the common vertex the one edge
+    /// goes with the other's face. That piece, and whether it comes from the first one's edge.
+    pub(super) fn between(&self, run: &mut [Seg], k: usize, j: usize) -> R<Option<(Seg, bool)>> {
+        let (Some(a), Some(b)) = (run[k].free.clone(), run[j].free.clone()) else { return Ok(None) };
+        let other: Vec<usize> = (0..2).filter(|&i| run[k].f[i] != run[j].f[i]).collect();
+        let &[i] = &other[..] else { return Ok(None) };
+        let g = &self.g;
+        let v = run[k].v[1];
+        let ed = &g.edges[Self::side_edge(g, &live_edges(g), v, run[k].f[i], run[j].f[i])?];
+        let c = crate::gextend::curve(ed.curve.as_ref().ok_or("blend: a side edge has no curve")?, self.size);
+        let near = if ed.v0 == v { ed.t0 } else { ed.t1 };
+        for (one, two, q, w, end) in [(&a, &b, k, j, 1), (&b, &a, j, k, 0)] {
+            let range = one.own[1] - one.own[0];
+            let x = root(&|x| one.off(x, i, &c, near), one.own[end], 1e-3 * range, 0.98 * range);
+            if dbg_on() {
+                eprintln!("  between v{v} from its end {end}: {x:?} in {:?}, {:?}", one.own, x.map(|x| one.onto(x, end, i, two).is_some()));
+            }
+            let Some(x) = x else { continue };
+            let short = if end == 1 { one.own[1] - x } else { x - one.own[0] };
+            if short <= 0.0 || dist(one.edge(x).0, one.edge(one.own[end]).0) < 10.0 * self.tol {
+                continue;
+            }
+            let Some(p) = one.onto(x, end, i, two) else { continue };
+            run[q].free.as_mut().unwrap().t[end] = x;
+            let mut s = run[w].clone();
+            (s.part, s.v, s.free, s.mitre, s.fade) = (true, [v; 2], Some(Box::new(p)), [false; 2], None);
+            return Ok(Some((s, end == 1)));
+        }
+        Ok(None)
     }
 
     /// The surfaces of the segments of this kind, those at open ends up to the face there.
@@ -1037,15 +1192,15 @@ pub(crate) fn traced(s: [&Surface; 2], c: &Curve, t: [f64; 2], near: &dyn Fn(f64
             |p| sw::hom(p.0, 1.0),
         )
     };
-    // The faces may end where the edge does: past its ends by the parabola of three points before.
+    // The faces may end where the edge does: past its ends by the cubic of four points before.
     let on = |x: f64| {
         let end = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { return inner(x) };
         let e = x - end;
-        let (a, b, c) = (inner(end), inner(end - e), inner(end - 2.0 * e));
-        [0, 1, 2, 3].map(|i| 3.0 * a[i] - 3.0 * b[i] + c[i])
+        let (a, b, c, d) = (inner(end), inner(end - e), inner(end - 2.0 * e), inner(end - 3.0 * e));
+        [0, 1, 2, 3].map(|i| 4.0 * a[i] - 6.0 * b[i] + 4.0 * c[i] - d[i])
     };
-    let (p, k) = fit(&[&on], [0.0, 1.0], tol)?;
+    let (p, k) = fit(&[&on], [0.0, 1.0], &[], tol)?;
     let q: Vec<P3> = p[0].iter().map(|x| [x[0], x[1], x[2]]).collect();
-    let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 4 } else { 2 }).collect();
-    Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu))), 0.0, 1.0))
+    let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 6 } else { 3 }).collect();
+    Ok((Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &k, &mu))), 0.0, 1.0))
 }

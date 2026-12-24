@@ -695,7 +695,71 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if std::env::var_os("BZK_SHELL_HOLLOW").is_some() {
         return anew("shell: not by its walls".into());
     }
-    moved(g, open, t, scale).or_else(anew)
+    moved(g, open, t, scale).or_else(anew).or_else(|e| {
+        if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
+            return Err(e);
+        }
+        without_rounds(g, open, t).map_err(|x| {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("without its rounds: {x}");
+            }
+            e
+        })
+    })
+}
+
+/// The shell of a solid whose opened face ends in rounds that the wall swallows: the hollow goes on
+/// straight, as it is without the rounds.
+fn without_rounds(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
+    let ef = edge_faces(g);
+    let beside = |f: usize| g.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|x| x.0)).filter(move |&x| x != f);
+    let swallowed = |f: usize| {
+        let fc = &g.faces[f];
+        let r = match &fc.surf {
+            Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
+            Surface::Torus(_, _, r) => *r,
+            _ => return false,
+        };
+        r <= t && !fc.rev
+    };
+    let mut rounds: Vec<usize> = Vec::new();
+    let mut todo: Vec<usize> = open.iter().flat_map(|&f| beside(f)).collect();
+    while let Some(f) = todo.pop() {
+        if !rounds.contains(&f) && !open.contains(&f) && swallowed(f) {
+            rounds.push(f);
+            todo.extend(beside(f));
+        }
+    }
+    if rounds.is_empty() {
+        return Err("no such rounds".into());
+    }
+    rounds.sort_unstable();
+    // All of them, or those at the opened faces alone where the others hang on something else.
+    let near: Vec<usize> = rounds.iter().copied().filter(|&f| beside(f).any(|x| open.contains(&x))).collect();
+    let r = without(g, open, t, &rounds);
+    if r.is_ok() || near.len() == rounds.len() { r } else { without(g, open, t, &near) }
+}
+
+fn without(g: &GBrep, open: &[usize], t: f64, rounds: &[usize]) -> R<GBrep> {
+    let places = open.iter().map(|&f| (g.faces[f].surf.clone(), g.faces[f].rev)).collect::<Vec<_>>();
+    let h = crate::gedit::remove(g, rounds)?;
+    // The opened faces keep their surfaces.
+    let mut there = Vec::new();
+    for (s, rev) in &places {
+        let Surface::Plane(a) = s else { return Err("an opened face that is not flat".into()) };
+        there.extend((0..h.faces.len()).filter(|&f| matches!(&h.faces[f].surf, Surface::Plane(b) if h.faces[f].rev == *rev && dot(a.z, b.z) > 1.0 - 1e-12 && dot(sub(b.o, a.o), a.z).abs() < 1e-9 * (1.0 + len(a.o)))));
+    }
+    there.sort_unstable();
+    there.dedup();
+    if there.len() != open.len() {
+        return Err("the opened faces are not found again".into());
+    }
+    let s = shell(&h, &there, t)?;
+    let r = crate::gbool::boolean(&s, g, crate::gbool::BoolOp::Common)?;
+    if r.solids.len() != 1 {
+        return Err("shell: the result falls into separate solids".into());
+    }
+    Ok(r)
 }
 
 /// The shell whose hollow has a face, edge and corner for each of the solid's.
