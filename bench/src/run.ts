@@ -5,6 +5,9 @@
  *                   [--out results/x.jsonl] [--reps 5] [--budget 1000] [--timeout 60000] [--resume]
  *
  * --resume keeps the rows already in the output file (of the same build) and runs the rest.
+ * --judged a.jsonl[,b.jsonl] measures times only: the verdict on a case is the last one in these files, for builds
+ * whose results are the same (changed.ts tells). A case without one is judged; so are one that ends differently and
+ * one that failed (the checks may have become more exact since).
  */
 import { Worker } from 'node:worker_threads';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,6 +31,7 @@ const { values: args } = parseArgs({
     timeout: { type: 'string', default: '60000' },
     quiet: { type: 'boolean', default: false },
     resume: { type: 'boolean', default: false },
+    judged: { type: 'string' },
   },
 });
 
@@ -47,6 +51,11 @@ if (args.ids) {
 }
 if (args.source) cases = cases.filter((c) => c.source === args.source);
 if (args.category) cases = cases.filter((c) => c.category === args.category);
+
+type Row = Record<string, unknown> & { id: string; status: string; pass: boolean; unsupported: boolean };
+const judged = new Map<string, Row>();
+for (const f of args.judged?.split(',') ?? [])
+  for (const l of readFileSync(f, 'utf8').split('\n')) if (l) judged.set(JSON.parse(l).id, JSON.parse(l));
 
 const checker = new Checker();
 await checker.init();
@@ -96,6 +105,13 @@ const done = new Set(rows.map((r) => r.id));
 for (const c of cases) {
   if (done.has(c.id)) continue;
   const o = await runOne(c);
+  const known = judged.get(c.id);
+  if (known && known.status === o.status && (known.pass || known.unsupported)) {
+    if (known.unsupported) unsupported++;
+    else pass++;
+    appendFileSync(out, JSON.stringify({ ...known, ms: o.ms ?? null, reps: o.reps ?? 0, refusedMs: o.refusedMs ?? null }) + '\n');
+    continue;
+  }
   const v = checker.check(c, o);
   if (v.unsupported) unsupported++;
   else if (v.pass) pass++;

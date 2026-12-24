@@ -5668,3 +5668,18 @@ under load (each to be run again alone).
 - **Bezier in the browser** (Chromium, bridge from 1eea076): of the 11 tests that failed under load in the last full run (541 of 554 passed), 8 pass one at a time. The other three
   (backup-all:39, items-tree:83, workspace-corrections:11) fail with OCCT in the same place too: a button that is replaced while it is clicked, a file dialog that does not
   come, a layout 17 pixels off. No browser test is left that passes with OCCT and fails with bzk.
+
+### 2026-12-24: 1eea076 against 029176c, and the runner's time-only mode
+
+- Regression over the four development sets (7293 cases): 27 results differ at all, 26 of them right before and after, one
+  wrong before and right now (dev3 2543 fuse-turned-copy). Nothing got worse.
+- dev4 2341 (8 cases counted wrong in older rows) is right with the current build and check: 16 pass, 1 refused, of 17.
+- `run.ts --judged` measures times only and takes over a verdict that was already reached for the same results: passes and
+  refusals only, whatever failed is judged again. The timings run one process at a time, so checking everything again would
+  take hours without telling anything new.
+- Still really different at import: dev2 3911. bzk keeps 19 cylinder pieces with 249.3 area where OCCT has one of 195.7
+  at the same place; volume 6770.94 against 6786.99. Not settled which reading of the file is right.
+- Looked at the 158 kept modelling histories that bzk refuses and OCCT turns into a valid solid. Largest groups: a blend
+  that reaches another edge of a face (14), gaps whose faces do not meet or close (16), a moved face tangent to one that
+  stays (8).
+

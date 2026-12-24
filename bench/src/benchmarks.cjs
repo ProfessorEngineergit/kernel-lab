@@ -14,7 +14,7 @@ const GROUPS = [
   ["Draft (tilt faces)", ["draft"]],
   ["STEP import", ["import"]],
   ["STEP export and import again", ["step"]],
-  ["Mesh for display", ["tessellate"]],
+  ["Mesh for display", ["mesh", "tessellate"]],
   ["Extrude, revolve, loft, sweep", ["extrude", "revolve", "loft", "sweep"]],
 ];
 const known = new Set(GROUPS.flatMap((g) => g[1]));
