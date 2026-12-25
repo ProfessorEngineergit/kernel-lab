@@ -8,7 +8,9 @@ development set (99 fresh ABC models).
 
 ### The Linux machine for measuring (a session of its own)
 It measures, the kernel is worked on in `claude/busy-johnson-gca21j` only. In `bench/`: `bash machine.sh setup`, then
-`bash machine.sh try`. Wait with `measure` until this file says here: **ready to measure: not yet**. FreeCAD and Bezier:
+`bash machine.sh try`, then `bash machine.sh occt` (hours, with nothing else running): OCCT's times do not depend on
+our kernel and stay good. Cases and checks are not changed until then. Wait with `measure`, the kernel's half, until this
+file says here: **ready to measure: not yet**; fetch and run `setup` again first. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
 ### 2026-12-25, evening

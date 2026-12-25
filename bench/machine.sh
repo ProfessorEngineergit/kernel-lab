@@ -2,26 +2,36 @@
 # Clean timings on a machine that does nothing else. From bench/:
 #   bash machine.sh setup     fetch models, build everything (needs network)
 #   bash machine.sh try       a few cases with every driver
-#   bash machine.sh measure   all sets, one case after another; goes on where it stopped
+#   bash machine.sh occt      OCCT's half, which no change of the kernel makes old; goes on where it stopped
+#   bash machine.sh measure   the kernel's half (and what is left of OCCT's): all sets, one case after another; goes on where it stopped
 #   bash machine.sh report    tables from what is measured so far
-# Results go to machine/<date of the commit>-<commit>/ and are not under version control.
+# Results go to machine/<date of the commit>-<commit>/, OCCT's to machine/occt/, and are not under version control.
 set -u
 cd "$(dirname "$0")"
 commit=$(git log -1 --format=%cs-%h)
 out=machine/$commit
-mkdir -p "$out"
+occt=machine/occt
+mkdir -p "$out" $occt
 sets="corpus holdout dev2 dev3 dev4"
 
-about() {
+about() { # directory
   {
     echo "commit $commit"; date -u; uname -sr; lscpu | grep -E "^(Model name|CPU\(s\)|Core|Thread|CPU max)"
     free -g | sed -n 2p; grep -h . /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
     rustc --version; node --version; dpkg-query -W 'libocct-foundation-dev' 2>/dev/null
-  } > "$out/machine.txt"
+  } > "$1/machine.txt"
+}
+
+idle() {
+  local load
+  load=$(cut -d' ' -f1 /proc/loadavg)
+  if awk "BEGIN{exit !($load > 0.5)}"; then echo "load is $load: close other programs, wait a minute, start again"; exit 1; fi
 }
 
 run() { # set driver
-  local file="$out/$1-$2.jsonl"
+  local dir=$out
+  case $2 in occt-*) dir=$occt ;; esac
+  local file="$dir/$1-$2.jsonl"
   [ -e "$file.done" ] && return
   echo "$1 $2 $(date +%T)"
   BENCH_SET=$1 node --expose-gc src/run.ts --resume --driver "$2" --out "$file" > "$file.log" 2>&1 && touch "$file.done"
@@ -35,21 +45,25 @@ case "${1:-}" in
     (cd ../kernel; cargo build --release; cargo build --release --target wasm32-wasip1 --bin bzk-run)
     for s in $sets; do BENCH_SET=$s sh gen-corpus.sh; done ;;
   try)
-    about; cat "$out/machine.txt"
+    about "$out"; cat "$out/machine.txt"
     for d in lab-native occt-native lab-wasm-warm occt-wasm; do
       echo "== $d"; node --expose-gc src/run.ts --driver $d --category fillet --filter 'abc/000000' --out "$out/try-$d.jsonl" | tail -2 | cut -c1-160
     done ;;
+  occt)
+    about $occt; idle
+    for s in $sets; do run $s occt-native; done
+    run corpus occt-wasm; run holdout occt-wasm ;;
   measure)
-    about
-    load=$(cut -d' ' -f1 /proc/loadavg)
-    awk "BEGIN{exit !($load > 0.5)}" && { echo "load is $load: close other programs, wait a minute, start again"; exit 1; }
-    for s in $sets; do run $s lab-native; run $s occt-native; done
-    for d in lab-wasm-warm occt-wasm; do run corpus $d; run holdout $d; done ;;
+    about "$out"; idle
+    for s in $sets; do run $s lab-native; done
+    run corpus lab-wasm-warm; run holdout lab-wasm-warm
+    for s in $sets; do run $s occt-native; done
+    run corpus occt-wasm; run holdout occt-wasm ;;
   report)
     cat "$out/machine.txt"
     for s in $sets; do
-      [ -e "$out/$s-occt-native.jsonl" ] && node src/benchmarks.cjs "$s, native" "$out/$s-lab-native.jsonl" "$out/$s-occt-native.jsonl"
-      [ -e "$out/$s-occt-wasm.jsonl" ] && node src/benchmarks.cjs "$s, WebAssembly" "$out/$s-lab-wasm-warm.jsonl" "$out/$s-occt-wasm.jsonl"
+      [ -e "$occt/$s-occt-native.jsonl" ] && node src/benchmarks.cjs "$s, native" "$out/$s-lab-native.jsonl" "$occt/$s-occt-native.jsonl"
+      [ -e "$occt/$s-occt-wasm.jsonl" ] && node src/benchmarks.cjs "$s, WebAssembly" "$out/$s-lab-wasm-warm.jsonl" "$occt/$s-occt-wasm.jsonl"
     done ;;
-  *) sed -n 2,7p "$0" ;;
+  *) sed -n 2,8p "$0" ;;
 esac
