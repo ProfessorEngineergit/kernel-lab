@@ -32,11 +32,17 @@ pub(crate) fn welded(g: &GBrep, r: GBrep) -> R<GBrep> {
         return Ok(r);
     }
     let mut out = r;
-    let boxes: Vec<(P3, P3)> = out.edges.iter().map(around).collect();
+    // (Only faces with a new edge are looked at.)
+    let fresh = |f: &GFace| f.wires.iter().flatten().any(|u| new[u.0]);
+    let mut boxes = vec![None; out.edges.len()];
+    for u in out.faces.iter().filter(|f| fresh(f)).flat_map(|f| f.wires.iter().flatten()) {
+        boxes[u.0].get_or_insert_with(|| around(&out.edges[u.0]));
+    }
+    let boxes: Vec<(P3, P3)> = boxes.into_iter().map(|b| b.unwrap_or(([0.0; 3], [0.0; 3]))).collect();
     // Edges of no length to speak of join what lies at their ends.
     let tiny: Vec<[usize; 2]> = out.edges.iter().filter(|e| e.v0 != e.v1 && e.curve.is_some() && dist(out.verts[e.v0].p, out.verts[e.v1].p) < TINY && dist(e.curve.as_ref().unwrap().at(0.5 * (e.t0 + e.t1)), out.verts[e.v0].p) < TINY).map(|e| [e.v0, e.v1]).collect();
     let mut found = Vec::new();
-    for f in &out.faces {
+    for f in out.faces.iter().filter(|f| fresh(f)) {
         let us: Vec<usize> = f.wires.iter().flatten().map(|u| u.0).filter(|&e| out.edges[e].curve.is_some()).collect();
         for (i, &a) in us.iter().enumerate() {
             for &b in &us[..i] {
@@ -228,25 +234,53 @@ fn touch(g: &GBrep, a: usize, b: usize, tiny: &[[usize; 2]]) -> R<Vec<[f64; 2]>>
     let to = |t: f64| crate::gbool::near_curve(cb, eb.t0, eb.t1, ca.at(t));
     const N: usize = 32;
     let at = |x: f64| ea.t0 + (ea.t1 - ea.t0) * x / N as f64;
-    let ds: Vec<f64> = (0..=N).map(|k| to(at(k as f64)).0).collect();
-    let l = dist(ca.at(at(0.0)), ca.at(at(1.0))).max(1e-300) * N as f64;
     let ends = |e: &GEdge| [e.v0, e.v1];
     if tiny.iter().any(|t| *t == ends(ea) || *t == ends(eb)) {
         return Ok(Vec::new());
+    }
+    let ps: Vec<P3> = (0..=N).map(|k| ca.at(at(k as f64))).collect();
+    let l = dist(ps[0], ps[1]).max(1e-300) * N as f64;
+    // From one place to the next the distance changes by no more than the way between them: far from
+    // the other edge most places need no look, and count as far.
+    let way = 1.3 * ps.windows(2).map(|p| dist(p[0], p[1])).fold(0.0, f64::max);
+    let mut ds = vec![f64::INFINITY; N + 1];
+    let mut k = 0;
+    while k <= N {
+        ds[k] = crate::gbool::near_curve(cb, eb.t0, eb.t1, ps[k]).0;
+        k += 1 + ((ds[k] - 2.0 * l / N as f64 - NEAR) / way.max(1e-300) - 1.0).clamp(0.0, N as f64) as usize;
     }
     let one = |v: usize, u: usize| v == u || tiny.iter().any(|t| *t == [v, u] || *t == [u, v]);
     let shared: Vec<P3> = ends(ea).into_iter().filter(|&v| ends(eb).iter().any(|&u| one(v, u))).map(|v| g.verts[v].p).collect();
     let by = (1e-2 * l).max(TINY);
     let mut found: Vec<[f64; 2]> = Vec::new();
-    for k in 0..=N {
+    'place: for k in 0..=N {
         if k > 0 && ds[k - 1] < ds[k] || k < N && ds[k + 1] < ds[k] || ds[k] > 2.0 * l / N as f64 + NEAR {
             continue;
+        }
+        // At a common corner the two mostly part at once.
+        if (k == 0 || k == N) && shared.iter().any(|&v| dist(v, ps[k]) < TINY) {
+            let on = if k == 0 { 1.0 } else { -1.0 };
+            let mut x = 0.0066 * N as f64;
+            let mut parts = true;
+            while parts && x < 1.5 {
+                let t = at(k as f64 + on * x);
+                parts = to(t).0 > 0.3 * dist(ca.at(t), ps[k]);
+                x *= 1.4;
+            }
+            if parts {
+                continue;
+            }
         }
         // The least distance next to it, by thirds.
         let (mut lo, mut hi) = ((k as f64 - 1.0).max(0.0), (k as f64 + 1.0).min(N as f64));
         for _ in 0..80 {
             let (p, q) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if to(at(p)).0 <= to(at(q)).0 { hi = q } else { lo = p }
+            let (dp, dq) = (to(at(p)).0, to(at(q)).0);
+            // (Too far for anything in between to touch.)
+            if dp.min(dq) - (hi - lo) * way > NEAR {
+                continue 'place;
+            }
+            if dp <= dq { hi = q } else { lo = p }
         }
         let mut t = at(0.5 * (lo + hi));
         // An end that touches as well as the place next to it is the place: how far along the two are

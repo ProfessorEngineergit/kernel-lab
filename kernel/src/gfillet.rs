@@ -119,11 +119,18 @@ pub(crate) fn gone(g: &GBrep, r: &GBrep, may: &dyn Fn(usize, P3) -> bool) -> Vec
             if kept(c.at(0.5 * (ed.t0 + ed.t1))) {
                 return false;
             }
+            // Most of the others are shorter now: the edge that ends where they do holds them.
+            let pts = [0.31, 0.5, 0.69].map(|x| c.at(ed.t0 + (ed.t1 - ed.t0) * x));
+            let off = |o: &GEdge| 1e-6 + ed.tol + o.tol;
+            let mut left: Vec<P3> = pts.into_iter().filter(|&p| !may(e, p)).collect();
+            if left.is_empty() {
+                return false;
+            }
+            let own = [ed.v0, ed.v1].map(|v| g.verts[v].p);
+            let meets = |o: &GEdge| [o.v0, o.v1].iter().any(|&v| own.iter().any(|&q| dist(r.verts[v].p, q) < off(o)));
+            left.retain(|&p| !r.edges.iter().any(|o| meets(o) && within(o, p, off(o))));
             // (A seam may move, and an edge between two parts of one surface go.)
-            !smooth_edge(g, e) && [0.31, 0.5, 0.69].iter().any(|x| {
-                let p = c.at(ed.t0 + (ed.t1 - ed.t0) * x);
-                !may(e, p) && !r.edges.iter().any(|o| within(o, p, 1e-6 + ed.tol + o.tol))
-            })
+            !left.is_empty() && !smooth_edge(g, e) && left.iter().any(|&p| !r.edges.iter().any(|o| within(o, p, off(o))))
         })
         .collect()
 }

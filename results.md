@@ -6595,3 +6595,23 @@ after the other on a quiet machine 9 of the 13 pass; three (backup-all:39, items
 OCCT too, and the picture test (image:301) comes and goes with either kernel (8 runs each: OCCT 6 passed, bzk 8). No test
 is left that only bzk fails.
 
+### 2026-12-25, night: unseen models with 918d283's successor, and what the new checks cost
+
+Unseen models (1700 cases, aggregate only): 1424 of the 1457 that OCCT solves (before: 1421), 181 of the 243 that it does
+not (174), 40 counted wrong (39), 55 refused (66). One removal that passed before is counted wrong now.
+
+The same run showed blends and pushed faces two to three times slower than before. Partly other work on the machine, but
+side by side the checks of 918d283 (boundaries that touch, edges lost out of reach) doubled a blend's time. Now:
+- the touch search looks only at faces with a new edge, steps over places that are too far by the way between two
+  samples, gives up once nothing in the interval can be near enough, and does not refine at a common corner where the
+  two edges plainly part;
+- the search for lost edges tries the edge that ends at the same corner first.
+
+Ratio to 4c166b9, geometric mean, the same cases in turn, least of three:
+| | with the checks | now |
+|---|---|---|
+| fillet | 1.93 | 1.22 |
+| fillet at inner edges | 1.97 | 1.13 |
+| push a face | 1.72 | 1.08 |
+| remove, shell, boolean | 0.87 to 1.04 | 0.91 to 0.98 |
+
