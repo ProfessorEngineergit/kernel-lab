@@ -796,6 +796,40 @@ impl<'a> Overlay<'a> {
         }
     }
 
+    /// Whether a place where two faces touch lies in both. On an edge of either it has to be a corner
+    /// from the start: noted for another attempt.
+    fn touch_inside(&self, fa: usize, fb: usize, p: P3) -> R<bool> {
+        self.in_both(fa, fb, &mut std::iter::once(Ok(p))).map_err(|e| {
+            let on = [(0, fa), (1, fb)].into_iter().any(|(s, f)| self.nearest_edge(s, f, p, self.eps).is_some_and(|x| x.0 <= self.eps));
+            if !on || crate::budget::env_on!("BZK_NO_TOUCH_ON_EDGE") {
+                return e;
+            }
+            TOUCH.with(|t| t.borrow_mut().push(p));
+            "overlay: faces touch on an edge".into()
+        })
+    }
+
+    /// Corners where faces touch on an edge.
+    fn touched_edges(&mut self) -> R<()> {
+        for p in TOUCH.with(|t| t.borrow().clone()) {
+            for s in 0..2 {
+                for e in 0..self.g[s].edges.len() {
+                    let ed = &self.g[s].edges[e];
+                    let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
+                    if !meets(b, &(p, p), self.eps) {
+                        continue;
+                    }
+                    let (d, t) = near_curve(c, ed.t0, ed.t1, p);
+                    if d <= self.eps {
+                        let v = self.shared(p)?;
+                        self.cut(s, e, t, v);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The edge of face f nearest p: (distance, edge, parameter).
     fn nearest_edge(&self, s: usize, f: usize, p: P3, within: f64) -> Option<(f64, usize, f64)> {
         let mut best: Option<(f64, usize, f64)> = None;
@@ -1337,7 +1371,7 @@ impl<'a> Overlay<'a> {
         for c in cs.iter().filter(|c| !c.closed) {
             for x in [&c.pts[0], &c.pts[c.pts.len() - 1]] {
                 let (na, nb) = (sa.normal(x.1[0], x.1[1]), sb.normal(x.2[0], x.2[1]));
-                if len(cross(na, nb)) < 1e-6 && !cand.iter().any(|&v| dist(self.v[v].p, x.0) <= self.slack(sa, sb, x.0)) && self.in_both(fa, fb, &mut std::iter::once(Ok(x.0)))? {
+                if len(cross(na, nb)) < 1e-6 && !cand.iter().any(|&v| dist(self.v[v].p, x.0) <= self.slack(sa, sb, x.0)) && self.touch_inside(fa, fb, x.0)? {
                     let v = self.shared(x.0)?;
                     cand.push(v);
                 }
@@ -1783,12 +1817,31 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bo
 const NARROW: f64 = 4.0;
 const COARSER: [&str; 6] = ["nearly along each other", "passes close", "nearly on", "nearly in one place", "nearly meet", "not precise enough"];
 
+thread_local! {
+    /// Places where faces touch on an edge, found by the attempts so far.
+    static TOUCH: std::cell::RefCell<Vec<P3>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn attempt(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool, coarser: f64) -> R<Vec<BooleanResult>> {
+    TOUCH.with(|t| t.borrow_mut().clear());
+    loop {
+        let n = TOUCH.with(|t| t.borrow().len());
+        let r = attempt_with(a, b, ops, scale, free, coarser);
+        let m = TOUCH.with(|t| t.borrow().len());
+        if r.is_ok() || m == n || m > 16 {
+            return r;
+        }
+        note(|| format!("once more with a corner where faces touch at {:?}", TOUCH.with(|t| t.borrow().last().copied())));
+    }
+}
+
+fn attempt_with(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool, coarser: f64) -> R<Vec<BooleanResult>> {
     let mut o = Overlay::new(a, b, scale, free, coarser)?;
     o.own_corners();
     o.corners()?;
     o.crossings()?;
     o.crossed_edges()?;
+    o.touched_edges()?;
     o.missed_corners();
     let mut ps = [o.pieces(0)?, o.pieces(1)?];
     o.doubles(&ps);
