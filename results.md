@@ -5744,3 +5744,23 @@ under load (each to be run again alone).
   at a step's foot that reaches the rim's round (65.53833 by formula), and three histories: 25.46.3 and 70.7.2 (OCCT's volume to 1e-9), 60.6.5 (17780.93549 by formula; OCCT has
   17809.23, its cones run past each other).
 - **Regression i1** (7293 cases) against a7cce5c: 50 changed, 49 right before and after. `fillet/too-big` said "not supported" instead of "too big"; fixed.
+
+### 2026-12-25: walls beside a blend, wavy sections, blends beyond a freeform edge
+
+- **Walls beside the edge.** A rib that stands across the strip a blend takes off stopped the blend ("reaches another edge of a face").
+  The body that is taken off is now divided by the walls' surfaces and the pieces under a wall stay (`gfillet_cut/walls.rs`). Checked
+  against volumes worked out by hand (`tests/blend_walls.rs`: a rib up to the far side, a step over a part of the edge, walls on both
+  sides, a rib that overhangs the edge). For ribs that stand askew OCCT returns a valid solid without the rib; ours keeps it.
+- **Sections that waver** (noisy host faces): the fit falls back to 10 and 100 times the tolerance, below 1e-5 of the size, and its error
+  goes into the tolerances of the edges it makes. Without that one result was invalid.
+- **Chamfers beside a neighbour:** the sections start from the neighbour's points carried along with the edge.
+- **Freeform edges:** a blend may go on beyond the end of such an edge as far as the faces do.
+- **Turned solids:** a removal that turned a freeform solid inside out was returned; now refused.
+- **Comparison, 7293 cases (sets 1 to 4):** 6 blends more, none lost, no other verdict changed. Of 470 programs on files of no set that
+  failed or differed, 10 blends more are solved.
+- **Unseen models** (build before this work): 1421 of 1457 cases OCCT solves (1401 before), 174 of 243 it does not, 39 wrong of 1700
+  (37 before), 66 refused (90), 17.3 times as fast as native OCCT in the geometric mean (measured under load). The two more wrong ones are meshes
+  of files that were not read before.
+- **Shells on foreign files that are still refused** (4336, 4470, 4968, 6270, 5781, 8307): OCCT's results there have a negative volume, more
+  material than before or next to nothing hollowed. Only 6942 is a real gap.
+

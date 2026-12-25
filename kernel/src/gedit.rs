@@ -1440,7 +1440,13 @@ pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         }
     };
     // What is left of a thin wall without its outer face is the hollow behind it, inside out.
-    let turned = |r: &GBrep| !crate::budget::env_on!("BZK_NO_TURNED_CHECK") && crate::gmass::volume(r).is_some_and(|v| !(v > 0.0)) && crate::gmass::volume(g).is_some_and(|v| v > 0.0);
+    let signed = |b: &GBrep| {
+        crate::gmass::volume(b).or_else(|| {
+            let (lo, hi) = crate::gprim::bbox(b);
+            crate::gmass::signed_estimate(b, mul(add(lo, hi), 0.5))
+        })
+    };
+    let turned = |r: &GBrep| !crate::budget::env_on!("BZK_NO_TURNED_CHECK") && signed(r).is_some_and(|v| !(v > 0.0)) && signed(g).is_none_or(|v| v > 0.0);
     let e = match remove_plain(g, faces) {
         Ok(r) if turned(&r) => return no("the solid would turn inside out"),
         Ok(r) => return Ok(r),

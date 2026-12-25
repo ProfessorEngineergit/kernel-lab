@@ -135,7 +135,7 @@ fn faces(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usiz
     (out, was)
 }
 
-fn same(a: &Surface, b: &Surface, p: P3, scale: f64) -> bool {
+pub(crate) fn same(a: &Surface, b: &Surface, p: P3, scale: f64) -> bool {
     use Surface::*;
     match (a, b) {
         (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => format!("{a:?}") == format!("{b:?}"),

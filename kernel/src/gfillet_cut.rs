@@ -15,6 +15,7 @@
 //! ordinary case of `gbool/overlay.rs`.
 
 mod narrow;
+mod walls;
 
 use crate::gbool::BoolOp;
 use crate::gbrep::{GBrep, GFace};
@@ -95,7 +96,20 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         }
         // All of them so, or those of which each stands alone and does not go the direct way.
         if let Ok(b) = bodies {
-            return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner));
+            return b.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner)).or_else(|x| {
+                // Fitted to a face narrower than the blend at the edge's middle, which is wider elsewhere.
+                if !walls::on() || !b.iter().any(|b| matches!(b, Body::Ring(_, _, t, _) if t.2.fitted) || matches!(b, Body::Run { wide, .. } if wide.fitted)) {
+                    return Err(x);
+                }
+                note(|| format!("fitted: {x}"));
+                let plain = edges.iter().try_fold(Vec::<Body>::new(), |mut all, &e| {
+                    if !all.iter().any(|b| b.holds(e)) {
+                        all.push(Body::made(g, e, size, fillet, false)?);
+                    }
+                    Ok::<_, String>(all)
+                });
+                plain.and_then(|b| b.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner))).map_err(|y| { note(|| format!("not fitted: {y}")); x })
+            });
         }
         let mut h = g.clone();
         for m in edges.iter().filter_map(|&e| crate::gfillet::mark(g, e)) {
@@ -389,16 +403,18 @@ const CAPS: [u32; 2] = [u32::MAX, u32::MAX - 1];
 const HOST: u32 = u32::MAX - 2;
 /// The tag of the body's other faces.
 const BODY: u32 = u32::MAX - 3;
+/// That of its ends at walls beside the edge.
+const WALL: u32 = u32::MAX - 4;
 
 /// What the blend of an edge takes away (or, at a concave edge, puts on).
 enum Body {
     /// Of a full circle.
-    Ring(GBrep, Vec<usize>, Touch),
+    Ring(GBrep, Vec<usize>, Touch, walls::Walls),
     /// Of a full circle, reaching its axis (the round bottom of a hole, the round end of a pin):
     /// all of it up to the axis, and what is put back of that.
     Tip(GBrep, GBrep, Vec<usize>, Touch),
     /// Of a run of edges that go on smoothly, straight ones and arcs, and the edges it goes over.
-    Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2], wide: Wide },
+    Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2], wide: Wide, walls: walls::Walls },
 }
 
 /// A wall at which a run ends, in place of its solid all of space behind its surface.
@@ -568,11 +584,11 @@ impl Body {
                     }
                 }
                 let far = 1.001 * run.reach.max(size);
-                clear(g, &run.faces, &[&run.edges[..], &wide.far].concat(), inner, &|q| (run.off)(q) < far && run.stops.iter().flatten().all(|s| s.before(q) > 1e-6 * size))?;
+                let mut walls = clear(g, &run.faces, &[&run.edges[..], &wide.far].concat(), inner, &|q| (run.off)(q) < far && run.stops.iter().flatten().all(|s| s.before(q) > 1e-6 * size))?;
                 if let (true, Some(ring)) = (run.closed, whole_ring(&run.pieces, &run.edges, &wide)) {
-                    return ring;
+                    return ring.and_then(|b| b.beside(&mut walls));
                 }
-                Ok(Body::Run { pieces: run.pieces, closed: run.closed, reach: run.reach, edges: run.edges, stops: run.stops, wide })
+                Ok(Body::Run { pieces: run.pieces, closed: run.closed, reach: run.reach, edges: run.edges, stops: run.stops, wide, walls })
             }
         }
     }
@@ -633,17 +649,27 @@ impl Body {
         }
         let far = 1.001 * reach.max(size);
         let h0 = dot(sub(p, ax.o), ax.z);
-        clear(g, &faces, &[&[e][..], &wide.far].concat(), inner, &|q| {
+        let mut walls = clear(g, &faces, &[&[e][..], &wide.far].concat(), inner, &|q| {
             let d = sub(q, ax.o);
             let h = dot(d, ax.z);
             (h - h0).hypot(len(sub(d, mul(ax.z, h))) - r) < far
         })?;
-        turned(&profile, ax, &[e], &wide)
+        turned(&profile, ax, &[e], &wide)?.beside(&mut walls)
+    }
+
+    /// The same with the walls that stand in its way.
+    fn beside(mut self, on: &mut walls::Walls) -> R<Body> {
+        match &mut self {
+            Body::Ring(.., w) | Body::Run { walls: w, .. } => w.append(on),
+            Body::Tip(..) if on.is_empty() => {}
+            Body::Tip(..) => return Err(format!("something stands beside the edge: {}", on[0].0)),
+        }
+        Ok(self)
     }
 
     /// Whether this goes over the edge.
     fn holds(&self, e: usize) -> bool {
-        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, _) | Body::Tip(_, _, edges, _) if edges.contains(&e))
+        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, ..) | Body::Tip(_, _, edges, _) if edges.contains(&e))
     }
 
     /// Cut from the solid, or joined to it; `of` is the solid it was made for, whose edges it names.
@@ -655,9 +681,13 @@ impl Body {
     fn apply_by(&self, g: &GBrep, of: &GBrep, inner: bool, steps: &[f64]) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b, es, t) => {
-                let b = hosted(b.clone(), of, &[&es[..], &t.2.far].concat());
-                let r = if t.2.fitted { crate::gbool::boolean_in_contact(g, &b, op) } else { crate::gbool::boolean(g, &b, op) };
+            Body::Ring(b, es, t, on) => {
+                let mut b = hosted(b.clone(), of, &[&es[..], &t.2.far].concat());
+                if !on.is_empty() {
+                    let (lo, hi) = crate::gprim::bbox(&b);
+                    b = walls::keep(b, of, on, 0.1 * dist(lo, hi))?;
+                }
+                let r = if t.2.fitted || !on.is_empty() { crate::gbool::boolean_in_contact(g, &b, op) } else { crate::gbool::boolean(g, &b, op) };
                 return t.check(covered(r?, inner || t.2.fitted)?);
             }
             Body::Tip(b, left, es, t) => {
@@ -666,7 +696,7 @@ impl Body {
             }
             Body::Run { pieces, closed, reach, stops, .. } => (pieces, *closed, *reach, stops),
         };
-        let Body::Run { edges, wide, .. } = self else { unreachable!() };
+        let Body::Run { edges, wide, walls, .. } = self else { unreachable!() };
         let hosts = [&edges[..], &wide.far].concat();
         // Beyond each end until the body has left the solid (or is all within it): then nothing
         // of its end is left in the result.
@@ -681,8 +711,14 @@ impl Body {
                 }
             }
             let changing = matches!(pieces[..], [Piece::Changing(_)]);
-            let body = hosted(joined(bodies, closed && !changing)?, of, &hosts);
-            let r = match if changing || wide.fitted { crate::gbool::boolean_in_contact(g, &body, op) } else { crate::gbool::boolean(g, &body, op) } {
+            let mut body = hosted(joined(bodies, closed && !changing)?, of, &hosts);
+            if !walls.is_empty() {
+                body = walls::keep(body, of, walls, reach)?;
+            }
+            let r = match if changing || wide.fitted || !walls.is_empty() { crate::gbool::boolean_in_contact(g, &body, op) } else {
+                // (A round face beside the edge: the body lies on it.)
+                crate::gbool::boolean(g, &body, op).or_else(|e| if crate::budget::env_on!("BZK_NO_BENT_CONTACT") { Err(e) } else { crate::gbool::boolean_in_contact(g, &body, op).map_err(|_| e) })
+            } {
                 Ok(r) => r,
                 // An end that comes to lie close to an edge, say: once more with others.
                 Err(e) if !closed && !crate::budget::env_on!("BZK_NO_NEXT_END") => {
@@ -731,16 +767,17 @@ fn covered(mut r: GBrep, all: bool) -> R<GBrep> {
         return Err("the blend leaves its face".into());
     }
     // An end of the body in a flat face of the solid is a part of that face.
-    let ours = |f: usize| [HOST, BODY].contains(&r.faces[f].tag);
-    let flat = |f: usize| matches!(r.faces[f].surf, Surface::Plane(_));
+    // Its end at a wall goes on from the wall.
+    let ours = |f: usize| [HOST, BODY, WALL].contains(&r.faces[f].tag);
+    let flat = |f: usize| matches!(r.faces[f].surf, Surface::Plane(_)) || r.faces[f].tag == WALL;
     if !crate::budget::env_on!("BZK_NO_JOIN_ENDS") && (0..r.faces.len()).any(|f| ours(f) && flat(f)) {
-        let (mut h, was) = crate::gunify::unify_where(&r, &|a, b| flat(a) && flat(b) && ours(a) != ours(b));
+        let (mut h, was) = crate::gunify::unify_where(&r, &|a, b| (flat(a) && flat(b) || r.faces[a].tag == WALL || r.faces[b].tag == WALL) && ours(a) != ours(b));
         for (f, w) in h.faces.iter_mut().zip(&was) {
-            f.tag = w.iter().map(|&k| r.faces[k].tag).find(|t| ![HOST, BODY].contains(t)).unwrap_or(0);
+            f.tag = w.iter().map(|&k| r.faces[k].tag).find(|t| ![HOST, BODY, WALL].contains(t)).unwrap_or(0);
         }
         r = h;
     }
-    r.faces.iter_mut().filter(|f| [HOST, BODY].contains(&f.tag)).for_each(|f| f.tag = 0);
+    r.faces.iter_mut().filter(|f| [HOST, BODY, WALL].contains(&f.tag)).for_each(|f| f.tag = 0);
     Ok(r)
 }
 
@@ -767,7 +804,7 @@ fn turned(p: &Profile, ax: &Ax, edges: &[usize], wide: &Wide) -> R<Body> {
     let mut sides = p.loops[0].clone();
     let Some((a, b)) = ends(&sides[0]) else { return Err("no section".into()) };
     if a[0] != 0.0 && b[0] != 0.0 {
-        return Ok(Body::Ring(all(sides)?, edges.to_vec(), touch));
+        return Ok(Body::Ring(all(sides)?, edges.to_vec(), touch, Vec::new()));
     }
     if a[0] != 0.0 {
         sides = vec![back(&sides[0]), back(&sides[2]), back(&sides[1])];
@@ -860,12 +897,17 @@ fn joined(bodies: Vec<GBrep>, closed: bool) -> R<GBrep> {
     crate::gfillet::compact(&mut g);
     let size = { let (lo, hi) = crate::gprim::bbox(&g); dist(lo, hi) };
     crate::gbool::assemble(&mut g, 1e-3 * size)?;
-    let v = crate::gmass::volume(&g).or_else(|| { let (lo, hi) = crate::gprim::bbox(&g); crate::gmass::volume_estimate(&g, mul(add(lo, hi), 0.5)) });
+    let v = measure(&g);
     if g.solids.len() != 1 || v.is_none_or(|v| v <= 0.0) {
         note(|| format!("{n} pieces: {} solids, volume {v:?}", g.solids.len()));
         return Err("pieces that do not close".into());
     }
     Ok(g)
+}
+
+/// The volume, or nearly.
+fn measure(g: &GBrep) -> Option<f64> {
+    crate::gmass::volume(g).or_else(|| { let (lo, hi) = crate::gprim::bbox(g); crate::gmass::volume_estimate(g, mul(add(lo, hi), 0.5)) })
 }
 
 /// The corner that a blend takes from the section, between the contacts a and b and the edge c;
@@ -879,17 +921,23 @@ pub(crate) fn corner(a: P2, mid: Option<P2>, b: P2, c: P2, sides: [Option<P2>; 2
     vec![seg(a, mid, b), seg(b, sides[1], c), seg(c, sides[0], a)]
 }
 
-/// What stands on the faces as far as the body reaches (`near`) would lose its footing.
-fn clear(g: &GBrep, faces: &[usize], edges: &[usize], inner: bool, near: &dyn Fn(P3) -> bool) -> R<()> {
+/// What stands on the faces as far as the body reaches (`near`) would lose its footing, unless they are walls
+/// at which the body can end: these.
+fn clear(g: &GBrep, faces: &[usize], edges: &[usize], inner: bool, near: &dyn Fn(P3) -> bool) -> R<walls::Walls> {
+    let mut at = Vec::new();
     for &f in faces {
         for &(o, _) in g.faces[f].wires.iter().flatten().filter(|u| !edges.contains(&u.0)) {
             let od = &g.edges[o];
             let Some(c) = &od.curve else { continue };
             if (0..=64).any(|k| near(c.at(od.t0 + (od.t1 - od.t0) * k as f64 / 64.0))) && crate::gfillet::inner_edge(g, o) != Some(inner) && !(inner && crate::gfillet::smooth_edge(g, o)) {
                 note(|| format!("edge {o} beside: {} from {:?} to {:?}, concave {:?}, at an end {}", crate::gfillet_chain::kind_c(c), c.at(od.t0), c.at(od.t1), crate::gfillet::inner_edge(g, o), edges.iter().any(|&e| [g.edges[e].v0, g.edges[e].v1].iter().any(|v| *v == od.v0 || *v == od.v1))));
+                if let (false, Some(w)) = (inner, walls::wall(g, f, o)) {
+                    at.push(w);
+                    continue;
+                }
                 return Err(format!("something stands beside the edge: {o}"));
             }
         }
     }
-    Ok(())
+    Ok(at)
 }

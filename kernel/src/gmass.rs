@@ -277,14 +277,19 @@ pub fn volume(g: &GBrep) -> Option<f64> {
 /// the origin o, on each face by Green's theorem over its trims, with the inner integral by
 /// quadrature. None where the terms cancel too far for that accuracy.
 pub(crate) fn volume_estimate(g: &GBrep, o: P3) -> Option<f64> {
+    signed_estimate(g, o).map(f64::abs)
+}
+
+/// The same, less than nothing where the faces look inwards.
+pub(crate) fn signed_estimate(g: &GBrep, o: P3) -> Option<f64> {
     let (mut sum, mut abs) = (0.0, 0.0);
     for fi in 0..g.faces.len() {
         let t = rough_term(g, fi, o)?;
         sum += t;
         abs += t.abs();
     }
-    let v = sum.abs() / 3.0;
-    (v.is_finite() && v > 0.03 * abs / 3.0).then_some(v)
+    let v = sum / 3.0;
+    (v.is_finite() && v.abs() > 0.03 * abs / 3.0).then_some(v)
 }
 
 fn rough_term(g: &GBrep, fi: usize, o: P3) -> Option<f64> {

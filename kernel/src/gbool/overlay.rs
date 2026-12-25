@@ -508,11 +508,30 @@ impl<'a> Overlay<'a> {
             let m = 1e-3 * scale;
             g[s].edges.iter().enumerate().fold(0.0f64, |t, (e, ed)| {
                 let hit = ebox[s][e].as_ref().is_none_or(|x| fbox[1 - s].iter().any(|y| meets(x, y, m)));
-                if hit { t.max(ed.tol).max(g[s].verts[ed.v0].tol).max(g[s].verts[ed.v1].tol) } else { t }
+                if !hit {
+                    return t;
+                }
+                // Of its ends those the other solid may reach.
+                let ends = [ed.v0, ed.v1].into_iter().map(|v| &g[s].verts[v]).filter(|v| {
+                    let at = (v.p.map(|x| x - v.tol), v.p.map(|x| x + v.tol));
+                    crate::budget::env_on!("BZK_NO_LOCAL_ENDS") || fbox[1 - s].iter().any(|y| meets(&at, y, m))
+                });
+                ends.fold(t.max(ed.tol), |t, v| t.max(v.tol))
             })
         };
         let tol = if crate::budget::env_on!("BZK_NO_LOCAL_TOL") { all(0).max(all(1)) } else { near(0).max(near(1)) };
         note(|| format!("accuracy {:e} (of everything {:e}), size {scale:e}", tol, all(0).max(all(1))));
+        note(|| {
+            let mut w = Vec::new();
+            for s in 0..2 {
+                for (e, ed) in g[s].edges.iter().enumerate() {
+                    if ed.tol.max(g[s].verts[ed.v0].tol).max(g[s].verts[ed.v1].tol) >= 0.5 * tol && ebox[s][e].as_ref().is_none_or(|x| fbox[1 - s].iter().any(|y| meets(x, y, 1e-3 * scale))) {
+                        w.push(format!("solid {s} edge {e} {} {:?} to {:?}: {:e}, ends {:e} {:e}", ed.curve.as_ref().map_or("none", crate::gfillet_chain::kind_c), g[s].verts[ed.v0].p, g[s].verts[ed.v1].p, ed.tol, g[s].verts[ed.v0].tol, g[s].verts[ed.v1].tol));
+                    }
+                }
+            }
+            format!("the least precise there: {}", w.join("; "))
+        });
         let eps = (2e-7f64).max(1e-9 * scale).max(1.5 * tol);
         if eps > 1e-6 * scale {
             return Err("overlay: the solids are not precise enough".into());

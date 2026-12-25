@@ -28,7 +28,9 @@ fn walls(g: &GBrep, live: &[bool], run: &[Seg], s: &Seg, end: usize) -> R<Vec<St
         let us: Vec<usize> = uses_of(g, x).iter().map(|u| u.0).collect();
         let [a, b] = us[..] else { continue };
         for (f, w) in [(a, b), (b, a)] {
-            if s.f.contains(&f) && !s.f.contains(&w) && !at.contains(&w) {
+            // The underside of what overhangs the edge lies in the face beside it and stops nothing.
+            let under = || matches!((&g.faces[w].surf, s.f.iter().filter(|x| **x != f).map(|&x| &g.faces[x].surf).next()), (Surface::Plane(a), Some(Surface::Plane(b))) if len(cross(a.z, b.z)) < 1e-9 && dot(sub(a.o, b.o), b.z).abs() < 1e-7);
+            if s.f.contains(&f) && !s.f.contains(&w) && !at.contains(&w) && !(under() && !crate::budget::env_on!("BZK_NO_OVERHANG")) {
                 at.push(w);
             }
         }

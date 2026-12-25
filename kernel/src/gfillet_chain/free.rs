@@ -451,6 +451,12 @@ impl Free {
             Some((s, _)) => meeting(s, o, d, near.uv, eps)?,
             None => o,
         };
+        // From where the neighbour's points are when they go along with the edge: the way between two
+        // sections may be long against the size.
+        if !crate::budget::env_on!("BZK_NO_CARRY_CUT") {
+            let by = sub(o, near.c);
+            b.p = b.p.map(|p| add(p, by));
+        }
         for i in 0..2 {
             let mut done = false;
             for k in 0..40 {
@@ -684,7 +690,21 @@ impl Free {
             sw::hom(madd(b.m, s, 0.5 / (w * w)), w)
         };
         let knots: Vec<f64> = self.rim.iter().flat_map(|r| &r.1).map(|&x| if self.fwd { x } else { -x }).collect();
-        let (p, k) = if self.fillet { fit(&[&ca, &cm, &cb], t, &knots, tol)? } else { fit(&[&ca, &cb], t, &knots, tol)? };
+        let fitted = |tol: f64| if self.fillet { fit(&[&ca, &cm, &cb], t, &knots, tol) } else { fit(&[&ca, &cb], t, &knots, tol) };
+        // Wavy faces and edges (within what their file means by the same place) keep the sections from
+        // settling to the last digit: as near as such a model's own edges lie to their faces, then.
+        let mut r = fitted(tol);
+        let mut off = 0.0;
+        for more in [10.0, 100.0] {
+            if r.is_err() && !crate::budget::env_on!("BZK_NO_WAVY_FIT") && more * tol < 1e-5 * self.scale.max(1.0) {
+                r = fitted(more * tol);
+                off = more * tol;
+                if dbg_on() {
+                    eprintln!("  a wavy section, to {:e}: {}", more * tol, r.is_ok());
+                }
+            }
+        }
+        let (p, k) = r?;
         if self.fillet && p[1].iter().any(|x| !(x[3] > 0.2)) {
             return Err("blend: the faces at a curved edge nearly fold back".into());
         }
@@ -703,7 +723,7 @@ impl Free {
         let lines = [line(&p[0]), line(&p[deg])];
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
         let mid = [self.at(self.t[0]).ok_or(none)?.m, self.at(self.t[1]).ok_or(none)?.m].map(|c| self.fillet.then_some(c));
-        Ok(Sweep { lines, t, lt, cut, surf, rev, ends, mid })
+        Ok(Sweep { lines, t, lt, cut, surf, rev, ends, mid, off })
     }
 
     /// How far the contacts lie from the edge at most.
@@ -721,6 +741,12 @@ impl Free {
         if self.fade.is_some() || self.taper.is_some() || (0..2).any(|k| on[k].is_some() && self.t[k] != self.own[k]) {
             return Err(bad.into());
         }
+        let said = |w: &str| {
+            if dbg_on() {
+                eprintln!("  beyond the edge by {on:?}: {w}");
+            }
+            bad.to_string()
+        };
         let mut b = Free { grid: self.grid.clone(), seen: RefCell::new(HashMap::new()), ..self.clone() };
         let h = (self.own[1] - self.own[0]) / STEPS as f64;
         for k in 0..2 {
@@ -729,14 +755,30 @@ impl Free {
             let by = on / len(self.guide.d1(self.turned(if self.fwd { x } else { -x })).1);
             let n = (by / h).ceil() as usize;
             if n > 20 * STEPS {
-                return Err(bad.into());
+                return Err(said("too far"));
             }
             let to = if k == 0 { x - by } else { x + by };
-            if let Curve::Nurbs(c) = &self.guide {
+            let at = if self.fwd { to } else { -to };
+            // The guide only says how the sections are counted (the faces hold the edge itself): it
+            // may go on as far as they do.
+            for _ in 0..12 {
+                let more = match &b.guide {
+                    Curve::Nurbs(c) => { let (lo, hi) = c.kn.domain(); self.turned(at) == at && !(lo..=hi).contains(&at) }
+                    _ => false,
+                };
+                if !more {
+                    break;
+                }
+                if crate::budget::env_on!("BZK_NO_LONG_GUIDE") {
+                    return Err(said("the edge ends"));
+                }
+                b.rim.get_or_insert_with(|| (Box::new(self.s.clone()), Vec::new()));
+                b.guide = crate::gextend::curve(&b.guide, on);
+            }
+            if let Curve::Nurbs(c) = &b.guide {
                 let (lo, hi) = c.kn.domain();
-                let at = if self.fwd { to } else { -to };
                 if self.turned(at) == at && !(lo..=hi).contains(&at) {
-                    return Err(bad.into());
+                    return Err(said("the edge does not go on so far"));
                 }
             }
             if k == 0 {
@@ -745,7 +787,7 @@ impl Free {
             for _ in 0..n {
                 let (y, last) = b.grid[b.grid.len() - 1];
                 let y = if k == 0 { y - h } else { y + h };
-                let q = b.ball(y, &last).ok_or(bad)?;
+                let q = b.ball(y, &last).ok_or_else(|| said("no ball there"))?;
                 if k == 0 { b.advances_from(y, y + h, [&q, &last])? } else { b.advances_from(y - h, y, [&last, &q])? }
                 b.grid.push((y, q));
             }
@@ -945,6 +987,9 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], at: &[f64], tol: f64) -> R<(
                     let w = g(x[k] + h * s);
                     let e = len([0, 1, 2].map(|i| a[i] / a[3] - w[i] / w[3])).max((a[3] - w[3]).abs());
                     if !e.is_finite() {
+                        if dbg_on() {
+                            eprintln!("  no value near {} in {t:?}, {n} knots", x[k] + h * s);
+                        }
                         return Err("blend: the changing section does not converge".into());
                     }
                     open[k] |= e > tol;

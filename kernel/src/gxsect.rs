@@ -2666,6 +2666,16 @@ fn one_sided_in(cp: &Copl, g: &GBrep, o: usize, f: usize, k: usize, tau: f64, cd
             Surface::Cyl(a, _) | Surface::Cone(a, _, _) => len(cross(a.z, n)) < 1e-9,
             _ => false,
         };
+    // Nothing of the surface comes into the box.
+    let elsewhere = || {
+        near.as_ref().is_some_and(|b| matches!(fc.surf, Surface::Torus(..) | Surface::Sphere(..)) && !crate::budget::env_on!("BZK_NO_ELSEWHERE") && {
+            let c = mul(add(b.0, b.1), 0.5);
+            crate::gshell::sdist(&fc.surf, c).is_some_and(|d| d.abs() > 0.5 * dist(b.0, b.1) + ctol0)
+        })
+    };
+    if !ok_surf && elsewhere() {
+        return Some(true);
+    }
     if !ok_surf {
         if crate::budget::debug_on() {
             eprintln!("contact plane face: {:?} solid {o} face {f} near {near:?} plane {po:?} {n:?}", std::mem::discriminant(&fc.surf));

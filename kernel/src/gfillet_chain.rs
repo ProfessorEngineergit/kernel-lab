@@ -697,8 +697,13 @@ impl Ctx {
                 s.sweep = Some(Box::new(w));
                 return Ok(s);
             }
-            let w = if self.fillet { h.fillet(pa, pb, tan, self.size, 0.1 * self.tol, [None, None])? } else { h.chamfer_edge(pa, pb, tan, self.size, 0.1 * self.tol, None, None)? };
-            s.sweep = Some(Box::new(w));
+            let w = if self.fillet { h.fillet(pa, pb, tan, self.size, 0.1 * self.tol, [None, None]) } else { h.chamfer_edge(pa, pb, tan, self.size, 0.1 * self.tol, None, None) };
+            match w {
+                Ok(w) => s.sweep = Some(Box::new(w)),
+                // At a flat angle the closed form's sections run off; the ball itself is found.
+                Err(e) if self.legs.is_some() || !free::on() || crate::budget::env_on!("BZK_NO_OBLIQUE_FREE") => return Err(e),
+                Err(_) => s.bent = true,
+            }
         }
         Ok(s)
     }
@@ -1760,7 +1765,8 @@ impl Ctx {
                 return Err("blend: more edges at a joint than its faces".into());
             }
             let e = self.edge(section, nv[0], nv[1]);
-            self.g.edges[e].tol = self.tol.max(1.5 * gap);
+            let off = [s, q].iter().filter_map(|s| s.sweep.as_ref()).map(|w| w.off).fold(0.0, f64::max);
+            self.g.edges[e].tol = self.tol.max(1.5 * gap).max(2.0 * off);
             let mut own = [[s.span[1]; 2], [q.span[0]; 2]].map(|a| Cap { v: nv, a, cuts: vec![(e, true)], side: side.clone(), skip: Vec::new() });
             if let Some((m, c)) = tight.and_then(|m| creases[m].as_ref().map(|c| (m, c))) {
                 // The contact lines on the flat face end where they meet; the neighbour's blend goes
@@ -1897,7 +1903,7 @@ impl Ctx {
                     return Err("blend: a contact line leaves its face".into());
                 }
                 let e = lines[k][i];
-                self.g.edges[e] = GEdge { curve: Some(c), t0, t1, v0: c0.v[i], v1: c1.v[i], tol: self.tol.max(1.5 * dev), pcs };
+                self.g.edges[e] = GEdge { curve: Some(c), t0, t1, v0: c0.v[i], v1: c1.v[i], tol: self.tol.max(1.5 * dev).max(s.sweep.as_ref().map_or(0.0, |w| 2.0 * w.off)), pcs };
             }
         }
         for [f, a, b] in parted {

@@ -16,11 +16,11 @@ const WALL: u32 = u32::MAX;
 
 /// A neighbour's surface: a point on it, the normal out of the solid there, whether the edge to the gap is
 /// convex, concave or (None) smooth.
-struct Side<'a> {
-    surf: &'a Surface,
-    p: P3,
-    n: P3,
-    convex: Option<bool>,
+pub(crate) struct Side<'a> {
+    pub(crate) surf: &'a Surface,
+    pub(crate) p: P3,
+    pub(crate) n: P3,
+    pub(crate) convex: Option<bool>,
 }
 
 fn sides<'a>(g: &'a GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize]) -> R<Vec<Side<'a>>> {
@@ -45,7 +45,7 @@ fn sides<'a>(g: &'a GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize]) -> R<Vec<
 }
 
 /// Cuts the cell down to one side of a surface: behind it, where the solid is, or in front.
-fn cut_to(cell: &GBrep, s: &Side, behind: bool, c: P3, reach: f64) -> R<GBrep> {
+pub(crate) fn cut_to(cell: &GBrep, s: &Side, behind: bool, c: P3, reach: f64) -> R<GBrep> {
     let away = |ax: &Ax| {
         let d = sub(s.p, ax.o);
         let out = sub(d, mul(ax.z, dot(d, ax.z)));
@@ -91,6 +91,11 @@ fn cut_to(cell: &GBrep, s: &Side, behind: bool, c: P3, reach: f64) -> R<GBrep> {
         _ => return Err("face edit: a gap beside a face of this kind".into()),
     };
     boolean_in_contact(cell, &tool, if within == behind { BoolOp::Common } else { BoolOp::Cut })
+}
+
+/// Its solids, each alone.
+pub(crate) fn pieces(g: &GBrep) -> Vec<GBrep> {
+    (0..g.solids.len()).map(|s| alone(g, s)).collect()
 }
 
 /// One solid of several.
