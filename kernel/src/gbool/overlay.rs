@@ -496,6 +496,35 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
     Ok(false)
 }
 
+/// Whether a spline surface keeps to one side of a plane by its poles, and reaches it at its own
+/// border at most: a point of it is a mean of the poles of its spans, so it lies in the plane only
+/// where all of them do.
+fn beside_plane(n: &NurbsS, p: &Ax, eps: f64) -> bool {
+    if crate::budget::env_on!("BZK_NO_BESIDE") || n.pw.iter().any(|q| q[3] <= 0.0) {
+        return false;
+    }
+    let d: Vec<f64> = n.pw.iter().map(|q| dot(sub(mul([q[0], q[1], q[2]], 1.0 / q[3]), p.o), p.z)).collect();
+    if !(d.iter().all(|x| *x >= -eps) || d.iter().all(|x| *x <= eps)) {
+        return false;
+    }
+    // The poles that count within each span and at each knot between two.
+    let runs = |k: &Knots| -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for i in k.deg..k.n() {
+            if k.k[i + 1] > k.k[i] {
+                if let Some(&(_, b)) = out.last() {
+                    out.push((i - k.deg, b));
+                }
+                out.push((i - k.deg, i));
+            }
+        }
+        out
+    };
+    let nv = n.kv.n();
+    let vs = runs(&n.kv);
+    runs(&n.ku).iter().all(|&(a, b)| vs.iter().all(|&(e, f)| (a..=b).any(|i| (e..=f).any(|j| d[i * nv + j].abs() > eps))))
+}
+
 /// Whether a freeform face meets an elementary surface along one of its own edges only, as a blend or a
 /// chamfer does the face it starts from: nothing new comes of the two there.
 fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
@@ -503,6 +532,9 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
     let Surface::Nurbs(n) = sf else { return false };
     if crate::gxsect::implicit(s, [0.0; 3]).is_none() || crate::budget::env_on!("BZK_NO_TOUCH_ALONG") {
         return false;
+    }
+    if matches!(s, Surface::Plane(p) if beside_plane(n, p, eps)) {
+        return true;
     }
     let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or(f64::INFINITY);
     // Edges along sides of the surface (first and last u, first and last v), on the other one.
@@ -2327,4 +2359,15 @@ pub(crate) fn split_touching_edges(g: &mut GBrep) -> R<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_patch_beside_a_plane() {
+    // A quarter bowl whose first two rows of poles lie in the plane z = 0.
+    let flat = |z: [f64; 4]| NurbsS::new(Knots::from_mults(3, &[0.0, 1.0], &[4, 4]), Knots::from_mults(1, &[0.0, 1.0], &[2, 2]), z.iter().enumerate().flat_map(|(i, &z)| [0.0, 1.0].map(|y| [i as f64, y, z, 1.0])).collect(), false, 1e-7);
+    let p = Ax { o: [0.0; 3], z: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] };
+    assert!(beside_plane(&flat([0.0, 0.0, 1.0, 2.0]), &p, 1e-7));
+    assert!(beside_plane(&flat([0.5, 0.0, 0.0, 2.0]), &p, 1e-7));
+    assert!(!beside_plane(&flat([0.0, 0.0, 0.0, 0.0]), &p, 1e-7));
+    assert!(!beside_plane(&flat([0.0, 0.0, 1.0, -1.0]), &p, 1e-7));
 }
