@@ -9,6 +9,53 @@ use crate::geom::*;
 
 /// The solid with what was made on its flat faces `on` joined to it.
 pub fn joined(g: &GBrep, on: &[usize], made: &GBrep) -> Result<GBrep, String> {
+    joined_from(g, on, made).map(|x| x.0)
+}
+
+/// Two solids that touch in flat faces of the same outline as one, and for every face the solid (0 or 1) and
+/// the face it comes from: where a boolean cannot tell walls apart that go on in each other.
+pub(crate) fn sewn(a: &GBrep, b: &GBrep) -> Option<(GBrep, Vec<(usize, usize)>)> {
+    if a.solids.len() != 1 || b.solids.len() != 1 {
+        return None;
+    }
+    let flat = |g: &GBrep| -> Vec<(usize, P3, P3, usize)> {
+        let outer = &g.shells[g.solids[0][0]];
+        let of = |&f: &usize| {
+            let Surface::Plane(x) = &g.faces[f].surf else { return None };
+            Some((f, x.o, if g.faces[f].rev { mul(x.z, -1.0) } else { x.z }, g.faces[f].wires.len()))
+        };
+        outer.iter().filter_map(of).collect()
+    };
+    let (pa, pb) = (flat(a), flat(b));
+    let on: Vec<usize> = pa
+        .iter()
+        .filter(|(f, o, z, n)| {
+            let rim = |g: &GBrep, f: usize| -> Vec<P3> { g.faces[f].wires.iter().flatten().map(|u| g.verts[g.edges[u.0].v0].p).collect() };
+            pb.iter().any(|(k, p, w, m)| {
+                // One corner in common is enough to look closer: `joined` compares the outlines.
+                n == m && dot(*w, *z) < -1.0 + 1e-12 && dot(sub(*p, *o), *z).abs() < TOL && {
+                    let theirs = rim(b, *k);
+                    rim(a, *f).iter().any(|x| theirs.iter().any(|y| dist(*x, *y) < TOL))
+                }
+            })
+        })
+        .map(|x| x.0)
+        .collect();
+    if on.is_empty() {
+        return None;
+    }
+    match joined_from(a, &on, b) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            if crate::budget::debug_on() {
+                eprintln!("sewn: {e}");
+            }
+            None
+        }
+    }
+}
+
+fn joined_from(g: &GBrep, on: &[usize], made: &GBrep) -> Result<(GBrep, Vec<(usize, usize)>), String> {
     let e = |s: &str| format!("join: {s}; fuse the two instead");
     if made.solids.len() != 1 {
         return Err(e("what is joined is not one solid"));
@@ -58,8 +105,9 @@ pub fn joined(g: &GBrep, on: &[usize], made: &GBrep) -> Result<GBrep, String> {
     (b.shells, b.solids) = (shells, own);
     let which: Vec<usize> = (0..b.solids.len()).collect();
     let (h, from, _) = solids_from(&b, &which);
-    let h = crate::gunify::unify_where(&h, &|a, b| (from[a] < nf) != (from[b] < nf)).0;
-    finish(h, Expect { volume: None, apart: false, off: OFF }).map_err(|s| e(&s))
+    let (h, was) = crate::gunify::unify_where(&h, &|a, b| (from[a] < nf) != (from[b] < nf));
+    let of = was.iter().map(|w| from[w[0]]).map(|f| if f < nf { (0, f) } else { (1, f - nf) }).collect();
+    Ok((finish(h, Expect { volume: None, apart: false, off: OFF }).map_err(|s| e(&s))?, of))
 }
 
 /// Makes the edges round face c (of the one solid) those round face f (of the other). False, and

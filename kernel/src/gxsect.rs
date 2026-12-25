@@ -2365,6 +2365,11 @@ fn parted(cp: &Copl, solids: [&GBrep; 2], tau: f64, margin: f64, cdefl: f64, dde
                     if w < 1e-9 { h(a.o) + r2 < -tol || h(a.o) + r2 < tol && lies() } else { away(add(a.o, add(mul(across, r1 / w), mul(out, *r2)))) }
                 }
                 Surface::Nurbs(n) => n.pw.iter().all(|q| q[3] > 0.0 && h([q[0] / q[3], q[1] / q[3], q[2] / q[3]]) < tol),
+                // Its straight lines all end on its boundary; where they run along the plane, one may touch it.
+                Surface::Extrusion(c, d) if !crate::budget::env_on!("BZK_NO_PARTED_EXTRUSION") => {
+                    let below = |c: &Curve| matches!(c, Curve::Nurbs(n) if n.pw.iter().all(|q| q[3] > 0.0 && h([q[0] / q[3], q[1] / q[3], q[2] / q[3]]) < -tol));
+                    dot(*d, out).abs() > 1e-9 * len(*d) || lies() || below(c)
+                }
                 _ => false,
             };
             if !clear && crate::budget::debug_on() {

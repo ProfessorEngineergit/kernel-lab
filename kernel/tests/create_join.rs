@@ -93,3 +93,25 @@ fn refused_with_a_reason() {
     let hook = sweep_with(&own, &[Seg3::Line { a: [0.0, 0.0, 5.0], b: [0.0, 0.0, 10.0] }, Seg3::Arc { a: [0.0, 0.0, 10.0], m: [12.0, 0.0, 22.0], b: [24.0, 0.0, 10.0] }, Seg3::Line { a: [24.0, 0.0, 10.0], b: [24.0, 0.0, 2.0] }, Seg3::Arc { a: [24.0, 0.0, 2.0], m: [15.0, 0.0, -7.0], b: [6.0, 0.0, 2.0] }], &SweepOptions::default()).unwrap();
     no(f, &hook, "crosses");
 }
+
+/// A plain fuse of what starts smoothly at a face, and of a handle that comes back to the solid.
+#[test]
+fn fused_where_the_walls_go_on() {
+    let fused = |a: &GBrep, b: &GBrep| bzk::gbool::boolean_with_origins(a, b, bzk::gbool::BoolOp::Fuse).unwrap();
+    let block = extrude(&flat(0.0, vec![rect(8.0, 5.0)]), 5.0).unwrap();
+    for top in [rect(5.0, 5.0), rect(5.0, 3.0), circle(4.0)] {
+        let secs = [LoftSection::Profile(&flat(5.0, vec![rect(8.0, 5.0)])), LoftSection::Profile(&flat(15.0, vec![top]))];
+        let made = loft_with(&secs, &LoftOptions { start: LoftEnd::Square(1.0), ..Default::default() }).unwrap();
+        for (a, b) in [(&block, &made), (&made, &block)] {
+            let (one, from) = fused(a, b);
+            near(volume(&one), 800.0 + volume(&made), 1e-10);
+            assert_eq!((one.solids.len(), one.shells.len(), from.len()), (1, 1, one.faces.len()));
+        }
+    }
+    let u = extrude(&flat(0.0, vec![poly(&[[-20.0, 0.0], [20.0, 0.0], [20.0, 20.0], [10.0, 20.0], [10.0, 8.0], [-10.0, 8.0], [-10.0, 20.0], [-20.0, 20.0]])]), 10.0).unwrap();
+    let own = Profile { o: [-15.0, 20.0, 5.0], n: Y, x: X, loops: vec![rect(5.0, 5.0)] };
+    let arch = vec![Seg3::Arc { a: [-15.0, 20.0, 5.0], m: [0.0, 35.0, 5.0], b: [15.0, 20.0, 5.0] }];
+    let (one, from) = fused(&u, &sweep_with(&own, &arch, &SweepOptions::default()).unwrap());
+    near(volume(&one), 5600.0 + 1500.0 * PI, 1e-10);
+    assert_eq!((one.solids.len(), euler(&one), from.len()), (1, 0, one.faces.len()));
+}

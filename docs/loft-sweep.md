@@ -133,10 +133,9 @@ clean: the collapsed edge is what it stumbles over.
 - fillet and chamfer (r = 1) of a rim edge: all valid. On a joined solid: fillets of edges beside the seam and
   shells valid. The seam itself: valid between planes; refused where a box goes on in a loft to a circle ("a run ends
   in a rounded corner"), and rightly where the loft is tangent ("the edge is not convex").
-- **fuse** of a loft that starts tangent or square with the solid it starts from: 20 of 75 random ones refused,
-  "degenerate mesh contact": the walls go on in each other and the caps coincide. Simplest: a box 16 x 10 x 5 and
-  a loft square from its top to a square 10 x 10 (the walls y = -5 and 5 coincide; refused after 4 s).
-  `joinAt` does all of these; the app should use it for a loft or sweep that starts at a face.
+- **fuse** of a loft that starts tangent or square with the solid it starts from: the walls go on in each other and
+  the caps coincide. Where one plane parts the two solids the exact boolean does it (0.2 to 0.5 ms); where it does not
+  (a handle that comes back to the solid) the fuse sews the two together like `joinAt`, at the end of its ways (15 ms).
 
 ## Beside OCCT 7.6
 

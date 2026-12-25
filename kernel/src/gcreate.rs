@@ -32,6 +32,7 @@ use seg::{Piece, R, TOL};
 
 pub use carry::{sweep_with, SweepOptions};
 pub use join::joined;
+pub(crate) use join::sewn;
 pub use loft::loft;
 pub use lofted::{loft_with, LoftEnd, LoftOptions, LoftSection};
 pub use path::{edge_path, Seg3};

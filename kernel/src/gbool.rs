@@ -1854,7 +1854,11 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     }
     let _budget = crate::budget::guard();
     let mut tried = false;
-    let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) })?;
+    let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) });
+    let r = r.or_else(|e| match op {
+        [BoolOp::Fuse] if !crate::budget::env_on!("BZK_NO_SEWN") => crate::gcreate::sewn(a, b).map(|x| vec![x]).ok_or(e),
+        _ => Err(e),
+    })?;
     Ok(r.into_iter().map(|(g, from)| crate::gunify::over_seams(g, from)).collect())
 }
 
