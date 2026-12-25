@@ -15,7 +15,7 @@ function value<T>(result: KernelResult<T>) {
   return result.value;
 }
 
-async function sample(kernel: Awaited<ReturnType<typeof createBzkKernel>>) {
+async function sample(kernel: GeometryKernel) {
   const a = { x: 0, y: 0 };
   const b = { x: 4, y: 0 };
   const c = { x: 0, y: 3 };
