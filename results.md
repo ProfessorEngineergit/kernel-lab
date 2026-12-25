@@ -6031,3 +6031,8 @@ None of ours is invalid. OCCT's removals are mostly the unchanged solid (see abo
   continued until they meet). All 122 shells accepted in the two samples pass with 400 points each. At 6546, where
   the volumes differ from OCCT's by 0.2 %, OCCT's shell lacks a piece of wall.
 - Face-edit regression of the cell way (four sets): nothing lost, 10 more solved.
+- Where both kernels give a valid solid of different volume in the two samples (13 after leaving out OCCT's empty
+  and unchanged ones), compared face by face: one was wrong here (7079, fixed). At 5227 and 3278 OCCT carries a cone on
+  past its tip; at 9298 it leaves a side face as long as it was; 6546 lacks wall; 6858, 6977, 848, 8247 differ by its fitted
+  splines or by ends made another way. 6682 is a convention: a slot whose arcs meet its flats at 0.6 degrees. OCCT's
+  fillet goes round it (it goes on over turns up to 0.1 rad), ours ends there (the line is 0.08 degrees, as in the bench).
