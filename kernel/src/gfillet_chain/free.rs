@@ -45,11 +45,10 @@ impl Level {
     pub(super) fn on(s: &Surface, by: f64) -> Level {
         Level { s: s.clone(), near: Cell::new(None), by, still: false }
     }
-    /// So from the foot of p on.
-    pub(super) fn from(s: &Surface, by: f64, p: P3) -> Level {
-        let l = Level { still: !crate::budget::env_on!("BZK_NO_LEVEL_STILL"), ..Level::on(s, by) };
-        l.at(p);
-        l
+    /// So from the foot at these parameters on.
+    pub(super) fn from(s: &Surface, by: f64, uv: P2) -> Level {
+        let still = !crate::budget::env_on!("BZK_NO_LEVEL_STILL");
+        Level { still, near: Cell::new(still.then_some(uv)), ..Level::on(s, by) }
     }
     pub(crate) fn at(&self, p: P3) -> f64 {
         if let Some(d) = crate::gxsect::implicit(&self.s, p) {
@@ -717,6 +716,11 @@ impl Free {
     /// The contact with a face.
     pub(super) fn contact(&self, x: f64, i: usize) -> Option<P3> {
         self.at(x).map(|b| b.p[i])
+    }
+
+    /// Its parameters on that face.
+    pub(super) fn contact_uv(&self, x: f64, i: usize) -> Option<P2> {
+        self.at(x).map(|b| b.uv[i])
     }
 
     /// Followed beyond that end of a short edge, as far as the ball goes.

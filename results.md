@@ -6396,3 +6396,10 @@ there has not been looked into.
 
 Full comparison of c30b09b with the build before (7293 cases): 11 more solved, none lost, one more counted wrong
 (746 fuse-turned-copy: valid, volume unchanged, the check's mesh is not closed).
+
+The slow sharp trailing edges: the search along the wall's other side started at the foot of a place on the wrong sheet
+of the continued surface. It starts at the known contact now: 0.2, 0.7 and 0.5 s instead of 0.8, 0.7 and 3.4 s (radius
+0.5, 1, 2; machine under load). Checked on this state: 531 fillet and chamfer cases without a change of status; 674
+outline cases, none lost, 29 more solved, none invalid; 788 sockets, prisms and radii all solved and valid (OCCT 719 valid);
+ribs 179 of 180, all volumes that OCCT gives within 1e-5; unit suite 397 of 397, with 26 ribs and 6 blades as new
+histories. Still refused: a propeller blade whose round runs out over a sharp tip (the ball leaves the edge before its end).

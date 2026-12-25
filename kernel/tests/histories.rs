@@ -27,6 +27,15 @@ fn blends_in_pockets_and_on_bosses_keep_their_volumes() {
     keep(include_str!("histories/pockets.txt"), 20);
 }
 
+/// Rounds and chamfers at the foot of ribs on a pipe, a ball and a plate, some foot edges left sharp, with
+/// OCCT's volumes; and at the root of a lofted blade. Those keep the volume they had when they were first
+/// built: with a blunt trailing edge within 7e-6 of OCCT's, with a sharp one up to 3e-4 more, as both rounds go on
+/// there until they meet.
+#[test]
+fn blends_at_ribs_and_blades_keep_their_volumes() {
+    keep(include_str!("histories/ribs.txt"), 32);
+}
+
 fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert!(cases.len() >= least);

@@ -170,7 +170,7 @@ pub(super) fn joint(s: &Free, q: &Free, t: usize, tol: f64, scale: f64) -> R<[Jo
         let mut b = Joint { lt: lt(x[1], end[1]), span: wide(&mut rows.iter().map(|r| r[1])), curve, more: None, wall: None, longer: false, t };
         if !one {
             // On over a's side face.
-            let wall = Level::from(two.a.host(o), scale.min(1.0), two.b.point_at(end[1], end[2]).ok_or(NONE)?);
+            let wall = Level::from(two.a.host(o), scale.min(1.0), two.a.contact_uv(end[0], o).ok_or(NONE)?);
             let r = Two::range(two.b, two.end[1]);
             let h = 1e-6 * r;
             let down = |f: f64, near: f64| {
