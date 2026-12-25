@@ -1319,6 +1319,13 @@ fn trace_to(sa: &Surface, sb: &Surface, ba: [f64; 4], bb: [f64; 4], x: (P3, P2, 
         });
         match step {
             Some((q, qa, qb, tn, cl)) => {
+                // Out of the box by more than its size: a shorter step, for beyond its borders a spline
+                // surface has parameters that say nothing.
+                let wild = |b: [f64; 4], q: P2| !inside(b, q, [b[2] - b[0], b[3] - b[1]]);
+                if h > 1e-5 * scale && (wild(ba, qa) || wild(bb, qb)) && !crate::budget::env_on!("BZK_NO_TAME_END") {
+                    h *= 0.5;
+                    continue;
+                }
                 // Near tangency the curve is ill-conditioned: refused.
                 let (na, nb) = (unit(sa.normal(qa[0], qa[1])), unit(sb.normal(qb[0], qb[1])));
                 let sn = len(cross(na, nb));

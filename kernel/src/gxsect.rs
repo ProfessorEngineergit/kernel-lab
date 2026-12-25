@@ -7008,6 +7008,22 @@ impl<'a> FaceDomain<'a> {
     pub(crate) fn new(g: &'a GBrep, f: usize, scale: f64) -> Option<FaceDomain<'a>> {
         Some(FaceDomain { d: face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?, s: &g.faces[f].surf, scale })
     }
+    /// The parameters of a point on the face's surface, from others nearby: a search from there may end on
+    /// the next turn of a thread, and one without them as well.
+    pub(crate) fn foot(&self, p: P3, from: Option<P2>) -> P2 {
+        let near = 1e-7 * self.scale;
+        let off = |q: P2| dist(self.s.at(q[0], q[1]), p);
+        let first = self.s.invert(p, from);
+        if !matches!(self.s, Surface::Nurbs(_)) || off(first) <= near || crate::budget::env_on!("BZK_NO_FAR_FOOT") {
+            return first;
+        }
+        let other = if from.is_some() { self.s.invert(p, None) } else { first };
+        if off(other) <= near {
+            return other;
+        }
+        let best = if off(other) < off(first) { other } else { first };
+        self.d.cover(self.s).and_then(|(c, _)| crate::gfree::foot_within(self.s, c, p, off(best))).map_or(best, |x| x.0)
+    }
     /// Whether p, on the face's surface, lies in the face, and its parameters in the range of the
     /// boundary's. None too close to the boundary to tell.
     pub(crate) fn holds(&self, p: P3) -> Option<(bool, P2)> {

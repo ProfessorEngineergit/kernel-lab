@@ -1143,7 +1143,7 @@ impl Surface {
                     Surface::Nurbs(n) if span_grid_on() => {
                         let spans = |k: &Knots| { let (a, b) = k.domain(); k.distinct().0.iter().filter(|&&x| x > a && x <= b).count().max(1) };
                         let (mut mu, mut mv) = ((4 * spans(&n.ku)).max(24), (4 * spans(&n.kv)).max(24));
-                        while mu * mv > 160_000 {
+                        while mu * mv > 40_000 {
                             if mu >= mv { mu = (mu / 2).max(24) } else { mv = (mv / 2).max(24) }
                             if mu == 24 && mv == 24 { break; }
                         }
@@ -1302,7 +1302,7 @@ impl Surface {
 
 fn span_grid_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *G.get_or_init(|| std::env::var_os("BZK_SPAN_GRID").is_some())
+    *G.get_or_init(|| std::env::var_os("BZK_NO_SPAN_GRID").is_none())
 }
 
 fn fit_fast() -> bool {

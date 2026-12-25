@@ -763,14 +763,14 @@ impl<'a> Overlay<'a> {
             let p = p?;
             last = p;
             // (A curve of the whole surface of which a spline is a part goes on off it.)
-            let off = |s: usize, f: usize| match &self.g[s].faces[f].surf {
+            let off = |s: usize, f: usize, d: &FaceDomain| match &self.g[s].faces[f].surf {
                 n @ Surface::Nurbs(_) => {
-                    let uv = n.invert(p, None);
+                    let uv = d.foot(p, None);
                     dist(n.at(uv[0], uv[1]), p) > 1e-5 * self.scale
                 }
                 _ => false,
             };
-            let ins = |s: usize, f: usize, d: &FaceDomain| if meets(&self.fbox[s][f], &(p, p), self.eps) && !off(s, f) { d.holds(p).map(|x| x.0) } else { Some(false) };
+            let ins = |s: usize, f: usize, d: &FaceDomain| if meets(&self.fbox[s][f], &(p, p), self.eps) && !off(s, f, d) { d.holds(p).map(|x| x.0) } else { Some(false) };
             match (ins(0, fa, a), ins(1, fb, b)) {
                 (Some(false), _) | (_, Some(false)) => return Ok(false),
                 (Some(true), Some(true)) => return Ok(true),
@@ -1390,7 +1390,7 @@ impl<'a> Overlay<'a> {
             let mut list = std::mem::take(&mut at[i]);
             list.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             // The point at a place, on both surfaces.
-            let point = |x: f64| -> R<P3> {
+            let point = |me: &Self, x: f64| -> R<P3> {
                 let k = x.floor() as usize;
                 let (a, b) = (&c.pts[k % m], &c.pts[(k + 1) % m]);
                 if x == x.floor() {
@@ -1401,14 +1401,14 @@ impl<'a> Overlay<'a> {
                 if len(d) < 1e-12 * scale {
                     return Ok(a.0);
                 }
-                surf_surf(sa, sb, sa.invert(q, None), sb.invert(q, None), q, unit(d), scale).map(|r| r.2).ok_or_else(|| "overlay: a branch that cannot be followed".into())
+                surf_surf(sa, sb, me.dom(0, fa)?.foot(q, None), me.dom(1, fb)?.foot(q, None), q, unit(d), scale).map(|r| r.2).ok_or_else(|| "overlay: a branch that cannot be followed".into())
             };
             let mut parts: Vec<(f64, f64, usize, usize)> = list.windows(2).map(|w| (w[0].0, w[1].0, w[0].1, w[1].1)).collect();
             if c.closed {
                 match (list.first(), list.last()) {
                     (Some(a), Some(b)) => parts.push((b.0, a.0 + m as f64, b.1, a.1)),
                     _ => {
-                        if self.in_both(fa, fb, &mut PLACES.iter().map(|x| point(m as f64 * x)))? {
+                        if self.in_both(fa, fb, &mut PLACES.iter().map(|x| point(self, m as f64 * x)))? {
                             let v = self.shared(c.pts[0].0)?;
                             parts.push((0.0, m as f64, v, v));
                         }
@@ -1418,13 +1418,13 @@ impl<'a> Overlay<'a> {
             for (t0, t1, v0, v1) in parts {
                 // A sample if there is one: exact also where the surfaces are tangent.
                 let at_sample = (0.5 * (t0 + t1)).round();
-                let mid = point(if at_sample > t0 + 0.25 && at_sample < t1 - 0.25 { at_sample } else { 0.5 * (t0 + t1) })?;
+                let mid = point(self, if at_sample > t0 + 0.25 && at_sample < t1 - 0.25 { at_sample } else { 0.5 * (t0 + t1) })?;
                 // Along an edge already there: by a short chord at the middle.
                 let chord = Curve::Line { p: mid, d: [1.0, 0.0, 0.0] };
                 if taken(self, [fa, fb], v0, v1, &chord, 0.0, 0.0)? {
                     continue;
                 }
-                if !self.in_both(fa, fb, &mut PLACES.iter().map(|x| point(t0 + (t1 - t0) * x)))? {
+                if !self.in_both(fa, fb, &mut PLACES.iter().map(|x| point(self, t0 + (t1 - t0) * x)))? {
                     continue;
                 }
                 let mut ps = vec![self.v[v0].p];
@@ -1464,7 +1464,7 @@ impl<'a> Overlay<'a> {
                             break;
                         }
                         let m = add(q[i], mul(d, 0.25));
-                        let Some(r) = surf_surf(sa, sb, sa.invert(m, None), sb.invert(m, None), m, unit(d), scale) else { break };
+                        let Some(r) = surf_surf(sa, sb, self.dom(0, fa)?.foot(m, None), self.dom(1, fb)?.foot(m, None), m, unit(d), scale) else { break };
                         q.insert(i.max(j), r.2);
                     }
                 }
@@ -1475,8 +1475,8 @@ impl<'a> Overlay<'a> {
                 let mut xs: Vec<XS> = Vec::new();
                 for k in 0..q.len() {
                     let (ua, ub) = match xs.last() {
-                        Some(x) => (sa.invert(q[k], Some(x.ua)), sb.invert(q[k], Some(x.ub))),
-                        None => (sa.invert(q[k], None), sb.invert(q[k], None)),
+                        Some(x) => (self.dom(0, fa)?.foot(q[k], Some(x.ua)), self.dom(1, fb)?.foot(q[k], Some(x.ub))),
+                        None => (self.dom(0, fa)?.foot(q[k], None), self.dom(1, fb)?.foot(q[k], None)),
                     };
                     let along = sub(q[(k + 1).min(q.len() - 1)], q[k.saturating_sub(1)]);
                     // Where the faces touch, the direction is found below.
