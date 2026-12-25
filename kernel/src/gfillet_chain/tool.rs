@@ -108,7 +108,7 @@ impl Changing {
             let on = [(!self.closed && k == 0).then_some(on[0]), (!self.closed && k + 1 == n).then_some(on[1])];
             if let Some(f) = &s.free {
                 let f = f.longer(on)?;
-                let w = f.sweep(self.tol, [None, None])?;
+                let w = f.sweep(self.tol, [&[], &[]])?;
                 let ends = [f.section(f.t[0]).ok_or(none)?, f.section(f.t[1]).ok_or(none)?];
                 let x = [0, 1].map(|k| if on[k].is_some() { ends[k].x } else { f.own()[k] });
                 let rim = if s.part { None } else { Some(f.rim_curve(x, self.tol)?) };

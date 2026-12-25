@@ -333,7 +333,7 @@ impl Drop for Tally {
     }
 }
 
-const ALL: [Section; 5] = [Section::Round, Section::Curvature, Section::Conic(0.3), Section::Conic(0.6), Section::Chamfer];
+const ALL: [Section; 5] = [Section::Round, Section::Curvature, Section::Conic(0.3), Section::Conic(0.9), Section::Chamfer];
 
 /// Line, arc, line with corners at both ends; sizes at the ends, in between, and only in between.
 #[test]

@@ -32,7 +32,24 @@ pub(super) fn poles(style: Style, p: [P3; 2], apex: P3, w: f64, n: [P3; 2], bend
     let hom = crate::gfillet_sweep::hom;
     match style {
         Style::Ball => vec![hom(p[0], 1.0), hom(apex, w), hom(p[1], 1.0)],
-        Style::Conic(rho) => vec![hom(p[0], 1.0), hom(apex, rho / (1.0 - rho)), hom(p[1], 1.0)],
+        Style::Conic(rho) => {
+            let mut w = rho / (1.0 - rho);
+            let mut q = vec![hom(p[0], 1.0), hom(apex, w), hom(p[1], 1.0)];
+            // In halves until the parameter runs evenly enough: a sharp one would rush through its ends.
+            while !(0.3..=1.5).contains(&w) {
+                let mid = |a: [f64; 4], b: [f64; 4]| [0, 1, 2, 3].map(|i| 0.5 * (a[i] + b[i]));
+                // Each half with weight 1 at both ends again.
+                let half = (0.5 * (1.0 + w)).sqrt();
+                let even = |p: [f64; 4], w: f64| p.map(|x| x / p[3] * w);
+                let mut r = vec![q[0]];
+                for k in q.windows(3).step_by(2) {
+                    let (a, b) = (mid(k[0], k[1]), mid(k[1], k[2]));
+                    r.extend([even(a, half), even(mid(a, b), 1.0), even(b, half), k[2]]);
+                }
+                (q, w) = (r, half);
+            }
+            q
+        }
         Style::Smooth => {
             let b = 0.8 * w.sqrt();
             let a = 0.53 * b;
@@ -48,9 +65,27 @@ pub(super) fn poles(style: Style, p: [P3; 2], apex: P3, w: f64, n: [P3; 2], bend
     }
 }
 
+/// The degree of a section of so many poles, and into how many pieces it is divided.
+pub(super) fn layout(n: usize) -> (usize, usize) {
+    match n {
+        2 | 6 => (n - 1, 1),
+        _ => (2, n / 2),
+    }
+}
+
+pub(super) fn knots(n: usize) -> Knots {
+    let (d, k) = layout(n);
+    let mut m = vec![d; k + 1];
+    (m[0], m[k]) = (d + 1, d + 1);
+    Knots::from_mults(d, &(0..=k).map(|i| i as f64 / k as f64).collect::<Vec<_>>(), &m)
+}
+
 /// The point of a section at f, 0 to 1.
 pub(super) fn point(poles: &[[f64; 4]], f: f64) -> P3 {
-    let mut p = poles.to_vec();
+    let (d, n) = layout(poles.len());
+    let k = ((f * n as f64) as usize).min(n - 1);
+    let f = f * n as f64 - k as f64;
+    let mut p = poles[k * d..=(k + 1) * d].to_vec();
     while p.len() > 1 {
         p = p.windows(2).map(|w| [0, 1, 2, 3].map(|i| w[0][i] * (1.0 - f) + w[1][i] * f)).collect();
     }
@@ -64,10 +99,10 @@ pub(super) fn curve(poles: &[[f64; 4]], f0: f64, f1: f64) -> (Curve, f64, f64) {
     if back {
         p.reverse();
     }
-    let d = p.len() - 1;
+    let kn = knots(p.len());
     let q: Vec<P3> = p.iter().map(|p| [0, 1, 2].map(|i| p[i] / p[3])).collect();
     let w: Vec<f64> = p.iter().map(|p| p[3]).collect();
-    let c = Nurbs::new(d, &q, Some(&w), &[0.0, 1.0], &[d + 1, d + 1]);
+    let c = { let (k, m) = kn.distinct(); Nurbs::new(kn.deg, &q, Some(&w), &k, &m) };
     let t = if back { [1.0 - f0, 1.0 - f1] } else { [f0, f1] };
     (Curve::Nurbs(Box::new(c)), t[0], t[1])
 }
@@ -227,4 +262,20 @@ pub(super) fn straight(c: &Curve, t: [f64; 2], s: &Surface, mid: P2, tol: f64) -
     let pc = PCurve::Line { o: [a[0] - d[0] * t[0], a[1] - d[1] * t[0]], d };
     let on = |k: usize| { let x = t[0] + (t[1] - t[0]) * k as f64 / 8.0; let q = pc.at(x); dist(s.at(q[0], q[1]), c.at(x)) };
     (0..=8).all(|k| on(k) < tol).then_some(pc)
+}
+
+/// The point of a conic in the direction f of the angle at the ball's middle m: unlike the poles' own
+/// parameter this one runs evenly, without a joint where a sharp conic is divided.
+pub(super) fn seen(rho: f64, m: P3, p: [P3; 2], f: f64) -> P3 {
+    let [u, v] = p.map(|p| sub(p, m));
+    let full = len(cross(u, v)).atan2(dot(u, v));
+    let k = rho / (1.0 - rho) / (2.0 * (0.5 * full).cos().powi(2));
+    let (a, b) = (((1.0 - f) * full).sin(), (f * full).sin());
+    // Along u and v the conic's point is (c^2 + 2 k c s, s^2 + 2 k c s): their ratio is a : b.
+    let h = k * (a - b);
+    let q = (h * h + a * b).sqrt();
+    let (c, s) = if h < 0.0 { (a, q - h) } else { (q + h, b) };
+    let x = 2.0 * k * c * s;
+    let g = 1.0 / (c * c + s * s + 2.0 * rho / (1.0 - rho) * c * s);
+    madd(madd(m, u, (c * c + x) * g), v, (s * s + x) * g)
 }
