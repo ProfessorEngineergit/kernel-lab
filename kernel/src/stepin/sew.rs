@@ -3,6 +3,10 @@
 
 use super::*;
 
+#[path = "../gsheet/sew.rs"]
+mod sheets;
+pub use sheets::sew as sew_sheets;
+
 /// Edge uses by face, wire and place in it.
 type Uses = Vec<Vec<(usize, usize, usize)>>;
 

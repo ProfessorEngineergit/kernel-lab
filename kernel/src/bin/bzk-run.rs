@@ -134,7 +134,7 @@ impl Out {
         match self {
             Out::P(b) => b.to_occt(),
             Out::C(b) => b.to_occt(),
-            Out::G(b) => b.to_occt(),
+            Out::G(b) => bzk::gsheet::to_occt(b),
         }
     }
 }
@@ -983,6 +983,42 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
                 }
                 r => r,
             }
+        }
+        "sheet" => {
+            // The picked faces alone.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sheet".into()))?;
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            Ok(Shape::G(bzk::gsheet::sheet(&g, &faces)))
+        }
+        "sheetRoundtrip" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sheet".into()))?;
+            let text = bzk::gsheet::to_step(&g).map_err(Fail::Unsupported)?;
+            if let Ok(p) = std::env::var("BZK_DUMP_STEP") {
+                let _ = std::fs::write(p, &text);
+            }
+            bzk::gsheet::from_step(text.as_bytes()).map(Shape::G).map_err(|e| Fail::Error(format!("re-import: {e}")))
+        }
+        "fill" => {
+            // A point on each edge of the run, one on each face to go on in smoothly.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fill".into()))?;
+            let edges = (0..t.int()?).map(|_| nearest_edge(&g, t.p3()?)).collect::<Result<Vec<_>, _>>()?;
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            bzk::gsheet::fill(&g, &edges, &faces).map(Shape::G).map_err(Fail::Unsupported)
+        }
+        "sew" => {
+            let tol = t.num()?;
+            let parts = (0..t.int()?).map(|_| as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sew".into()))).collect::<Result<Vec<_>, _>>()?;
+            bzk::gsheet::sew(&parts.iter().collect::<Vec<_>>(), tol).map(Shape::G).map_err(Fail::Unsupported)
+        }
+        "thicken" => {
+            // From one distance to another along the outward normals of the picked faces.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("thicken".into()))?;
+            let (from, to) = (t.num()?, t.num()?);
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            bzk::gsheet::thicken(&g, &faces, from, to).map(Shape::G).map_err(Fail::Unsupported)
         }
         "sphere" => {
             let (c, r) = (t.p3()?, t.num()?);

@@ -30,6 +30,7 @@ mod gfillet_chain;
 mod gfillet_sweep;
 mod grim;
 mod gruled;
+pub mod gsheet;
 pub mod gshell;
 mod gshell_check;
 mod gshell_clear;
