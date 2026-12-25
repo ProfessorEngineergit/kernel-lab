@@ -32,6 +32,7 @@ mod oblique;
 mod over;
 mod round;
 mod shape;
+mod lean;
 mod still;
 mod tight;
 mod tool;
@@ -132,6 +133,8 @@ struct Seg {
     tip: Option<usize>,
     /// It stands still (still.rs).
     still: bool,
+    /// The blend ends in a tip over a leaning corner narrower than the ball (lean.rs).
+    over: Option<Box<lean::Tip>>,
 }
 
 /// A piece of a hole's rim that takes a contact line's place.
@@ -390,6 +393,9 @@ impl Seg {
                 let y = cross(ax.z, x);
                 if self.fillet {
                     let major = r + self.c[0];
+                    if major <= 1e-5 * self.size && self.before_axis() {
+                        return Ok(self.revolved([0.0, 1.0]));
+                    }
                     if major <= if spindles() { 1e-5 * self.size } else { self.size * (1.0 + 1e-6) } {
                         return Err("blend: the ball does not fit round a curved edge".into());
                     }
@@ -440,6 +446,11 @@ impl Seg {
             return None;
         }
         Some(self.revolved([0.0, 1.0]))
+    }
+    /// Whether both contacts lie clear before the axis they go round: then all between them does.
+    fn before_axis(&self) -> bool {
+        let Path::Arc { r, .. } = &self.path else { return false };
+        spindles() && !crate::budget::env_on!("BZK_NO_BLEND_BEHIND_AXIS") && (0..2).all(|i| r + self.contact(i)[0] > 1e-3 * self.size)
     }
     /// A ball's blend round an arc, between two positions across.
     fn revolved(&self, [f0, f1]: [f64; 2]) -> (Surface, bool, P2) {
@@ -734,7 +745,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], loose: [false; 2], open: [false; 2], joint: [None, None], taper: None, law: None, least: None, style: Style::Ball, fade: None, tip: None, still: false };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], loose: [false; 2], open: [false; 2], joint: [None, None], taper: None, law: None, least: None, style: Style::Ball, fade: None, tip: None, still: false, over: None };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -801,6 +812,11 @@ impl Ctx {
             if let Some(w) = still::flat(g, &s, &h, 10.0 * self.tol) {
                 s.tip = Some(h.plane);
                 s.still = true;
+                s.sweep = Some(Box::new(w));
+                return Ok(s);
+            }
+            if let Some((w, tip)) = if !spindles() { None } else if self.fillet { lean::sweep(&h, pa, pb, tan, self.size, 0.1 * self.tol)? } else { lean::chamfer(&h, pa, pb, tan, self.size, 0.1 * self.tol)? } {
+                s.over = Some(Box::new(tip));
                 s.sweep = Some(Box::new(w));
                 return Ok(s);
             }
@@ -929,6 +945,12 @@ impl Ctx {
             let sw = run[w].sweep.as_ref().unwrap();
             if self.fillet {
                 let a = s.coords(sw.mid[1 - end].unwrap()).0;
+                run[c].span[end] = a;
+                continue;
+            }
+            if run[w].over.is_some() {
+                let i = 1 - self.host(&run[w])?.plane;
+                let a = s.coords(sw.ends[1 - end][i]).0;
                 run[c].span[end] = a;
                 continue;
             }
@@ -1831,6 +1853,7 @@ impl Ctx {
             surfs.push((sf, rev, uv));
             let p = match f {
                 _ if s.tip.is_some() => s.end_point(0, t),
+                _ if s.over.is_some() => s.over.as_ref().unwrap().p,
                 Fit::Tip(_) => s.point(0.0, s.contact(t)),
                 _ => s.point(0.0, s.on_blend(self.tip(s, t)?)),
             };
@@ -1877,9 +1900,9 @@ impl Ctx {
                 let (t, tv) = (fits[m].side().unwrap(), tips[m].as_ref().unwrap().0);
                 p[t] = self.g.verts[tv].p;
                 if creases[m].is_some() {
-                    let f = self.tip(&run[m], t)?;
                     let c = usize::from(m == k);
-                    section = run[m].section(run[m].span[c], if t == 0 { f } else { 0.0 }, if t == 0 { 1.0 } else { f });
+                    let f = if run[m].over.is_some() { 0.0 } else { self.tip(&run[m], t)? };
+                    section = if let Some(o) = &run[m].over { o.ends[c].clone() } else { run[m].section(run[m].span[c], if t == 0 { f } else { 0.0 }, if t == 0 { 1.0 } else { f }) };
                 }
             }
             let far = if s.loose[1] { (100.0 * self.tol).max(2e-3 * self.size) } else { 100.0 * self.tol };
@@ -2210,6 +2233,11 @@ impl Ctx {
                         let i = usize::from(e != l[0]);
                         PCurve::Line { o: [0.0, i as f64], d: [if dir[i] { 1.0 } else { -1.0 }, 0.0] }
                     }
+                    // Sections from a tip are the surface's own: in the tip no other parameter is told.
+                    Surface::Nurbs(_) if s.over.is_some() && c0.cuts.iter().chain(&c1.cuts).any(|x| x.0 == e) => {
+                        let t = s.sweep.as_ref().unwrap().t;
+                        PCurve::Line { o: [t[usize::from(!c0.cuts.iter().any(|x| x.0 == e))], 0.0], d: [0.0, 1.0 / (re.t1 - re.t0)] }
+                    }
                     sf @ (Surface::Extrusion(..) | Surface::Revolution(..)) if s.styled() && shape::straight(c, [re.t0, re.t1], sf, *mid, 1e-10 * self.scale).is_some() => {
                         shape::straight(c, [re.t0, re.t1], sf, *mid, 1e-10 * self.scale).unwrap()
                     }
@@ -2450,6 +2478,30 @@ impl Ctx {
         })
     }
 
+    /// Whether p may lie in what the blend round an oblique corner takes away: below the flat face, within
+    /// the corner's wall, and on the outer side of the blend.
+    fn round_holds(&self, s: &Seg, p: P3) -> bool {
+        let (Some(w), None, false) = (&s.sweep, &s.free, s.still || s.part || crate::budget::env_on!("BZK_NO_BLEND_ROUND_HOLDS")) else { return true };
+        let Ok(h) = self.host(s) else { return true };
+        let m = 1e-3 * s.size;
+        let v = sub(p, h.cax.o);
+        let rho = len(sub(v, mul(h.cax.z, dot(v, h.cax.z))));
+        if dot(sub(p, h.pax.o), h.n) > m || h.side * (rho - h.r) > m {
+            return false;
+        }
+        if let Some(o) = &s.over {
+            // Beside the sections at its ends the walls' blends are.
+            let d = [0, 1].map(|k| dot(sub(p, o.p), unit(w.lines[1 - o.side].d1(w.t[k]).1)));
+            if d[0] < -m || d[1] > m {
+                return false;
+            }
+        }
+        let q = w.surf.invert(p, None);
+        let n = unit(w.surf.normal(q[0], q[1]));
+        let by = dot(sub(p, w.surf.at(q[0], q[1])), n) * if w.rev { -1.0 } else { 1.0 };
+        !(by < -m)
+    }
+
     /// Nothing else of the solid may reach into the removed corner: edges of faces apart from the run.
     /// Of the edges the ends cut, only what is left.
     fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool], under: &[usize]) -> R<()> {
@@ -2533,8 +2585,8 @@ impl Ctx {
                     }
                     let near = b.iter().any(|b| (0..3).all(|j| p[j] >= b.0[j] && p[j] <= b.1[j]));
                     if s.sweep.is_some() {
-                        // No simple test in the section: nothing may come near.
-                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) && !self.leaves_beside(g, live, s, e, p) {
+                        // Nothing may come near that is not clearly out of the way.
+                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) && self.round_holds(s, p) && !self.leaves_beside(g, live, s, e, p) {
                             if dbg_on() {
                                 eprintln!("edge {i} at {p:?} near edge {}", s.e);
                             }

@@ -701,7 +701,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if std::env::var_os("BZK_SHELL_HOLLOW").is_some() {
         return anew("shell: not by its walls".into());
     }
-    moved(g, open, t, scale).or_else(anew).or_else(|e| {
+    let again = |e: String| match crate::gshell_again::shell(g, open, t) {
+        Some(Ok(s)) => Ok(s),
+        _ => Err(e),
+    };
+    moved(g, open, t, scale).or_else(again).or_else(anew).or_else(|e| {
         if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
             return Err(e);
         }

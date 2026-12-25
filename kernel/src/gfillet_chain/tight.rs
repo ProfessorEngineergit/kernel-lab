@@ -50,6 +50,9 @@ impl Ctx {
         if let Some(t) = s.tip {
             return Fit::Tip(t);
         }
+        if let Some(o) = &s.over {
+            return Fit::Over(o.side);
+        }
         let Path::Arc { ax, r } = &s.path else { return Fit::Free };
         if s.sweep.is_some() || !spindles() {
             return Fit::Free;
@@ -83,6 +86,10 @@ impl Ctx {
             let l = &w.lines[1 - t];
             let x = unit(add(unit(sub(w.ends[0][t], c)), unit(sub(l.at(0.5), c))));
             return Ok((ball(c, x, s.size), false, [0.0; 2], None));
+        }
+        if let (Some(o), Some(w)) = (&s.over, &s.sweep) {
+            let mid = [0.5 * (w.t[0] + w.t[1]), 0.5];
+            return Ok((w.surf.clone(), w.rev, mid, Some(PCurve::Line { o: [w.t[0], o.side as f64], d: [w.t[1] - w.t[0], 0.0] })));
         }
         let (t, Path::Arc { ax, r }) = (fit.side().ok_or(WIDE)?, &s.path) else { return Err(WIDE.into()) };
         let o = 1 - t;

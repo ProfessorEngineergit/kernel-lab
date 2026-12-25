@@ -122,6 +122,14 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64
     Err("blend: the changing section does not converge".into())
 }
 
+/// The surface of rational arcs across, given by their three poles along the range t.
+pub(crate) fn sections(f: [&dyn Fn(f64) -> [f64; 4]; 3], t: [f64; 2], tol: f64) -> R<Surface> {
+    let (p, spans) = fit(&f, t, tol)?;
+    let (k, mu) = knots(t, spans);
+    let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r], p[2][r]]).collect();
+    Ok(Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol))))
+}
+
 pub(crate) fn hom(p: P3, w: f64) -> [f64; 4] {
     [p[0] * w, p[1] * w, p[2] * w, w]
 }
@@ -130,7 +138,7 @@ impl Host {
     /// The curve o + a cos t + b sin t that keeps height h over the plane on the cylinder of radius
     /// q about the axis: its centre, a, b, with x along the plane's normal across the axis, y so that
     /// the angle runs forward (`turn`).
-    fn oval(&self, h: f64, q: f64, turn: f64) -> R<(P3, P3, P3, Ax)> {
+    pub(crate) fn oval(&self, h: f64, q: f64, turn: f64) -> R<(P3, P3, P3, Ax)> {
         let z = mul(self.cax.z, turn);
         let zn = dot(z, self.n);
         if zn.abs() < 0.2 {
@@ -151,7 +159,7 @@ impl Host {
     }
 
     /// The range of angles from pa to pb, turning with direction `tan` at pa; the turn's sign.
-    fn range(&self, pa: P3, pb: P3, tan: P3) -> R<(f64, [f64; 2])> {
+    pub(crate) fn range(&self, pa: P3, pb: P3, tan: P3) -> R<(f64, [f64; 2])> {
         let turn = if dot(cross(self.cax.z, sub(pa, self.cax.o)), tan) > 0.0 { 1.0 } else { -1.0 };
         let fr = self.oval(0.0, self.r, turn)?.3;
         let (a, mut b) = (Self::angle(&fr, pa), Self::angle(&fr, pb));
@@ -309,10 +317,7 @@ impl Host {
             let (p, w) = m(t);
             hom(p, w)
         };
-        let (p, spans) = fit(&[&ca, &cm, &cb], t, tol)?;
-        let (k, mu) = knots(t, spans);
-        let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r], p[2][r]]).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol)));
+        let surf = sections([&ca, &cm, &cb], t, tol)?;
         let tm = 0.5 * (t[0] + t[1]);
         let rev = dot(surf.normal(tm, 0.5), sub(surf.at(tm, 0.5), c(tm))) < 0.0;
         let lines = if self.plane == 0 { on } else { let [x, y] = on; [y, x] };

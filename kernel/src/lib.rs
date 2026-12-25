@@ -32,6 +32,7 @@ mod grim;
 mod gruled;
 pub mod gsheet;
 pub mod gshell;
+mod gshell_again;
 mod gshell_check;
 mod gshell_clear;
 mod gshell_corner;

@@ -1745,10 +1745,91 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
     if one.is_ok() || patch.len() < 2 || crate::budget::env_on!("BZK_NO_COLLAPSE") {
         return one;
     }
-    collapse(g, ef, patch, sz).or_else(|x| {
+    let all = match tips(g, ef, patch) {
+        Some(t) => collapse(&t, &edge_faces(&t), patch, sz),
+        None => collapse(g, ef, patch, sz),
+    };
+    all.or_else(|x| {
         debug(|| format!("round by round: {x}"));
         one
     })
+}
+
+/// Where a round goes over a corner no wider than it is, its piece there runs out in a tip and the pieces
+/// beside it meet in a crease from there up to the common face. For the gap they are one row all the same:
+/// the solid with an edge of the common face in the tip's and the crease's place, which stands for the one
+/// that comes back there (it has the other side's curve). None where the patch has no such piece.
+fn tips(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize]) -> Option<GBrep> {
+    if crate::budget::env_on!("BZK_NO_EDIT_TIPS") {
+        return None;
+    }
+    let mut h = g.clone();
+    let mut any = false;
+    let ends = |g: &GBrep, (e, fw): (usize, bool)| if fw { (g.edges[e].v0, g.edges[e].v1) } else { (g.edges[e].v1, g.edges[e].v0) };
+    let inside = |e: usize| ef[e].iter().all(|u| patch.contains(&u.0));
+    for &f in patch {
+        let [w] = &g.faces[f].wires[..] else { continue };
+        // One side at a kept face, two cuts to the pieces beside it, and between these the tip.
+        let side: Vec<usize> = (0..w.len()).filter(|&k| ef[w[k].0].iter().any(|u| !patch.contains(&u.0))).collect();
+        let &[k] = &side[..] else { continue };
+        let n = w.len();
+        let point = |k: usize| g.edges[w[k % n].0].curve.is_none();
+        let (cut1, cut0) = (w[(k + 1) % n], w[(k + n - 1) % n]);
+        if !(n == 3 || n == 4 && point(k + 2)) || !inside(cut0.0) || !inside(cut1.0) || cut0.0 == cut1.0 {
+            continue;
+        }
+        let tip = ends(g, cut1).1;
+        if ends(g, cut0).0 != tip {
+            continue;
+        }
+        let other = |e: usize| ef[e].iter().map(|u| u.0).find(|&x| x != f);
+        let (Some(p0), Some(p1)) = (other(cut0.0), other(cut1.0)) else { continue };
+        // The crease, where the tip lies below the common face.
+        let crease = g.faces[p0].wires.iter().flatten().map(|u| u.0).find(|&e| {
+            let ed = &g.edges[e];
+            e != cut0.0 && ed.curve.is_some() && (ed.v0 == tip || ed.v1 == tip) && ef[e].iter().any(|u| u.0 == p1)
+        });
+        let top = crease.map_or(tip, |e| if g.edges[e].v0 == tip { g.edges[e].v1 } else { g.edges[e].v0 });
+        // The common face, where its edges with the two pieces follow each other at the crease's end.
+        let on = |e: usize| if ef[e].iter().any(|u| u.0 == p0) { Some(0) } else if ef[e].iter().any(|u| u.0 == p1) { Some(1) } else { None };
+        let place = g.faces.iter().enumerate().filter(|x| !patch.contains(&x.0)).find_map(|(t, x)| {
+            x.wires.iter().enumerate().find_map(|(wi, w)| {
+                (0..w.len()).find(|&k| {
+                    let (a, b) = (w[k], w[(k + 1) % w.len()]);
+                    a.0 != b.0 && ends(g, a).1 == top && matches!((on(a.0), on(b.0)), (Some(x), Some(y)) if x != y)
+                }).map(|k| (t, wi, k))
+            })
+        });
+        let Some((t, wi, at)) = place else { continue };
+        let (before, after) = { let w = &g.faces[t].wires[wi]; (w[at], w[(at + 1) % w.len()]) };
+        // A corner of its own for each piece: `top` for p0, a new one for p1.
+        let new = h.verts.len();
+        h.verts.push(h.verts[top].clone());
+        let from = if on(before.0) == Some(0) { after } else { before };
+        let swap = |ed: &mut GEdge, was: usize, to: usize| if ed.v0 == was { ed.v0 = to } else if ed.v1 == was { ed.v1 = to };
+        swap(&mut h.edges[from.0], top, new);
+        swap(&mut h.edges[cut0.0], tip, top);
+        swap(&mut h.edges[cut1.0], tip, new);
+        let mut ed = g.edges[w[k].0].clone();
+        let low = ends(g, cut0).1;
+        let up = |v: usize| if v == low { top } else { new };
+        (ed.v0, ed.v1) = (up(ed.v0), up(ed.v1));
+        ed.pcs.clear();
+        let id = h.edges.len();
+        let way = |v: usize| ed.v0 == v;
+        let first = if on(before.0) == Some(0) { top } else { new };
+        let i = h.faces[t].wires[wi].iter().position(|u| *u == before)?;
+        h.faces[t].wires[wi].insert(i + 1, (id, way(first)));
+        h.faces[f].wires[0] = vec![w[k], cut1, (id, way(new)), cut0];
+        h.edges.push(ed);
+        if let Some(c) = crease {
+            for p in [p0, p1] {
+                h.faces[p].wires.iter_mut().for_each(|w| w.retain(|u| u.0 != c));
+            }
+        }
+        any = true;
+    }
+    any.then_some(h)
 }
 
 /// The half plane of the seam that ends at a closed run, and the corner there.

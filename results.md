@@ -6432,3 +6432,37 @@ Bezier says now by how many degrees walls can lean when the angle asked for does
 
 The full comparison of f0c1a9b with c30b09b: 0 of 7293 cases changed. Edit regression with `unfolded`: 1031 offset and
 draft cases, one more solved (4106 offset-in), none lost.
+
+### 2026-12-25: blends larger than a rounded corner, where walls lean or the centre is behind the axis
+
+Random histories showed two kinds of a common order of steps refused: upright edges rounded with a small
+radius, then the top edge with a larger one.
+
+- **Behind the axis.** A fillet round a corner whose ball centre lies behind the corner's axis was refused as not
+  fitting. It is only wrong where a contact is behind the axis; otherwise the piece of the spindle torus has no
+  crossing and is kept as an exact rational surface (`before_axis`, off: BZK_NO_BLEND_BEHIND_AXIS). Same
+  volumes as OCCT to 1e-9.
+- **Leaning walls** (`gfillet_chain/lean.rs`, off: BZK_NO_BLEND_LEAN). The walls' blends meet in a crease down to a
+  tip as over an upright corner. Round the corner the sections go through the tip, touch the corner's wall
+  at the ball's contact, and the first and last lie exactly on the walls' blends. The ball's true sections miss
+  a common point by the square of the lean, so the patch is not the ball's exact envelope: for walls leaning by
+  3 degrees volumes differ from OCCT's by 3e-5 to 5e-4. Chamfers: a cone from the tip to the contact.
+
+243 constructed cases (3, 4, 6 and 8 walls, leans from -10 to 12 degrees, one wall or two leaning, pocket floors, boss
+feet, rims): 241 valid, OCCT 103; the two refused fail in OCCT too. STEP round trip and a cut through the
+result: 216 of 216 valid. Volumes against the upright case are smooth in the lean (test `blend_lean.rs`).
+The corpora's fillets and chamfers: no case changed.
+
+**Hollowing them** (`gshell_again.rs`, off: BZK_NO_SHELL_AGAIN). The face that ends in a tip has no smooth offset. The
+wall behind a round is a round smaller by the thickness, so the rounds come off, the plain solid is hollowed and rounded
+again, the inside first. For that such rounds had to come off at all (`gedit.rs::tips`, off: BZK_NO_EDIT_TIPS), and the
+clearance test at oblique corners had to look at the blend itself instead of a box (`round_holds`, off:
+BZK_NO_BLEND_ROUND_HOLDS).
+114 housings, walls 0.7 and 2.6 thick: 110 solved, all valid; OCCT 51 valid. The volumes are those of the outer less an
+inner solid built by itself, to 1e-9 (test `shell_again.rs`). OCCT's differ by up to 17 %, also from its own outer less
+inner solid (2226.1 against 2652.9, ours 2695.4 both ways, for walls leaning out by 10 degrees).
+Still refused: opened at the rounded top with fillets (3, OCCT's are invalid), one hexagon leaning out by 10 degrees
+with a wall of 0.7 that OCCT solves; chamfered ones.
+
+For strong leans the fillets themselves differ from OCCT's by up to 0.3 % of the solid (10 degrees, R 8 over r 3): the
+patch at the corner is no exact envelope of the ball there. Which of the two is nearer to it is not looked into.
