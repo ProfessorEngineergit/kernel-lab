@@ -8,8 +8,9 @@
 //! Where such a sharp edge ends at the border, the walls of its two faces have different
 //! directions. If they lie in one another's continuation (two faces cut off by one plane) they
 //! meet along the line from the corner to the moved corner. Else, on the outside of the corner,
-//! the gap between them is closed by a flat face square to the edge; on its inside the walls would
-//! cross somewhere and that is refused.
+//! the gap between them is closed by a flat face square to the edge. On its inside the walls cross
+//! somewhere: there the faces are thickened one by one and the solids fused, which gives the same
+//! where the faces meet at a right angle or a wider one.
 
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
@@ -43,7 +44,7 @@ pub fn thicken(g: &GBrep, faces: &[usize], from: f64, to: f64) -> R<GBrep> {
     }
     let mut parts = Vec::new();
     for set in together(g, &faces)? {
-        parts.push(one(g, &set, from, to)?);
+        parts.push(any(g, &set, from, to)?);
     }
     joined(parts)
 }
@@ -101,6 +102,125 @@ fn joined(parts: Vec<GBrep>) -> R<GBrep> {
         out.push(p);
     }
     Ok(crate::gprim::merge_all(&out))
+}
+
+/// Faces that hang together, in one go, in pieces or as a shell.
+fn any(g: &GBrep, set: &[usize], from: f64, to: f64) -> R<GBrep> {
+    let e = match one(g, set, from, to) {
+        Err(e) if !crate::budget::env_on!("BZK_NO_THICK_PIECES") => e,
+        r => return r,
+    };
+    let said = |way: &str, x: &String| if debug() { eprintln!("{way}: {x}") };
+    in_pieces(g, set, from, to)
+        .inspect_err(|x| said("in pieces", x))
+        .or_else(|_| if to == 0.0 { as_shell(g, set, -from) } else { Err(e.clone()) })
+        .inspect_err(|x| said("as a shell", x))
+        .map_err(|_| e)
+}
+
+/// Inwards, the shell of the solid with all its other faces opened: what is left where a face shrinks to
+/// nothing on the way. It is cut off by the opened faces, so it will do only where those that border
+/// on it stand square to the picked ones, as the walls here do, and no other is left in it.
+fn as_shell(g: &GBrep, set: &[usize], t: f64) -> R<GBrep> {
+    if g.solids.len() != 1 || g.shells.len() != 1 || g.solids[0].len() != 1 {
+        return Err("thicken: not of one solid".into());
+    }
+    let open: Vec<usize> = (0..g.faces.len()).filter(|f| !set.contains(f)).collect();
+    let mut h = g.clone();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let mut r = crate::gshell::shell(&h, &open, t).map_err(own)?;
+    let ef = crate::gshell::edge_faces(g);
+    let b = crate::gextent::bounds(g);
+    let tol = 1e-9 * dist(b.lo, b.hi).max(1.0);
+    for f in &mut r.faces {
+        let k = (f.tag as usize).wrapping_sub(1);
+        f.tag = if set.contains(&k) { g.faces[k].tag } else { 0 };
+        if k >= g.faces.len() || set.contains(&k) {
+            continue;
+        }
+        let mut beside = false;
+        for &(e, _) in g.faces[k].wires.iter().flatten() {
+            let Some(p) = ef[e].iter().map(|u| u.0).find(|x| set.contains(x)) else { continue };
+            let (ed, Some(c)) = (&g.edges[e], &g.edges[e].curve) else { continue };
+            beside = true;
+            for x in 0..=8 {
+                let q = c.at(ed.t0 + (ed.t1 - ed.t0) * x as f64 / 8.0);
+                let n = n_out(&g.faces[p], q, None);
+                if [0.5, 1.0].iter().any(|x| off(&g.faces[k].surf, madd(q, n, -t * x)).abs() > tol) {
+                    return Err("thicken: a neighbour that is not square to the face".into());
+                }
+            }
+        }
+        if !beside {
+            return Err("thicken: thicker than the solid".into());
+        }
+    }
+    Ok(r)
+}
+
+/// The faces parted at the edges in whose inside the solid lies, each part thickened, and all fused.
+fn in_pieces(g: &GBrep, set: &[usize], from: f64, to: f64) -> R<GBrep> {
+    use crate::gbool::{BoolOp, boolean};
+    let fuse = |a: &GBrep, b: &GBrep| -> R<GBrep> {
+        let v = |g: &GBrep| crate::gmass::props(g).map(|p| p.volume).ok_or("thicken: a volume that cannot be told");
+        let r = boolean(a, b, BoolOp::Fuse)?;
+        let (x, y, z) = (v(a)?, v(b)?, v(&r)?);
+        // Two that touch or overlap are one, no smaller than either and no larger than both.
+        if r.solids.len() != 1 || !(z > x.max(y) * (1.0 - 1e-9) && z < (x + y) * (1.0 + 1e-7)) {
+            return Err("thicken: the pieces do not join".into());
+        }
+        Ok(r)
+    };
+    if from < 0.0 && to > 0.0 {
+        return fuse(&any(g, set, from, 0.0)?, &any(g, set, 0.0, to)?);
+    }
+    let mut by: FxMap<usize, Vec<(usize, bool)>> = FxMap::default();
+    for &f in set {
+        g.faces[f].wires.iter().flatten().for_each(|u| by.entry(u.0).or_default().push((f, u.1)));
+    }
+    let mut left = set.to_vec();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    let mut inside: Vec<[usize; 2]> = Vec::new();
+    for (&e, u) in by.iter().filter(|x| x.1.len() == 2) {
+        if matches!((meets(g, &g.edges[e], u)?, to > 0.0), (Kind::Concave, true) | (Kind::Convex, false)) {
+            let c = g.edges[e].curve.as_ref().unwrap();
+            for k in 0..=8 {
+                let p = c.at(g.edges[e].t0 + (g.edges[e].t1 - g.edges[e].t0) * k as f64 / 8.0);
+                if dot(n_out(&g.faces[u[0].0], p, None), n_out(&g.faces[u[1].0], p, None)) < -1e-9 {
+                    return Err("thicken: faces that meet at less than a right angle".into());
+                }
+            }
+            inside.push([u[0].0, u[1].0]);
+        }
+    }
+    let shut = |a: usize, b: usize| inside.iter().any(|x| *x == [a, b] || *x == [b, a]);
+    while let Some(f) = left.pop() {
+        let mut p = vec![f];
+        let mut i = 0;
+        while i < p.len() {
+            for u in g.faces[p[i]].wires.iter().flatten() {
+                for &(h, _) in &by[&u.0] {
+                    if let Some(k) = left.iter().position(|&x| x == h).filter(|_| !shut(p[i], h)) {
+                        p.push(left.swap_remove(k));
+                    }
+                }
+            }
+            i += 1;
+        }
+        parts.push(p);
+    }
+    if parts.len() < 2 || parts.iter().any(|p| inside.iter().any(|x| p.contains(&x[0]) && p.contains(&x[1]))) {
+        return Err("thicken: faces that do not come apart".into());
+    }
+    let mut made = parts.iter().map(|p| Ok((p.clone(), one(g, p, from, to)?))).collect::<R<Vec<_>>>()?;
+    let (mut has, mut r) = made.swap_remove(0);
+    while !made.is_empty() {
+        let k = made.iter().position(|(p, _)| p.iter().any(|&a| has.iter().any(|&b| shut(a, b)))).ok_or("thicken: the pieces do not join")?;
+        let (p, h) = made.swap_remove(k);
+        r = fuse(&r, &h)?;
+        has.extend(p);
+    }
+    Ok(r)
 }
 
 /// One set of faces that hang together.
@@ -475,6 +595,19 @@ impl Base {
         }
         let tan = unit(g.edges[s].curve.as_ref().unwrap().d1(self.end(s, v)).1);
         let n = [self.normal_at(v, 0), self.normal_at(v, 1)];
+        // The flat face between the walls must have room: no border edge may run out over the edge's side.
+        let back = if g.edges[s].v0 == v { tan } else { mul(tan, -1.0) };
+        for &(e, end) in &pl.open {
+            let ed = &g.edges[e];
+            let u = mul(unit(ed.curve.as_ref().unwrap().d1(if end == 0 { ed.t0 } else { ed.t1 }).1), if end == 0 { 1.0 } else { -1.0 });
+            let k = self.group(v, self.uses[e][0].0);
+            // Straight across the edge, out of the group's face.
+            let out = cross(n[k], back);
+            let out = mul(out, dot(out, n[1 - k]).signum() * d.signum());
+            if dot(u, out) > 1e-6 && dot(u, back) > -0.02 {
+                return Err("thicken: walls that cross at the end of a corner".into());
+            }
+        }
         let c = 1.0 + dot(n[0], n[1]);
         if c < 0.02 {
             return Err("thicken: faces that meet in an edge like a knife's".into());
@@ -952,6 +1085,18 @@ fn finish(m: Made, layers: usize, t: f64, d: [f64; 2]) -> R<GBrep> {
         let polys = wire_polys(&g, &g.faces[f], 0.05 * t);
         if !wires_clear(&polys) || matches!(g.faces[f].surf, Surface::Plane(_)) && strays(&polys) {
             return Err("thicken: the boundaries of a moved face cross".into());
+        }
+    }
+    // No boundary turns back on itself.
+    for w in g.faces.iter().flat_map(|f| &f.wires) {
+        for (i, &(a, fa)) in w.iter().enumerate() {
+            let (b, fb) = w[(i + 1) % w.len()];
+            let away = |e: usize, at_end: bool| g.edges[e].curve.as_ref().map(|c| if at_end { mul(unit(c.d1(g.edges[e].t1).1), -1.0) } else { unit(c.d1(g.edges[e].t0).1) });
+            if let (true, Some(x), Some(y)) = (a != b, away(a, fa), away(b, !fb)) {
+                if dist(x, y) < 1e-6 {
+                    return Err("thicken: a boundary that turns back on itself".into());
+                }
+            }
         }
     }
     let all: Vec<usize> = (0..g.faces.len()).collect();

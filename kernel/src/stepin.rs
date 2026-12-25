@@ -17,6 +17,9 @@ mod igesgeom;
 mod igesin;
 mod open;
 mod sew;
+#[path = "gsheet/step.rs"]
+mod sheets;
+pub use sheets::import_sheets;
 mod offset;
 mod turned;
 mod turns;

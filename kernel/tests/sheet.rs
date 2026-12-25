@@ -76,8 +76,10 @@ fn walls_that_do_not_go_on_in_each_other() {
     // The length of the edge between them.
     let l = g.edges.iter().filter(|e| [e.v0, e.v1].iter().all(|&v| g.verts[v].p[1].abs() < 1e-9 && (g.verts[v].p[2] - 6.0).abs() < 1e-9)).map(|e| (e.t1 - e.t0).abs()).sum::<f64>();
     check(&g, &picks, 0.0, 2.0, 2.0 * area + 4.0 * l);
-    // Inside they would cross.
-    assert!(thicken(&g, &f, -1.0, 0.0).is_err());
+    // Inside they cross: what both have, about 1 x 1 all along the edge, counts once.
+    let s = thicken(&g, &f, -1.0, 0.0).unwrap();
+    sound(&s);
+    assert!((vol(&s) - (area - l)).abs() < 1.0, "{} {area} {l}", vol(&s));
 }
 
 #[test]
@@ -178,4 +180,24 @@ fn a_free_form_face() {
         let want = area * (b - a);
         assert!((vol(&s) - want).abs() < 1e-5 * want, "{} instead of {want}", vol(&s));
     }
+}
+
+#[test]
+fn a_round_thinner_than_the_solid_is_thick() {
+    // The rounded edge again, inwards by more than its radius: the inner corner is sharp.
+    let g = block([20.0, 10.0, 6.0]);
+    let e = g.edges.iter().position(|e| [e.v0, e.v1].iter().all(|&v| g.verts[v].p[1] == 0.0 && g.verts[v].p[2] == 6.0)).unwrap();
+    let g = bzk::gfillet::blend(&g, &[e], 1.0, true).unwrap();
+    let r = 0.5f64.sqrt();
+    let picks = [[10.0, 6.0, 6.0], [10.0, 0.0, 2.0], [10.0, 1.0 - r, 5.0 + r]];
+    check(&g, &picks, -2.0, 0.0, 20.0 * (60.0 - (1.0 - PI / 4.0) - 8.0 * 4.0));
+}
+
+#[test]
+fn walls_that_cross_inside_a_corner() {
+    // Two faces of a step whose ends lie one behind the other.
+    let g = boolean(&block([20.0, 10.0, 2.0]), &box_brep([4.0, 6.0, 0.0], X, Y, Z, [8.0, 4.0, 9.0]), BoolOp::Fuse).unwrap();
+    let picks = [[1.0, 1.0, 2.0], [8.0, 6.0, 5.0]];
+    // The floor's band is 20 x 10 less the foot of the block; one wall of the block stands on it.
+    check(&g, &picks, 0.0, 1.0, (200.0 - 32.0) + 8.0 * 7.0 - 8.0);
 }

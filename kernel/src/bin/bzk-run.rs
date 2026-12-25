@@ -134,7 +134,7 @@ impl Out {
         match self {
             Out::P(b) => b.to_occt(),
             Out::C(b) => b.to_occt(),
-            Out::G(b) => b.to_occt(),
+            Out::G(b) => bzk::gsheet::to_occt(b),
         }
     }
 }
@@ -983,6 +983,21 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
                 }
                 r => r,
             }
+        }
+        "sheet" => {
+            // The picked faces alone.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sheet".into()))?;
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            Ok(Shape::G(bzk::gsheet::sheet(&g, &faces)))
+        }
+        "sheetRoundtrip" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sheet".into()))?;
+            let text = bzk::gsheet::to_step(&g).map_err(Fail::Unsupported)?;
+            if let Ok(p) = std::env::var("BZK_DUMP_STEP") {
+                let _ = std::fs::write(p, &text);
+            }
+            bzk::gsheet::from_step(text.as_bytes()).map(Shape::G).map_err(|e| Fail::Error(format!("re-import: {e}")))
         }
         "thicken" => {
             // From one distance to another along the outward normals of the picked faces.
