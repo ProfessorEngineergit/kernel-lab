@@ -6493,3 +6493,18 @@ patch at the corner is no exact envelope of the ball there. Which of the two is 
 - Left: a round exactly as large as the wall at the rim of an opening with rounded corners (a knife edge, OCCT
   refuses it too), and about 35 steps deep in random histories that OCCT gave up long before.
 
+### 2026-12-26: volumes in random histories that differ from OCCT's, judged
+
+26 steps where both kernels give a valid solid with different volumes. None was found to be ours to blame:
+- Shells (4): random points against the distance to the walls (`tools/shelljudge`): ours clean but for 3 of 8000
+  points at an edge in one; OCCT's wrong in three, the same as ours in the fourth.
+- Moved faces (6): OCCT loses parts of the solid; where one ends exactly at nothing it agrees with ours up to
+  just before. Removals (6): OCCT returns the solid with all its faces unless it can do it.
+- Blends (10; `tools/bodydiff`, new, shows where two solids differ): OCCT leaves bumps or adds material outside the
+  solid in three. In four the blend is larger than the round it goes over at a corner, where no ball fits: both are
+  smooth and valid, about 1 cubic millimetre apart at each corner. The other three are 0.0006 to 0.2 % apart; one of
+  them agrees with the solid blended first and bored then, two are left unjudged (94.3.1, 95.22.8).
+
+Bezier's suite with this kernel: 1912 of 1912. The adapter's own tests: 129 of 130, the last one passes when run
+alone (it ran out of time beside a build).
+
