@@ -382,6 +382,11 @@ impl Imp<'_> {
         if !(best.0 > 1e-6 * per) {
             return Err(no(2));
         }
+        if debug_apart() {
+            for t in &tracks {
+                eprintln!("cut face {f} across {dir} at {}: e{} runs {} to {}, meets it at {:?}", best.1, t.edge, t.at[0].1, t.at[t.at.len() - 1].1, hits(&t.at, best.1));
+            }
+        }
         let start = match self.b.faces[f].surf.domain() {
             (u, _) if dir == 0 => u[0],
             (_, v) => v[0],

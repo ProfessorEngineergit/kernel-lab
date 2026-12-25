@@ -19,6 +19,7 @@ mod sew;
 mod offset;
 mod turned;
 mod turns;
+mod cusps;
 use crate::fxhash::FxMap;
 use crate::gbrep::*;
 use crate::geom::*;
@@ -441,8 +442,12 @@ impl<'a> Imp<'a> {
                 self.edges.insert(id, (usize::MAX, true));
                 return Ok((usize::MAX, true));
             }
-            // So does a straight one between two vertices in one place.
-            Ok((Curve::Line { .. }, _)) if dist(self.near[0], self.near[1]) <= 1e-9 && empty_on() => {
+            // So does one shorter than a vertex is sure.
+            Ok((c, _)) if dist(self.near[0], self.near[1]) <= 1e-7 && empty_on() && match &c {
+                Curve::Line { .. } => true,
+                Curve::Nurbs(n) => n.pw.iter().all(|q| dist([q[0] / q[3], q[1] / q[3], q[2] / q[3]], self.near[0]) <= 1e-7),
+                _ => false,
+            } => {
                 self.join_vertices(va, vb);
                 self.edges.insert(id, (usize::MAX, true));
                 return Ok((usize::MAX, true));
@@ -1501,7 +1506,8 @@ impl<'a> Imp<'a> {
                 }
             }
         }
-        let far = |a: f64, b: f64| a > b + 1e-5 * (1.0 + b.abs());
+        // (Heights may be counted from a point far off: only their rounding grows with that.)
+        let far = |a: f64, b: f64| a > b + 1e-5 + 1e-9 * b.abs();
         let first = hits.first().copied();
         let hit = if side == 0.0 || !turns::on() { first } else {
             hits.iter().copied().fold(first, |m, x| if m.is_some_and(|m| far(x.0, m.0)) { Some(x) } else { m })
@@ -1516,6 +1522,15 @@ impl<'a> Imp<'a> {
         let (e, _) = w[k];
         let ed = self.b.edges[e].clone();
         let t = self.exactly_at(f, e, t, dir, c, per);
+        // At an end of the edge, by what a vertex is sure of: no piece is left between.
+        if let (Some(cv), true) = (&ed.curve, empty_on()) {
+            let fw = w[k].1;
+            for (end, first) in [(ed.t0, true), (ed.t1, false)] {
+                if (t - end).abs() < 1e-3 * (ed.t1 - ed.t0) && dist(cv.at(t), cv.at(end)) < 1e-7 {
+                    return Ok(if first == fw { k } else { (k + 1) % w.len() });
+                }
+            }
+        }
         let ring = w.len() == 1 && ed.v0 == ed.v1 && ed.curve.as_ref().and_then(|c| c.period()).is_some();
         let shared = self.b.edges.iter().enumerate().any(|(i, x)| i != e && (x.v0 == ed.v0 || x.v1 == ed.v0));
         if ring && !shared {
@@ -2366,7 +2381,7 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
                 im.b.faces[fi].wires = wires;
                 continue;
             }
-            if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) || horn(&im.b.faces[fi].surf) {
+            if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) || horn(&im.b.faces[fi].surf) || closed_dome(&im.b.faces[fi].surf) {
                 im.fix_singular(fi, &mut wires);
             } else if std::env::var_os("BZK_NO_SPLIT_TOUCH").is_none() {
                 wires = wires.into_iter().flat_map(|w| im.split_touching(w)).collect();
@@ -2593,6 +2608,9 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
             }
         }
     }
+    if cusps::on() && !im.own {
+        im.zip_cusps();
+    }
     // Vertex tolerances cover their edges.
     for i in 0..im.b.edges.len() {
         let e = &im.b.edges[i];
@@ -2631,6 +2649,15 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
 }
 
 /// A torus that touches itself in the middle: a singular point like a pole.
+/// A spline surface closed in u that runs together to a point at an end.
+fn closed_dome(s: &Surface) -> bool {
+    let Surface::Nurbs(n) = s else { return false };
+    let ((a, b), (c, d)) = (n.ku.domain(), n.kv.domain());
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    n.uclosed && *ON.get_or_init(|| std::env::var_os("BZK_NO_DOME_POLE").is_none())
+        && [c, d].iter().any(|&v| (1..8).all(|i| dist(s.at(a, v), s.at(a + (b - a) * i as f64 / 8.0, v)) < 1e-7))
+}
+
 fn horn(s: &Surface) -> bool {
     matches!(s, Surface::Torus(_, rr, r) if (rr - r).abs() < 1e-7)
 }
