@@ -867,6 +867,7 @@ impl Free {
             rows.iter().for_each(|r| eprintln!("  end {end} over walls: {:?}", r.iter().step_by(4).collect::<Vec<_>>()));
         }
         // Where the edge to the next wall is passed, once. (The walls may be tangent to each other there.)
+        let least = self.at(self.own[end]).map_or(1e-3, |b| (1e3 * tol / dist(b.p[0], b.p[1])).min(1e-3));
         let mut at = vec![0.0];
         for i in 0..n - 1 {
             let c = walls[i].next.as_ref().ok_or(none)?;
@@ -904,7 +905,11 @@ impl Free {
                 }
                 if (g > 0.0) == (gap[j] > 0.0) { lo = m } else { hi = m }
             }
-            if !(lo > at[i] + 1e-3 && lo < 1.0 - 1e-3) {
+            // Not a piece too short to be an edge.
+            if !(lo > at[i] + least && lo < 1.0 - least) {
+                if dbg_on() {
+                    eprintln!("  wall {i} from {} to {lo}", at[i]);
+                }
                 return Err("blend: the blend ends at a wall's corner".into());
             }
             at.push(lo);
@@ -1156,7 +1161,7 @@ impl Free {
         // does not tell (off: BZK_NO_BLEND_BEYOND_CONTACT).
         let beyond = b.p.iter().any(|&c| {
             let w = sub(c, o);
-            dot(sub(p, c), w) > 0.02 * dot(w, w)
+            dot(sub(p, c), w) > 1e-6 * dot(w, w)
         }) && !crate::budget::env_on!("BZK_NO_BLEND_BEYOND_CONTACT");
         !(apart || past || beyond || (self.fillet && self.style == Style::Ball && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
     }

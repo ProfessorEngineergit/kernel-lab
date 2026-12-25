@@ -27,7 +27,7 @@ pub fn blend_faces(g: &GBrep, a: usize, b: usize, size: f64, section: Section) -
     let (scale, tol) = sizes(g);
     // They may share pieces of an edge beside a notch.
     let shared = at.iter().any(|f| f.contains(&a) && f.contains(&b));
-    let between = between(g, [a, b], &at, size).map_err(|e| if shared { "blend: the two faces share an edge: that can be rounded".into() } else { e })?;
+    let between = between(g, [a, b], &at, size, section == Section::Chamfer).map_err(|e| if shared { "blend: the two faces share an edge: that can be rounded".into() } else { e })?;
     let mut h = crate::gedit::remove(g, &between).map_err(|e| format!("blend: what lies between the faces does not come off: {e}"))?;
     crate::gunify::edges(&mut h, scale);
     // The edges in which the two faces meet now.
@@ -77,7 +77,7 @@ pub fn blend_faces(g: &GBrep, a: usize, b: usize, size: f64, section: Section) -
 
 /// The faces between a and b under the ball: connected ones that lie wholly within the corner between the
 /// two faces as deep as it reaches, and that touch both.
-fn between(g: &GBrep, ab: [usize; 2], at: &[Vec<usize>], size: f64) -> R<Vec<usize>> {
+fn between(g: &GBrep, ab: [usize; 2], at: &[Vec<usize>], size: f64, flat: bool) -> R<Vec<usize>> {
     let on = ab.map(|f| Level::new(&g.faces[f].surf, 4.0 * size));
     let out = ab.map(|f| if g.faces[f].rev { -1.0 } else { 1.0 });
     let normal = |i: usize, p: P3| {
@@ -88,10 +88,11 @@ fn between(g: &GBrep, ab: [usize; 2], at: &[Vec<usize>], size: f64) -> R<Vec<usi
             on[i].at(add(p, w)) - on[i].at(sub(p, w))
         }))
     };
-    // How deep under one face the ball's contact with the other lies.
+    // How deep under one face the ball's contact with the other lies; a chamfer's lies its size from the edge.
     let near = |p: P3| {
         let d = [0, 1].map(|i| on[i].at(p));
-        let deep = size * (1.0 - out[0] * out[1] * dot(normal(0, p), normal(1, p)));
+        let c = out[0] * out[1] * dot(normal(0, p), normal(1, p));
+        let deep = size * if flat { (1.0 - c * c).max(0.0).sqrt() } else { 1.0 - c };
         d.iter().all(|d| d.abs() < 1.01 * deep.max(1e-6 * size))
     };
     let small: Vec<bool> = (0..g.faces.len()).map(|f| {

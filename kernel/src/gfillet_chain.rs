@@ -2373,6 +2373,18 @@ impl Ctx {
         Ok(Some((along(ends[0]), along(ends[1]), segs)))
     }
 
+    /// Whether p lies near a corner in which the edge leaves a side edge of an end just beyond the contact line:
+    /// so near to it that only the line itself tells.
+    fn leaves_beside(&self, g: &GBrep, live: &[bool], s: &Seg, e: &GEdge, p: P3) -> bool {
+        let Some(free) = &s.free else { return false };
+        [e.v0, e.v1].into_iter().filter(|&u| dist(g.verts[u].p, p) < 0.25 * s.size).any(|u| {
+            (0..2).any(|end| at_vertex(g, live, s.v[end]).into_iter().filter(|&x| x != s.e && (g.edges[x].v0 == u || g.edges[x].v1 == u)).any(|x| {
+                let i = (0..2).find(|&i| uses_of(g, x).iter().any(|w| w.0 == s.f[i]));
+                i.and_then(|i| free.covers(end, i, g.verts[u].p)).is_some_and(|c| !c.1)
+            }))
+        })
+    }
+
     /// Nothing else of the solid may reach into the removed corner: edges of faces apart from the run.
     /// Of the edges the ends cut, only what is left.
     fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool], under: &[usize]) -> R<()> {
@@ -2457,7 +2469,7 @@ impl Ctx {
                     let near = b.iter().any(|b| (0..3).all(|j| p[j] >= b.0[j] && p[j] <= b.1[j]));
                     if s.sweep.is_some() {
                         // No simple test in the section: nothing may come near.
-                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) {
+                        if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) && !self.leaves_beside(g, live, s, e, p) {
                             if dbg_on() {
                                 eprintln!("edge {i} at {p:?} near edge {}", s.e);
                             }

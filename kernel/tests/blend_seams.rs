@@ -113,16 +113,18 @@ fn a_blend_all_round_the_seam_of_a_loft() {
         println!("{fillet}: {a} {b} {want}");
         assert!((2. * b - a - want).abs() < 0.02 * want, "{a} {b} not {want}");
     }
-    // Every corner alike: both contacts end in one point.
-    let b = box_brep([-7., -7., 0.], X, Y, Z, [14., 14., 5.]);
-    let top = pick_faces(&b, &[[3., 1., 5.]]).unwrap()[0];
-    let p = Profile { o: [0., 0., 15.], n: Z, x: X, loops: vec![vec![Seg2::Circle { c: [0., 0.], r: 4. }]] };
-    let l = loft_with(&[LoftSection::Face(&b, top), LoftSection::Profile(&p)], &LoftOptions::default()).unwrap();
-    let g = joined(&b, &[top], &l).unwrap();
-    let es = [[0., 7., 5.], [0., -7., 5.], [7., 0., 5.], [-7., 0., 5.]].map(|p| edge_at(&g, p));
-    for (s, fillet) in [(0.5, true), (2., true), (0.5, false), (1.5, false)] {
-        let h = blend(&g, &es, s, fillet).unwrap();
-        assert!(sound(&h) < sound(&g));
-        assert_eq!(h.faces.len(), g.faces.len() + 4);
+    // Every corner alike, where both contacts end in one point; and almost: a sliver of a wall between them.
+    for (x, y) in [(7., 7.), (7.182, 7.209), (7.001, 7.)] {
+        let b = box_brep([-x, -y, 0.], X, Y, Z, [2. * x, 2. * y, 5.]);
+        let top = pick_faces(&b, &[[3., 1., 5.]]).unwrap()[0];
+        let p = Profile { o: [0., 0., 15.], n: Z, x: X, loops: vec![vec![Seg2::Circle { c: [0., 0.], r: 4. }]] };
+        let l = loft_with(&[LoftSection::Face(&b, top), LoftSection::Profile(&p)], &LoftOptions::default()).unwrap();
+        let g = joined(&b, &[top], &l).unwrap();
+        let es = [[0., y, 5.], [0., -y, 5.], [x, 0., 5.], [-x, 0., 5.]].map(|p| edge_at(&g, p));
+        for (s, fillet) in [(0.5, true), (2., true), (0.5, false), (1.5, false)] {
+            let h = blend(&g, &es, s, fillet).unwrap_or_else(|e| panic!("{x} {y} {s} {fillet}: {e}"));
+            assert!(sound(&h) < sound(&g));
+            assert_eq!(h.faces.len(), g.faces.len() + 4);
+        }
     }
 }
