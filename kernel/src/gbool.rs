@@ -3872,8 +3872,19 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
         };
         // Boundaries that meet in a vertex may cross within its tolerance.
-        let crosses = crosses && {
-            let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
+        let even: Vec<f64> = (0..256).map(|k| k as f64 / 256.0).collect();
+        // Next to a vertex in which a small arc touches a large one, chords of even length stray farther
+        // than the two are apart: there ever shorter ones towards the ends.
+        let graded = || {
+            let mut xs = even.clone();
+            xs.extend((8..160).flat_map(|k| { let x = 0.5f64.powf(k as f64 / 8.0); [x, 1.0 - x] }));
+            xs.sort_by(f64::total_cmp);
+            xs.dedup();
+            xs
+        };
+        let crosses = crosses && [false, true].into_iter().take(if crate::budget::env_on!("BZK_NO_GRADED_CHECK") { 1 } else { 2 }).all(|closer| {
+            let at = if closer { graded() } else { even.clone() };
+            let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| at.iter().map(move |&x| (u, x))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
             let xs = poly_crossings(&fine.iter().collect::<Vec<_>>(), false);
             // Where boundaries touch in a vertex at next to no angle they part beyond its tolerance: it has to cover that.
             for x in xs.iter().filter(|_| !crate::budget::env_on!("BZK_NO_PINCH_GROW")) {
@@ -3890,7 +3901,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
                 !grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol)
             })
-        };
+        });
         if crosses {
             if crate::budget::debug_on() {
                 let refs: Vec<&Vec<P2>> = polys.clone();

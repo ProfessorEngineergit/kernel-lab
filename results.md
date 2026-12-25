@@ -6466,3 +6466,20 @@ with a wall of 0.7 that OCCT solves; chamfered ones.
 
 For strong leans the fillets themselves differ from OCCT's by up to 0.3 % of the solid (10 degrees, R 8 over r 3): the
 patch at the corner is no exact envelope of the ball there. Which of the two is nearer to it is not looked into.
+
+### 2026-12-25: blends round faces with rounded corners; histories on bzk's own solids
+
+- A blend all round a face whose corners are rounded, with a slot, bore, rib, notch or boss in a side wall
+  within its reach (360 programs): 330 valid, 250 before; OCCT 89 valid, 20 invalid. A circle turned about an
+  axis is now taken as the torus or sphere it is (also where its tube reaches over the axis), and where walls
+  stand upright the body to take away comes from a plain block of the face's outline (`gfillet_cut/block.rs`,
+  off: BZK_NO_BLEND_BLOCK). Volumes that differ from OCCT's checked by blending first and cutting then.
+- Fillets and chamfers of the four development sets, shells, offsets and drafts with the build before this
+  (sn31): nothing lost, one shell more. The same for this build is still to be done.
+- `FUZZ_OWN=1`: random histories go on with bzk's own solid. About 75 histories: no invalid solid. Of the
+  refused blends and shells 57 fit at half the size or less, about 40 do not at a tenth: mostly shells.
+- Not solved yet: a bore flush with an inner wall (two circles touching in a vertex). The check of a face's
+  boundary now looks closer towards the ends before it refuses (off: BZK_NO_GRADED_CHECK), but the case is
+  still refused. Shells of a body of several solids are made solid by solid; the five cases found get past the
+  old refusal and are refused for other reasons (too thick, mostly).
+

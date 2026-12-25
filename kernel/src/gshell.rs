@@ -657,6 +657,16 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if !(t > 0.0) || open.is_empty() {
         return Err("shell: needs a positive thickness and a face to open".into());
     }
+    // Of several solids those are hollowed that own the faces; the others stay as they are.
+    if g.solids.len() > 1 {
+        let mut all = Vec::new();
+        for s in 0..g.solids.len() {
+            let (h, faces, _) = crate::gbrep::solids_from(g, &[s]);
+            let on: Vec<usize> = (0..faces.len()).filter(|&k| open.contains(&faces[k])).collect();
+            all.push(if on.is_empty() { h } else { shell(&h, &on, t)? });
+        }
+        return Ok(crate::gprim::merge_all(&all));
+    }
     if g.solids.len() != 1 || g.solids[0].len() != 1 || g.shells.len() != 1 {
         return Err("shell: one solid with one shell only".into());
     }
