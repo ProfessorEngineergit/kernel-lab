@@ -18,6 +18,56 @@ pub(super) fn fit(
     natural(c, t0, t1, s, tol, &projected.0).unwrap_or(projected)
 }
 
+pub(super) fn dense_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_DENSE_DEV").is_none())
+}
+
+/// The largest distance between an edge and its parameter curve: at even steps, and at quarters
+/// between the knots of both.
+pub(super) fn densely(c: &Curve, t0: f64, t1: f64, s: &Surface, pc: &PCurve) -> f64 {
+    let mut ks: Vec<f64> = (0..=22).map(|i| t0 + (t1 - t0) * i as f64 / 22.0).collect();
+    if let Curve::Nurbs(n) = c {
+        ks.extend(n.kn.distinct().0);
+    }
+    if let PCurve::Spline { knots, .. } = pc {
+        ks.extend(knots);
+    }
+    ks.retain(|t| (t0..=t1).contains(t));
+    ks.sort_by(f64::total_cmp);
+    ks.dedup();
+    let off = |t: f64| {
+        let q = pc.at(t);
+        dist(c.at(t), s.at(q[0], q[1]))
+    };
+    ks.windows(2).flat_map(|w| (0..4).map(|i| w[0] + (w[1] - w[0]) * i as f64 / 4.0)).chain([t1]).map(off).fold(0.0, f64::max)
+}
+
+/// An arc as a C1 cubic over the same parameter, within 1e-10.
+pub(super) fn arc_spline(c: &Curve, t0: f64, t1: f64) -> Curve {
+    let r = match c {
+        Curve::Circle { r, .. } => *r,
+        Curve::Ellipse { a, b, .. } => a.max(*b),
+        _ => 1.0,
+    };
+    // (A cubic through end points and end tangents errs by h^4 / 384 times the fourth derivative.)
+    let h = (384.0 * 1e-10 / r).powf(0.25);
+    let n = (((t1 - t0) / h).ceil() as usize).clamp(1, 1000);
+    let ks: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+    let mut poles = vec![c.at(t0)];
+    for w in ks.windows(2) {
+        let k = (w[1] - w[0]) / 3.0;
+        poles.push(madd(c.at(w[0]), c.d1(w[0]).1, k));
+        poles.push(madd(c.at(w[1]), c.d1(w[1]).1, -k));
+        poles.push(c.at(w[1]));
+    }
+    // (Inner points are left out of the C1 form.)
+    let poles: Vec<P3> = poles.iter().enumerate().filter(|(i, _)| i % 3 != 0 || *i == 0 || *i == 3 * n).map(|x| *x.1).collect();
+    let mut m = vec![2; n + 1];
+    (m[0], m[n]) = (4, 4);
+    Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &ks, &m)))
+}
+
 pub(super) fn loose_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_LOOSE_PC").is_none())

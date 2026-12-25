@@ -437,16 +437,13 @@ impl<'a> Imp<'a> {
         let (c, forward) = match self.oriented_curve(&a[3]) {
             // An edge without length joins its two vertices and is left out of the loops.
             Err(x) if x == spline::NO_LENGTH && dist(self.near[0], self.near[1]) < 1e-3 => {
-                let gap = dist(self.near[0], self.near[1]);
-                self.b.verts[va].tol = self.b.verts[va].tol.max(gap + self.b.verts[vb].tol);
-                self.verts.values_mut().filter(|v| **v == vb).for_each(|v| *v = va);
-                for ed in &mut self.b.edges {
-                    for v in [&mut ed.v0, &mut ed.v1] {
-                        if *v == vb {
-                            *v = va;
-                        }
-                    }
-                }
+                self.join_vertices(va, vb);
+                self.edges.insert(id, (usize::MAX, true));
+                return Ok((usize::MAX, true));
+            }
+            // So does a straight one between two vertices in one place.
+            Ok((Curve::Line { .. }, _)) if dist(self.near[0], self.near[1]) <= 1e-9 && empty_on() => {
+                self.join_vertices(va, vb);
                 self.edges.insert(id, (usize::MAX, true));
                 return Ok((usize::MAX, true));
             }
@@ -457,6 +454,18 @@ impl<'a> Imp<'a> {
         let ei = self.edge_between(c, v0, v1, id)?;
         self.edges.insert(id, (ei, same));
         Ok((ei, same))
+    }
+    fn join_vertices(&mut self, va: usize, vb: usize) {
+        let gap = dist(self.b.verts[va].p, self.b.verts[vb].p);
+        self.b.verts[va].tol = self.b.verts[va].tol.max(gap + self.b.verts[vb].tol);
+        self.verts.values_mut().filter(|v| **v == vb).for_each(|v| *v = va);
+        for ed in &mut self.b.edges {
+            for v in [&mut ed.v0, &mut ed.v1] {
+                if *v == vb {
+                    *v = va;
+                }
+            }
+        }
     }
     /// A new edge on the curve from vertex v0 to vertex v1, in the curve's direction.
     fn edge_between(&mut self, mut c: Curve, v0: usize, v1: usize, id: u32) -> R<usize> {
@@ -632,6 +641,16 @@ impl<'a> Imp<'a> {
         }
         Ok(Ok(uses))
     }
+}
+
+fn empty_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_EMPTY_LINES").is_none())
+}
+
+fn holes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_POLE_HOLES").is_none())
 }
 
 fn torus(ax: Ax, rr: f64, r: f64) -> Surface {
@@ -858,6 +877,10 @@ impl<'a> Imp<'a> {
             if let (true, true, Some(c)) = (self.healed || self.joined, r.1.is_finite(), &ed.curve) {
                 r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
             }
+            if let (true, Some(c)) = (r.1 > 1e-10 && r.1.is_finite() && rim::dense_on(), &ed.curve) {
+                // Off its surface: by how much, a few samples do not tell.
+                r.1 = r.1.max(rim::densely(c, ed.t0, ed.t1, s, &r.0));
+            }
             let us = tq.elapsed().as_secs_f64() * 1e6;
             if !r.1.is_finite() && std::env::var_os("BZK_DEBUG_PC").is_some() {
                 if let Some(c) = &ed.curve {
@@ -1079,8 +1102,26 @@ impl<'a> Imp<'a> {
             Some(p) => p,
             None => return,
         };
-        let single = wires.len() == 1;
-        for w in wires.iter_mut() {
+        // The loop that may enclose the face: the only one, or the one whose others are holes, which
+        // neither wind nor run counterclockwise nor pass the pole themselves.
+        let mut single = wires.len() == 1;
+        let mut main = 0;
+        if !single && holes_on() {
+            let holes: Vec<bool> = wires.iter().map(|w| {
+                let (_, wind, _) = self.chain(f, w);
+                let off_pole = w.iter().all(|&(e, fw)| {
+                    let pc = self.base_pc(e, f).0.clone();
+                    let (a, _) = ends(&pc, &self.b.edges[e], fw);
+                    len(self.b.faces[f].surf.d1(a[0], a[1]).1) > 1e-7
+                });
+                off_pole && wind == [0; 2] && self.wire_area(f, w) < 0.0
+            }).collect();
+            if holes.iter().filter(|h| !**h).count() == 1 {
+                (single, main) = (true, holes.iter().position(|h| !h).unwrap_or(0));
+            }
+        }
+        for (k, w) in wires.iter_mut().enumerate() {
+            let single = single && k == main;
             let n = w.len();
             let se: Vec<(P2, P2)> = w.iter().map(|&(e, fw)| {
                 let pc = self.base_pc(e, f).0.clone();
@@ -2537,8 +2578,18 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
                     let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64;
                     d = d.max(dot(sub(c.at(t), a.o), a.z).abs());
                 }
+                // A short arc may lie in a plane that its circle crosses: the circle itself has no
+                // place there, the arc has, as a spline.
+                let aslant = match c {
+                    Curve::Circle { ax, .. } | Curve::Ellipse { ax, .. } => crate::geom::len(cross(ax.z, a.z)) > 1e-3 && rim::dense_on(),
+                    _ => false,
+                };
+                let arc = aslant.then(|| rim::arc_spline(c, ed.t0, ed.t1));
                 let ed = &mut im.b.edges[e];
                 ed.tol = ed.tol.max(d * 1.5);
+                if let Some(c) = arc {
+                    ed.curve = Some(c);
+                }
             }
         }
     }
