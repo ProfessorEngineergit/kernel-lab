@@ -505,8 +505,10 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
         return false;
     }
     let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or(f64::INFINITY);
-    // An edge along one side of the surface, on the other one.
-    let mut side = None;
+    // Edges along sides of the surface (first and last u, first and last v), on the other one.
+    let mut on = [false; 4];
+    let ((u0, u1), (v0, v1)) = (n.ku.domain(), n.kv.domain());
+    let ends = [(0, u0), (0, u1), (1, v0), (1, v1)];
     for &(e, _) in g.faces[f].wires.iter().flatten() {
         let ed = &g.edges[e];
         let Some((c, pc)) = ed.curve.as_ref().zip(ed.pcs.iter().find(|x| x.0 == f).map(|x| &x.1)) else { continue };
@@ -514,23 +516,23 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
         if (0..=16).any(|k| off(c.at(at(k))).abs() > eps) {
             continue;
         }
-        let v = [pc.at(ed.t0)[1], pc.at(ed.t1)[1]];
-        let (v0, v1) = n.kv.domain();
-        let on = [v0, v1].into_iter().position(|w| v.iter().all(|v| (v - w).abs() < 1e-6 * (v1 - v0)));
-        if side.is_some() || on.is_none() {
-            return false;
-        }
-        side = on;
+        let q = [pc.at(ed.t0), pc.at(0.5 * (ed.t0 + ed.t1)), pc.at(ed.t1)];
+        let Some(i) = ends.iter().position(|&(d, w)| q.iter().all(|q| (q[d] - w).abs() < 1e-6 * [u1 - u0, v1 - v0][d])) else { return false };
+        on[i] = true;
     }
-    let Some(side) = side else { return false };
+    if !on.contains(&true) || (crate::budget::env_on!("BZK_NO_TOUCH_SIDES") && (on[0] || on[1] || (on[2] && on[3]))) {
+        return false;
+    }
     // Everywhere else it is clear of it, on one side.
-    let ((u0, u1), (v0, v1)) = (n.ku.domain(), n.kv.domain());
     let m = 4 * (n.ku.k.windows(2).filter(|w| w[1] > w[0]).count()).clamp(4, 64);
+    let mv = if on[0] || on[1] { 4 * (n.kv.k.windows(2).filter(|w| w[1] > w[0]).count()).clamp(4, 64) } else { 16 };
     let mut way = 0.0;
     for i in 0..=m {
-        for j in 1..=16 {
-            let y = j as f64 / 16.0;
-            let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, if side == 0 { v0 + (v1 - v0) * y } else { v1 - (v1 - v0) * y }));
+        for j in 0..=mv {
+            if (on[0] && i == 0) || (on[1] && i == m) || (on[2] && j == 0) || (on[3] && j == mv) {
+                continue;
+            }
+            let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, v0 + (v1 - v0) * j as f64 / mv as f64));
             if d.abs() < GREY * eps || d * way < 0.0 {
                 return false;
             }
@@ -1653,6 +1655,26 @@ struct Kept {
     /// Parameters at the middle of the edge.
     uv: P2,
     copy: usize,
+    /// Of an edge in a pole: its parameters, where it is parted.
+    part: Option<(f64, f64)>,
+}
+
+/// Where in a pole's edge (parameter curve pc over r) a curve of the face ends that comes from b to a.
+fn into_pole(sf: &Surface, c: &Curve, a: f64, b: f64, pc: &PCurve, r: (f64, f64)) -> Option<f64> {
+    let (p, q) = (pc.at(r.0), pc.at(r.1));
+    let d = [q[0] - p[0], q[1] - p[1]];
+    let l = d[0] * d[0] + d[1] * d[1];
+    let along = |x: f64| {
+        let uv = sf.invert(c.at(a + (b - a) * x), None);
+        // Whole turns on or back into the edge's range.
+        let turns = |w: Option<f64>| w.map_or(vec![0.0], |w| vec![0.0, w, -w]);
+        let at = |k: f64, m: f64| ((uv[0] + k - p[0]) * d[0] + (uv[1] + m - p[1]) * d[1]) / l;
+        turns(sf.uperiod()).into_iter().flat_map(|k| turns(sf.vperiod()).into_iter().map(move |m| (k, m))).map(|(k, m)| at(k, m)).min_by(|x, y| (x - 0.5).abs().total_cmp(&(y - 0.5).abs()))
+    };
+    // From two places close to it, straight on.
+    let (x, y) = (along(1e-3)?, along(2e-3)?);
+    let t = 2.0 * x - y;
+    (l > 0.0 && (x - y).abs() < 0.05 && t > -1e-6 && t < 1.0 + 1e-6).then(|| r.0 + (r.1 - r.0) * t.clamp(0.0, 1.0))
 }
 
 /// `free`: also where freeform faces are met, which takes longer.
@@ -1750,7 +1772,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                         let (_, p1, p2) = pcs.ok_or("overlay: an edge without its parameter curve")?;
                         let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
                         if keeps(s, op, if p.inside == Some(true) { Loc::In } else { Loc::Out }) {
-                            kept.push(Kept { s, f: fi, id: id_of(s, i), fw, w: [0.0; 3], n: [0.0; 3], uv: pc.at(tm), copy: 0 });
+                            kept.push(Kept { s, f: fi, id: id_of(s, i), fw, w: [0.0; 3], n: [0.0; 3], uv: pc.at(tm), copy: 0, part: None });
                         }
                         continue;
                     };
@@ -1781,35 +1803,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                         let ca = ca.ok_or("overlay: contact at a pole")?;
                         dot(ca.d1(near_curve(ca, a0, a1, m).1).1, d) > 0.0
                     };
-                    kept.push(Kept { s, f: fi, id, fw: fw == along, w, n: mul(n, turn), uv, copy: 0 });
-                }
-            }
-            // A pole on both boundaries: nothing parts the face there, so it goes with the edges next to it.
-            for w in &f.wires {
-                for (k, &(e, fw)) in w.iter().enumerate() {
-                    let i = by_edge[s][e][0];
-                    let v = ps[s][i].v0;
-                    if g.edges[e].curve.is_some() || !o.v[v].both {
-                        continue;
-                    }
-                    let next = |step: usize| {
-                        let (e, fw) = w[(k + step) % w.len()];
-                        let is = &by_edge[s][e];
-                        let i = if (step == 1) == fw { is[0] } else { is[is.len() - 1] };
-                        g.edges[e].curve.as_ref().map(|_| kept.iter().any(|x| (x.s, x.f) == (s, fi) && x.id == id_of(s, i)))
-                    };
-                    let ends = |x: &(usize, Side)| { let c = curve_of(x.0); c.3 == v || c.4 == v };
-                    let (a, b) = (next(1), next(w.len() - 1));
-                    if a.is_none() || a != b || across[s][fi].iter().any(ends) {
-                        note(|| format!("pole of face {fi} of solid {s} at {:?}: kept {a:?} {b:?}, across {:?}", o.v[v].p, across[s][fi].iter().filter(|x| ends(x)).collect::<Vec<_>>()));
-                        return Err("overlay: contact at a pole".into());
-                    }
-                    if a == Some(true) {
-                        let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == fi).ok_or("overlay: an edge without its parameter curve")?;
-                        let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
-                        let uv = pc.at(0.5 * (ps[s][i].t0 + ps[s][i].t1));
-                        kept.push(Kept { s, f: fi, id: id_of(s, i), fw, w: [0.0; 3], n: [0.0; 3], uv, copy: 0 });
-                    }
+                    kept.push(Kept { s, f: fi, id, fw: fw == along, w, n: mul(n, turn), uv, copy: 0, part: None });
                 }
             }
             for &(id, side) in &across[s][fi] {
@@ -1822,7 +1816,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                     let (w, n) = into_face(g, fi, m, t, fw);
                     if keeps(s, op, o.side_of(1 - s, side, m, t, &f.surf, w, n, small(t0, t1, c))?) {
                         let uv = o.holds(s, fi, m)?.ok_or("overlay: a cut outside its face")?;
-                        two.push(Kept { s, f: fi, id, fw, w, n: mul(n, turn), uv, copy: 0 });
+                        two.push(Kept { s, f: fi, id, fw, w, n: mul(n, turn), uv, copy: 0, part: None });
                     }
                 }
                 // Both sides kept: the face goes on across it.
@@ -1830,6 +1824,57 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                     kept.append(&mut two);
                 } else {
                     whole.append(&mut two);
+                }
+            }
+            // A pole on both boundaries is parted where cuts of the face end in it, and goes with the edges next to it.
+            for w in &f.wires {
+                for (k, &(e, fw)) in w.iter().enumerate() {
+                    let i = by_edge[s][e][0];
+                    let p = &ps[s][i];
+                    if g.edges[e].curve.is_some() || !o.v[p.v0].both {
+                        continue;
+                    }
+                    let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == fi).ok_or("overlay: an edge without its parameter curve")?;
+                    let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
+                    let keeps_it = |id: usize| kept.iter().filter(|x| (x.s, x.f) == (s, fi) && x.id == id).count();
+                    let next = |after: bool| {
+                        let (e, fw) = w[(k + if after { 1 } else { w.len() - 1 }) % w.len()];
+                        let is = &by_edge[s][e];
+                        let i = if after == fw { is[0] } else { is[is.len() - 1] };
+                        // This side of it, where it is a seam.
+                        let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == fi)?;
+                        let uv = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 }.at(0.5 * (ps[s][i].t0 + ps[s][i].t1));
+                        g.edges[e].curve.as_ref().map(|_| kept.iter().any(|x| (x.s, x.f) == (s, fi) && x.id == id_of(s, i) && x.uv == uv))
+                    };
+                    // Before and after it, in the direction of its parameter.
+                    let (Some(mut on), Some(last)) = (next(!fw), next(fw)) else { return Err("overlay: contact at a pole".into()) };
+                    let mut cuts: Vec<(f64, bool)> = Vec::new();
+                    for &(id, _) in &across[s][fi] {
+                        let (c, t0, t1, v0, v1) = curve_of(id);
+                        for (v, a, b) in [(v0, t0, t1), (v1, t1, t0)] {
+                            if v == p.v0 {
+                                let t = into_pole(&f.surf, c.unwrap(), a, b, pc, (p.t0, p.t1)).ok_or("overlay: contact at a pole")?;
+                                cuts.push((t, keeps_it(id) == 1));
+                            }
+                        }
+                    }
+                    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let (mut from, mut n) = (p.t0, 0);
+                    let least = 1e-6 * (p.t1 - p.t0);
+                    for (t, parts) in cuts.into_iter().filter(|x| x.1).chain([(p.t1, false)]) {
+                        if on && t - from > least {
+                            kept.push(Kept { s, f: fi, id: id_of(s, i), fw, w: [0.0; 3], n: [0.0; 3], uv: pc.at(0.5 * (from + t)), copy: n, part: Some((from, t)) });
+                            n += 1;
+                        }
+                        if parts {
+                            on = !on;
+                            from = t;
+                        }
+                    }
+                    if on != last {
+                        note(|| format!("pole of face {fi} of solid {s} at {:?} left on the other side", o.v[p.v0].p));
+                        return Err("overlay: contact at a pole".into());
+                    }
                 }
             }
         }
@@ -1920,6 +1965,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
             continue;
         }
         let (c, t0, t1, v0, v1) = curve_of(k.id);
+        let (t0, t1) = k.part.unwrap_or((t0, t1));
         if crate::budget::env_on!("BZK_DEBUG_OVERLAY") {
             eprintln!("kept {} copy {}: {:?} -> {:?} by {:?}", k.id, k.copy, o.v[v0].p, o.v[v1].p, kept.iter().filter(|x| (x.id, x.copy) == (k.id, k.copy)).map(|x| (x.s, x.f, x.fw)).collect::<Vec<_>>());
         }

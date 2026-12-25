@@ -39,6 +39,12 @@ fn all(a: &GBrep, b: &GBrep) -> [GBrep; 3] {
 #[test]
 fn a_corner_at_a_spheres_pole() {
     // An edge of the block goes through the pole, or ends there with a side touching the ball.
+    let ball = sphere_brep([0.0; 3], Z, X, 5.0);
+    for turn in [0.0f64, 0.7, 2.0, 5.0] {
+        let (s, c) = turn.sin_cos();
+        let wedge = box_brep([0.0, 0.0, 2.0], [c, s, 0.0], [-s, c, 0.0], Z, [9.0, 9.0, 6.0]);
+        near(volume(&all(&ball, &wedge)[2]), PI * 9.0 * 12.0 / 12.0);
+    }
     for top in [6.0, 3.0] {
         let r = all(&sphere_brep([0.0; 3], Z, X, 5.0), &block([0.0, 0.0, 2.0], [9.0, 9.0, top]));
         let cap = PI * 9.0 * (15.0 - 3.0) / 3.0;
