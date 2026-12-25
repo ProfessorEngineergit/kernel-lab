@@ -142,6 +142,18 @@ fn runs_into(sa: &Surface, sb: &Surface, c: &crate::gxsect::Comp, last: bool, p:
     dot(on, gap) > 0.98 * l && flatness(sa, sb, p) < 1e-6 && flatness(sa, sb, e) < 0.05
 }
 
+/// Whether p is certainly further than `within` from the whole of a circle or an ellipse, by its height over
+/// their plane and by the equation, which changes by at most 1/b along a unit of length.
+fn far_off(c: &Curve, p: P3, within: f64) -> bool {
+    let (ax, a, b) = match c {
+        Curve::Circle { ax, r } => (ax, *r, *r),
+        Curve::Ellipse { ax, a, b } => (ax, *a, *b),
+        _ => return false,
+    };
+    let q = ax.local(p);
+    q[2].abs() > within || ((q[0] / a).hypot(q[1] / b) - 1.0).abs() * a.min(b) > within
+}
+
 /// Distance from p to the part [t0, t1] of a curve, and where.
 pub(crate) fn near_curve(c: &Curve, t0: f64, t1: f64, p: P3) -> (f64, f64) {
     let mut t = c.project(p, None);
@@ -868,7 +880,7 @@ impl<'a> Overlay<'a> {
                 for e in 0..self.g[s].edges.len() {
                     let ed = &self.g[s].edges[e];
                     let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
-                    if !meets(b, &(p, p), self.eps) {
+                    if !meets(b, &(p, p), self.eps) || far_off(c, p, self.eps) {
                         continue;
                     }
                     let (d, t) = near_curve(c, ed.t0, ed.t1, p);
@@ -887,7 +899,7 @@ impl<'a> Overlay<'a> {
         let mut best: Option<(f64, usize, f64)> = None;
         for &(e, _) in self.g[s].faces[f].wires.iter().flatten() {
             let (Some(b), Some(c)) = (&self.ebox[s][e], &self.g[s].edges[e].curve) else { continue };
-            if !meets(b, &(p, p), within) {
+            if !meets(b, &(p, p), within) || far_off(c, p, within) {
                 continue;
             }
             let ed = &self.g[s].edges[e];
@@ -915,7 +927,7 @@ impl<'a> Overlay<'a> {
                 for e in 0..self.g[o].edges.len() {
                     let ed = &self.g[o].edges[e];
                     let (Some(b), Some(c)) = (&self.ebox[o][e], &ed.curve) else { continue };
-                    if !meets(b, &bp, reach) {
+                    if !meets(b, &bp, reach) || far_off(c, p, reach) {
                         continue;
                     }
                     let (d, t) = near_curve(c, ed.t0, ed.t1, p);
@@ -964,7 +976,7 @@ impl<'a> Overlay<'a> {
                 for e in 0..self.g[s].edges.len() {
                     let ed = &self.g[s].edges[e];
                     let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
-                    if !meets(b, &(p, p), self.eps) || self.cuts[s][e].iter().any(|x| x.1 == v || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
+                    if !meets(b, &(p, p), self.eps) || far_off(c, p, self.eps) || self.cuts[s][e].iter().any(|x| x.1 == v || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
                         continue;
                     }
                     let (d, t) = near_curve(c, ed.t0, ed.t1, p);
@@ -1028,7 +1040,7 @@ impl<'a> Overlay<'a> {
                 for e in 0..self.g[s].edges.len() {
                     let ed = &self.g[s].edges[e];
                     let (Some(b), Some(c)) = (&self.ebox[s][e], &ed.curve) else { continue };
-                    if !meets(b, &(p, p), self.eps) || self.cuts[s][e].iter().any(|x| x.1 == id || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
+                    if !meets(b, &(p, p), self.eps) || far_off(c, p, self.eps) || self.cuts[s][e].iter().any(|x| x.1 == id || dist(self.v[x.1].p, p) <= 3.0 * self.eps) {
                         continue;
                     }
                     let (d, t) = near_curve(c, ed.t0, ed.t1, p);
