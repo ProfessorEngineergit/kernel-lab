@@ -1733,6 +1733,8 @@ struct Cap {
     /// edges.
     side: [Vec<P3>; 2],
     skip: Vec<usize>,
+    /// Corners beyond the run's that the blend covers or ends in.
+    under: Vec<usize>,
 }
 
 /// Points of an edge from its end u to parameter t.
@@ -1880,7 +1882,7 @@ impl Ctx {
             let e = self.edge(section, nv[0], nv[1]);
             let off = [s, q].iter().filter_map(|s| s.sweep.as_ref()).map(|w| w.off).fold(0.0, f64::max);
             self.g.edges[e].tol = self.tol.max(1.5 * gap).max(2.0 * off);
-            let mut own = [[s.span[1]; 2], [q.span[0]; 2]].map(|a| Cap { v: nv, a, cuts: vec![(e, true)], side: side.clone(), skip: Vec::new() });
+            let mut own = [[s.span[1]; 2], [q.span[0]; 2]].map(|a| Cap { v: nv, a, cuts: vec![(e, true)], side: side.clone(), skip: Vec::new(), under: Vec::new() });
             if let Some((m, c)) = tight.and_then(|m| creases[m].as_ref().map(|c| (m, c))) {
                 // The contact lines on the flat face end where they meet; the neighbour's blend goes
                 // down the crease before the section.
@@ -1974,7 +1976,7 @@ impl Ctx {
                     let v = run[k].v[end];
                     self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: self.tol, pcs: Vec::new() });
                     let p = vec![self.g.verts[v].p];
-                    Cap { v: [v; 2], a: [run[k].span[end]; 2], cuts: vec![(self.g.edges.len() - 1, true)], side: [p.clone(), p], skip: Vec::new() }
+                    Cap { v: [v; 2], a: [run[k].span[end]; 2], cuts: vec![(self.g.edges.len() - 1, true)], side: [p.clone(), p], skip: Vec::new(), under: Vec::new() }
                 }
                 Some(c) => c?,
                 None => self.end(&run[k], end, &surfs[k].0, &lines[k], &mut regions)?,
@@ -2089,7 +2091,8 @@ impl Ctx {
             }
         }
         crate::gfillet::check_regions(&old, &regions, self.tol)?;
-        self.clear_corner(run, &old, &live)?;
+        let under: Vec<usize> = caps.iter().flatten().flatten().flat_map(|c| c.under.iter().copied()).collect();
+        self.clear_corner(run, &old, &live, &under)?;
         if closed && overs.is_empty() && fits.iter().all(|f| *f == Fit::Free) {
             let joints: Vec<usize> = caps.iter().map(|c| c[1].as_ref().unwrap().cuts[0].0).collect();
             let one = self.whole_circle(run, &surfs, &lines, &joints)?;
@@ -2366,9 +2369,9 @@ impl Ctx {
 
     /// Nothing else of the solid may reach into the removed corner: edges of faces apart from the run.
     /// Of the edges the ends cut, only what is left.
-    fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool]) -> R<()> {
+    fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool], under: &[usize]) -> R<()> {
         let left = live_edges(&self.g);
-        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).collect();
+        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).chain(under.iter().copied()).collect();
         let faces: Vec<usize> = run.iter().flat_map(|s| s.f).collect();
         let boxes: Vec<Vec<(P3, P3)>> = run
             .iter()
@@ -2449,6 +2452,9 @@ impl Ctx {
                     if s.sweep.is_some() {
                         // No simple test in the section: nothing may come near.
                         if near && s.free.as_ref().is_none_or(|b| b.holds(p)) && still::holds(g, s, p) != Some(false) {
+                            if dbg_on() {
+                                eprintln!("edge {i} at {p:?} near edge {}", s.e);
+                            }
                             return Err("blend: another part of the solid is near a rounded corner".into());
                         }
                         continue;
@@ -2767,7 +2773,7 @@ impl Ctx {
             a.swap(0, 1);
             cuts = cuts.into_iter().rev().map(|(e, fw)| (e, !fw)).collect();
         }
-        Ok(Cap { v: vs, a, cuts, side, skip })
+        Ok(Cap { v: vs, a, cuts, side, skip, under: Vec::new() })
     }
 
     /// Parameters of an edge's end v on a face.

@@ -671,7 +671,7 @@ impl Free {
 
     /// The blend as a surface, up to the walls at open ends.
     /// `walls`: at an open end the faces it runs up to, from the first host face to the second.
-    pub(super) fn sweep(&self, tol: f64, walls: [&[Level]; 2]) -> R<Sweep> {
+    pub(super) fn sweep(&self, tol: f64, walls: [&[Wall]; 2]) -> R<Sweep> {
         let none = "blend: no ball touches both faces of a curved edge";
         let (mut t, mut lt) = (self.t, [self.t; 2]);
         let mut cut = [None, None];
@@ -680,7 +680,7 @@ impl Free {
         for (k, wall) in walls.iter().enumerate() {
             let wall = match wall {
                 [] => continue,
-                [w] => |p: P3| w.at(p),
+                [w] => |p: P3| w.on.at(p),
                 _ => {
                     let (parts, row) = self.over(k, wall, tol)?;
                     let (lo, hi) = row.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| (a.0.min(x), a.1.max(x)));
@@ -830,13 +830,13 @@ impl Free {
 
     /// The end over several walls one after another: the curve on each, and places on the run where the
     /// section's points, from contact to contact, reach the wall in their way.
-    fn over(&self, end: usize, walls: &[Level], tol: f64) -> R<(Vec<(Curve, f64, f64)>, Vec<f64>)> {
+    fn over(&self, end: usize, walls: &[Wall], tol: f64) -> R<(Vec<(Curve, f64, f64)>, Vec<f64>)> {
         const M: usize = 64;
         let none = "blend: a blend with a changing section does not reach the end's wall";
         let range = self.own[1] - self.own[0];
         let h = 1e-6 * range;
         let meet = |i: usize, f: f64, near: f64| {
-            let v = |x: f64| self.at(x).map_or(f64::NAN, |b| walls[i].at(self.seen(&b, f)));
+            let v = |x: f64| self.at(x).map_or(f64::NAN, |b| walls[i].on.at(self.seen(&b, f)));
             let mut x = near;
             for _ in 0..50 {
                 let dx = v(x) * 2.0 * h / (v(x + h) - v(x - h));
@@ -862,23 +862,46 @@ impl Free {
             }
             r
         }).collect();
-        // Where one wall takes over from the one before: once.
+        if dbg_on() {
+            rows.iter().for_each(|r| eprintln!("  end {end} over walls: {:?}", r.iter().step_by(4).collect::<Vec<_>>()));
+        }
+        // Where the edge to the next wall is passed, once. (The walls may be tangent to each other there.)
         let mut at = vec![0.0];
         for i in 0..n - 1 {
-            let d = |f: f64, near: [f64; 2]| meet(i, f, near[0]) - meet(i + 1, f, near[1]);
-            let gap = |j: usize| rows[i][j] - rows[i + 1][j];
-            let turns: Vec<usize> = (0..M).filter(|&j| gap(j) * gap(j + 1) <= 0.0).collect();
-            let &[j] = &turns[..] else { return Err(none.into()) };
-            let near = [rows[i][j], rows[i + 1][j]];
+            let c = walls[i].next.as_ref().ok_or(none)?;
+            let hint = std::cell::Cell::new(None);
+            let side = |f: f64, x: f64| {
+                let Some(b) = self.at(x) else { return f64::NAN };
+                let p = self.seen(&b, f);
+                let t = c.project(p, hint.get());
+                hint.set(Some(t));
+                let (q, d) = c.d1(t);
+                let e = 1e-4 * self.size;
+                let g = [0, 1, 2].map(|k| {
+                    let mut w = [0.0; 3];
+                    w[k] = e;
+                    walls[i].on.at(add(q, w)) - walls[i].on.at(sub(q, w))
+                });
+                dot(sub(p, q), unit(cross(g, d)))
+            };
+            let gap: Vec<f64> = (0..=M).map(|j| side(j as f64 / M as f64, rows[i][j])).collect();
+            let turns: Vec<usize> = (0..M).filter(|&j| (j + 1) as f64 > at[i] * M as f64 && gap[j] * gap[j + 1] <= 0.0).collect();
+            let &[j] = &turns[..] else {
+                if dbg_on() {
+                    eprintln!("  the edge to the next wall is passed at {turns:?}: {gap:?}");
+                }
+                return Err(none.into());
+            };
             let (mut lo, mut hi) = (j as f64 / M as f64, (j + 1) as f64 / M as f64);
-            let s = gap(j);
+            let mut x = rows[i][j];
             for _ in 0..60 {
                 let m = 0.5 * (lo + hi);
-                let g = d(m, near);
+                x = meet(i, m, x);
+                let g = side(m, x);
                 if g.is_nan() {
                     return Err(none.into());
                 }
-                if (g > 0.0) == (s > 0.0) { lo = m } else { hi = m }
+                if (g > 0.0) == (gap[j] > 0.0) { lo = m } else { hi = m }
             }
             if !(lo > at[i] + 1e-3 && lo < 1.0 - 1e-3) {
                 return Err("blend: the blend ends at a wall's corner".into());
@@ -1074,6 +1097,28 @@ impl Free {
         sw::through(&|x| self.rim_at(t[0] + (t[1] - t[0]) * x).unwrap_or([f64::NAN; 3]), tol)
     }
 
+    /// How far a point of face i, near an end, lies from the contact line there, and whether between that
+    /// line and the edge.
+    pub(super) fn covers(&self, end: usize, i: usize, p: P3) -> Option<(f64, bool)> {
+        let range = self.own[1] - self.own[0];
+        let far = |x: f64| self.at(x).map_or(f64::INFINITY, |b| dist(b.p[i], p));
+        const M: usize = 64;
+        // On the run and as far beyond as the blend may go on.
+        let reach = 2.0 * self.size / len(self.guide.d1(self.turned(if self.fwd { self.own[end] } else { -self.own[end] })).1);
+        let (a, b) = if end == 0 { (self.own[0] - reach, self.own[0] + reach.min(range)) } else { (self.own[1] - reach.min(range), self.own[1] + reach) };
+        let h = (b - a) / M as f64;
+        let k = (0..=M).min_by(|&j, &k| far(a + h * j as f64).total_cmp(&far(a + h * k as f64)))?;
+        let (mut lo, mut hi) = (a + h * (k as f64 - 1.0), a + h * (k as f64 + 1.0));
+        for _ in 0..80 {
+            let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if far(x) < far(y) { hi = y } else { lo = x }
+        }
+        let x = 0.5 * (lo + hi);
+        let (b, o) = (self.at(x)?, self.edge(x).0);
+        let w = sub(b.p[i], o);
+        Some((dist(b.p[i], p), dot(sub(p, o), w) < dot(w, w)))
+    }
+
     /// Whether p may lie in the corner taken away: between the faces and the blend.
     pub(super) fn holds(&self, p: P3) -> bool {
         let n = self.grid.len();
@@ -1106,8 +1151,20 @@ impl Free {
         let o = self.corner(x, &b);
         let mid = mul(add(b.p[0], b.p[1]), 0.5);
         let past = dot(sub(p, mid), unit(sub(o, mid))) < -m;
-        !(apart || past || (self.fillet && self.style == Style::Ball && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
+        // Seen from the corner nothing of it lies beyond a contact. Between faces that hardly turn the rest here
+        // does not tell (off: BZK_NO_BLEND_BEYOND_CONTACT).
+        let beyond = b.p.iter().any(|&c| {
+            let w = sub(c, o);
+            dot(sub(p, c), w) > 0.02 * dot(w, w)
+        }) && !crate::budget::env_on!("BZK_NO_BLEND_BEYOND_CONTACT");
+        !(apart || past || beyond || (self.fillet && self.style == Style::Ball && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
     }
+}
+
+/// A face at the end of a run, and its edge with the next one there.
+pub(super) struct Wall {
+    pub(super) on: Level,
+    pub(super) next: Option<Curve>,
 }
 
 /// Where two surfaces meet in the plane through o across d, near o.
@@ -1414,7 +1471,7 @@ impl Ctx {
                 if self.corners.iter().any(|c| run[k].v.contains(&c.v)) {
                     return Err("blend: a corner at a curved edge".into());
                 }
-                walls[end] = self.end_walls(&run[k], end)?.0.iter().map(|&h| Level::new(&self.g.faces[h].surf, 4.0 * self.size)).collect();
+                walls[end] = self.fan(&run[k], end)?.walls(&self.g, self.size);
             }
             let w = run[k].free.as_ref().unwrap().sweep(0.1 * self.tol, [&walls[0], &walls[1]])?;
             run[k].sweep = Some(Box::new(w));

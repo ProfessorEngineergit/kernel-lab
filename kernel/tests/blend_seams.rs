@@ -91,3 +91,38 @@ fn a_blend_on_the_seam_of_a_loft() {
         }
     }
 }
+
+/// The whole seam: at each of its corners two blends meet between four faces. In any order and all at once the
+/// same solid; for small sizes what the four take off is the sum of what each does.
+#[test]
+fn a_blend_all_round_the_seam_of_a_loft() {
+    let mid = [[0., 5., 5.], [0., -5., 5.], [8., 0., 5.], [-8., 0., 5.]];
+    let g = neck(4., 10.);
+    let v = sound(&g);
+    for fillet in [true, false] {
+        let want: f64 = mid.iter().map(|&p| sliver(&g, edge_at(&g, p), !fillet)).sum();
+        let off = |s: f64| {
+            let all = blend(&g, &mid.map(|p| edge_at(&g, p)), s, fillet).unwrap();
+            let one = [2, 0, 3, 1].iter().fold(g.clone(), |h, &k| blend(&h, &[edge_at(&h, mid[k])], s, fillet).unwrap());
+            let (a, b) = (sound(&all), sound(&one));
+            assert!((a - b).abs() < 1e-6, "{a} {b}");
+            assert_eq!(all.faces.len(), g.faces.len() + 4);
+            (v - a) / (s * s)
+        };
+        let (a, b) = (off(0.2), off(0.1));
+        println!("{fillet}: {a} {b} {want}");
+        assert!((2. * b - a - want).abs() < 0.02 * want, "{a} {b} not {want}");
+    }
+    // Every corner alike: both contacts end in one point.
+    let b = box_brep([-7., -7., 0.], X, Y, Z, [14., 14., 5.]);
+    let top = pick_faces(&b, &[[3., 1., 5.]]).unwrap()[0];
+    let p = Profile { o: [0., 0., 15.], n: Z, x: X, loops: vec![vec![Seg2::Circle { c: [0., 0.], r: 4. }]] };
+    let l = loft_with(&[LoftSection::Face(&b, top), LoftSection::Profile(&p)], &LoftOptions::default()).unwrap();
+    let g = joined(&b, &[top], &l).unwrap();
+    let es = [[0., 7., 5.], [0., -7., 5.], [7., 0., 5.], [-7., 0., 5.]].map(|p| edge_at(&g, p));
+    for (s, fillet) in [(0.5, true), (2., true), (0.5, false), (1.5, false)] {
+        let h = blend(&g, &es, s, fillet).unwrap();
+        assert!(sound(&h) < sound(&g));
+        assert_eq!(h.faces.len(), g.faces.len() + 4);
+    }
+}
