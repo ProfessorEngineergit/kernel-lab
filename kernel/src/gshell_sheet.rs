@@ -151,7 +151,7 @@ pub(crate) enum Core {
     Moved(Rc<Base>, f64),
     /// Round the curve over a range, with radius r: its angle is counted from the direction w seen
     /// along the curve, and lies within half a turn of `mid`.
-    Tube { c: Curve, lo: f64, hi: f64, r: f64, w: P3, mid: f64 },
+    Tube { c: Curve, pts: Vec<P3>, lo: f64, hi: f64, r: f64, w: P3, mid: f64 },
 }
 
 pub(crate) struct Sheet {
@@ -159,40 +159,66 @@ pub(crate) struct Sheet {
     pub core: Core,
 }
 
+const FEET: usize = 24;
+
+/// Points along c over [lo, hi] at which `foot` begins to look; none where it needs none.
+pub(crate) fn feet(c: &Curve, lo: f64, hi: f64) -> Vec<P3> {
+    if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) {
+        return vec![];
+    }
+    (0..=FEET).map(|k| c.at(lo + (hi - lo) * k as f64 / FEET as f64)).collect()
+}
+
 /// The parameter of the point of c over [lo, hi] nearest p, or beside its ends where the curve goes on.
 pub(crate) fn foot(c: &Curve, lo: f64, hi: f64, p: P3) -> f64 {
-    let mid = 0.5 * (lo + hi);
-    if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) {
-        return c.project(p, Some(mid));
-    }
-    let n = 24;
+    foot_from(&feet(c, lo, hi), c, lo, hi, p)
+}
+
+/// The same with the curve's `feet` known.
+pub(crate) fn foot_from(pts: &[P3], c: &Curve, lo: f64, hi: f64, p: P3) -> f64 {
+    let Some(k) = (0..pts.len()).min_by(|&a, &b| dist2(pts[a], p).total_cmp(&dist2(pts[b], p))) else {
+        return c.project(p, Some(0.5 * (lo + hi)));
+    };
+    let n = pts.len() - 1;
     let at = |k: usize| lo + (hi - lo) * k as f64 / n as f64;
-    let k = (0..=n).map(|k| (dist(c.at(at(k)), p), k)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
-    // Newton's way with the curve's bend: the point nearest p stands still.
-    let (mut a, mut b) = (at(k.saturating_sub(1)), at((k + 1).min(n)));
+    // How fast p comes nearer along the curve: nothing where the point nearest p is.
     let g = |t: f64| { let (q, d) = c.d1(t); dot(sub(p, q), d) };
-    if k == 0 || k == n || !(g(a) > 0.0 && g(b) < 0.0) {
+    let (mut a, mut b) = (at(k.saturating_sub(1)), at((k + 1).min(n)));
+    let (mut ga, mut gb) = (g(a), g(b));
+    if k == 0 || k == n || !(ga > 0.0 && gb < 0.0) {
         return c.project(p, Some(at(k)));
     }
     let mut t = at(k);
-    for _ in 0..60 {
-        let (q, d) = c.d1(t);
-        let x = dot(sub(p, q), d);
-        if x > 0.0 { a = t } else { b = t }
-        // (The step without the bend is too short or too long by a factor: bisect when it leaves.)
-        let h = 1e-6 * (hi - lo);
-        let bend = (g(t + h) - g(t - h)) / (2.0 * h);
-        let mut n = t - x / bend;
-        if !(n > a && n < b) {
-            n = 0.5 * (a + b);
+    let mut side = 0;
+    for i in 0..80 {
+        let x = g(t);
+        if x == 0.0 {
+            break;
         }
-        let done = (n - t).abs() <= 1e-15 * (1.0 + t.abs());
-        t = n;
+        if x > 0.0 {
+            (a, ga) = (t, x);
+            if side == 1 { gb *= 0.5 }
+            side = 1;
+        } else {
+            (b, gb) = (t, x);
+            if side == 2 { ga *= 0.5 }
+            side = 2;
+        }
+        // The chord's zero between the two, now and then their middle.
+        let m = a + (b - a) * ga / (ga - gb);
+        let m = if i % 6 == 5 || !(m > a && m < b) { 0.5 * (a + b) } else { m };
+        let done = (m - t).abs() <= 1e-15 * (1.0 + t.abs());
+        t = m;
         if done {
             break;
         }
     }
     t
+}
+
+fn dist2(a: P3, b: P3) -> f64 {
+    let d = sub(a, b);
+    dot(d, d)
 }
 
 /// Directions across a curve with tangent d: the first as near to w as can be.
@@ -214,7 +240,7 @@ impl Sheet {
         match &self.core {
             Core::Own => sdist(&self.surf, p).unwrap(),
             Core::Moved(s, d) => s.dist(p) - d,
-            Core::Tube { c, lo, hi, r, .. } => dist(p, c.at(foot(c, *lo, *hi, p))) - r,
+            Core::Tube { c, pts, lo, hi, r, .. } => dist(p, c.at(foot_from(pts, c, *lo, *hi, p))) - r,
         }
     }
     /// The distance, and the foot on the face it was moved from; searched from there on where one near by is known.
@@ -240,7 +266,7 @@ impl Sheet {
         match &self.core {
             Core::Own => crate::gshell::grad(&self.surf, p, h),
             Core::Moved(s, _) => s.normal(p),
-            Core::Tube { c, lo, hi, .. } => unit(sub(p, c.at(foot(c, *lo, *hi, p)))),
+            Core::Tube { c, pts, lo, hi, .. } => unit(sub(p, c.at(foot_from(pts, c, *lo, *hi, p)))),
         }
     }
     pub(crate) fn invert(&self, p: P3, hint: Option<P2>) -> P2 {
@@ -252,8 +278,8 @@ impl Sheet {
                 let into = |x: f64, d: [f64; 2], per: Option<f64>| per.map_or(x, |t| x + t * ((0.5 * (d[0] + d[1]) - x) / t).round());
                 if hint.is_some() { q } else { [into(q[0], du, s.s.uperiod()), into(q[1], dv, s.s.vperiod())] }
             }
-            Core::Tube { c, lo, hi, w, mid, .. } => {
-                let t = foot(c, *lo, *hi, p);
+            Core::Tube { c, pts, lo, hi, w, mid, .. } => {
+                let t = foot_from(pts, c, *lo, *hi, p);
                 let (q, d) = c.d1(t);
                 let (x, y) = frame(d, *w);
                 let v = sub(p, q);
@@ -324,5 +350,5 @@ pub(crate) fn tube(c: &Curve, lo: f64, hi: f64, r: f64, sides: &dyn Fn(f64) -> [
         _ => Vec::new(),
     };
     let s = fit(&point, [breaks, Vec::new()], [[lo, hi], [from, to]], tol, &|_, _, _| Ok(()))?;
-    Ok(Sheet { surf: Surface::Nurbs(Box::new(s)), core: Core::Tube { c: c.clone(), lo, hi, r, w, mid: 0.5 * (from + to) } })
+    Ok(Sheet { surf: Surface::Nurbs(Box::new(s)), core: Core::Tube { c: c.clone(), pts: feet(c, lo, hi), lo, hi, r, w, mid: 0.5 * (from + to) } })
 }

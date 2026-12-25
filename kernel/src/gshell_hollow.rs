@@ -21,7 +21,7 @@ use crate::gshell_clear::{Bx, Meet, Side, apart, has, keeps_distance, nearest, r
 use crate::gshell_free::normal;
 use crate::gshell_meet::{Meets, meet, trace, zeros};
 use crate::gshell_free::{Moved, offset_any};
-use crate::gshell_sheet::{Base, Core, Sheet, foot, tube};
+use crate::gshell_sheet::{Base, Core, Sheet, feet, foot, foot_from, tube};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
@@ -115,6 +115,8 @@ struct Hollow<'a> {
     /// Per edge with a rib its surface, and the sign that turns its distance out of the hollow.
     ribs: Vec<Option<(Surface, f64)>>,
     ribbed: bool,
+    /// Per edge the points at which the search for a foot on it begins (`feet`).
+    feet: Vec<std::cell::OnceCell<Vec<P3>>>,
     /// Per edge whether it goes on smoothly at its start and end (see `goes_on`).
     on: Vec<[std::cell::OnceCell<bool>; 2]>,
     cubes: std::cell::RefCell<std::collections::HashMap<[i64; 3], Rc<Near>>>,
@@ -265,7 +267,7 @@ impl Hollow<'_> {
     fn on_edge(&self, e: usize, p: P3) -> (P3, bool) {
         let (ed, c) = self.edge(e);
         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
-        let t = foot(c, lo, hi, p);
+        let t = foot_from(self.feet[e].get_or_init(|| feet(c, lo, hi)), c, lo, hi, p);
         let q = c.at(t);
         let slack = self.near / len(c.d1(t).1).max(1e-300);
         if t >= lo - slack && t <= hi + slack {
@@ -382,7 +384,7 @@ impl Hollow<'_> {
     }
     /// The gap at p is below x.
     fn short(&self, p: P3, x: f64) -> bool {
-        self.gap_from(p, x) < x
+        x > -self.t && self.gap_from(p, x) < x
     }
     /// The kept faces, with those of their edges, and the concave edges (as numbers in their list)
     /// that may count for a point and its feet:
@@ -405,7 +407,8 @@ impl Hollow<'_> {
     }
     /// The gap, or any value below `stop` where it is less.
     fn gap_from(&self, p: P3, stop: f64) -> f64 {
-        let mut least = self.t;
+        // (Only what is less than `stop` counts, where that is asked: a little more for rounding.)
+        let mut least = if stop.is_finite() { (self.t * (1.0 + 1e-9) + stop).min(self.t) } else { self.t };
         // Points come in rows: what was too near to the last one is asked first.
         let last = self.last.get();
         let by = self.by(p);
@@ -561,13 +564,6 @@ fn free_wall(h: &Hollow, f: usize) -> R<Sheet> {
         return Err("shell: a free-form wall that goes all the way round".into());
     }
     let sh = Sheet { surf: offset_any(&b.s, rg, d, 1e-9 * h.scale)?, core: Core::Moved(b.clone(), d) };
-    if debug() {
-        let v = 0.5 * (rg[1][0] + rg[1][1]);
-        let mut w = (0.0f64, 0.0);
-        for k in 0..=3000 { let u = rg[0][0] + (rg[0][1] - rg[0][0]) * k as f64 / 3000.0; let e = sh.dist(sh.surf.at(u, v)).abs(); if e > w.0 { w = (e, u) } }
-        eprintln!("ZZ f{f} rg {rg:?} worst {w:?}");
-        for k in 0..3 { let u = -0.022 + 0.0005 * k as f64; let p = sh.surf.at(u, v); let q = b.invert(p); let n = b.nearest(p); let x = b.s.invert(p, Some(n)); eprintln!("ZZ {u:.4} foot {q:?} net {n:?} from it {x:?} {:?} d1 {:?} d {d}", crate::gshell_free::distance(&b.s, p, Some(n)), b.s.d1(x[0], x[1])); }
-    }
     Ok(sh)
 }
 
@@ -1796,7 +1792,7 @@ pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> 
         }
         Rc::new(Base::new(&f.surf, lo, hi))
     }).collect();
-    let h = Hollow { fs, ribs, ribbed, tips, at_open, concave, last: Default::default(), cubes: Default::default(), on: vec![Default::default(); g.edges.len()], g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
+    let h = Hollow { fs, ribs, ribbed, tips, at_open, concave, last: Default::default(), cubes: Default::default(), feet: vec![Default::default(); g.edges.len()], on: vec![Default::default(); g.edges.len()], g, ef: &ef, kinds: &kinds, open, t, scale, near, sides, sg, vf };
     let mut ws = walls(&h)?;
     let mut cs = candidates(&h, &ws)?;
     let (ps, places) = parts(&h, &mut ws, &mut cs)?;

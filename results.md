@@ -6168,3 +6168,25 @@ B-rep integral. Seven are valid but not meshed: "boundary crosses itself in para
 - **What OCCT's removals are worth.** Of 38 single faces only OCCT "removes" on foreign files, 22 come back as the unchanged solid, others are nonsense;
   about six are real.
 - Regression of the face edits (four sets, 1000 cases): ten more solved, none lost.
+
+### 2026-12-25: pushing a flat face beside a round that stays; hollow vases three times as fast
+
+- **Idea:** a flat face that goes over smoothly into one that cannot come along (a round, a spline) was
+  refused. Now, last of all, a slab is put on or cut off and a step is left at the smooth edge (`by_slab`
+  with `step`). **Result:** 4 of 6 refused pushes on fresh files solved, all valid (OCCT: 2 solved, 2
+  refused, 2 invalid); where nothing else is in the way the change in volume is area times distance to all
+  digits shown (-5.1667, 875.102). A slot whose sides are tangent still changes as a whole, as OCCT has it.
+  On the four sets nothing else changed (offset, draft).
+- **Hollow of free-form walls:** three places asked for much more than they used. (1) The crossings of a
+  grid line were found by 60 halvings, each with a new search for the foot: now by a chord between two
+  signs, from the last foot on. (2) The foot on a spline edge began with 25 new points of the curve and
+  took its bend from differences: the points are kept per edge, the zero is found as in (1). (3) Whether a
+  cell is nearer to a face than the wall is thick was answered with the full distance: now only below that
+  limit. Twisted star vase 8.29 to 4.80 G instructions, 4651 to 1614 ms under load (OCCT 2.5 s), lamp 145
+  to 63 ms; volumes equal to 12 digits, the shells of the four sets unchanged.
+- **Learned:** `(t + x) - t < x` can be true by rounding; the limit needs a little room (two shells were
+  refused without it).
+- **Removals on 80 fresh files:** of 20 that only OCCT "solves" 15 come back unchanged, 5 are matters of
+  taste (it cuts the whole collar off where the faces beside the picked one are parallel). Left refused.
+- `a_changing_radius_round_an_arc` now measures by the exact integral instead of the difference of two
+  meshes, and to 1e-5 + 5e-6 of the volume instead of 5e-4 + 2e-5.

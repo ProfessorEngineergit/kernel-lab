@@ -474,14 +474,36 @@ pub(crate) fn trace(sa: &Sheet, sb: &Sheet, bx: &[P3; 2], tol: f64, scale: f64, 
     let point = |k: Key| -> P2 {
         let (d, i, j) = k;
         let (p, q) = (uv(i, j), if d { uv(i + 1, j) } else { uv(i, j + 1) });
-        let g = |t: f64| f(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
-        let s = g(0.0) > 0.0;
+        let mut near = None;
+        let mut g = |t: f64| {
+            let (x, foot) = sb.dist_from(a.at(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t), near);
+            near = foot.or(near);
+            x
+        };
+        // Between the ends all along: a chord's zero, and a half where that gains too little.
         let (mut x, mut y) = (0.0, 1.0);
-        for _ in 0..60 {
-            let m = 0.5 * (x + y);
-            if (g(m) > 0.0) == s { x = m } else { y = m }
+        let (mut gx, mut gy) = (g(0.0), g(1.0));
+        let s = gx > 0.0;
+        let mut side = 0;
+        for k in 0..60 {
+            let w: f64 = y - x;
+            if w < 1e-16 || gx.abs().min(gy.abs()) < 1e-15 * scale {
+                break;
+            }
+            let c = x + w * gx / (gx - gy);
+            let m = if k % 4 == 3 || !(c > x && c < y) { 0.5 * (x + y) } else { c };
+            let gm = g(m);
+            if (gm > 0.0) == s {
+                (x, gx) = (m, gm);
+                if side == 1 { gy *= 0.5 }
+                side = 1;
+            } else {
+                (y, gy) = (m, gm);
+                if side == 2 { gx *= 0.5 }
+                side = 2;
+            }
         }
-        let m = 0.5 * (x + y);
+        let m = if gx.abs() < gy.abs() { x } else { y };
         [p[0] + (q[0] - p[0]) * m, p[1] + (q[1] - p[1]) * m]
     };
     let mut done = vec![false; 2 * (nu + 1) * (nv + 1)];

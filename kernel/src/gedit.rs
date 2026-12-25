@@ -185,13 +185,30 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
             t
         });
     }
-    let e = match by_itself(g, faces, &edit) {
+    let done = with_neighbours(g, faces, &edit);
+    // A flat face that goes over smoothly into one that cannot come along leaves a step there.
+    match (done, &edit, faces) {
+        (Err(e), &Edit::Offset(d), &[f]) if !crate::budget::env_on!("BZK_NO_STEP") => match by_slab(g, f, d, true) {
+            Some(Ok(h)) => Ok(h),
+            Some(Err(x)) => {
+                debug(|| format!("with a step: {x}"));
+                Err(e)
+            }
+            None => Err(e),
+        },
+        (r, ..) => r,
+    }
+}
+
+/// The edit by the faces alone, or with those that go on smoothly from them.
+fn with_neighbours(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
+    let e = match by_itself(g, faces, edit) {
         Err(e) => e,
         ok => return ok,
     };
     // Last of all with the rounds beside them made again; a face put elsewhere does so at once, since
     // whoever moves it names the faces that come along.
-    let again = |e: String| match crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, &edit)) {
+    let again = |e: String| match crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, edit)) {
         Some(Ok(h)) => Ok(h),
         _ => Err(e),
     };
@@ -202,12 +219,12 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     if all.len() == faces.len() {
         return again(e);
     }
-    let x = match alone(g, &all, &edit) {
+    let x = match alone(g, &all, edit) {
         Err(x) => x,
         ok => return ok,
     };
     debug(|| format!("with {} smooth neighbours: {x}", all.len() - faces.len()));
-    if let Edit::Offset(d) = edit {
+    if let &Edit::Offset(d) = edit {
         match without_rounds(g, &all, d) {
             Some(Ok(h)) => return Ok(h),
             Some(Err(x)) => debug(|| format!("without the rounds used up: {x}")),
@@ -224,7 +241,7 @@ fn by_itself(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
         ok => return ok,
     };
     if let (&Edit::Offset(d), &[f]) = (edit, faces) {
-        match by_slab(g, f, d).or_else(|| by_ring(g, f, d)) {
+        match by_slab(g, f, d, false).or_else(|| by_ring(g, f, d)) {
             Some(Ok(h)) => return Ok(h),
             Some(Err(x)) => debug(|| format!("by a body of its own: {x}")),
             None => {}
@@ -256,8 +273,9 @@ fn target(g: &GBrep, f: usize, edit: &Edit) -> Option<Ax> {
 }
 
 /// A flat face whose neighbours all stand square to it, pushed by d: a slab on the face put on or
-/// cut off. Edges may go then, and other parts of the solid be run into.
-fn by_slab(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
+/// cut off. Edges may go then, and other parts of the solid be run into. With `step`, neighbours into
+/// which it goes over smoothly stay as they are, with a wall between.
+fn by_slab(g: &GBrep, f: usize, d: f64, step: bool) -> Option<R<GBrep>> {
     let face = &g.faces[f];
     let Surface::Plane(ax) = &face.surf else { return None };
     if crate::budget::env_on!("BZK_NO_SLAB") {
@@ -277,10 +295,14 @@ fn by_slab(g: &GBrep, f: usize, d: f64) -> Option<R<GBrep>> {
             let p = c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 4.0);
             [0.5, 1.0].iter().all(|k| sdist(&g.faces[q].surf, madd(p, n, k * d)).is_some_and(|x| x.abs() <= 1e-9 * sz.scale))
         });
-        if q == f || !square {
+        if q == f {
             return None;
         }
-        sides.push((e, q));
+        if square {
+            sides.push((e, q));
+        } else if !step || kind_of(g, ed, c, &[ef[e][0], ef[e][1]]) != Kind::Tangent {
+            return None;
+        }
     }
     let run = || -> R<GBrep> {
         let mut slab = crate::gcreate::extrude_face(g, f, d)?;
