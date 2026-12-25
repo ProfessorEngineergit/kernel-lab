@@ -26,7 +26,7 @@ pub(super) fn wall(g: &GBrep, f: usize, e: usize) -> Option<(usize, usize, usize
 }
 
 /// The body without what lies under the walls.
-pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64) -> R<GBrep> {
+pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option<&Along>) -> R<GBrep> {
     let (lo, hi) = whole(&body);
     let (c, reach) = (mul(add(lo, hi), 0.5), dist(lo, hi));
     // Points a little into the body at both sides of the foot edges: whether the wall is above.
@@ -36,17 +36,27 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64) -> R<GBrep>
     for &(e, f, w) in walls {
         let ed = &g.edges[e];
         let cu = ed.curve.as_ref().ok_or("a wall at a pole")?;
-        for k in 1..64 {
-            let p = cu.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 64.0);
+        // (A long edge may reach under the blend with a short part of it only.)
+        let long = (0..16).map(|k| dist(cu.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0), cu.at(ed.t0 + (ed.t1 - ed.t0) * (k + 1) as f64 / 16.0))).sum::<f64>();
+        let n = ((32.0 * long / size).ceil() as usize).clamp(64, 4096);
+        let near_ends = (1..=8).flat_map(|k| { let x = 0.5f64.powi(k) / n as f64; [x, 1.0 - x] });
+        for x in (1..n).map(|k| k as f64 / n as f64).chain(near_ends) {
+            let p = cu.at(ed.t0 + (ed.t1 - ed.t0) * x);
+            if (0..3).any(|i| p[i] < lo[i] - size || p[i] > hi[i] + size) {
+                continue;
+            }
             let (Some(nf), Some(nw)) = (crate::gfillet_chain::out_n(g, f, p), crate::gfillet_chain::out_n(g, w, p)) else { return Err("a wall without a normal".into()) };
             // Along the face, away from the wall.
             let m = sub(nw, mul(nf, dot(nw, nf)));
             if !(len(m) > 0.05) {
                 return Err("a wall that hardly stands up".into());
             }
-            let q = madd(p, nf, -eps);
-            probes.push((madd(q, unit(m), eps), false));
-            probes.push((madd(q, unit(m), -eps), true));
+            // (The blend begins with no depth.)
+            for eps in [eps, 0.1 * eps] {
+                let q = madd(p, nf, -eps);
+                probes.push((madd(q, unit(m), eps), false));
+                probes.push((madd(q, unit(m), -eps), true));
+            }
         }
         let p = cu.at(0.5 * (ed.t0 + ed.t1));
         let n = crate::gfillet_chain::out_n(g, w, p).ok_or("a wall without a normal")?;
@@ -85,19 +95,62 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64) -> R<GBrep>
         let near = |q: P3| (0..3).all(|k| q[k] >= lo[k] - eps && q[k] <= hi[k] + eps);
         let at: Vec<bool> = probes.iter().filter(|x| near(x.0) && cls.inside(x.0) == Some(true)).map(|x| x.1).collect();
         let (under, free) = (at.iter().any(|x| *x), at.iter().any(|x| !x));
-        note(|| format!("a piece between walls: under {under}, free {free}, of {:?} from {lo:?} to {hi:?}", measure(&p)));
-        match (under, free) {
-            (true, false) => {
-                drop(cls);
-                p.faces.iter_mut().for_each(|f| f.tag = WALL);
-                out = crate::gbool::boolean_in_contact(&out, &p, BoolOp::Cut)?;
-                any = true;
-            }
-            (true, true) => return Err("a wall over a part of the blend".into()),
-            _ => {}
+        // On the far side of what the walls belong to: the run ends before it.
+        let beyond = run.is_some_and(|r| r.off(&p) && !r.points(eps).iter().any(|q| near(*q) && cls.inside(*q) == Some(true)));
+        note(|| format!("a piece between walls: under {under}, free {free}, beyond {beyond}, of {:?} from {lo:?} to {hi:?}", measure(&p)));
+        if under && free {
+            return Err("a wall over a part of the blend".into());
+        }
+        if under || beyond {
+            drop(cls);
+            p.faces.iter_mut().for_each(|f| f.tag = WALL);
+            out = crate::gbool::boolean_in_contact(&out, &p, BoolOp::Cut)?;
+            any = true;
         }
     }
     if any { Ok(out) } else { Err("no wall over the blend".into()) }
+}
+
+/// The edges of a solid that a blend of this size goes along.
+pub(super) struct Along<'a> {
+    pub g: &'a GBrep,
+    pub edges: &'a [usize],
+    pub size: f64,
+}
+
+impl Along<'_> {
+    /// Whether some of the body lies farther from the edges than their blend reaches.
+    pub(super) fn off(&self, b: &GBrep) -> bool {
+        let far = |p: P3| {
+            self.edges.iter().all(|&e| {
+                let ed = &self.g.edges[e];
+                ed.curve.as_ref().is_none_or(|c| {
+                    let t = c.project(p, None);
+                    let t = if let Some(w) = c.period() { t + w * ((0.5 * (ed.t0 + ed.t1) - t) / w).round() } else { t };
+                    [t.clamp(ed.t0.min(ed.t1), ed.t0.max(ed.t1)), ed.t0, ed.t1].iter().all(|&t| dist(c.at(t), p) > 4.0 * self.size)
+                })
+            })
+        };
+        b.edges.iter().any(|ed| ed.curve.as_ref().is_some_and(|c| (0..=8).any(|k| far(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0)))))
+    }
+
+    /// Points just under the edges, in the solid.
+    fn points(&self, eps: f64) -> Vec<P3> {
+        let mut r = Vec::new();
+        for &e in self.edges {
+            let ed = &self.g.edges[e];
+            let Some(c) = &ed.curve else { continue };
+            let fs: Vec<usize> = (0..self.g.faces.len()).filter(|&f| self.g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
+            for k in 1..16 {
+                let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0);
+                let ns: Vec<P3> = fs.iter().filter_map(|&f| crate::gfillet_chain::out_n(self.g, f, p)).collect();
+                if let [a, b] = ns[..] {
+                    r.push(madd(p, unit(add(a, b)), -eps));
+                }
+            }
+        }
+        r
+    }
 }
 
 /// What encloses all of a body, its round faces too.

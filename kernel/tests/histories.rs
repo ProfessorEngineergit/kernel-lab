@@ -48,6 +48,12 @@ fn shells_opened_at_the_foot_of_a_wall_keep_their_volumes() {
     keep(include_str!("histories/levels.txt"), 27);
 }
 
+/// Solids that came out differently in another position.
+#[test]
+fn results_do_not_depend_on_the_position() {
+    keep(include_str!("histories/positions.txt"), 10);
+}
+
 fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert!(cases.len() >= least);

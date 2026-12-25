@@ -11,6 +11,8 @@ type R<T> = Result<T, String>;
 
 /// Nearer than this two boundaries touch.
 const NEAR: f64 = 5e-7;
+/// An edge shorter than this is a corner to all around it.
+const TINY: f64 = 4.0 * NEAR;
 
 /// The solid `r`, made of `g`, with such points shared. Only new edges are looked at: what touches in
 /// the solid that was given does so afterwards.
@@ -31,6 +33,8 @@ pub(crate) fn welded(g: &GBrep, r: GBrep) -> R<GBrep> {
     }
     let mut out = r;
     let boxes: Vec<(P3, P3)> = out.edges.iter().map(around).collect();
+    // Edges of no length to speak of join what lies at their ends.
+    let tiny: Vec<[usize; 2]> = out.edges.iter().filter(|e| e.v0 != e.v1 && e.curve.is_some() && dist(out.verts[e.v0].p, out.verts[e.v1].p) < TINY && dist(e.curve.as_ref().unwrap().at(0.5 * (e.t0 + e.t1)), out.verts[e.v0].p) < TINY).map(|e| [e.v0, e.v1]).collect();
     let mut found = Vec::new();
     for f in &out.faces {
         let us: Vec<usize> = f.wires.iter().flatten().map(|u| u.0).filter(|&e| out.edges[e].curve.is_some()).collect();
@@ -39,7 +43,7 @@ pub(crate) fn welded(g: &GBrep, r: GBrep) -> R<GBrep> {
                 if a == b || !(new[a] || new[b]) || apart(&boxes[a], &boxes[b]) {
                     continue;
                 }
-                for t in touch(&out, a, b)? {
+                for t in touch(&out, a, b, &tiny)? {
                     found.push((a, t[0], b, t[1]));
                 }
             }
@@ -218,7 +222,7 @@ fn around(e: &GEdge) -> (P3, P3) {
 fn apart(a: &(P3, P3), b: &(P3, P3)) -> bool { (0..3).any(|k| a.0[k] > b.1[k] || b.0[k] > a.1[k]) }
 
 /// Where two edges of one face touch: the parameters on both. Not where they share a vertex already.
-fn touch(g: &GBrep, a: usize, b: usize) -> R<Vec<[f64; 2]>> {
+fn touch(g: &GBrep, a: usize, b: usize, tiny: &[[usize; 2]]) -> R<Vec<[f64; 2]>> {
     let (ea, eb) = (&g.edges[a], &g.edges[b]);
     let (ca, cb) = (ea.curve.as_ref().unwrap(), eb.curve.as_ref().unwrap());
     let to = |t: f64| crate::gbool::near_curve(cb, eb.t0, eb.t1, ca.at(t));
@@ -226,7 +230,13 @@ fn touch(g: &GBrep, a: usize, b: usize) -> R<Vec<[f64; 2]>> {
     let at = |x: f64| ea.t0 + (ea.t1 - ea.t0) * x / N as f64;
     let ds: Vec<f64> = (0..=N).map(|k| to(at(k as f64)).0).collect();
     let l = dist(ca.at(at(0.0)), ca.at(at(1.0))).max(1e-300) * N as f64;
-    let shared: Vec<P3> = [ea.v0, ea.v1].into_iter().filter(|v| [eb.v0, eb.v1].contains(v)).map(|v| g.verts[v].p).collect();
+    let ends = |e: &GEdge| [e.v0, e.v1];
+    if tiny.iter().any(|t| *t == ends(ea) || *t == ends(eb)) {
+        return Ok(Vec::new());
+    }
+    let one = |v: usize, u: usize| v == u || tiny.iter().any(|t| *t == [v, u] || *t == [u, v]);
+    let shared: Vec<P3> = ends(ea).into_iter().filter(|&v| ends(eb).iter().any(|&u| one(v, u))).map(|v| g.verts[v].p).collect();
+    let by = (1e-2 * l).max(TINY);
     let mut found: Vec<[f64; 2]> = Vec::new();
     for k in 0..=N {
         if k > 0 && ds[k - 1] < ds[k] || k < N && ds[k + 1] < ds[k] || ds[k] > 2.0 * l / N as f64 + NEAR {
@@ -257,7 +267,7 @@ fn touch(g: &GBrep, a: usize, b: usize) -> R<Vec<[f64; 2]>> {
             }
         }
         let p = ca.at(t);
-        if d < NEAR && shared.iter().all(|&v| dist(v, p) > 1e-2 * l) && found.iter().all(|x| dist(ca.at(x[0]), p) > 1e-2 * l) {
+        if d < NEAR && shared.iter().all(|&v| dist(v, p) > by) && found.iter().all(|x| dist(ca.at(x[0]), p) > 1e-2 * l) {
             let inside = |e: &GEdge, x: f64| (x - e.t0).min(e.t1 - x) > 1e-6 * (e.t1 - e.t0);
             if inside(ea, t) && inside(eb, u) && len(cross(unit(ca.d1(t).1), unit(cb.d1(u).1))) > 1e-2 {
                 return Err("two boundaries of a face cross".into());
@@ -266,7 +276,7 @@ fn touch(g: &GBrep, a: usize, b: usize) -> R<Vec<[f64; 2]>> {
         }
     }
     // Along a stretch: they are still together a good way off on one side.
-    if (1..=N).any(|k| ds[k - 1] < NEAR && ds[k] < NEAR && shared.iter().all(|&v| dist(v, ca.at(at(k as f64 - 0.5))) > 0.1 * l)) {
+    if (1..=N).any(|k| ds[k - 1] < NEAR && ds[k] < NEAR && shared.iter().all(|&v| dist(v, ca.at(at(k as f64 - 0.5))) > (0.1 * l).max(TINY))) {
         return Err("two boundaries of a face touch all along".into());
     }
     Ok(found)

@@ -72,7 +72,7 @@ pub fn blend_faces(g: &GBrep, a: usize, b: usize, size: f64, section: Section) -
     if r.solids.len() != g.solids.len() {
         return Err("blend: the solid falls apart".into());
     }
-    Ok(r)
+    settled(g, r)
 }
 
 /// The faces between a and b under the ball: connected ones that lie wholly within the corner between the

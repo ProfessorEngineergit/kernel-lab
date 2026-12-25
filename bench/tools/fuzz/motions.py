@@ -46,7 +46,9 @@ def moved(text, way):
             r = "extrude P %s %s %s 1 4 l 0 0 %.17g 0 l %.17g 0 %.17g %.17g l %.17g %.17g 0 %.17g l 0 %.17g 0 0 %.17g 0" % (place(a), show(vec([0, 0, 1])), show(vec([1, 0, 0])), w, w, w, d, w, d, d, d, h)
         elif op == "cylinder": r = " ".join([op, place(), direction(), length(), length()])
         elif op == "extrude": r = " ".join([op, profile(), length()])
-        elif op == "revolve": r = " ".join([op, profile(), place(), direction()])
+        elif op == "revolve":
+            r = " ".join([op, profile(), place(), direction(), word()])
+            if i < len(t): r += " " + length()  # the rise of a thread
         elif op in ("fuse", "cut", "intersect", "cutMany"): r = op
         elif op in ("fillet", "chamfer", "shell", "offsetFaces"): r = " ".join([op, word(), length(), many(place)])
         elif op == "removeFaces": r = " ".join([op, word(), many(place)])
@@ -72,12 +74,13 @@ def run(name, text, k, edges=False):
     try:
         p = subprocess.run([BZK, BENCH + "/../corpus", f], input=text, capture_output=True, text=True, timeout=60, env=env, cwd=BENCH)
         last = (p.stdout.strip().split("\n") or [""])[-1]
-        if not last.startswith("ok"): return (last.replace("unsupported ", "")[:60] or "crash", None, None)
+        if not last.startswith("ok"): return (last.replace("unsupported ", "")[:60] or "crash", None, None, None)
         q = subprocess.run([BENCH + "/tools/brepcheck", f], capture_output=True, text=True, timeout=60).stdout
         w = subprocess.run([BENCH + "/tools/tightvol", f], capture_output=True, text=True, timeout=60).stdout.split()
-        return ("ok" if q.startswith("valid 1") else "INVALID", vol(w, k), along_edges(f, k) if edges else None)
-    except subprocess.TimeoutExpired: return ("timeout", None, None)
-    except (ValueError, IndexError) as e: return ("? %s" % e, None, None)
+        own = re.findall(r"gmass volume Some\(\(([-+.\de]+)", p.stderr)
+        return ("ok" if q.startswith("valid 1") else "INVALID", vol(w, k), along_edges(f, k) if edges else None, float(own[-1]) / k ** 3 if own else None)
+    except subprocess.TimeoutExpired: return ("timeout", None, None, None)
+    except (ValueError, IndexError) as e: return ("? %s" % e, None, None, None)
     finally:
         if os.path.exists(f): os.remove(f)
 
@@ -87,9 +90,13 @@ def one(path):
     except Skip as e: return path, None, str(e)
     vs = [r[1] for r in rs.values() if r[1] is not None]
     apart = lambda v: len(v) > 1 and max(v) - min(v) > 1e-6 * max(map(abs, v))
-    # Integrated over the faces one of them can be off by more: the outermost two along their edges.
+    # Integrated over the faces one of them can be off by more: the kernel's own closed form, else the
+    # outermost two along their edges.
     es = []
-    if apart(vs):
+    own = [r[3] for r in rs.values() if r[1] is not None]
+    if apart(vs) and None not in own and not apart(own):
+        es = [0.0, 0.0]
+    elif apart(vs):
         by = sorted((w for w in rs if rs[w][1] is not None), key=lambda w: rs[w][1])
         es = [r[2] for r in go([by[0], by[-1]], True).values() if r[2] is not None]
     kind = "INVALID" if any(r[0] == "INVALID" for r in rs.values()) else "volume" if apart(vs) and (apart(es) or len(es) < 2) else "status" if len({r[0] == "ok" for r in rs.values()}) > 1 else "same"

@@ -228,7 +228,7 @@ pub(super) fn fitted(g: &GBrep, e: usize, piece: &Piece, inner: bool, size: f64,
         profile.loops = vec![sides];
     }
     note(|| format!("a face narrower than the blend: widths {width:?} for {l:?}, contacts at {s:?}, beyond {out:?}"));
-    Ok(Some(Fit { piece, wide: Wide { fitted: true, out, far: edges }, faces, reach: s[0].max(s[1]) }))
+    Ok(Some(Fit { piece, wide: Wide { fitted: true, out, far: edges, size: 0.0 }, faces, reach: s[0].max(s[1]) }))
 }
 
 /// From the far edge `first` of a face onwards: along line (corner c, direction d, side n) the ball

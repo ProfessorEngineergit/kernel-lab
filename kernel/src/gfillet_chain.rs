@@ -1402,8 +1402,9 @@ impl Ctx {
                         }
                         if let Some((x, q)) = extended(s, ed, u) {
                             let fq = s.phi(s.coords(q).1);
-                            // In the far side's plane it only grazes the ball at the contact.
-                            if further(phi, p, fq, q) && prog(fq) < 1.0 - 1e-6 {
+                            // In the plane of either side it only grazes the ball at the contact.
+                            let grazes = prog(fq) > 1.0 - 1e-6 || prog(fq) < 1e-7 && dist(q, p) < 100.0 * self.tol;
+                            if further(phi, p, fq, q) && !grazes {
                                 hop = Some((y, x, q, fq, gone));
                                 break;
                             }

@@ -6550,3 +6550,23 @@ nine solids invalid or different. What was behind these nine:
 - **Left**: 3.1.5, a round that ends beside an earlier round. At a tenth of the size another way finds a way first, and closes
   the end differently (volume 4e-5 larger). Both are solids one could want; OCCT's is the one found at full size.
 
+Second round, 1900 programs (histories, ribs, rings, flush bores, shells, everyday models):
+
+- **A blend that rounded an edge nobody picked** (54.37.7). A boss stands on the edge; the way over it blends a plain
+  block and cuts the piece under the boss out. What the block's blend went on to beyond the boss stayed. Pieces that hold
+  no part of the run and lie out of its reach are dropped now. As this could have been seen: every blend is checked
+  now for edges out of its reach (6 sizes from the run) that are no longer there, and refused if there are any. In 1397
+  programs with blends the check found nothing else.
+- **Ribs refused at 25.4 times the size.** An end cut that starts tangent to the line between two flush end faces met
+  this line 3e-7 off its start, which left an edge of that length and a tolerance of 1.4e-6. It only grazes there; the far
+  end had a rule for this already. All 16 of these ribs are the same in every position now, the shell among them too.
+- **Walls beside a blend missed**: places along a long foot edge lay too far apart, and too deep for where the blend
+  has hardly any depth. Now by the blend's size, at two depths.
+- Not faults of the kernel: threads whose pitch the script did not scale, and volumes that OCCT's integration gets wrong
+  (the kernel's closed form agrees to 1e-12).
+- **Left**: about 25 programs refused in one position and solved in another. No wrong solid.
+
+New random histories (seeds 98 and 203, 80 of them): no invalid solid. 12 steps differ from OCCT in volume. In five OCCT
+leaves the face to be removed where it is, a shell of OCCT's lacks walls, one push moves the flat side only where OCCT
+moves the whole slot, and the others end a blend differently or have a round larger than the corner's.
+

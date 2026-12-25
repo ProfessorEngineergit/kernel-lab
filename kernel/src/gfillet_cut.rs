@@ -488,6 +488,8 @@ struct Wide {
     out: [bool; 2],
     /// The far edges of the faces that it goes over.
     far: Vec<usize>,
+    /// The size of a block's blend.
+    size: f64,
 }
 
 /// The marks of a body's two ends among its faces.
@@ -671,7 +673,7 @@ impl Body {
                             if k > 0 && f.wide.out != wide.out {
                                 return Err("a face whose far edge changes along the run".into());
                             }
-                            wide = Wide { fitted: true, out: f.wide.out, far: [&wide.far[..], &f.wide.far].concat() };
+                            wide = Wide { fitted: true, out: f.wide.out, far: [&wide.far[..], &f.wide.far].concat(), size: 0.0 };
                             run.pieces[k] = f.piece;
                             run.faces.extend(f.faces.iter().filter(|x| !run.faces.contains(x)).copied().collect::<Vec<_>>());
                             run.reach = if k == 0 { f.reach } else { run.reach.max(f.reach) };
@@ -778,9 +780,13 @@ impl Body {
         let (pieces, closed, reach, stops) = match self {
             Body::Ring(b, es, t, on) | Body::Block(b, es, t, on) => {
                 let mut b = hosted(b.clone(), of, &[&es[..], &t.2.far].concat());
+                let along = matches!(self, Body::Block(..)).then_some(walls::Along { g: of, edges: es, size: t.2.size });
                 if !on.is_empty() {
                     let (lo, hi) = crate::gprim::bbox(&b);
-                    b = walls::keep(b, of, on, 0.1 * dist(lo, hi))?;
+                    b = walls::keep(b, of, on, 0.1 * dist(lo, hi), along.as_ref())?;
+                }
+                if along.is_some_and(|x| x.off(&b)) {
+                    return Err("a block's blend goes on past the run".into());
                 }
                 let r = if t.2.fitted || !on.is_empty() || matches!(self, Body::Block(..)) { crate::gbool::boolean_in_contact(g, &b, op) } else { crate::gbool::boolean(g, &b, op) };
                 return t.check(covered(r?, inner || t.2.fitted)?);
@@ -808,7 +814,7 @@ impl Body {
             let changing = matches!(pieces[..], [Piece::Changing(_)]);
             let mut body = hosted(joined(bodies, closed && !changing)?, of, &hosts);
             if !walls.is_empty() {
-                body = walls::keep(body, of, walls, reach)?;
+                body = walls::keep(body, of, walls, reach, None)?;
             }
             let r = match if changing || wide.fitted || !walls.is_empty() { crate::gbool::boolean_in_contact(g, &body, op) } else {
                 // (A round face beside the edge: the body lies on it.)

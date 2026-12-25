@@ -57,7 +57,7 @@ pub(super) fn body(g: &GBrep, e: usize, run: &[usize], size: f64, fillet: bool, 
             lines[1].extend(ed.curve.clone());
         }
     }
-    let wide = Wide { out: [lines[0].is_empty(), lines[1].is_empty()], ..Default::default() };
+    let wide = Wide { out: [lines[0].is_empty(), lines[1].is_empty()], size, ..Default::default() };
     if wide.out == [true; 2] {
         return Err("a block without contacts".into());
     }

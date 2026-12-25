@@ -80,7 +80,45 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    blend_any(g, edges, size, fillet).and_then(|r| settled(g, r))
+    let r = blend_any(g, edges, size, fillet).and_then(|r| settled(g, r))?;
+    if let Some(&e) = changed_far(g, &r, edges, size).first() {
+        if debug() {
+            let ed = &g.edges[e];
+            eprintln!("changed far from the blend: edge {e} at {:?}", ed.curve.as_ref().map(|c| c.at(0.5 * (ed.t0 + ed.t1))));
+        }
+        return Err("blend: it would change the solid far from the edge".into());
+    }
+    Ok(r)
+}
+
+/// The edges out of the reach of a blend that are not in its result: what it must not touch.
+fn changed_far(g: &GBrep, r: &GBrep, edges: &[usize], size: f64) -> Vec<usize> {
+    let run = crate::gfillet_chain::wide(|| crate::gfillet_chain::onward(g, edges));
+    let near = |ed: &GEdge, p: P3, d: f64| {
+        ed.curve.as_ref().is_some_and(|c| {
+            let t = c.project(p, None);
+            let t = if let Some(w) = c.period() { t + w * ((0.5 * (ed.t0 + ed.t1) - t) / w).round() } else { t };
+            [t.clamp(ed.t0.min(ed.t1), ed.t0.max(ed.t1)), ed.t0, ed.t1].iter().any(|&t| dist(c.at(t), p) <= d)
+        })
+    };
+    // Most edges are there as they were: their middles are.
+    let mut middles: Vec<P3> = r.edges.iter().filter_map(|ed| ed.curve.as_ref().map(|c| c.at(0.5 * (ed.t0 + ed.t1)))).collect();
+    middles.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+    let kept = |p: P3| middles[middles.partition_point(|q| q[0] < p[0] - 1e-6)..].iter().take_while(|q| q[0] <= p[0] + 1e-6).any(|q| dist(*q, p) <= 1e-6);
+    (0..g.edges.len())
+        .filter(|&e| {
+            let ed = &g.edges[e];
+            let Some(c) = &ed.curve else { return false };
+            if kept(c.at(0.5 * (ed.t0 + ed.t1))) {
+                return false;
+            }
+            // (A seam may move, and an edge between two parts of one surface go.)
+            !smooth_edge(g, e) && [0.31, 0.5, 0.69].iter().any(|x| {
+                let p = c.at(ed.t0 + (ed.t1 - ed.t0) * x);
+                !run.iter().any(|&u| near(&g.edges[u], p, 6.0 * size)) && !r.edges.iter().any(|o| near(o, p, 1e-6 + ed.tol + o.tol))
+            })
+        })
+        .collect()
 }
 
 /// The finished solid: without faces that have no width, and with boundaries that touch sharing the point.
@@ -422,7 +460,7 @@ pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) ->
     let picks: Vec<usize> = edges.iter().map(|x| x.0).collect();
     let legs = crate::gfillet_chain::Legs { first, second, on: edges.to_vec() };
     let shape = crate::gfillet_chain::Shape { size: first, fillet: false, legs: Some(legs), taper: None };
-    crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false)
+    crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false).and_then(|r| settled(g, r))
 }
 
 /// Rounds edges with a radius that goes linearly from the first value at the edge's start vertex to the
@@ -431,6 +469,10 @@ pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) ->
 /// the two values hold at the ends of the whole.
 pub fn blend_linear(g: &GBrep, edges: &[(usize, [f64; 2])]) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    linear(g, edges).and_then(|r| settled(g, r))
+}
+
+fn linear(g: &GBrep, edges: &[(usize, [f64; 2])]) -> R<GBrep> {
     if edges.is_empty() || edges.iter().any(|x| x.0 >= g.edges.len() || x.1.iter().any(|r| !(*r > 0.0 && r.is_finite()))) {
         return Err("blend: a radius must be positive".into());
     }
@@ -1924,4 +1966,19 @@ pub(crate) fn compact(g: &mut GBrep) {
     }
     g.edges = edges;
     g.verts = verts;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_far_from_the_blend_is_seen() {
+        let g = crate::gprim::box_brep([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [40.0, 30.0, 20.0]);
+        let at = |p: P3| (0..g.edges.len()).find(|&e| mark(&g, e).is_some_and(|m| dist(m.0, p) < 1e-9)).unwrap();
+        let (a, b) = (at([0.0, 0.0, 10.0]), at([40.0, 30.0, 10.0]));
+        let r = blend(&g, &[a, b], 1.0, true).unwrap();
+        assert!(changed_far(&g, &r, &[a, b], 1.0).is_empty());
+        assert_eq!(changed_far(&g, &r, &[a], 1.0), [b]);
+    }
 }
