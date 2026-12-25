@@ -17,11 +17,17 @@ pub(crate) fn elsewhere(g: &GBrep) -> Option<GBrep> {
         let [wire] = face.wires.as_slice() else { continue };
         let pole = |e: usize| g.edges[e].curve.is_none();
         let twice = |e: usize| wire.iter().filter(|x| x.0 == e).count() > 1;
-        if !wire.iter().any(|x| pole(x.0)) || wire.iter().any(|x| twice(x.0)) {
+        if !wire.iter().any(|x| pole(x.0)) {
             continue;
         }
+        if wire.iter().all(|x| pole(x.0) || twice(x.0)) {
+            // The whole ball: any other axis.
+            out.get_or_insert_with(|| g.clone()).turn_ball(f);
+            continue;
+        }
+        // (The seam of a cap goes with its pole.)
         let mut dirs: Vec<P3> = Vec::new();
-        for ed in wire.iter().filter(|x| !pole(x.0)).map(|x| &g.edges[x.0]) {
+        for ed in wire.iter().filter(|x| !pole(x.0) && !twice(x.0)).map(|x| &g.edges[x.0]) {
             let c = ed.curve.as_ref()?;
             dirs.extend((0..=24).map(|i| unit(sub(c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 24.0), a.o))));
         }
@@ -39,7 +45,7 @@ pub(crate) fn elsewhere(g: &GBrep) -> Option<GBrep> {
         }
         let surf = Surface::Sphere(Ax::new(a.o, z, Some(mul(m, -1.0))), *r);
         let mut n = out.clone().unwrap_or_else(|| g.clone());
-        let kept: Vec<(usize, bool)> = wire.iter().copied().filter(|x| !pole(x.0)).collect();
+        let kept: Vec<(usize, bool)> = wire.iter().copied().filter(|x| !pole(x.0) && !twice(x.0)).collect();
         let mut fine = true;
         for &(e, _) in &kept {
             let ed = &g.edges[e];
@@ -76,8 +82,49 @@ pub(crate) fn elsewhere(g: &GBrep) -> Option<GBrep> {
     for x in n.faces.iter_mut().flat_map(|f| f.wires.iter_mut().flatten()) {
         x.0 = new[x.0];
     }
+    let mut at = vec![usize::MAX; n.verts.len()];
+    n.edges.iter().for_each(|d| (at[d.v0], at[d.v1]) = (0, 0));
+    let mut i = 0;
+    for a in at.iter_mut().filter(|a| **a == 0) {
+        *a = i;
+        i += 1;
+    }
+    let mut i = 0;
+    n.verts.retain(|_| { i += 1; at[i - 1] != usize::MAX });
+    n.edges.iter_mut().for_each(|d| (d.v0, d.v1) = (at[d.v0], at[d.v1]));
     n.fix_tolerances();
     Some(n)
+}
+
+impl GBrep {
+    /// A face that is a whole sphere, with its seam and poles, turned to an axis along no direction parts are drawn in.
+    fn turn_ball(&mut self, f: usize) {
+        let Surface::Sphere(a, r) = &self.faces[f].surf else { return };
+        let (a, r) = (*a, *r);
+        let z = unit(add(add(mul(a.x, 0.3719), mul(a.y, 0.6143)), mul(a.z, 0.6959)));
+        let to = Ax::new(a.o, z, Some(sub(mul(a.x, 0.8177), mul(a.y, 0.5411))));
+        let dir = |d: P3| add(add(mul(to.x, dot(d, a.x)), mul(to.y, dot(d, a.y))), mul(to.z, dot(d, a.z)));
+        let mut vs = Vec::new();
+        let mut es: Vec<usize> = self.faces[f].wires[0].iter().map(|x| x.0).collect();
+        es.sort_unstable();
+        es.dedup();
+        if !es.iter().all(|&e| matches!(&self.edges[e].curve, None | Some(Curve::Circle { .. }))) {
+            return;
+        }
+        for e in es {
+            let ed = &mut self.edges[e];
+            vs.extend([ed.v0, ed.v1]);
+            if let Some(Curve::Circle { ax, .. }) = &mut ed.curve {
+                *ax = Ax { o: ax.o, z: dir(ax.z), x: dir(ax.x), y: dir(ax.y) };
+            }
+        }
+        vs.sort_unstable();
+        vs.dedup();
+        for v in vs {
+            self.verts[v].p = add(a.o, dir(sub(self.verts[v].p, a.o)));
+        }
+        self.faces[f].surf = Surface::Sphere(to, r);
+    }
 }
 
 /// Whether a point of face f's surface lies in the face, by the winding of its boundary in the parameters it has now.

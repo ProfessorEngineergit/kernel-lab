@@ -1003,7 +1003,7 @@ impl<'a> Overlay<'a> {
             self.cuts[s][e].sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             for w in self.cuts[s][e].windows(2) {
                 if ed.curve.is_none() {
-                    if self.v[w[0].1].both {
+                    if self.v[w[0].1].both && crate::budget::env_on!("BZK_NO_POLE_KEPT") {
                         return Err("overlay: contact at a pole".into());
                     }
                 } else if w[0].1 == w[1].1 && self.cuts[s][e].len() > 2 {
@@ -1469,6 +1469,9 @@ impl<'a> Overlay<'a> {
         }
         let mut known: FxMap<usize, bool> = FxMap::default();
         for p in ps.iter_mut().filter(|p| p.along == Along::Nothing) {
+            if self.g[s].edges[p.e].curve.is_none() && self.v[p.v0].both {
+                continue; // told by the edges next to it
+            }
             let free = [p.v0, p.v1].into_iter().find(|&v| !self.v[v].both).map(|v| find(&mut root, v));
             if let Some(&i) = free.as_ref().and_then(|r| known.get(r)) {
                 p.inside = Some(i);
@@ -1741,6 +1744,9 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                     let tm = 0.5 * (p.t0 + p.t1);
                     let pcs = ed.pcs.iter().find(|x| x.0 == fi);
                     let Some(c) = &ed.curve else {
+                        if o.v[p.v0].both {
+                            continue;
+                        }
                         let (_, p1, p2) = pcs.ok_or("overlay: an edge without its parameter curve")?;
                         let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
                         if keeps(s, op, if p.inside == Some(true) { Loc::In } else { Loc::Out }) {
@@ -1776,6 +1782,34 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                         dot(ca.d1(near_curve(ca, a0, a1, m).1).1, d) > 0.0
                     };
                     kept.push(Kept { s, f: fi, id, fw: fw == along, w, n: mul(n, turn), uv, copy: 0 });
+                }
+            }
+            // A pole on both boundaries: nothing parts the face there, so it goes with the edges next to it.
+            for w in &f.wires {
+                for (k, &(e, fw)) in w.iter().enumerate() {
+                    let i = by_edge[s][e][0];
+                    let v = ps[s][i].v0;
+                    if g.edges[e].curve.is_some() || !o.v[v].both {
+                        continue;
+                    }
+                    let next = |step: usize| {
+                        let (e, fw) = w[(k + step) % w.len()];
+                        let is = &by_edge[s][e];
+                        let i = if (step == 1) == fw { is[0] } else { is[is.len() - 1] };
+                        g.edges[e].curve.as_ref().map(|_| kept.iter().any(|x| (x.s, x.f) == (s, fi) && x.id == id_of(s, i)))
+                    };
+                    let ends = |x: &(usize, Side)| { let c = curve_of(x.0); c.3 == v || c.4 == v };
+                    let (a, b) = (next(1), next(w.len() - 1));
+                    if a.is_none() || a != b || across[s][fi].iter().any(ends) {
+                        note(|| format!("pole of face {fi} of solid {s} at {:?}: kept {a:?} {b:?}, across {:?}", o.v[v].p, across[s][fi].iter().filter(|x| ends(x)).collect::<Vec<_>>()));
+                        return Err("overlay: contact at a pole".into());
+                    }
+                    if a == Some(true) {
+                        let (_, p1, p2) = g.edges[e].pcs.iter().find(|x| x.0 == fi).ok_or("overlay: an edge without its parameter curve")?;
+                        let pc = if !fw && p2.is_some() { p2.as_ref().unwrap() } else { p1 };
+                        let uv = pc.at(0.5 * (ps[s][i].t0 + ps[s][i].t1));
+                        kept.push(Kept { s, f: fi, id: id_of(s, i), fw, w: [0.0; 3], n: [0.0; 3], uv, copy: 0 });
+                    }
                 }
             }
             for &(id, side) in &across[s][fi] {

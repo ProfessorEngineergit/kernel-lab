@@ -1085,6 +1085,10 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                     }
                 }
             }
+            // Crossing at an angle, but where they do is beyond the end of a face: they meet in no more than a point of it.
+            if rx <= last && ry <= last && cross_all && !crate::budget::env_on!("BZK_NO_END_TOUCH") && seed(sa, sb, qa, qb, scale).is_some_and(|(ua, ub, _)| !inside(ba, ua, [0.0; 2]) || !inside(bb, ub, [0.0; 2])) {
+                continue;
+            }
             if rx <= last && ry <= last {
                 nodes.stuck = Some((qa, qb));
                 if dbgv {
