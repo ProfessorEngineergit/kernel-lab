@@ -1994,6 +1994,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         i = j;
     }
     assemble_touching(&mut out, 1e-3 * scale)?;
+    out.rings_from_zero();
     out.fix_tolerances();
     if from.len() != out.faces.len() {
         return Err("boolean: missing face origin".into());

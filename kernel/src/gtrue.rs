@@ -6,6 +6,7 @@
 use crate::gbrep::*;
 use crate::geom::*;
 use crate::stepin::{common_curve, settle};
+use std::f64::consts::TAU;
 
 /// Edges this close to their faces are left as they are.
 const CLEAN: f64 = 5e-7;
@@ -77,12 +78,14 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
             least > 0.02
         })
         .collect();
-    if !coarse.contains(&true) {
+    // Seams of round faces, which lie where their parameter says.
+    let seam: Vec<Option<Curve>> = (0..g.edges.len()).map(|e| if stay[e] { None } else { seam_of(g, e, &of[e]) }).collect();
+    if !coarse.contains(&true) && seam.iter().all(|s| s.is_none()) {
         return None;
     }
     let mut r = g.clone();
     let mut by = vec![0.0f64; g.verts.len()];
-    for (e, ed) in g.edges.iter().enumerate().filter(|(e, _)| coarse[*e]) {
+    for (e, ed) in g.edges.iter().enumerate().filter(|(e, _)| coarse[*e] || seam[*e].is_some()) {
         for v in [ed.v0, ed.v1] {
             by[v] = by[v].max(g.edges[e].tol);
         }
@@ -106,7 +109,22 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
             continue;
         }
         let mut sites: Vec<(&Surface, P2)> = around[v].iter().map(|&(f, h)| (&g.faces[f].surf, h)).collect();
-        let p = settle(&mut sites, g.verts[v].p, None);
+        // Two faces leave it free along their common curve: there where the seam ends.
+        let on = if around[v].len() > 2 { None } else { (0..g.edges.len()).find(|&e| seam[e].is_some() && (g.edges[e].v0 == v || g.edges[e].v1 == v)) };
+        let slide = on.and_then(|e| {
+            let (k, a) = (seam[e].as_ref()?, crate::gxsect::axis_of(&g.faces[of[e][0]].surf)?);
+            let q = k.at(k.project(g.verts[v].p, None));
+            let r = sub(q, a.o);
+            let n = cross(a.z, sub(r, mul(a.z, dot(r, a.z))));
+            (len(n) > 0.0).then(|| (unit(n), q))
+        });
+        // A pole is where its surface has it.
+        let pole = g.edges.iter().enumerate().find(|(_, d)| d.curve.is_none() && d.v0 == v).and_then(|(e, d)| {
+            let (f, pc, _) = d.pcs.iter().find(|p| Some(&p.0) == of[e].first())?;
+            let q = pc.at(d.t0);
+            Some(g.faces[*f].surf.at(q[0], q[1]))
+        });
+        let p = settle(&mut sites, pole.unwrap_or(g.verts[v].p), if pole.is_some() { None } else { slide });
         let left = sites.iter().map(|(s, h)| dist(p, s.at(h[0], h[1]))).fold(0.0, f64::max);
         let far = dist(p, g.verts[v].p);
         say(|| format!("corner {v} moves {far:e} of {:e}, faces left {left:e}", by[v]));
@@ -119,6 +137,27 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
     for e in 0..g.edges.len() {
         let ed = &g.edges[e];
         let Some(c) = &ed.curve else { continue };
+        if let (Some(k), true, true) = (&seam[e], moved[ed.v0], moved[ed.v1]) {
+            // Turned to where its corners are now, if these are on one ruling or meridian.
+            let ends = [r.verts[ed.v0].p, r.verts[ed.v1].p];
+            let t = [k.project(ends[0], None), k.project(ends[1], None)];
+            let t1 = if k.period().is_some() && t[1] <= t[0] { t[1] + TAU } else { t[1] };
+            let same = (0..=8).all(|i| {
+                let x = i as f64 / 8.0;
+                dist(k.at(t[0] + (t1 - t[0]) * x), c.at(c.project(k.at(t[0] + (t1 - t[0]) * x), Some(ed.t0 + (ed.t1 - ed.t0) * x)))) <= 3.0 * ed.tol
+            });
+            if t1 > t[0] && same && dist(k.at(t[0]), ends[0]).max(dist(k.at(t1), ends[1])) <= CLOSE {
+                let x = &mut r.edges[e];
+                (x.curve, x.t0, x.t1, x.tol) = (Some(k.clone()), t[0], t1, CLOSE);
+                if !drawn(&mut r, e, g) {
+                    return Some(Err(e));
+                }
+                better += 1;
+                continue;
+            }
+            say(|| format!("seam {e} not between its corners"));
+            return Some(Err(e));
+        }
         if !(coarse[e] && moved[ed.v0] && moved[ed.v1]) {
             // Its ends follow the corners.
             if (moved[ed.v0] || moved[ed.v1]) && !ends_follow(&mut r, e, c) {
@@ -165,6 +204,24 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
     }
     r.fix_tolerances();
     Some(Ok(r))
+}
+
+/// The ruling or meridian of its face in which a coarse seam lies, in the seam's direction.
+fn seam_of(g: &GBrep, e: usize, of: &[usize]) -> Option<Curve> {
+    let ed = &g.edges[e];
+    let ([f], Some(c), true) = (of, &ed.curve, ed.tol > CLEAN) else { return None };
+    let s = &g.faces[*f].surf;
+    let (_, pc, Some(_)) = ed.pcs.iter().find(|p| p.0 == *f)? else { return None };
+    // By the corners' place: the seam's own samples are as coarse as it is.
+    let u = pc.at(0.5 * (ed.t0 + ed.t1))[0];
+    let k = crate::gshell_hollow::iso(s, 0, u)?;
+    let ahead = dot(k.d1(k.project(c.at(0.5 * (ed.t0 + ed.t1)), None)).1, c.d1(0.5 * (ed.t0 + ed.t1)).1) > 0.0;
+    Some(match k {
+        k if ahead => k,
+        Curve::Line { p, d } => Curve::Line { p, d: mul(d, -1.0) },
+        Curve::Circle { ax, r } => Curve::Circle { ax: Ax::new(ax.o, mul(ax.z, -1.0), Some(ax.x)), r },
+        _ => return None,
+    })
 }
 
 /// Fits an edge's range to its corners, which moved along it by a little.

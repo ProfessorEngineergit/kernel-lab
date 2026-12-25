@@ -119,7 +119,7 @@ pub(crate) fn implicit(s: &Surface, p: P3) -> Option<f64> {
     })
 }
 
-fn axis_of(s: &Surface) -> Option<&Ax> {
+pub(crate) fn axis_of(s: &Surface) -> Option<&Ax> {
     match s {
         Surface::Cyl(a, _) | Surface::Cone(a, _, _) | Surface::Sphere(a, _) | Surface::Torus(a, _, _) => Some(a),
         _ => None,
@@ -7034,6 +7034,145 @@ fn note_pair(s: impl Fn() -> String) {
     }
 }
 
+/// An extruded profile and its direction: an extrusion, or a spline surface that is one.
+fn extruded(s: &Surface) -> Option<(Curve, P3)> {
+    match s {
+        Surface::Extrusion(c, d) => Some(((**c).clone(), unit(*d))),
+        Surface::Nurbs(n) => {
+            let m = n.kv.k.len() - n.kv.deg - 1;
+            let k = n.pw.len() / m;
+            let at = |w: [f64; 4]| [w[0] / w[3], w[1] / w[3], w[2] / w[3]];
+            let along = |i: usize, j: usize| sub(at(n.pw[i * m + j]), at(n.pw[i * m]));
+            let far = along(0, m - 1);
+            let l = len(far);
+            if !(l > 0.0) || n.uclosed || n.vclosed {
+                return None;
+            }
+            let same = (0..k).all(|i| (0..m).all(|j| {
+                let w = n.pw[i * m + j];
+                dist(along(i, j), along(0, j)) <= 1e-12 * (l + len(at(w))) && (w[3] - n.pw[i * m][3]).abs() <= 1e-14 && len(cross(along(0, j), far)) <= 1e-12 * l * (l + len(at(w)))
+            }));
+            let poles: Vec<P3> = (0..k).map(|i| at(n.pw[i * m])).collect();
+            let ws: Vec<f64> = (0..k).map(|i| n.pw[i * m][3]).collect();
+            let (ks, ms) = n.ku.distinct();
+            same.then(|| (Curve::Nurbs(Box::new(Nurbs::new(n.ku.deg, &poles, n.rational.then_some(&ws[..]), &ks, &ms))), mul(far, 1.0 / l)))
+        }
+        _ => None,
+    }
+}
+
+/// A plane or cylinder along the direction in which a profile is extruded: rulings, through the points in which the
+/// profile crosses it or touches it. Err where it all but touches.
+fn along_rulings(p: &Surface, s: &Surface, ba: (P3, P3), bb: (P3, P3), eps: f64) -> Result<Option<Vec<Curve>>, String> {
+    let z = match p {
+        Surface::Plane(a) | Surface::Cyl(a, _) => a.z,
+        _ => return Ok(None),
+    };
+    if !matches!(s, Surface::Nurbs(_) | Surface::Extrusion(..)) || crate::budget::env_on!("BZK_NO_RULINGS") {
+        return Ok(None);
+    }
+    let Some((c, d)) = extruded(s) else { return Ok(None) };
+    // Over the length of the faces it stays as good as along it.
+    let long = dist(ba.0, ba.1).max(dist(bb.0, bb.1));
+    let turn = if matches!(p, Surface::Plane(_)) { dot(z, d).abs() } else { len(cross(z, d)) };
+    if turn * long > 0.01 * eps {
+        return Ok(None);
+    }
+    let (t0, t1) = match c.period() {
+        Some(w) if !matches!(c, Curve::Nurbs(_)) => (0.0, w),
+        _ => c.domain(),
+    };
+    if !(t0.is_finite() && t1.is_finite()) {
+        return Ok(None);
+    }
+    let g = |t: f64| implicit(p, c.at(t)).unwrap();
+    let mut ks = match &c {
+        Curve::Nurbs(n) => n.kn.distinct().0.into_iter().filter(|&t| t >= t0 && t <= t1).collect(),
+        _ => vec![t0, t1],
+    };
+    ks.dedup();
+    let per = if matches!(c, Curve::Nurbs(_)) { 16 } else { 64 };
+    let mut ts = vec![t0];
+    for w in ks.windows(2) {
+        ts.extend((1..=per).map(|i| w[0] + (w[1] - w[0]) * i as f64 / per as f64));
+    }
+    let v: Vec<f64> = ts.iter().map(|&t| g(t)).collect();
+    // Along it for a stretch: not rulings.
+    if v.windows(3).any(|w| w.iter().all(|x| x.abs() <= eps)) {
+        return Ok(None);
+    }
+    let mut on: Vec<f64> = Vec::new();
+    let n = ts.len();
+    for i in 0..n {
+        if i + 1 < n && v[i] * v[i + 1] < 0.0 {
+            let (mut a, mut b) = (ts[i], ts[i + 1]);
+            for _ in 0..80 {
+                let m = 0.5 * (a + b);
+                if g(m) * v[i] > 0.0 { a = m } else { b = m }
+            }
+            on.push(0.5 * (a + b));
+        }
+        // The nearest place between crossings, the ends among them.
+        let (l, h) = (i.saturating_sub(1), (i + 1).min(n - 1));
+        if v[i].abs() > v[l].abs() || v[i].abs() > v[h].abs() || v[l] * v[i] < 0.0 || v[h] * v[i] < 0.0 {
+            continue;
+        }
+        let (mut a, mut b) = (ts[l], ts[h]);
+        for _ in 0..80 {
+            let (x, y) = (a + 0.381_966 * (b - a), a + 0.618_034 * (b - a));
+            if g(x).abs() <= g(y).abs() { b = y } else { a = x }
+        }
+        let t = if (i == 0 || i == n - 1) && v[i].abs() <= g(0.5 * (a + b)).abs() + 1e-3 * eps { ts[i] } else { 0.5 * (a + b) };
+        let m = g(t).abs();
+        if m <= 0.1 * eps {
+            on.push(t);
+        } else if m <= 10.0 * eps {
+            return Err("overlay: a face all but touches another".into());
+        }
+    }
+    on.sort_by(f64::total_cmp);
+    // Crossings with hardly anything between them are one place in which they touch.
+    let mut out: Vec<f64> = Vec::new();
+    for t in on {
+        match out.last_mut() {
+            Some(x) if (1..8).all(|i| g(*x + (t - *x) * i as f64 / 8.0).abs() <= 0.1 * eps) => {
+                if g(t).abs() < g(*x).abs() {
+                    *x = t;
+                }
+            }
+            _ => out.push(t),
+        }
+    }
+    Ok(Some(out.into_iter().map(|t| Curve::Line { p: c.at(t), d }).collect()))
+}
+
+/// A plane across an extruded circle or ellipse: the profile moved along its direction into the plane.
+fn across_rulings(p: &Surface, s: &Surface) -> Option<Curve> {
+    let (Surface::Plane(pl), Surface::Extrusion(c, d)) = (p, s) else { return None };
+    let (ax, a, b) = match &**c {
+        Curve::Circle { ax, r } => (ax, *r, *r),
+        Curve::Ellipse { ax, a, b } => (ax, *a, *b),
+        _ => return None,
+    };
+    let k = dot(pl.z, *d);
+    if k.abs() < 0.02 * len(*d) || crate::budget::env_on!("BZK_NO_ACROSS") {
+        return None;
+    }
+    let onto = |v: P3| sub(v, mul(*d, dot(v, pl.z) / k));
+    let o = add(pl.o, onto(sub(ax.o, pl.o)));
+    // Two conjugate half diameters; the axes are where they are square to each other.
+    let (u, v) = (onto(mul(ax.x, a)), onto(mul(ax.y, b)));
+    let t = 0.5 * (2.0 * dot(u, v)).atan2(dot(u, u) - dot(v, v));
+    let (x, y) = (add(mul(u, t.cos()), mul(v, t.sin())), sub(mul(v, t.cos()), mul(u, t.sin())));
+    let (x, y) = if len(x) >= len(y) { (x, y) } else { (y, mul(x, -1.0)) };
+    let (la, lb) = (len(x), len(y));
+    if !(lb > 1e-9 * la) {
+        return None;
+    }
+    let ax = Ax::new(o, unit(cross(x, y)), Some(mul(x, 1.0 / la)));
+    Some(if la - lb < 1e-12 * la { Curve::Circle { ax, r: la } } else { Curve::Ellipse { ax, a: la, b: lb } })
+}
+
 /// Parallel cylinders that cross at a shallow angle: two lines, as long as these are far enough apart to be told from
 /// the one along which the cylinders would touch, and known well enough from the coordinates.
 fn shallow_cylinders(sa: &Surface, sb: &Surface, eps: f64) -> Option<Vec<Curve>> {
@@ -7082,6 +7221,14 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
     let (sa, sb) = (pa.as_ref().unwrap_or(sa), pb.as_ref().unwrap_or(sb));
     if let Some(c) = shallow_cylinders(sa, sb, eps) {
         return Ok(Meet::Curves(c));
+    }
+    for (p, s) in [(sa, sb), (sb, sa)] {
+        if let Some(c) = along_rulings(p, s, ba, bb, eps)? {
+            return Ok(Meet::Curves(c));
+        }
+        if let Some(c) = across_rulings(p, s) {
+            return Ok(Meet::Curves(vec![c]));
+        }
     }
     let old = PLANE_SAME.with(|x| x.replace(1e2));
     let r = ssi(sa, sb, tau);
@@ -7285,7 +7432,7 @@ fn in_touching(why: &str, sa: &Surface, sb: &Surface) -> Option<Vec<Curve>> {
             let d = if dot(d[0], p.z).abs() < dot(d[1], p.z).abs() { d[0] } else { d[1] };
             return line(madd(madd(a.o, a.z, -r / al.tan()), d, r / sn), d);
         }
-        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if dot(p.z, a.z).abs() > 1e-5 => {
+        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if dot(p.z, a.z).abs() > if crate::budget::env_on!("BZK_NO_LONG_ELLIPSE") { 1e-5 } else { r / 3e7 } => {
             // A very long ellipse.
             let k = dot(p.z, a.z);
             let o = add(a.o, mul(a.z, dot(sub(p.o, a.o), p.z) / k));

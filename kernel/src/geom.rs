@@ -1358,6 +1358,17 @@ impl PCurve {
             }
         }
     }
+    /// The same curve with its parameter counted from t0.
+    pub(crate) fn from_parameter(&self, t0: f64) -> PCurve {
+        match self {
+            PCurve::Line { o, d } => PCurve::Line { o: [o[0] + d[0] * t0, o[1] + d[1] * t0], d: *d },
+            PCurve::Trig { o, d, x, y } => {
+                let (s, c) = t0.sin_cos();
+                PCurve::Trig { o: [o[0] + d[0] * t0, o[1] + d[1] * t0], d: *d, x: [x[0] * c + y[0] * s, x[1] * c + y[1] * s], y: [y[0] * c - x[0] * s, y[1] * c - x[1] * s] }
+            }
+            PCurve::Spline { knots, poles } => PCurve::Spline { knots: knots.iter().map(|k| k - t0).collect(), poles: poles.clone() },
+        }
+    }
     pub fn shifted(&self, du: f64, dv: f64) -> PCurve {
         match self {
             PCurve::Line { o, d } => PCurve::Line { o: [o[0] + du, o[1] + dv], d: *d },

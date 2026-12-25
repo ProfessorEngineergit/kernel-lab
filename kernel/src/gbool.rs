@@ -1932,13 +1932,16 @@ fn truly_empty(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> bool {
         let m = crate::tess::tessellate(g, 2e-3 * scale, 0.5).ok()?;
         let n = m.idx.len() / 3;
         let (mut all, mut sure) = (None, 0);
-        for t in (0..n).step_by(n.div_ceil(24).max(1)) {
+        let step = n.div_ceil(24).max(1);
+        // Thin parts have their inside closer to the surface; a few more places where many did not tell.
+        let depths: &[f64] = if crate::budget::env_on!("BZK_NO_THIN_EMPTY") { &[4e-3] } else { &[4e-3, 4e-4, 4e-5] };
+        for (t, k) in (0..n).step_by(step).flat_map(|t| depths.iter().map(move |&k| (t, k))) {
             let [p, q, r] = [0, 1, 2].map(|k| m.pos[m.idx[3 * t + k] as usize]);
             let u = cross(sub(q, p), sub(r, p));
             if len(u) < 1e-9 * scale * scale {
                 continue;
             }
-            let x = add(mul(add(add(p, q), r), 1.0 / 3.0), mul(u, -4e-3 * scale / len(u)));
+            let x = add(mul(add(add(p, q), r), 1.0 / 3.0), mul(u, -k * scale / len(u)));
             if of.inside(x) != Some(true) {
                 continue;
             }
@@ -2024,12 +2027,27 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     // Then with contact as the ordinary case.
     let first = with_contact(false);
     // Where freeform faces kept it from that: last of all, as it takes its time there.
+    let at_pole = matches!(&first, Err(e) if e.contains("at a pole"));
     let free_left = matches!(&first, Err(e) if e.contains("not elementary"));
-    let or_contact = |e: String| if free_left { with_contact(true).map_err(|_| e) } else { Err(e) };
+    let or_contact = |e: String| {
+        if !free_left {
+            return Err(e);
+        }
+        with_contact(true).or_else(|x| if x == EMPTY && truly_empty(a, b, op) { Ok(vec![Default::default()]) } else { Err(e) })
+    };
     match first {
         Ok(r) => return Ok(r),
         Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
         _ => {}
+    }
+    // At the pole of a sphere's patch: the same on another axis.
+    if at_pole {
+        let (ta, tb) = (crate::gpole::elsewhere(a), crate::gpole::elsewhere(b));
+        if ta.is_some() || tb.is_some() {
+            if let Ok(r) = boolean_attempts(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, jitter, &mut true) {
+                return Ok(r);
+            }
+        }
     }
     // Edges written more coarsely than contact can be told from crossing: made exact from their faces, and again.
     if TRUED.with(|x| x.get()) {
