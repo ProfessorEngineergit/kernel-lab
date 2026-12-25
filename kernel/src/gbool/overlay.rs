@@ -534,9 +534,25 @@ fn beside_plane(n: &NurbsS, p: &Ax, eps: f64) -> bool {
     runs(&n.ku).iter().all(|&(a, b)| vs.iter().all(|&(e, f)| (a..=b).any(|i| (e..=f).any(|j| d[i * nv + j].abs() > eps))))
 }
 
+/// The parameters a face takes up on its surface, which can go on a little beyond the face's edges.
+fn reach(g: &GBrep, f: usize, n: &NurbsS) -> ((f64, f64), (f64, f64)) {
+    let (u, v) = (n.ku.domain(), n.kv.domain());
+    let mut r = [(f64::INFINITY, f64::NEG_INFINITY); 2];
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let ed = &g.edges[e];
+        let Some(pc) = ed.pcs.iter().find(|x| x.0 == f).map(|x| &x.1) else { return (u, v) };
+        for k in 0..=32 {
+            let q = pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 32.0);
+            (0..2).for_each(|d| r[d] = (r[d].0.min(q[d]), r[d].1.max(q[d])));
+        }
+    }
+    let within = |d: (f64, f64), r: (f64, f64)| if r.1 > r.0 { (d.0.max(r.0), d.1.min(r.1)) } else { d };
+    (within(u, r[0]), within(v, r[1]))
+}
+
 /// Whether a freeform face meets an elementary surface along one of its own edges only, as a blend or a
 /// chamfer does the face it starts from: nothing new comes of the two there.
-fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
+fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> bool {
     let sf = &g.faces[f].surf;
     let Surface::Nurbs(n) = sf else { return false };
     if crate::gxsect::implicit(s, [0.0; 3]).is_none() || crate::budget::env_on!("BZK_NO_TOUCH_ALONG") {
@@ -548,7 +564,7 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
     let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or(f64::INFINITY);
     // Edges along sides of the surface (first and last u, first and last v), on the other one.
     let mut on = [false; 4];
-    let ((u0, u1), (v0, v1)) = (n.ku.domain(), n.kv.domain());
+    let ((u0, u1), (v0, v1)) = if crate::budget::env_on!("BZK_NO_FACE_SIDES") { (n.ku.domain(), n.kv.domain()) } else { reach(g, f, n) };
     let ends = [(0, u0), (0, u1), (1, v0), (1, v1)];
     for &(e, _) in g.faces[f].wires.iter().flatten() {
         let ed = &g.edges[e];
@@ -558,7 +574,14 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
             continue;
         }
         let q = [pc.at(ed.t0), pc.at(0.5 * (ed.t0 + ed.t1)), pc.at(ed.t1)];
-        let Some(i) = ends.iter().position(|&(d, w)| q.iter().all(|q| (q[d] - w).abs() < 1e-6 * [u1 - u0, v1 - v0][d])) else {
+        let Some(i) = ends.iter().position(|&(d, w)| {
+            let by = q.iter().map(|q| (q[d] - w).abs()).fold(0.0, f64::max) / [u1 - u0, v1 - v0][d];
+            // The surface may go on for a little, still on the other one.
+            by < 1e-6 || (by < 1e-3 && !crate::budget::env_on!("BZK_NO_STRIP") && (0..=16).all(|k| {
+                let x = k as f64 / 16.0;
+                off(if d == 0 { sf.at(w, v0 + (v1 - v0) * x) } else { sf.at(u0 + (u1 - u0) * x, w) }).abs() <= eps
+            }))
+        }) else {
             note(|| format!("face {f} edge {e} along a surface, not at a side: {q:?} of {u0}..{u1} {v0}..{v1}"));
             return false;
         };
@@ -571,18 +594,31 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
     // Everywhere else it is clear of it, on one side.
     let m = 4 * (n.ku.k.windows(2).filter(|w| w[1] > w[0]).count()).clamp(4, 64);
     let mv = if on[0] || on[1] { 4 * (n.kv.k.windows(2).filter(|w| w[1] > w[0]).count()).clamp(4, 64) } else { 16 };
+    let pts: Vec<P3> = (0..=m).flat_map(|i| (0..=mv).map(move |j| (i, j))).map(|(i, j)| sf.at(u0 + (u1 - u0) * i as f64 / m as f64, v0 + (v1 - v0) * j as f64 / mv as f64)).collect();
+    let at = |i: usize, j: usize| pts[i * (mv + 1) + j];
     let mut way = 0.0;
-    for i in 0..=m {
-        for j in 0..=mv {
-            if (on[0] && i == 0) || (on[1] && i == m) || (on[2] && j == 0) || (on[3] && j == mv) {
+    for i in 0..m {
+        for j in 0..mv {
+            let c = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
+            // What the other face does not reach does not matter.
+            let mut x = (at(i, j), at(i, j));
+            for &(i, j) in &c[1..] {
+                (0..3).for_each(|k| x = { let p = at(i, j)[k]; x.0[k] = x.0[k].min(p); x.1[k] = x.1[k].max(p); x });
+            }
+            if !crate::budget::env_on!("BZK_NO_REACHED_CELLS") && !meets(&x, other, eps + 0.5 * dist(x.0, x.1)) {
                 continue;
             }
-            let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, v0 + (v1 - v0) * j as f64 / mv as f64));
-            if d.abs() < grey() * eps || d * way < 0.0 {
-                note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
-                return false;
+            for (i, j) in c {
+                if (on[0] && i == 0) || (on[1] && i == m) || (on[2] && j == 0) || (on[3] && j == mv) {
+                    continue;
+                }
+                let d = off(at(i, j));
+                if d.abs() < grey() * eps || d * way < 0.0 {
+                    note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
+                    return false;
+                }
+                way = d;
             }
-            way = d;
         }
     }
     true
@@ -1248,7 +1284,7 @@ impl<'a> Overlay<'a> {
                 if cand.len() < 2 && flat(sa) && flat(sb) {
                     continue;
                 }
-                if meets_along_edge(g[1], fb, sa, self.eps) || meets_along_edge(g[0], fa, sb, self.eps) {
+                if meets_along_edge(g[1], fb, sa, &self.fbox[0][fa], self.eps) || meets_along_edge(g[0], fa, sb, &self.fbox[1][fb], self.eps) {
                     continue;
                 }
                 match surfaces_meet(self.dom(0, fa)?, self.dom(1, fb)?, ba, bb, self.eps, self.scale)? {
@@ -2139,7 +2175,9 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         if let Some(c) = c {
             for (v, t) in [(v[0], t0), (v[1], t1)] {
                 let d = dist(out.verts[v].p, c.at(t));
-                if d > grey() * o.eps {
+                // An end the other solid is not near may be as far off as the model says itself.
+                let own = if crate::budget::env_on!("BZK_NO_OWN_ENDS") { 0.0 } else { out.verts[v].tol };
+                if d > (grey() * o.eps).max(own) {
                     note(|| format!("edge {} of {na} + {nb} + {} misses {:?} by {d:e}, eps {:e}, by {:?}", k.id, secs.len(), out.verts[v].p, o.eps, kept.iter().filter(|x| x.id == k.id).map(|x| (x.s, x.f)).collect::<Vec<_>>()));
                     return Err("overlay: an edge misses its vertex".into());
                 }
@@ -2177,6 +2215,13 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
             let pc = if let Some(ax) = plane {
                 let c = out.edges[e].curve.as_ref().unwrap();
                 let (a0, a1) = (local2(&ax, c.at(t0)), local2(&ax, c.at(t1)));
+                // An edge of the other solid is in the plane to the accuracy only.
+                if !crate::budget::env_on!("BZK_NO_PLANE_TOL") {
+                    let dev = (0..=8).map(|k| dot(sub(c.at(t0 + (t1 - t0) * k as f64 / 8.0), ax.o), ax.z).abs()).fold(0.0, f64::max);
+                    if 1.01 * dev > out.edges[e].tol {
+                        out.edges[e].tol = 1.01 * dev;
+                    }
+                }
                 let (v0, v1, uv0, uv1) = if k.fw { (v0, v1, a0, a1) } else { (v1, v0, a1, a0) };
                 uses.push(Use { e, fw: k.fw, pc: PCurve::Line { o: [0.0; 2], d: [0.0; 2] }, pc2: None, v0, v1, uv0, uv1 });
                 continue;
