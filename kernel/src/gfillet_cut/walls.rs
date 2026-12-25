@@ -39,6 +39,7 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
         // (A long edge may reach under the blend with a short part of it only.)
         let long = (0..16).map(|k| dist(cu.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0), cu.at(ed.t0 + (ed.t1 - ed.t0) * (k + 1) as f64 / 16.0))).sum::<f64>();
         let n = ((32.0 * long / size).ceil() as usize).clamp(64, 4096);
+        let ends = if ed.v0 == ed.v1 { vec![] } else { vec![cu.at(ed.t0), cu.at(ed.t1)] };
         let near_ends = (1..=8).flat_map(|k| { let x = 0.5f64.powi(k) / n as f64; [x, 1.0 - x] });
         for x in (1..n).map(|k| k as f64 / n as f64).chain(near_ends) {
             let p = cu.at(ed.t0 + (ed.t1 - ed.t0) * x);
@@ -53,6 +54,10 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
             }
             // (The blend begins with no depth.)
             for eps in [eps, 0.1 * eps] {
+                // (Beside a corner the next wall is as near.)
+                if ends.iter().any(|&o| dist(o, p) < 10.0 * eps) {
+                    continue;
+                }
                 let q = madd(p, nf, -eps);
                 probes.push((madd(q, unit(m), eps), false));
                 probes.push((madd(q, unit(m), -eps), true));
