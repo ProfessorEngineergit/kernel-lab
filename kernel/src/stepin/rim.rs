@@ -309,6 +309,11 @@ fn coarse(c: &Curve, t1: f64, s: &Surface, tol: f64, fit: (PCurve, f64)) -> (PCu
     if err <= 1e-2 * dev && dev <= 1e-2 { (fit.0, dev) } else { fit }
 }
 
+fn part_tol_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_PART_TOL").is_none())
+}
+
 /// The projection of an edge; a long one (a helix of many turns) that needs more pieces than one
 /// fit may have is fitted in several parts, each starting where the last one ended.
 fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> (PCurve, f64) {
@@ -327,8 +332,17 @@ fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
     }
     let (mut knots, mut poles): (Vec<f64>, Vec<P2>) = (vec![t0], Vec::new());
     let (mut h, mut dev) = (hint, 0f64);
+    let mut tol = tol;
     for w in at.windows(2) {
-        let (pc, d) = pcurve(c, w[0], w[1], s, tol, h);
+        let (mut pc, mut d) = pcurve(c, w[0], w[1], s, tol, h);
+        // An edge far off its face sways along it: followed to a hundredth of what it is off, or
+        // thousands of pieces would copy the file's noise.
+        if d.is_finite() && d > 200.0 * tol && matches!(&pc, PCurve::Spline { knots, .. } if knots.len() > 200) && part_tol_on() {
+            let r = pcurve(c, w[0], w[1], s, 1e-2 * d, h);
+            if r.1.is_finite() && r.1 <= 1.05 * d {
+                (tol, (pc, d)) = (1e-2 * d, r);
+            }
+        }
         if !d.is_finite() {
             return whole;
         }
@@ -347,6 +361,10 @@ fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
         }
         knots.extend(&k[1..]);
         poles.extend(p);
+        // Still more: no edge of a face, but the noise of one. A looser fit does it better.
+        if knots.len() > 20_000 && part_tol_on() {
+            return whole;
+        }
     }
     (PCurve::Spline { knots, poles }, dev)
 }
