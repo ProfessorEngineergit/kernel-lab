@@ -338,3 +338,80 @@ fn a_hollow_and_what_does_not_sew() {
     p.extend(apart(&box_brep([5.0; 3], X, Y, Z, [9.0; 3]), 0.0));
     assert!(sewn(&p, 1e-5).is_err());
 }
+
+/// The edges of a face's boundaries, one after another.
+fn round_face(g: &GBrep, pick: P3, wire: usize) -> Vec<usize> { g.faces[pick_faces(g, &[pick]).unwrap()[0]].wires[wire].iter().map(|u| u.0).collect() }
+
+fn line(a: P3, b: P3) -> (bzk::geom::Curve, f64, f64) {
+    let d = bzk::geom::sub(b, a);
+    let l = bzk::geom::len(d);
+    (bzk::geom::Curve::Line { p: a, d: bzk::geom::mul(d, 1.0 / l) }, 0.0, l)
+}
+
+#[test]
+fn flat_runs_filled() {
+    use bzk::gsheet::{area, fill, fill_curves};
+    let g = block([4.0, 5.0, 6.0]);
+    let s = fill(&g, &round_face(&g, [1.0, 1.0, 6.0], 0), &[]).unwrap();
+    assert!(matches!(s.faces[0].surf, Surface::Plane(_)) && (area(&s).unwrap() - 20.0).abs() < 1e-12);
+    let c = cylinder_brep([0.0; 3], Z, X, 5.0, 8.0);
+    let s = fill(&c, &round_face(&c, [1.0, 1.0, 8.0], 0), &[]).unwrap();
+    assert!((area(&s).unwrap() - 25.0 * PI).abs() < 1e-9);
+    // Any number of corners will do in a plane, in any order; not open, branching or crossing ones.
+    let p = |k: usize| { let a = k as f64 * PI / 3.5; [3.0 * a.cos(), 3.0 * a.sin(), 1.0] };
+    let l: Vec<_> = [0, 3, 6, 2, 5, 1, 4].map(|k| if k % 2 == 0 { line(p(k), p(k + 1)) } else { line(p(k + 1), p(k)) }).to_vec();
+    let s = fill_curves(&l).unwrap();
+    assert!((area(&s).unwrap() - 3.5 * 9.0 * (PI / 3.5).sin()).abs() < 1e-9);
+    assert!(fill_curves(&l[1..]).is_err());
+    let star: Vec<_> = (0..7).map(|k| line(p(3 * k % 7), p(3 * (k + 1) % 7))).collect();
+    assert!(fill_curves(&star).is_err());
+}
+
+#[test]
+fn bent_runs_filled() {
+    use bzk::gsheet::{area, fill_curves};
+    // Four lines: the surface z = x y.
+    let q = [[0.0; 3], X, [1.0, 1.0, 1.0], Y];
+    let s = fill_curves(&(0..4).map(|k| line(q[k], q[(k + 1) % 4])).collect::<Vec<_>>()).unwrap();
+    let n = 400;
+    let want: f64 = (0..n * n).map(|k| { let (x, y) = (((k % n) as f64 + 0.5) / n as f64, ((k / n) as f64 + 0.5) / n as f64); (1.0 + x * x + y * y).sqrt() }).sum::<f64>() / (n * n) as f64;
+    assert!((area(&s).unwrap() - want).abs() < 1e-5 * want);
+    assert!((0..50).all(|k| { let p = s.faces[0].surf.at(0.02 * k as f64, (0.13 * k as f64).fract()); (p[2] - p[0] * p[1]).abs() < 1e-7 }));
+    // It stands on its own: thick by 0.1 to both sides.
+    let t = thicken(&s, &[0], -0.1, 0.1).unwrap();
+    sound(&t);
+    // Three arcs: an eighth of a ball's rim. Two arcs that meet at their ends.
+    let arc = |o: P3, x: P3, y: P3, a: f64| (bzk::geom::Curve::Circle { ax: Ax { o, z: bzk::geom::cross(x, y), x, y }, r: 1.0 }, 0.0, a);
+    let s = fill_curves(&[arc([0.0; 3], X, Y, PI / 2.0), arc([0.0; 3], Y, Z, PI / 2.0), arc([0.0; 3], Z, X, PI / 2.0)]).unwrap();
+    assert!(area(&s).unwrap() > 0.9 && area(&s).unwrap() < PI / 2.0);
+    let s = fill_curves(&[arc([0.0; 3], X, Y, PI), arc([0.0; 3], X, Z, PI)]).unwrap();
+    assert!(area(&s).unwrap() > 1.0 && area(&s).unwrap() < PI);
+    // Five corners in no plane.
+    let p = |k: usize| { let a = k as f64 * PI / 2.5; [a.cos(), a.sin(), if k % 5 == 2 { 0.3 } else { 0.0 }] };
+    assert!(fill_curves(&(0..5).map(|k| line(p(k), p(k + 1))).collect::<Vec<_>>()).is_err());
+}
+
+#[test]
+fn a_hole_closed_smoothly() {
+    use bzk::gsheet::{area, fill, sew, sheet};
+    // A round hole through one side of a pipe: closed, the pipe is as good as whole again.
+    let whole = cylinder_brep([0.0; 3], Z, X, 5.0, 8.0);
+    let g = cut(&whole, &cylinder_brep([0.0, 0.0, 4.0], Y, X, 1.0, 9.0));
+    let side = pick_faces(&g, &[[0.0, -5.0, 4.0]]).unwrap()[0];
+    let rim = (0..g.faces[side].wires.len()).map(|k| g.faces[side].wires[k].iter().map(|u| u.0).collect::<Vec<_>>()).find(|w| w.iter().all(|&e| { let e = &g.edges[e]; let p = e.curve.as_ref().unwrap().at(0.5 * (e.t0 + e.t1)); p[1] > 0.0 && (p[2] - 4.0).abs() < 1.5 })).unwrap();
+    let rough = fill(&g, &rim, &[]).unwrap();
+    let cap = fill(&g, &rim, &[side]).unwrap();
+    // The caps' middles: chords cut below the pipe, more or less by their direction; the smooth cap
+    // comes back to it.
+    let top = |s: &GBrep| { let p = s.faces[0].surf.at(0.0, 0.0); p[0].hypot(p[1]) };
+    assert!(top(&rough) < 4.999 && (top(&cap) - 5.0).abs() < 0.02, "{} {}", top(&rough), top(&cap));
+    let ends = pick_faces(&g, &[[1.0, -1.0, 0.0], [1.0, -1.0, 8.0]]).unwrap();
+    let s = sew(&[&sheet(&g, &[side, ends[0], ends[1]]), &cap], 1e-5).unwrap();
+    assert!(s.solids.len() == 1 && open(&s) == 0);
+    assert!((vol(&s) - vol(&whole)).abs() < 2e-4 * vol(&whole), "{} {}", vol(&s), vol(&whole));
+    // The end of the pipe, going on in its side: a dome.
+    let side = pick_faces(&whole, &[[0.0, -5.0, 4.0]]).unwrap()[0];
+    let rim = round_face(&whole, [1.0, 1.0, 8.0], 0);
+    let dome = fill(&whole, &rim, &[side]).unwrap();
+    assert!(area(&dome).unwrap() > 1.1 * 25.0 * PI && dome.faces[0].surf.at(0.0, 0.0)[2] > 9.0);
+}

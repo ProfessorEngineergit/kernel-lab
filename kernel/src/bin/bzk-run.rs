@@ -999,6 +999,14 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             bzk::gsheet::from_step(text.as_bytes()).map(Shape::G).map_err(|e| Fail::Error(format!("re-import: {e}")))
         }
+        "fill" => {
+            // A point on each edge of the run, one on each face to go on in smoothly.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fill".into()))?;
+            let edges = (0..t.int()?).map(|_| nearest_edge(&g, t.p3()?)).collect::<Result<Vec<_>, _>>()?;
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            bzk::gsheet::fill(&g, &edges, &faces).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "sew" => {
             let tol = t.num()?;
             let parts = (0..t.int()?).map(|_| as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sew".into()))).collect::<Result<Vec<_>, _>>()?;
