@@ -876,7 +876,23 @@ impl Curve {
             Curve::Ellipse { ax, a, b } => {
                 let q = ax.local(p);
                 let t0 = (q[1] / b).atan2(q[0] / a);
-                near(self.newton(p, t0, None))
+                let t = self.newton(p, t0, None);
+                let (c, d) = self.d1(t);
+                if (dot(sub(p, c), d) / dot(d, d)).abs() < 1e-9 && (t - t0).abs() < 1.0 {
+                    return near(t);
+                }
+                // That way runs apart where p is farther off than the curve is round there. In the
+                // quarter p lies in, the distance has one least place.
+                let (x, y) = (a * q[0].abs(), b * q[1].abs());
+                let (mut lo, mut hi) = (0.0f64, std::f64::consts::FRAC_PI_2);
+                for _ in 0..60 {
+                    let m = 0.5 * (lo + hi);
+                    let (s, c) = m.sin_cos();
+                    if (b * b - a * a) * s * c + x * s - y * c < 0.0 { lo = m } else { hi = m }
+                }
+                let m = 0.5 * (lo + hi);
+                let m = if q[0] < 0.0 { std::f64::consts::PI - m } else { m };
+                near(if q[1] < 0.0 { -m } else { m })
             }
             Curve::Nurbs(n) => {
                 let (a, b) = n.kn.domain();
@@ -2019,4 +2035,27 @@ fn adaptive_projection_retains_the_oblique_cylinder_section() {
     }
     assert!(worst <= tol);
     assert_eq!(dev, worst);
+}
+
+#[cfg(test)]
+mod foot_on_ellipse {
+    use super::*;
+
+    /// The foot of a point on an ellipse is where the distance is least, however far off it is.
+    #[test]
+    fn is_the_nearest_point() {
+        for (a, b) in [(2f64.sqrt(), 1.0), (1.0, 3.0), (5.0, 0.5)] {
+            let c = Curve::Ellipse { ax: Ax::new([1.0, 2.0, 3.0], [0.3, -0.2, 1.0], None), a, b };
+            let Curve::Ellipse { ax, .. } = &c else { unreachable!() };
+            for k in 0..40 {
+                for r in [0.0, 0.3, 0.9, 1.1, 2.5, 20.0] {
+                    let t = k as f64 * std::f64::consts::TAU / 40.0 + 0.013;
+                    let p = add(ax.o, add(add(mul(ax.x, r * t.cos()), mul(ax.y, r * t.sin())), mul(ax.z, 0.2)));
+                    let d = dist(p, c.at(c.project(p, None)));
+                    let least = (0..20000).map(|i| dist(p, c.at(i as f64 * std::f64::consts::TAU / 20000.0))).fold(f64::INFINITY, f64::min);
+                    assert!(d <= least + 1e-12, "{a} {b} at {t} {r}: {d} instead of {least}");
+                }
+            }
+        }
+    }
 }

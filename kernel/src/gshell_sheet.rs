@@ -185,7 +185,7 @@ pub(crate) fn foot_from(pts: &[P3], c: &Curve, lo: f64, hi: f64, p: P3) -> f64 {
     let g = |t: f64| { let (q, d) = c.d1(t); dot(sub(p, q), d) };
     let (mut a, mut b) = (at(k.saturating_sub(1)), at((k + 1).min(n)));
     let (mut ga, mut gb) = (g(a), g(b));
-    if k == 0 || k == n || !(ga > 0.0 && gb < 0.0) {
+    if !(ga > 0.0 && gb < 0.0) {
         return c.project(p, Some(at(k)));
     }
     let mut t = at(k);

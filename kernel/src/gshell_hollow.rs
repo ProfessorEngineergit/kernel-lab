@@ -1335,7 +1335,7 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                     for k in [0.5, 0.29, 0.77] {
                         let p = x.c.at(a + (b - a) * k);
                         let there = x.w.map(|w| (h.owns(&ws[w], p), h.inside(h.foot(&ws[w], p), p)));
-                        eprintln!("    {p:?} gap {} by f{} there {there:?}", h.gap_from(p, -slack), h.last.get());
+                        eprintln!("    {p:?} gap {} ({:e}) by f{} there {there:?} off {:?}", h.gap_from(p, -slack), h.gap(p), h.last.get(), x.w.map(|w| ws[w].sh.dist(p)));
                     }
                 }
                 continue;
