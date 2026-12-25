@@ -416,6 +416,114 @@ pub fn blend_linear(g: &GBrep, edges: &[(usize, [f64; 2])]) -> R<GBrep> {
     Ok(h)
 }
 
+/// The size of a blend along its run: a round's radius, a chamfer's distance from the edge.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Size {
+    Constant(f64),
+    /// At places on the run, in any order, and evenly from one to the next.
+    Linear(Vec<(P3, f64)>),
+    /// The same without a kink at the places: from one to the next it rises or falls all the way, and it
+    /// is level at the ends of the run and wherever it turns round.
+    Smooth(Vec<(P3, f64)>),
+}
+
+/// The section of a blend. All rounds touch the faces where a ball of the size does, tangent to them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Section {
+    /// The arc of the ball.
+    Round,
+    /// Goes over into the faces with their own curvature; in between it bends more than the ball.
+    Curvature,
+    /// A conic whose middle lies this part (between 0 and 1) of the way from the chord to where the faces'
+    /// tangents meet: 0.5 is a parabola, less is flatter, more goes further into the corner. The
+    /// ball's arc at a right angle is 0.414.
+    Conic(f64),
+    Chamfer,
+}
+
+/// The blend of one or more runs of edges that go on smoothly; an edge picked stands for its whole run.
+/// With sizes at places the edges are of one run. Beyond the outermost places of an open run the
+/// size stays; a closed run goes round from the last to the first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunBlend {
+    pub edges: Vec<usize>,
+    pub size: Size,
+    pub section: Section,
+}
+
+/// Rounds and chamfers with options: sizes that change along runs of lines, arcs, ellipses and splines, open
+/// or closed, convex or concave, and sections other than the ball's. Several at once, if no two of
+/// them meet in a corner. The size holds in the section through the ball's middle and its contacts.
+pub fn blend_with(g: &GBrep, blends: &[RunBlend]) -> R<GBrep> {
+    let _budget = crate::budget::guard();
+    let good = |r: f64| r > 0.0 && r.is_finite();
+    for b in blends {
+        let at: &[(P3, f64)] = match &b.size {
+            Size::Constant(r) => &[([0.0; 3], *r)],
+            Size::Linear(l) | Size::Smooth(l) => l,
+        };
+        if b.edges.is_empty() || b.edges.iter().any(|&e| e >= g.edges.len()) {
+            return Err("blend: no such edge".into());
+        }
+        if at.is_empty() || at.iter().any(|x| !good(x.1) || x.0.iter().any(|x| !x.is_finite())) {
+            return Err("blend: a radius must be positive".into());
+        }
+        if matches!(b.section, Section::Conic(r) if !(0.05..=0.95).contains(&r)) {
+            return Err("blend: rho must lie between 0.05 and 0.95".into());
+        }
+    }
+    let (scale, tol) = sizes(g);
+    let mut verts: Vec<usize> = Vec::new();
+    for b in blends {
+        let mut v: Vec<usize> = crate::gfillet_chain::onward(g, &b.edges).iter().flat_map(|&e| [g.edges[e].v0, g.edges[e].v1]).collect();
+        v.sort_unstable();
+        v.dedup();
+        verts.extend(v);
+    }
+    verts.sort_unstable();
+    if verts.windows(2).any(|w| w[0] == w[1]) {
+        return Err("blend: different blends that meet in a corner".into());
+    }
+    let mut h = g.clone();
+    for b in blends {
+        let find = |&e: &usize| mark(g, e).and_then(|m| find_mark(&h, m)).ok_or("blend: an edge is gone after the others");
+        let mut edges = b.edges.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
+        edges.sort_unstable();
+        edges.dedup();
+        h = one_blend(&h, &edges, &b.size, b.section, scale, tol)?;
+    }
+    Ok(h)
+}
+
+fn one_blend(g: &GBrep, edges: &[usize], size: &Size, section: Section, scale: f64, tol: f64) -> R<GBrep> {
+    use crate::gfillet_chain::Style;
+    let (fillet, style) = match section {
+        Section::Round => (true, Style::Ball),
+        Section::Curvature => (true, Style::Smooth),
+        Section::Conic(rho) => (true, Style::Conic(rho)),
+        Section::Chamfer => (false, Style::Ball),
+    };
+    let (at, smooth) = match size {
+        Size::Constant(r) => (vec![([0.0; 3], *r)], false),
+        Size::Linear(l) => (l.clone(), false),
+        Size::Smooth(l) => (l.clone(), true),
+    };
+    if style == Style::Ball && at.iter().all(|x| x.1 == at[0].1) {
+        return blend_any(g, edges, at[0].1, fillet).and_then(crate::gnarrow::without);
+    }
+    let inner: Vec<bool> = edges.iter().map(|&e| inner_edge(g, e) == Some(true)).collect();
+    if inner.iter().any(|&i| i != inner[0]) {
+        return Err("blend: convex and concave edges in one blend of this kind".into());
+    }
+    let turned = |mut g: GBrep| {
+        g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+        g
+    };
+    let from = if inner[0] { turned(g.clone()) } else { g.clone() };
+    let r = crate::gfillet_chain::blend_with(&from, edges, &at, smooth, fillet, style, scale, tol)?;
+    forward(&from, r).and_then(crate::gnarrow::without).map(|r| if inner[0] { turned(r) } else { r })
+}
+
 /// A straight edge between two flat faces.
 fn flat_in(g: &GBrep, e: usize) -> bool {
     let us = edge_uses(g, e);

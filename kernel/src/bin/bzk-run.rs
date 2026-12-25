@@ -911,6 +911,34 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             bzk::gfillet::blend_linear(&g, &edges).map(Shape::G).map_err(Fail::Unsupported)
         }
+        "filletWith" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fillet with options".into()))?;
+            let mut blends = Vec::new();
+            for _ in 0..t.int()? {
+                use bzk::gfillet::{RunBlend, Section, Size};
+                let section = match t.word()? {
+                    "round" => Section::Round,
+                    "curvature" => Section::Curvature,
+                    "conic" => Section::Conic(t.num()?),
+                    "chamfer" => Section::Chamfer,
+                    x => return Err(Fail::Error(format!("unknown section {x}"))),
+                };
+                let kind = t.word()?;
+                let size = if kind == "constant" {
+                    Size::Constant(t.num()?)
+                } else {
+                    let at = (0..t.int()?).map(|_| Ok((t.p3()?, t.num()?))).collect::<Result<Vec<_>, Fail>>()?;
+                    match kind {
+                        "linear" => Size::Linear(at),
+                        "smooth" => Size::Smooth(at),
+                        x => return Err(Fail::Error(format!("unknown size {x}"))),
+                    }
+                };
+                let edges = (0..t.int()?).map(|_| t.p3().map_err(Fail::from).and_then(|p| nearest_edge(&g, p))).collect::<Result<Vec<_>, _>>()?;
+                blends.push(RunBlend { edges, size, section });
+            }
+            bzk::gfillet::blend_with(&g, &blends).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "draft" => {
             let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("draft".into()))?;
             let (angle, pull, origin) = (t.num()?, unit(t.p3()?), t.p3()?);

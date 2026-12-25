@@ -29,10 +29,12 @@ mod meet;
 mod oblique;
 mod over;
 mod round;
+mod shape;
 mod still;
 mod tight;
 mod tool;
 mod vary;
+mod with;
 
 type R<T> = Result<T, String>;
 
@@ -110,6 +112,10 @@ struct Seg {
     mitre: [bool; 2],
     /// The radii at the segment's start and end, linear between them.
     taper: Option<[f64; 2]>,
+    /// The size along the segment, where it changes otherwise (shape.rs).
+    law: Option<shape::Law>,
+    /// The shape of a round's section.
+    style: Style,
     /// The end where the two faces become one: the blend runs out in a point there.
     fade: Option<usize>,
     /// The ball stands still and touches this one of the faces in a point (still.rs).
@@ -143,6 +149,9 @@ impl Seg {
     /// The section between two contact points at an end.
     fn end_section(&self, end: usize) -> (Curve, f64, f64) {
         let Some(w) = &self.sweep else { return self.section(self.span[end], 0.0, 1.0) };
+        if let Some(c) = self.free.as_ref().and_then(|b| b.styled(end)) {
+            return c;
+        }
         let [p, q] = w.ends[end];
         match w.mid[end] {
             None => (Curve::Line { p, d: unit(sub(q, p)) }, 0.0, dist(p, q)),
@@ -150,8 +159,15 @@ impl Seg {
                 let x = unit(sub(p, c));
                 let y1 = sub(q, c);
                 let y = unit(sub(y1, mul(x, dot(y1, x))));
-                (Curve::Circle { ax: Ax { o: c, z: cross(x, y), x, y }, r: if self.taper.is_some() { dist(p, c) } else { self.size } }, 0.0, dot(y1, y).atan2(dot(y1, x)))
+                (Curve::Circle { ax: Ax { o: c, z: cross(x, y), x, y }, r: if self.taper.is_some() || self.law.is_some() { dist(p, c) } else { self.size } }, 0.0, dot(y1, y).atan2(dot(y1, x)))
             }
+        }
+    }
+    /// Points of the section between the contacts at an end.
+    fn section_points(&self, end: usize) -> Option<[P3; 3]> {
+        match &self.free {
+            Some(b) => b.section_points(end),
+            None => Some([0.25, 0.5, 0.75].map(|f| self.point(self.span[end], self.on_blend(f)))),
         }
     }
     fn point(&self, a: f64, q: P2) -> P3 {
@@ -191,6 +207,12 @@ impl Seg {
     fn beyond(&self, q: P2) -> f64 {
         if self.fillet {
             let w = s2(q, self.c);
+            if self.styled() {
+                // Seen from the ball's centre; beside the contacts the ball itself goes on.
+                let f = self.turn(q);
+                let l = if (0.0..=1.0).contains(&f) { let p = s2(self.on_blend(self.turned(f)), self.c); p[0].hypot(p[1]) } else { self.size };
+                return w[0].hypot(w[1]) - l;
+            }
             w[0].hypot(w[1]) - self.size
         } else {
             // Outward: from the chord to the edge.
@@ -205,9 +227,8 @@ impl Seg {
     fn phi(&self, q: P2) -> f64 {
         let (a, b) = (self.contact(0), self.contact(1));
         if self.fillet {
-            let (u, v, w) = (s2(a, self.c), s2(b, self.c), s2(q, self.c));
-            let full = cr2(u, v).atan2(d2(u, v));
-            cr2(u, w).atan2(d2(u, w)) / full
+            let f = self.turn(q);
+            if self.styled() { self.turned(f) } else { f }
         } else {
             let e = s2(b, a);
             d2(s2(q, a), e) / d2(e, e)
@@ -215,6 +236,10 @@ impl Seg {
     }
     fn on_blend(&self, f: f64) -> P2 {
         let (a, b) = (self.contact(0), self.contact(1));
+        if self.styled() && (0.0..=1.0).contains(&f) {
+            let p = shape::point(&self.poles(), f);
+            return [p[0], p[1]];
+        }
         if self.fillet {
             let (u, v) = (s2(a, self.c), s2(b, self.c));
             let full = cr2(u, v).atan2(d2(u, v));
@@ -223,6 +248,41 @@ impl Seg {
         } else {
             m2(a, s2(b, a), f)
         }
+    }
+    /// Whether the section is another curve than the ball's arc.
+    fn styled(&self) -> bool {
+        self.fillet && self.style != Style::Ball
+    }
+    /// The angle of q about the ball's centre, 0 at the first contact, 1 at the second.
+    fn turn(&self, q: P2) -> f64 {
+        let (u, v, w) = (s2(self.contact(0), self.c), s2(self.contact(1), self.c), s2(q, self.c));
+        let full = cr2(u, v).atan2(d2(u, v));
+        cr2(u, w).atan2(d2(u, w)) / full
+    }
+    /// The position on the section at that angle: from the ball's centre each is seen once.
+    fn turned(&self, f: f64) -> f64 {
+        if !(f > 0.0 && f < 1.0) {
+            return f;
+        }
+        let p = self.poles();
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            let q = shape::point(&p, m);
+            if self.turn([q[0], q[1]]) < f { lo = m } else { hi = m }
+        }
+        0.5 * (lo + hi)
+    }
+    /// The section's poles, in its own plane (both faces are straight there).
+    fn poles(&self) -> Vec<[f64; 4]> {
+        let flat = |q: P2| [q[0], q[1], 0.0];
+        let c = [0, 1].map(|i| self.contact(i));
+        let n = c.map(|q| flat(unit2(s2(q, self.c))));
+        shape::poles(self.style, c.map(flat), [0.0; 3], self.half.sin(), n, [0.0; 2])
+    }
+    /// Those at length a in space.
+    fn poles_at(&self, a: f64) -> Vec<[f64; 4]> {
+        self.poles().into_iter().map(|p| { let q = self.point(a, [p[0] / p[3], p[1] / p[3]]); crate::gfillet_sweep::hom(q, p[3]) }).collect()
     }
     /// Coordinates in the two in-face directions: both positive between the faces.
     fn wedge(&self, q: P2) -> P2 {
@@ -268,6 +328,9 @@ impl Seg {
             let (p, q) = (self.point(a, p0), self.point(a, p1));
             return (Curve::Line { p, d: unit(sub(q, p)) }, 0.0, dist(p, q));
         }
+        if self.styled() {
+            return shape::curve(&self.poles_at(a), f0, f1);
+        }
         let c = self.point(a, self.c);
         let x = unit(self.vec_at(a, s2(p0, self.c)));
         let y1 = self.vec_at(a, s2(p1, self.c));
@@ -281,11 +344,14 @@ impl Seg {
         if let Some(w) = &self.sweep {
             let tm = 0.5 * (w.t[0] + w.t[1]);
             let mid = match (&w.surf, self.tip) {
-                (Surface::Nurbs(_), _) | (_, Some(_)) => [tm, 0.5],
+                (Surface::Nurbs(_) | Surface::Revolution(..), _) | (_, Some(_)) => [tm, 0.5],
                 // Of closed forms by the point between the contacts.
                 (s, None) => s.invert(mul(add(w.lines[0].at(tm), w.lines[1].at(tm)), 0.5), None),
             };
             return Ok((w.surf.clone(), w.rev, mid));
+        }
+        if self.styled() {
+            return self.styled_surface();
         }
         let mid = self.on_blend(0.5);
         match (&self.path, self.fillet) {
@@ -340,10 +406,26 @@ impl Seg {
             }
         }
     }
+    /// The surface of any other section: drawn along the edge, or turned about its axis.
+    fn styled_surface(&self) -> R<(Surface, bool, P2)> {
+        let (surf, uv, a) = match &self.path {
+            Path::Line { d, .. } => (Surface::Extrusion(Box::new(shape::curve(&self.poles_at(0.0), 0.0, 1.0).0), *d), [0.5, 0.5 * self.len], 0.5 * self.len),
+            Path::Arc { ax, r } => {
+                if (0..2).any(|i| r + self.contact(i)[0] <= 1e-6 * self.size) {
+                    return Err("blend: the ball does not fit round a curved edge".into());
+                }
+                // The seam opposite the arc's middle.
+                let from = 0.5 * self.len - PI * r;
+                (Surface::Revolution(Box::new(shape::curve(&self.poles_at(from), 0.0, 1.0).0), ax.o, ax.z), [PI, 0.5], 0.5 * self.len)
+            }
+        };
+        let rev = dot(surf.normal(uv[0], uv[1]), sub(surf.at(uv[0], uv[1]), self.point(a, self.c))) < 0.0;
+        Ok((surf, rev, uv))
+    }
     /// A torus whose tube reaches over its axis is no surface other programs read: its part as a
     /// rational spline (exact), with parameters near the middle.
     fn spindle(&self) -> Option<(Surface, bool, P2)> {
-        let (Path::Arc { r, .. }, true, None) = (&self.path, self.fillet, &self.sweep) else { return None };
+        let (Path::Arc { r, .. }, true, None) = (&self.path, self.fillet && !self.styled(), &self.sweep) else { return None };
         if r + self.c[0] > self.size * (1.0 + 1e-6) {
             return None;
         }
@@ -383,7 +465,10 @@ impl Seg {
     }
     /// Area of the section's removed corner.
     fn corner_area(&self) -> f64 {
-        if self.fillet {
+        if self.styled() {
+            let p: Vec<P2> = (0..=64).map(|k| self.on_blend(k as f64 / 64.0)).collect();
+            0.5 * p.windows(2).map(|w| cr2(w[0], w[1])).sum::<f64>().abs()
+        } else if self.fillet {
             self.size * self.size * (1.0 / self.half.tan() - (0.5 * PI - self.half))
         } else {
             0.5 * self.legs[0] * self.legs[1] * (2.0 * self.half).sin()
@@ -634,7 +719,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, fade: None, tip: None, still: false };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, law: None, style: Style::Ball, fade: None, tip: None, still: false };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -753,7 +838,7 @@ impl Ctx {
                 }
             }
         }
-        for s in run.iter_mut().filter(|s| s.bent) {
+        for s in run.iter_mut().filter(|s| s.bent && s.law.is_none() && !s.styled()) {
             if let Some(w) = still::sweep(&self.g, s, 10.0 * self.tol) {
                 s.sweep = Some(Box::new(w));
                 s.bent = false;
@@ -1501,6 +1586,19 @@ impl Ctx {
             if matches!(s.path, Path::Line { .. }) && dot(s.dir_at(0.0), gax.z).abs() < 1e-9 && (from.0 - to.0).abs() < 1e-9 {
                 return Ok((Curve::Line { p: from.1, d: unit(sub(to.1, from.1)) }, 0.0, dist(from.1, to.1), 0.0, None));
             }
+            if let (Path::Line { d, .. }, true) = (&s.path, s.styled()) {
+                // The section, drawn along the edge onto the plane.
+                let k = dot(*d, gax.z);
+                if k.abs() > 1e-6 {
+                    let p: Vec<[f64; 4]> = s.poles_at(0.0).into_iter().map(|p| {
+                        let q = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+                        crate::gfillet_sweep::hom(madd(q, *d, dot(sub(gax.o, q), gax.z) / k), p[3])
+                    }).collect();
+                    let (c, t0, t1) = shape::curve(&p, from.0, to.0);
+                    let dev = dist(c.at(t0), from.1).max(dist(c.at(t1), to.1));
+                    return Ok((c, t0, t1, dev, None));
+                }
+            }
             if let (Path::Line { .. }, Surface::Cyl(ax, r)) = (&s.path, surf) {
                 let c = crate::gfillet::cyl_plane(ax, *r, gax, from.1, to.1)?;
                 let t0 = c.project(from.1, None);
@@ -1668,7 +1766,7 @@ impl Ctx {
                 tips.push(None);
                 continue;
             };
-            if n < 3 || (!closed && (k == 0 || k + 1 == n)) || fits[(k + 1) % n] != Fit::Free {
+            if s.styled() || n < 3 || (!closed && (k == 0 || k + 1 == n)) || fits[(k + 1) % n] != Fit::Free {
                 return Err("blend: the ball does not fit round a curved edge".into());
             }
             let (sf, rev, uv, line) = self.tipped(s, f)?;
@@ -1725,6 +1823,14 @@ impl Ctx {
                     eprintln!("joint at v{v}: {p:?} and {:?}", [q.end_point(0, 0), q.end_point(0, 1)]);
                 }
                 return Err("blend: neighbouring blends do not meet".into());
+            }
+            if [s, q].iter().any(|s| s.styled() || s.law.is_some()) {
+                // The same contacts, and the same curve between them.
+                let none = "blend: neighbouring blends do not meet";
+                let (a, b) = (s.section_points(1).ok_or(none)?, q.section_points(0).ok_or(none)?);
+                if (0..3).any(|i| !(dist(a[i], b[i]) < 100.0 * self.tol)) {
+                    return Err("blend: the curvature of a face beside the run jumps".into());
+                }
             }
             let mut nv = [0; 2];
             let mut sides: Vec<usize> = Vec::new();
@@ -2034,6 +2140,9 @@ impl Ctx {
                     Surface::Nurbs(_) if s.sweep.is_some() && s.tip.is_none() && l.contains(&e) => {
                         let i = usize::from(e != l[0]);
                         PCurve::Line { o: [0.0, i as f64], d: [if dir[i] { 1.0 } else { -1.0 }, 0.0] }
+                    }
+                    sf @ (Surface::Extrusion(..) | Surface::Revolution(..)) if s.styled() && shape::straight(c, [re.t0, re.t1], sf, *mid, 1e-10 * self.scale).is_some() => {
+                        shape::straight(c, [re.t0, re.t1], sf, *mid, 1e-10 * self.scale).unwrap()
                     }
                     sf => {
                         // A section from a tip: along the line of parameters it keeps further on.
@@ -3067,7 +3176,9 @@ fn bounded() -> bool {
 }
 
 pub(crate) use body::pieces;
+pub(crate) use shape::Style;
 pub(crate) use tool::Changing;
+pub(crate) use with::blend_with;
 pub(crate) use free::{Level, carried, traced};
 pub(crate) use vary::blend_linear;
 
