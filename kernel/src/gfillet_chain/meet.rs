@@ -400,6 +400,19 @@ impl Ctx {
         Some(Ok(Cap { v: [v0, v1], a, cuts: vec![(e, true)], side: p.map(|p| vec![old, p]), skip, under: Vec::new() }))
     }
 
+    /// An edge as far off a face made between edges that were there before: its tolerance holds that too.
+    pub(super) fn strays(&mut self, e: usize, dev: f64) -> R<()> {
+        if crate::budget::env_on!("BZK_NO_BLEND_STRAY_TOL") {
+            return Ok(());
+        }
+        if !(dev < 50.0 * self.tol) {
+            return Err("blend: an edge lies off the blend's face".into());
+        }
+        let t = &mut self.g.edges[e].tol;
+        *t = t.max(1.5 * dev);
+        Ok(())
+    }
+
     /// The corners' own faces, once all runs are made.
     pub(super) fn corner_faces(&mut self) -> R<()> {
         for co in self.corners.clone() {
@@ -430,9 +443,9 @@ impl Ctx {
                 let fw = !(ufw ^ self.g.faces[bf].rev) ^ rev;
                 let re = &self.g.edges[e];
                 let c = re.curve.as_ref().unwrap();
-                let pc = match &surf {
-                    Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
-                    sf => pcurve(c, re.t0, re.t1, sf, 1e-9 * self.scale, Some([0.0; 2])).0,
+                let (pc, dev) = match &surf {
+                    Surface::Plane(_) => (PCurve::Line { o: [0.0; 2], d: [0.0; 2] }, 0.0),
+                    sf => pcurve(c, re.t0, re.t1, sf, 1e-9 * self.scale, Some([0.0; 2])),
                 };
                 let uv = |t: f64| match &surf {
                     Surface::Plane(ax) => local2(ax, c.at(t)),
@@ -441,6 +454,7 @@ impl Ctx {
                 let (a, b) = (uv(re.t0), uv(re.t1));
                 let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a, b) } else { (re.v1, re.v0, b, a) };
                 uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+                self.strays(e, dev)?;
             }
             let nf = crate::gbool::faces_from_uses(&mut self.g, &surf, rev, self.tol, &uses, self.scale)?;
             if nf.len() != 1 {

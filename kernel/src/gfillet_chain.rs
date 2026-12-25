@@ -2196,6 +2196,7 @@ impl Ctx {
                     uses.push(Use { e, fw, pc, pc2: None, v0: re.v0, v1: re.v1, uv0, uv1 });
                     continue;
                 };
+                let mut dev = 0.0;
                 let pc = match surf {
                     Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
                     // Contact lines and surface share their parameter.
@@ -2211,7 +2212,9 @@ impl Ctx {
                         let near = if tips[k].is_some() { sf.invert(c.at(0.5 * (re.t0 + re.t1)), Some(*mid)) } else { *mid };
                         // Its error adds to that of the joint: closer than the edge's tolerance.
                         let close = if s.styled() || s.law.is_some() { 0.3 } else { 1.0 };
-                        pcurve(c, re.t0, re.t1, sf, close * 1e-9 * self.scale, Some(sf.invert(c.at(re.t0), Some(near)))).0
+                        let (pc, d) = pcurve(c, re.t0, re.t1, sf, close * 1e-9 * self.scale, Some(sf.invert(c.at(re.t0), Some(near))));
+                        dev = d;
+                        pc
                     }
                 };
                 let uv = |t: f64| match surf {
@@ -2221,6 +2224,7 @@ impl Ctx {
                 let (a, b) = (uv(re.t0), uv(re.t1));
                 let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a, b) } else { (re.v1, re.v0, b, a) };
                 uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+                self.strays(e, dev)?;
             }
             let nf = crate::gbool::faces_from_uses(&mut self.g, surf, *rev, self.tol, &uses, self.scale)?;
             if nf.len() != 1 {

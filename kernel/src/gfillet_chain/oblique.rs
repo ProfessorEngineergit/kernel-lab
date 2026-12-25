@@ -200,6 +200,16 @@ impl Ctx {
                 return Err("blend: an edge at an end lies off its face".into());
             }
             let at = (t - tv) / (far - tv);
+            // The contact line just ends in the corner: it stays, and the edge as it is.
+            let off = dist(p, vp);
+            if off < 10.0 * self.tol && !crate::budget::env_on!("BZK_NO_SWEEP_TOUCH") {
+                if i == 0 {
+                    from = tv;
+                }
+                self.g.verts[v].tol = self.g.verts[v].tol.max(1.5 * off);
+                nv[i] = v;
+                continue;
+            }
             // Beyond the corner the flat face there goes on, and its straight edge with it.
             let grows = at <= 0.0 && miss < 10.0 * self.tol && matches!((ec, &old.faces[h].surf), (Curve::Line { .. }, Surface::Plane(_))) && !crate::budget::env_on!("BZK_NO_END_GROWN");
             if !(at > 0.0 || grows) || !(at < 1.0) {

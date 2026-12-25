@@ -176,8 +176,23 @@ fn blend_kinds(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
         }
         Ok(v)
     };
-    let first = blend_outer(g, &outer, size, fillet).and_then(|h| blend_inner(&h, &again(&h, &inner)?, size, fillet));
-    first.or_else(|e| blend_inner(g, &inner, size, fillet).and_then(|h| blend_outer(&h, &again(&h, &outer)?, size, fillet)).map_err(|_| e))
+    // The first blends lengthen sharp edges past their old corners, in a piece of its own: where the second
+    // ones would end on such a piece they do with the edge whole, which comes first (off: BZK_NO_BLEND_BETWEEN_JOINED).
+    let then = |h: GBrep, m0: &[usize], blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>| {
+        let plain = |h: &GBrep| again(h, m0).and_then(|es| blend(h, &es));
+        if crate::budget::env_on!("BZK_NO_BLEND_BETWEEN_JOINED") {
+            return plain(&h);
+        }
+        let mut k = h.clone();
+        crate::gunify::edges(&mut k, sizes(g).0);
+        compact(&mut k);
+        if k.edges.len() == h.edges.iter().enumerate().filter(|x| !edge_uses(&h, x.0).is_empty()).count() {
+            return plain(&h);
+        }
+        plain(&k).or_else(|_| plain(&h))
+    };
+    let first = blend_outer(g, &outer, size, fillet).and_then(|h| then(h, &inner, &|h, es| blend_inner(h, es, size, fillet)));
+    first.or_else(|e| blend_inner(g, &inner, size, fillet).and_then(|h| then(h, &outer, &|h, es| blend_outer(h, es, size, fillet))).map_err(|_| e))
 }
 
 /// Whether the solid fills more than half of the space round an edge, in its middle.
@@ -1155,9 +1170,9 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
             let fw = !(ufw ^ out.faces[bf].rev) ^ rev;
             let re = &out.edges[e];
             let c = re.curve.as_ref().unwrap();
-            let pc = match &surf {
-                Surface::Plane(_) => PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] },
-                s => crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, Some([0.0, 0.0])).0,
+            let (pc, dev) = match &surf {
+                Surface::Plane(_) => (PCurve::Line { o: [0.0, 0.0], d: [0.0, 0.0] }, 0.0),
+                s => crate::geom::pcurve(c, re.t0, re.t1, s, 1e-9 * scale, Some([0.0, 0.0])),
             };
             let uvp = |t: f64| match &surf {
                 Surface::Plane(ax) => local2(ax, c.at(t)),
@@ -1166,6 +1181,9 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
             let (a0, a1) = (uvp(re.t0), uvp(re.t1));
             let (v0, v1, uv0, uv1) = if fw { (re.v0, re.v1, a0, a1) } else { (re.v1, re.v0, a1, a0) };
             uses.push(Use { e, fw, pc, pc2: None, v0, v1, uv0, uv1 });
+            if dev < 50.0 * tol {
+                out.edges[e].tol = out.edges[e].tol.max(1.5 * dev);
+            }
         }
         let nf = crate::gbool::faces_from_uses(&mut out, &surf, rev, tol, &uses, scale)?;
         if nf.len() != 1 {

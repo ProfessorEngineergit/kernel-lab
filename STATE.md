@@ -6,6 +6,14 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-25, night
+- Rounds and chamfers where walls, rims and floors of pockets and bosses meet: 746 systematic programs, all solved,
+  all valid (tests/histories/pockets.txt holds 20). Face boxes hold arcs between samples.
+- Faces without a volume: thicken, sew, fill, STEP of surface models (kernel/src/gsheet, docs/sheets.md). Not in the
+  Bezier adapter yet.
+- 396 unit tests pass. Next: rounds at the foot of lofted blades (24 narrow faces round a sharp trailing edge:
+  refused after 6 to 20 s, OCCT 0.2 s), then the full comparison of 7293 cases for booleans with the new boxes.
+
 ### 2026-12-25, evening
 - Rounds and chamfers all along pointed outlines (`gfillet_chain/crease.rs`): 540 of the 545 that OCCT solves on 674 programs of our own, 43 more beyond it, none
   invalid. Histories in `kernel/tests/histories/outlines.txt`. Lofts go on smoothly where all outlines do.

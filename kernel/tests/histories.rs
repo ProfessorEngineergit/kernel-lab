@@ -21,6 +21,12 @@ fn blends_round_pointed_outlines_keep_their_volumes() {
     keep(include_str!("histories/outlines.txt"), 18);
 }
 
+/// Rounds and chamfers where walls, rims and floors of pockets and bosses meet, some picked, some not.
+#[test]
+fn blends_in_pockets_and_on_bosses_keep_their_volumes() {
+    keep(include_str!("histories/pockets.txt"), 20);
+}
+
 fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert!(cases.len() >= least);

@@ -231,7 +231,8 @@ impl Host {
                 let f = |t: f64| wall(on_arc(t, x));
                 let f0 = f(near);
                 for k in 1..=60 {
-                    for h in [0.025, -0.025] {
+                    // On the run first: that is where the blend comes to the wall.
+                    for h in if k_end == 0 || crate::budget::env_on!("BZK_NO_SWEEP_TOUCH") { [0.025, -0.025] } else { [-0.025, 0.025] } {
                         let (a, b) = (near + h * (k - 1) as f64, near + h * k as f64);
                         if (b - own[k_end]).abs() > 1.5 || f(b) * f0 > 0.0 {
                             continue;
@@ -247,9 +248,39 @@ impl Host {
                 f64::NAN
             };
             const M: usize = 32;
-            let mut row = vec![meet(0.0, own[k])];
+            // Where a contact line only touches the wall, as on a round that goes over into it, the ball does
+            // too: hardly any place is told there, and it is taken from those some way off.
+            let touches = |x: f64| {
+                let f = |t: f64| wall(on_arc(t, x));
+                let h = 1e-4;
+                f(own[k]).abs() < 1e-10 * (1.0 + self.r + size) && (f(own[k] + h) - f(own[k] - h)).abs() < 1e-6 * h * (self.r + size) && !crate::budget::env_on!("BZK_NO_SWEEP_TOUCH")
+            };
+            let touch = [touches(0.0), touches(1.0)];
+            const NEAR: f64 = 4e-3;
+            let place = |x: f64, near: f64| {
+                let Some(e) = [0.0, 1.0].into_iter().zip(touch).find(|&(e, on)| on && (x - e).abs() < NEAR).map(|x| x.0) else { return meet(x, near) };
+                if x == e {
+                    return own[k];
+                }
+                let to = if e == 0.0 { NEAR } else { -NEAR };
+                let (mut p, mut last) = ([(e, own[k]); 5], near);
+                for j in (1..5).rev() {
+                    let y = e + to * j as f64;
+                    last = meet(y, last);
+                    p[j] = (y, last);
+                }
+                (0..5).map(|i| p[i].1 * (0..5).filter(|&j| j != i).map(|j| (x - p[j].0) / (p[i].0 - p[j].0)).product::<f64>()).sum()
+            };
+            let mut row = vec![place(0.0, own[k])];
+            // From where it touches, back along the run.
+            if touch[0] {
+                row[0] += if k == 0 { 0.1 } else { -0.1 };
+            }
             for j in 1..=M {
-                row.push(meet(j as f64 / M as f64, row[j - 1]));
+                row.push(place(j as f64 / M as f64, row[j - 1]));
+            }
+            if touch[0] {
+                row[0] = own[k];
             }
             if row.iter().any(|x| x.is_nan()) {
                 return Err("blend: a blend with a changing section does not reach the end's wall".into());
@@ -261,7 +292,9 @@ impl Host {
             for i in 0..2 {
                 lt[i][k] = row[i * M];
             }
-            cut[k] = Some(through(&|x: f64| on_arc(meet(x, row[((x * M as f64).round().max(0.0) as usize).min(M)]), x), tol)?);
+            // (Never from the place where it touches.)
+            let from = |x: f64| ((x * M as f64).round().max(0.0) as usize).clamp(touch[0] as usize, M - touch[1] as usize);
+            cut[k] = Some(through(&|x: f64| on_arc(place(x, row[from(x)]), x), tol)?);
         }
         if (0..2).any(|i| lt[i][1] - lt[i][0] < 1e-3 * (own[1] - own[0])) {
             return Err("blend: the ends of a blend meet".into());

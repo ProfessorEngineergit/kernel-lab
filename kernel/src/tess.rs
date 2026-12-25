@@ -395,7 +395,41 @@ pub fn tessellate_display(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String
     mesh(b, DISPLAY_FINER * defl, DISPLAY_FINER * ang, Output::Display, f64::INFINITY, None)
 }
 
-/// A box around a face: its edges' samples, grown by how far the surface can bulge past them.
+/// Points whose box holds what a curve does between samples: where an arc turns back along an axis, and
+/// the poles that a piece of a spline depends on. Off: BZK_NO_BOX_BULGES.
+fn bulges(c: &Curve, t0: f64, t1: f64, put: &mut dyn FnMut(P3)) {
+    if crate::budget::env_on!("BZK_NO_BOX_BULGES") {
+        return;
+    }
+    match c {
+        Curve::Line { .. } => {}
+        Curve::Circle { ax, .. } | Curve::Ellipse { ax, .. } => {
+            let (a, b) = match c {
+                Curve::Ellipse { a, b, .. } => (*a, *b),
+                Curve::Circle { r, .. } => (*r, *r),
+                _ => return,
+            };
+            for k in 0..3 {
+                let t = (b * ax.y[k]).atan2(a * ax.x[k]);
+                let mut t = t + ((t0 - t) / std::f64::consts::PI).ceil() * std::f64::consts::PI;
+                while t < t1 {
+                    put(c.at(t));
+                    t += std::f64::consts::PI;
+                }
+            }
+        }
+        Curve::Nurbs(n) => {
+            let d = n.kn.deg;
+            for (i, q) in n.pw.iter().enumerate() {
+                if q[3] > 0.0 && n.kn.k[i] < t1 && n.kn.k[i + d + 1] > t0 {
+                    put([q[0] / q[3], q[1] / q[3], q[2] / q[3]]);
+                }
+            }
+        }
+    }
+}
+
+/// A box around a face: its edges with all they do between their ends, grown by how far the surface can bulge past them.
 pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
     let f = &b.faces[fi];
     let mut lo = [f64::INFINITY; 3];
@@ -409,10 +443,12 @@ pub fn face_box(b: &GBrep, fi: usize) -> (P3, P3) {
     for &(e, _) in f.wires.iter().flatten() {
         let ed = &b.edges[e];
         put(b.verts[ed.v0].p);
+        put(b.verts[ed.v1].p);
         if let Some(c) = &ed.curve {
             for k in 0..=16 {
                 put(c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0));
             }
+            bulges(c, ed.t0.min(ed.t1), ed.t0.max(ed.t1), &mut put);
         }
     }
     let grow = match &f.surf {
@@ -1755,6 +1791,28 @@ fn drop_opposite(m: &mut Mesh, shared: usize) {
 #[cfg(test)]
 mod ear_tests {
     use super::*;
+
+    #[test]
+    fn a_box_holds_arcs_and_splines_between_samples() {
+        let ax = Ax::new([1.0, 2.0, 3.0], unit([0.3, -0.5, 0.8]), None);
+        let k = crate::geom::Nurbs::new(3, &[[0.0, 0.0, 0.0], [9.0, 1.0, 0.0], [-9.0, 2.0, 5.0], [0.0, 3.0, 0.0]], None, &[0.0, 1.0], &[4, 4]);
+        for (c, t0, t1) in [
+            (Curve::Circle { ax, r: 5.0 }, -1.3, 5.0),
+            (Curve::Circle { ax, r: 5.0 }, 0.2, 0.9),
+            (Curve::Ellipse { ax, a: 7.0, b: 1.0 }, 4.0, 10.0),
+            (Curve::Nurbs(Box::new(k)), 0.1, 0.8),
+        ] {
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            let mut put = |p: P3| (0..3).for_each(|i| (lo[i], hi[i]) = (lo[i].min(p[i]), hi[i].max(p[i])));
+            put(c.at(t0));
+            put(c.at(t1));
+            bulges(&c, t0, t1, &mut put);
+            for j in 0..=5000 {
+                let p = c.at(t0 + (t1 - t0) * j as f64 / 5000.0);
+                assert!((0..3).all(|i| p[i] > lo[i] - 1e-12 && p[i] < hi[i] + 1e-12), "{c:?} {j}");
+            }
+        }
+    }
 
     #[test]
     fn opposite_ears_go_and_the_mesh_stays_closed() {
