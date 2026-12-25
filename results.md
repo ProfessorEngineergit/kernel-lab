@@ -6590,3 +6590,8 @@ and solids on the way to the result.
 
 Bezier's suite with the kernel of today: 1912 of 1912, the adapter's tests 130 of 130.
 
+Bezier's whole browser suite with this kernel (554 tests, 42 min): 539 passed, 2 skipped, 13 failed beside other work. One
+after the other on a quiet machine 9 of the 13 pass; three (backup-all:39, items-tree:83, workspace-corrections:11) fail with
+OCCT too, and the picture test (image:301) comes and goes with either kernel (8 runs each: OCCT 6 passed, bzk 8). No test
+is left that only bzk fails.
+
