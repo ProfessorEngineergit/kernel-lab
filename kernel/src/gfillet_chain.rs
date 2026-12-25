@@ -114,6 +114,8 @@ struct Seg {
     taper: Option<[f64; 2]>,
     /// The size along the segment, where it changes otherwise (shape.rs).
     law: Option<shape::Law>,
+    /// The least size anywhere on a run whose size changes: all its pieces follow the edge equally closely.
+    least: Option<f64>,
     /// The shape of a round's section.
     style: Style,
     /// The end where the two faces become one: the blend runs out in a point there.
@@ -719,7 +721,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, law: None, style: Style::Ball, fade: None, tip: None, still: false };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, law: None, least: None, style: Style::Ball, fade: None, tip: None, still: false };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -1826,6 +1828,7 @@ impl Ctx {
                 }
                 return Err("blend: neighbouring blends do not meet".into());
             }
+            let mut apart = gap;
             if [s, q].iter().any(|s| s.styled() || s.law.is_some()) {
                 // The same contacts, and the same curve between them.
                 let none = "blend: neighbouring blends do not meet";
@@ -1833,6 +1836,7 @@ impl Ctx {
                 if (0..3).any(|i| !(dist(a[i], b[i]) < 100.0 * self.tol)) {
                     return Err("blend: the curvature of a face beside the run jumps".into());
                 }
+                apart = (0..3).map(|i| dist(a[i], b[i])).fold(apart, f64::max);
             }
             let mut nv = [0; 2];
             let mut sides: Vec<usize> = Vec::new();
@@ -1881,7 +1885,7 @@ impl Ctx {
             }
             let e = self.edge(section, nv[0], nv[1]);
             let off = [s, q].iter().filter_map(|s| s.sweep.as_ref()).map(|w| w.off).fold(0.0, f64::max);
-            self.g.edges[e].tol = self.tol.max(1.5 * gap).max(2.0 * off);
+            self.g.edges[e].tol = self.tol.max(1.5 * apart).max(2.0 * off);
             let mut own = [[s.span[1]; 2], [q.span[0]; 2]].map(|a| Cap { v: nv, a, cuts: vec![(e, true)], side: side.clone(), skip: Vec::new(), under: Vec::new() });
             if let Some((m, c)) = tight.and_then(|m| creases[m].as_ref().map(|c| (m, c))) {
                 // The contact lines on the flat face end where they meet; the neighbour's blend goes
@@ -2150,7 +2154,9 @@ impl Ctx {
                     sf => {
                         // A section from a tip: along the line of parameters it keeps further on.
                         let near = if tips[k].is_some() { sf.invert(c.at(0.5 * (re.t0 + re.t1)), Some(*mid)) } else { *mid };
-                        pcurve(c, re.t0, re.t1, sf, 1e-9 * self.scale, Some(sf.invert(c.at(re.t0), Some(near)))).0
+                        // Its error adds to that of the joint: closer than the edge's tolerance.
+                        let close = if s.styled() || s.law.is_some() { 0.3 } else { 1.0 };
+                        pcurve(c, re.t0, re.t1, sf, close * 1e-9 * self.scale, Some(sf.invert(c.at(re.t0), Some(near)))).0
                     }
                 };
                 let uv = |t: f64| match surf {

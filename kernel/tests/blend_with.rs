@@ -5,11 +5,11 @@
 use bzk::{
     gbool::{BoolOp, boolean},
     gbrep::GBrep,
-    gcreate::{Profile, Seg2, extrude},
-    geom::{P2, P3, cross, dist, dot, len, madd, unit},
+    gcreate::{Profile, Seg2, extrude, revolve},
+    geom::{Curve, P2, P3, Surface, cross, dist, dot, len, madd, mul, sub, unit},
     gfillet::{RunBlend, Section, Size, blend, blend_with},
     gmass::{props, volume},
-    gprim::box_brep,
+    gprim::{box_brep, cylinder_brep},
     tess::tessellate,
 };
 use std::f64::consts::PI;
@@ -415,4 +415,76 @@ fn several_and_refusals() {
     no(RunBlend { size: Size::Constant(f64::NAN), ..a.clone() });
     no(RunBlend { section: Section::Conic(1.), ..a.clone() });
     assert!(blend_with(&g, &[a.clone(), a]).is_err());
+}
+
+/// The curvature of a surface through p across the direction `along`, seen from the side of n.
+fn bend(s: &Surface, p: P3, along: P3, n: P3) -> f64 {
+    let uv = s.invert(p, None);
+    let m = |uv: P2| {
+        let m = unit(s.normal(uv[0], uv[1]));
+        if dot(m, n) < 0. { mul(m, -1.) } else { m }
+    };
+    let t = unit(cross(n, along));
+    let (_, a, b) = s.d1(uv[0], uv[1]);
+    let (aa, ab, bb, x, y) = (dot(a, a), dot(a, b), dot(b, b), dot(t, a), dot(t, b));
+    let det = aa * bb - ab * ab;
+    let d = [(x * bb - y * ab) / det, (y * aa - x * ab) / det];
+    let go = |h: f64| m([uv[0] + h * d[0], uv[1] + h * d[1]]);
+    -dot(sub(go(1e-4), go(-1e-4)), t) / 2e-4
+}
+
+/// Along both contacts the curvature goes over into the faces', whatever they are; that of a ball does not.
+#[test]
+fn the_curvature_goes_over() {
+    let plate = box_brep([-30., -30., -8.], X, Y, Z, [60., 60., 8.]);
+    let tilt = unit([0.4, 0.1, 1.]);
+    let pin = cylinder_brep(mul(tilt, -4.), tilt, unit(cross(tilt, Y)), 9., 34.);
+    let pipes = boolean(&cylinder_brep([-20., 0., 0.], X, Y, 10., 40.), &cylinder_brep([0.; 3], Z, X, 6., 25.), BoolOp::Fuse).unwrap();
+    // A barrel with a flat top: the wall is curved both ways.
+    let arc = vec![Seg2::Line { a: [0., 0.], b: [8., 0.] }, Seg2::Arc { a: [8., 0.], m: [10., 7.], b: [7., 14.] }, Seg2::Line { a: [7., 14.], b: [0., 14.] }, Seg2::Line { a: [0., 14.], b: [0., 0.] }];
+    let barrel = revolve(&Profile { o: [0.; 3], n: [0., -1., 0.], x: X, loops: vec![arc] }, [0.; 3], Z, 2. * PI, 0.).unwrap();
+    let pinned = boolean(&plate, &pin, BoolOp::Fuse).unwrap();
+    let drilled = boolean(&cylinder_brep([-20., 0., 0.], X, Y, 10., 40.), &cylinder_brep([0.; 3], Z, X, 5., 25.), BoolOp::Cut).unwrap();
+    let foot = |g: &GBrep| g.edges.iter().position(|e| matches!(e.curve, Some(Curve::Ellipse { .. } | Curve::Nurbs(_)))).unwrap();
+    let cases = [
+        ("a pin at a slant", foot(&pinned), pinned.clone(), 3.),
+        ("two pipes", foot(&pipes), pipes.clone(), 2.),
+        ("a drilled pipe", foot(&drilled), drilled.clone(), 1.),
+        ("a barrel's rim", edge_at(&barrel, [0., 7., 14.]), barrel.clone(), 1.5),
+    ];
+    for (name, e, g, r) in cases {
+        for (size, exact) in [(Size::Constant(r), true), (Size::Smooth(vec![(at_edge(&g, e, 0.1), 0.6 * r), (at_edge(&g, e, 0.6), r)]), false)] {
+            for section in [Section::Curvature, Section::Round] {
+                let h = blend_with(&g, &[RunBlend { edges: vec![e], size: size.clone(), section }]).unwrap_or_else(|x| panic!("{name}: {x}"));
+                sound(&h);
+                let (mut seen, mut worst) = (0, 0f64);
+                for (k, ed) in h.edges.iter().enumerate() {
+                    let f: Vec<usize> = (0..h.faces.len()).filter(|&f| h.faces[f].wires.iter().flatten().any(|u| u.0 == k)).collect();
+                    let Some(c) = &ed.curve else { continue };
+                    let made = |f: usize| !g.faces.iter().any(|x| format!("{:?}", x.surf) == format!("{:?}", h.faces[f].surf));
+                    if f.len() != 2 || made(f[0]) == made(f[1]) {
+                        continue;
+                    }
+                    for x in [0.2, 0.45, 0.7] {
+                        let (p, d) = c.d1(ed.t0 + x * (ed.t1 - ed.t0));
+                        let s = [0, 1].map(|i| &h.faces[f[i]].surf);
+                        let n = s.map(|s| { let uv = s.invert(p, None); unit(s.normal(uv[0], uv[1])) });
+                        // A contact line, not where the blend ends.
+                        assert!(dot(n[0], n[1]).abs() > 1. - 1e-9, "{name}");
+                        let b = s.map(|s| bend(s, p, unit(d), n[0]));
+                        worst = worst.max((b[0] - b[1]).abs() * r);
+                        seen += 1;
+                    }
+                }
+                println!("{name} {section:?} {size:?}: {worst:e} at {seen}");
+                assert!(seen >= 6, "{name}");
+                assert!(if section == Section::Curvature { worst < 2e-3 } else { worst > 0.3 }, "{name} {exact}: {worst}");
+            }
+        }
+    }
+}
+
+fn at_edge(g: &GBrep, e: usize, x: f64) -> P3 {
+    let ed = &g.edges[e];
+    ed.curve.as_ref().unwrap().at(ed.t0 + x * (ed.t1 - ed.t0))
 }

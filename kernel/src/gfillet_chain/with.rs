@@ -171,7 +171,9 @@ impl Ctx {
         spots.dedup_by(|a, b| a.0 - b.0 < slack);
         let laws = shape::law(&spots, smooth, closed.then_some(all));
         let mut l = 0.0;
+        let least = spots.iter().map(|s| s.1).min_by(f64::total_cmp);
         for (s, len) in run.iter_mut().zip(lens) {
+            s.least = least;
             let (from, c) = laws[laws.partition_point(|p| p.0 < l + 0.5 * len) - 1];
             let law = shape::Law { c, from: if from.is_finite() { l - from } else { 0.0 } };
             l += len;

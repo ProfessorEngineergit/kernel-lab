@@ -211,7 +211,7 @@ impl Free {
         let by = 4.0 * s.size;
         let own = if s.fwd { [ed.t0, ed.t1] } else { [-ed.t1, -ed.t0] };
         let sf = fc.map(|f| crate::gextend::surface(&f.surf, by));
-        let calm = smooth(c, 1e-4 * s.size);
+        let calm = smooth(c, 1e-4 * s.least.unwrap_or(s.size));
         let mut b = Free {
             rim: calm.as_ref().map(|(_, k)| (Box::new(sf.clone()), k.clone())),
             s: sf,
@@ -259,7 +259,8 @@ impl Free {
             o
         };
         let dirs = [cross(n[0], d), cross(d, n[1])];
-        let mut ball = Ball { c: near, m: near, q: b.size, p: [0, 1].map(|i| madd(o, unit(dirs[i]), b.size)), uv };
+        let first = if b.law.is_some() { b.radius(x0) } else { b.size };
+        let mut ball = Ball { c: near, m: near, q: first, p: [0, 1].map(|i| madd(o, unit(dirs[i]), first)), uv };
         for k in 0..=STEPS {
             let k = if back { STEPS - k } else { k };
             let x = own[0] + (own[1] - own[0]) * k as f64 / STEPS as f64;
@@ -278,7 +279,7 @@ impl Free {
             }
             ball = b.ball(x, &ball).ok_or_else(|| {
                 if dbg_on() {
-                    eprintln!("  no ball at edge {} parameter {x} from {ball:?}, edge {:?}", s.e, b.edge(x));
+                    eprintln!("  no ball at edge {} parameter {x} of size {} from {ball:?}, edge {:?}", s.e, b.radius(x), b.edge(x));
                 }
                 "blend: no ball touches both faces of a curved edge"
             })?;
