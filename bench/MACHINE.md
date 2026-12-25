@@ -1,6 +1,6 @@
 # Test machine
 
-Set up and checked on 2026-12-25 with commit 1c036d8. The kernel's sources are untouched. No timing run yet.
+Set up and checked on 2026-12-25 with commit 1c036d8. The kernel's sources are untouched. OCCT is timed (end of this file), the kernel not yet.
 
 | | |
 |---|---|
@@ -54,3 +54,21 @@ check tools 30 s. `occt-native/runner` is checked in as a binary: the one built 
   (dev3), 48 (dev4), 53 (holdout). 4427 of the 8924 cases can run; `--ids ../corpus/_cache/<set>-cases.txt` picks them.
   Totals over these are not comparable with the earlier tables of the whole sets. When NYU is back, the same command fetches the rest.
 - Not run: unit tests, Bezier's suite with this kernel, occt-wasm.
+
+## OCCT's half (2026-12-25, 20:04 to about 23:45)
+
+`bash machine.sh occt` at 810a74e, nothing else running but the desktop. Complete for the 4427 cases whose models are here; results in
+`bench/machine/occt/` on this machine only.
+
+| set | driver | cases | pass | fail | unsupported |
+|---|---|---|---|---|---|
+| corpus | native | 1045 | 928 | 117 | 0 |
+| holdout | native | 885 | 806 | 79 | 0 |
+| dev2 | native | 934 | 858 | 76 | 0 |
+| dev3 | native | 753 | 691 | 62 | 0 |
+| dev4 | native | 810 | 719 | 91 | 0 |
+| corpus | WebAssembly | 1045 | 827 | 81 | 137 |
+| holdout | WebAssembly | 885 | 732 | 43 | 110 |
+
+Fails include 17 crashes (native) and 2 cases over the time limit (WebAssembly). No ".done" files: with all ABC models here, the
+same command runs the remaining 4497 native cases (and the WebAssembly ones of corpus and holdout).
