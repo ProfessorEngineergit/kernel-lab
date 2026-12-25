@@ -138,9 +138,8 @@ const OPS = {
 
 const unfit = (what: 'round' | 'bevel', size: number, fits = 0) =>
   `A ${String(size)} mm ${what} does not fit on this edge. ` +
-  (fits > 0
-    ? `Up to ${String(fits)} mm does.`
-    : `Try a smaller ${what === 'round' ? 'radius' : 'distance'}.`);
+  `Try a smaller ${what === 'round' ? 'radius' : 'distance'}` +
+  (fits > 0 ? `: up to ${String(fits)} mm fits.` : '.');
 
 const xyz = (v: Vec3) => [v.x, v.y, v.z];
 const vec = (a: Float64Array, i: number): Vec3 => ({

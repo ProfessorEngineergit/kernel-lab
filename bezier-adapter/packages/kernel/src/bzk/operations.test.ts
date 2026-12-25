@@ -555,10 +555,10 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
     }
     expect(top).toHaveLength(2);
     expect(said(await kernel.fillet(wall, top, 3))).toMatch(
-      /3 mm round.* Up to (2|1\.9) mm does\./,
+      /3 mm round.* up to (2|1\.9) mm fits\./,
     );
     expect(said(await kernel.chamfer(wall, top, 3))).toMatch(
-      /3 mm bevel.* Up to (2|1\.9) mm does\./,
+      /3 mm bevel.* up to (2|1\.9) mm fits\./,
     );
     const lid = value(await kernel.subShapes(wall, 'face')).slice(-1);
     expect(said(await kernel.shell(wall, lid, 6))).toMatch(/6 mm walls.* Up to [\d.]+ mm works\./);
