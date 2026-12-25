@@ -841,8 +841,8 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
         }
         (Surface::Extrusion(bc, d), 0) => Some(Curve::Line { p: bc.at(c), d: *d }),
         (Surface::Nurbs(n), _) => {
-            // The boundary row of poles at the domain's start; knots that go on beyond the domain
-            // leave the surface's edge inside the net.
+            // The boundary row of poles at the domain's start, or at its end where the surface does
+            // not close; knots that go on beyond the domain leave the surface's edge inside the net.
             let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
             let (a, b) = ka.domain();
             if ((c - a) / (b - a) - ((c - a) / (b - a)).round()).abs() > 1e-9 {
@@ -851,8 +851,10 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
             let nv = n.kv.n();
             let m = kb.n();
             let row = |i: usize| -> Vec<[f64; 4]> { (0..m).map(|j| if dir == 0 { n.pw[i * nv + j] } else { n.pw[j * nv + i] }).collect() };
-            let q = if ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
-                extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), a)?
+            let closed = if dir == 0 { n.uclosed } else { n.vclosed };
+            let at = if !closed && c > 0.5 * (a + b) { b } else { a };
+            let q = if at == a && ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
+                extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), at)?
             };
             let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
             let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
@@ -874,7 +876,7 @@ impl<'a> Imp<'a> {
                 Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
                 None => unreachable!(),
             };
-            if let (true, false, true, Some(c)) = (self.healed || self.joined, r.1.is_finite(), rim::loose_on(), &ed.curve) {
+            if let (true, false, true, Some(c)) = (self.healed || self.joined || self.gaps, r.1.is_finite(), rim::loose_on(), &ed.curve) {
                 // An edge that sways about the end of its surface by the file's error has a projection
                 // full of corners: followed as closely as that allows, which its tolerance then says.
                 r = rim::loosely(c, ed.t0, ed.t1, s, self.tol, hint).unwrap_or(r);
@@ -1139,7 +1141,10 @@ impl<'a> Imp<'a> {
                 let g = a[0] - p[0];
                 let g = g - pu * (g / pu).round();
                 let (_, su, _) = me.b.faces[f].surf.d1(p[0], p[1]);
-                g.abs() > 1e-9 && len(su) < 1e-7 && (a[1] - p[1]).abs() < 1e-7
+                // (On a horn torus the pole is at the end of a turn in v.)
+                let h = a[1] - p[1];
+                let h = h - per_shift(h, me.b.faces[f].surf.vperiod());
+                g.abs() > 1e-9 && len(su) < 1e-7 && h.abs() < 1e-7
             };
             let js: Vec<usize> = (0..n).filter(|&i| singular(self, i)).collect();
             if js.is_empty() {
@@ -2221,7 +2226,11 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
         let with = |heal: bool| {
             let mut im = Imp::new(file, len, ang, tol);
             (im.gaps, im.joined) = (true, true);
-            once(im, heal)
+            once(im, heal).inspect_err(|x| {
+                if std::env::var_os("BZK_DEBUG_HEAL").is_some() {
+                    eprintln!("with gaps: refused: {x}");
+                }
+            })
         };
         match (with(true), with(false)) {
             (Ok(a), Ok(b)) => Some(if crate::gcheck::open_by(&a) < crate::gcheck::open_by(&b) { a } else { b }),
@@ -2607,6 +2616,9 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
                 }
             }
         }
+    }
+    if empty_on() && !im.own {
+        im.drop_specks();
     }
     if cusps::on() && !im.own {
         im.zip_cusps();

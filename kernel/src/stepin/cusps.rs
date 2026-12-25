@@ -85,6 +85,26 @@ fn sagitta(a: &Ray, x: f64) -> f64 {
 }
 
 impl Imp<'_> {
+    /// Edges that have shrunk to less than their vertices are sure of leave their loops, and the two
+    /// vertices are one.
+    pub(super) fn drop_specks(&mut self) {
+        for e in 0..self.b.edges.len() {
+            let ed = &self.b.edges[e];
+            let Some(c) = &ed.curve else { continue };
+            let (v0, v1) = (ed.v0, ed.v1);
+            let p = self.b.verts[v0].p;
+            let near = |q: P3| dist(q, p) <= 1e-7;
+            if v0 == v1 || !near(self.b.verts[v1].p) || !(0..=8).all(|i| near(c.at(ed.t0 + (ed.t1 - ed.t0) * i as f64 / 8.0))) {
+                continue;
+            }
+            if self.b.faces.iter().flat_map(|f| &f.wires).any(|w| w.len() < 3 && w.iter().any(|u| u.0 == e)) {
+                continue;
+            }
+            self.join_vertices(v0, v1);
+            self.b.faces.iter_mut().flat_map(|f| &mut f.wires).for_each(|w| w.retain(|u| u.0 != e));
+        }
+    }
+
     pub(super) fn zip_cusps(&mut self) {
         for fi in 0..self.b.faces.len() {
             for wi in 0..self.b.faces[fi].wires.len() {

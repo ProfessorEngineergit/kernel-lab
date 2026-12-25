@@ -25,7 +25,17 @@ pub(super) fn surface(s: Surface, d: f64) -> R<Surface> {
             // On the axis the turning direction vanishes; the normal there is that beside it.
             let step = { let (a, b) = c.domain(); if a.is_finite() { 1e-7 * (b - a) } else { 1e-7 } };
             let end = c.domain().1;
+            // A section in a plane with the axis has its normal in that plane, on the axis too.
+            let (a0, a1) = c.domain();
+            let across = if one_sided() && a0.is_finite() && a1.is_finite() {
+                let m = cross(z, sub(c.at(0.5 * (a0 + a1)), o));
+                let m = if len(m) > 1e-6 { unit(m) } else { [0.0; 3] };
+                (len(m) > 0.0 && (0..=16).all(|k| dot(m, sub(c.at(a0 + (a1 - a0) * k as f64 / 16.0), o)).abs() < 1e-7)).then_some(m)
+            } else { None };
             let n = |t: f64| {
+                if let Some(m) = across {
+                    return unit(cross(m, c.d1(t).1));
+                }
                 let t = if near(t) { if t + step < end { t + step } else { t - step } } else { t };
                 let (p, dc) = c.d1(t);
                 unit(cross(cross(z, sub(p, o)), dc))
@@ -73,7 +83,17 @@ fn curve(c: &Curve, n_at: &dyn Fn(f64) -> P3, d: f64) -> R<Curve> {
         _ => return Err("STEP: offset of this curve unsupported".into()),
     };
     let f = |t: f64| add(c.at(t), mul(n_at(t), d));
-    let df = |t: f64| {
+    // The slope within the piece that lies h beyond t: where the base curve's bend jumps, so does the
+    // slope of its offset.
+    let df = |t: f64, h: f64| {
+        if one_sided() {
+            let h = h.signum() * (1e-3 * h.abs()).min(1e-6 * (t1 - t0));
+            let t = t + 1e-3 * h;
+            let (_, dc) = c.d1(t);
+            let n = |k: f64| n_at(t + h * k);
+            let dn = mul(sub(sub(mul(n(1.0), 4.0), mul(n(0.0), 3.0)), n(2.0)), 0.5 / h);
+            return add(dc, mul(dn, d));
+        }
         let h = 1e-6 * (t1 - t0);
         let (_, dc) = c.d1(t);
         let dn = mul(sub(n_at(t + h), n_at(t - h)), 1.0 / (2.0 * h));
@@ -93,8 +113,12 @@ fn curve(c: &Curve, n_at: &dyn Fn(f64) -> P3, d: f64) -> R<Curve> {
         let mut k: Vec<f64> = nb.kn.k.iter().copied().filter(|x| *x > t0 && *x < t1).collect();
         k.dedup();
         ks = std::iter::once(t0).chain(k).chain(std::iter::once(t1)).collect();
+        let e = 1e-9 * (t1 - t0);
+        if one_sided() && ks[1..ks.len() - 1].iter().any(|&k| d.abs() * dist(n_at(k - e), n_at(k + e)) > (10.0 * tol).max(1e-7)) {
+            return Err("STEP: offset curve tears at a corner".into());
+        }
     }
-    let mut nb = fit(&f, &df, &ks, tol)?;
+    let mut nb = fit_sided(&f, &df, &ks, tol)?;
     // A closed base curve (a full circle or ellipse) gives a closed offset: periodic like it.
     nb.periodic = c.period().is_some_and(|p| (p - (t1 - t0)).abs() < 1e-12 * p);
     Ok(Curve::Nurbs(Box::new(nb)))
@@ -103,10 +127,21 @@ fn curve(c: &Curve, n_at: &dyn Fn(f64) -> P3, d: f64) -> R<Curve> {
 /// The C1 cubic spline through the curve f with slopes df, on the breaks ks halved until three
 /// places of every piece lie within tol.
 pub(super) fn fit(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64) -> P3, ks: &[f64], tol: f64) -> R<Nurbs> {
+    fit_sided(f, &|t, _| df(t), ks, tol)
+}
+
+fn one_sided() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_SIDED_OFFSET").is_none())
+}
+
+/// The same with a slope that may jump at the breaks: df(t, h) is that within the piece from t to
+/// t + h. The spline has a corner there where the two sides differ.
+fn fit_sided(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64, f64) -> P3, ks: &[f64], tol: f64) -> R<Nurbs> {
     let t0 = ks[0];
     let herm = |a: f64, b: f64, s: f64| -> P3 {
         let h = b - a;
-        let (p0, p1, d0, d1) = (f(a), f(b), df(a), df(b));
+        let (p0, p1, d0, d1) = (f(a), f(b), df(a, h), df(b, -h));
         let (s2, s3) = (s * s, s * s * s);
         let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
         add(add(mul(p0, h00), mul(d0, h10 * h)), add(mul(p1, h01), mul(d1, h11 * h)))
@@ -123,6 +158,9 @@ pub(super) fn fit(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64) -> P3, ks: &[f64], tol
                 stack.push((a, m, dp + 1));
             } else {
                 if bad {
+                    if std::env::var_os("BZK_DEBUG").is_some() {
+                        eprintln!("offset curve: at {a} of {ks:?}, off by {:e} of {tol:e}", dist(herm(a, b, 0.5), f(0.5 * (a + b))));
+                    }
                     return Err("STEP: offset curve does not converge".into());
                 }
                 seg.push(b);
@@ -130,18 +168,27 @@ pub(super) fn fit(f: &dyn Fn(f64) -> P3, df: &dyn Fn(f64) -> P3, ks: &[f64], tol
         }
         out.extend(seg);
     }
-    // C1 cubic with double interior knots: poles B0, then per piece B1, B2, then the end.
+    // C1 cubic with double interior knots: poles B0, then per piece B1, B2, then the end; at a corner
+    // the curve's own point as well.
     let m = out.len() - 1;
     let mut poles: Vec<P3> = vec![f(out[0])];
+    let mut mults = vec![4usize];
     for k in 0..m {
         let (a, b) = (out[k], out[k + 1]);
         let h = b - a;
-        poles.push(add(f(a), mul(df(a), h / 3.0)));
-        poles.push(sub(f(b), mul(df(b), h / 3.0)));
+        let first = df(a, h);
+        if k > 0 {
+            let before = a - out[k - 1];
+            let corner = dist(df(a, -before), first) * h.min(before) / 3.0 > 0.1 * tol;
+            if corner {
+                poles.push(f(a));
+            }
+            mults.push(if corner { 3 } else { 2 });
+        }
+        poles.push(add(f(a), mul(first, h / 3.0)));
+        poles.push(sub(f(b), mul(df(b, -h), h / 3.0)));
     }
     poles.push(f(out[m]));
-    let mut mults = vec![4usize];
-    mults.extend(std::iter::repeat(2).take(m - 1));
     mults.push(4);
     Ok(Nurbs::new(3, &poles, None, &out, &mults))
 }
@@ -241,7 +288,8 @@ fn within(s: &NurbsS, d: f64, loose: f64) -> Option<NurbsS> {
             // A strip may need many lines one way when it has few the other.
             if out.len() * other.len() > if loose < 100.0 { 30_000 } else { 90_000 } || out.len() > 3000 {
                 if std::env::var_os("BZK_DEBUG").is_some() {
-                    eprintln!("offset by {d}: not reached in {} by {} cells, tolerance {tol:e}", out.len(), other.len());
+                    let fine = |l: &[f64]| { let mut w: Vec<(f64, f64)> = l.windows(2).map(|w| (w[1] - w[0], w[0])).collect(); w.sort_by(|a, b| a.0.total_cmp(&b.0)); w.truncate(6); w };
+                    eprintln!("offset by {d}: not reached in {} by {} cells, tolerance {tol:e}; finest {:?} {:?} of {:?} {:?}", out.len(), other.len(), fine(&out), fine(&other), (u0, u1), (v0, v1));
                 }
                 return None;
             }

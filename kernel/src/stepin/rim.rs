@@ -73,6 +73,123 @@ pub(super) fn loose_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_LOOSE_PC").is_none())
 }
 
+fn along_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_ALONG_END").is_none())
+}
+
+/// The foot of p on a curve, wherever on it.
+fn foot_on(b: &Curve, p: P3) -> f64 {
+    let ks = match b {
+        Curve::Nurbs(n) => n.kn.distinct().0,
+        _ => return b.project(p, None),
+    };
+    let at = ks.windows(2).flat_map(|w| (0..4).map(|i| w[0] + (w[1] - w[0]) * i as f64 / 4.0)).chain([ks[ks.len() - 1]]);
+    let near = at.min_by(|x, y| dist(b.at(*x), p).total_cmp(&dist(b.at(*y), p))).unwrap_or(ks[0]);
+    let u = b.project(p, Some(near)).clamp(ks[0], ks[ks.len() - 1]);
+    if dist(b.at(u), p) <= dist(b.at(near), p) { u } else { near }
+}
+
+/// An edge that follows an end of its spline surface, now inside by the file's error and now beyond:
+/// its parameter curve runs on that end, each point at the foot on the end's own curve.
+fn along_end(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64) -> Option<PCurve> {
+    let Surface::Nurbs(ns) = s else { return None };
+    let doms = [ns.ku.domain(), ns.kv.domain()];
+    let at = |k: f64| t0 + (t1 - t0) * k;
+    let mut best: Option<(f64, usize, f64, Curve)> = None;
+    for dir in 0..2 {
+        for end in [doms[dir].0, doms[dir].1] {
+            let Some(b) = super::iso(s, dir, end) else { continue };
+            let far = (0..=8).map(|k| { let p = c.at(at(k as f64 / 8.0)); dist(b.at(foot_on(&b, p)), p) }).fold(0.0, f64::max);
+            if far <= 1e-2 && best.as_ref().is_none_or(|x| far < x.0) {
+                best = Some((far, dir, end, b));
+            }
+        }
+    }
+    if std::env::var_os("BZK_DEBUG_PC").is_some() {
+        eprintln!("ends meet within {:?}", [0, 1].map(|d| (0..=8).map(|i| { let x = doms[1 - d].0 + (doms[1 - d].1 - doms[1 - d].0) * i as f64 / 8.0; let q = |y: f64| if d == 0 { s.at(y, x) } else { s.at(x, y) }; dist(q(doms[d].0), q(doms[d].1)) }).fold(0.0, f64::max)));
+        eprintln!("along an end: {:?}, closed {} {}, domain {doms:?}", best.as_ref().map(|x| (x.0, x.1, x.2)), ns.uclosed, ns.vclosed);
+    }
+    let (_, dir, end, b) = best?;
+    let (lo, hi) = doms[1 - dir];
+    let per = hi - lo;
+    let closed = if dir == 0 { ns.vclosed } else { ns.uclosed };
+    // The foot of c(t), on the turn that goes on from the last one.
+    let foot = |t: f64, last: Option<f64>| -> f64 {
+        let p = c.at(t);
+        let Some(l) = last else { return foot_on(&b, p) };
+        let in_dom = if closed { lo + (l - lo).rem_euclid(per) } else { l };
+        let mut tries = vec![in_dom];
+        if closed && (in_dom - lo).min(hi - in_dom) < 0.1 * per {
+            tries.extend([lo, hi]);
+        }
+        let us = tries.iter().map(|&h| b.project(p, Some(h)).clamp(lo, hi));
+        let u = us.min_by(|x, y| dist(b.at(*x), p).total_cmp(&dist(b.at(*y), p))).unwrap_or(l);
+        if closed { u + per * ((l - u) / per).round() } else { u }
+    };
+    let wrapped = |u: f64| if closed && !(lo..=hi).contains(&u) { lo + (u - lo).rem_euclid(per) } else { u };
+    let slope = |t: f64, u: f64| -> f64 {
+        let (p, d) = c.d1(t);
+        let (q, e) = b.d1(wrapped(u));
+        let h = 1e-5 * per;
+        let (x, y) = (wrapped(u - h).max(lo), wrapped(u + h).min(hi));
+        let bend = if y > x { mul(sub(b.d1(y).1, b.d1(x).1), 1.0 / (y - x)) } else { [0.0; 3] };
+        let n = dot(e, e) - dot(sub(p, q), bend);
+        if n > 0.0 { dot(d, e) / n } else { 0.0 }
+    };
+    let mut ts: Vec<f64> = (0..=16).map(|k| at(k as f64 / 16.0)).collect();
+    if let Curve::Nurbs(n) = c {
+        ts.extend(n.kn.distinct().0.into_iter().filter(|&t| t > t0 && t < t1));
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|a, b| *a - *b < 1e-9 * (t1 - t0));
+    // (On a closed end the first point may count from either side; the next one tells.)
+    let mut u = foot(ts[0], None);
+    if closed && (u - lo).min(hi - u) < 1e-6 * per {
+        let next = foot(ts[0] + 1e-2 * (t1 - t0), None);
+        u = if next - lo < 0.5 * per { lo } else { hi };
+    }
+    let mut pts = vec![(ts[0], u, slope(ts[0], u))];
+    for &t in &ts[1..] {
+        u = foot(t, Some(u));
+        pts.push((t, u, slope(t, u)));
+    }
+    let cubic = |a: &(f64, f64, f64), b: &(f64, f64, f64), x: f64| {
+        let h = b.0 - a.0;
+        let (y, z) = (1.0 - x, x);
+        y * y * y * a.1 + 3.0 * y * y * z * (a.1 + a.2 * h / 3.0) + 3.0 * y * z * z * (b.1 - b.2 * h / 3.0) + z * z * z * b.1
+    };
+    for round in 0.. {
+        let mut out = vec![pts[0]];
+        for w in pts.windows(2) {
+            let good = [0.25, 0.5, 0.75].iter().all(|&x| {
+                let v = cubic(&w[0], &w[1], x);
+                let t = w[0].0 + (w[1].0 - w[0].0) * x;
+                let f = foot(t, Some(v));
+                dist(b.at(wrapped(v)), b.at(wrapped(f))) <= tol
+            });
+            if !good {
+                let t = 0.5 * (w[0].0 + w[1].0);
+                let v = foot(t, Some(0.5 * (w[0].1 + w[1].1)));
+                out.push((t, v, slope(t, v)));
+            }
+            out.push(w[1]);
+        }
+        let done = out.len() == pts.len();
+        pts = out;
+        if done || round > 12 || pts.len() > 1500 {
+            break;
+        }
+    }
+    let point = |x: f64| if dir == 0 { [end, x] } else { [x, end] };
+    let mut poles = vec![point(pts[0].1)];
+    for w in pts.windows(2) {
+        let h = (w[1].0 - w[0].0) / 3.0;
+        poles.extend([point(w[0].1 + w[0].2 * h), point(w[1].1 - w[1].2 * h), point(w[1].1)]);
+    }
+    Some(PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles })
+}
+
 /// The projection of an edge that no smooth curve follows closely, as near as it comes: measured on
 /// the curve itself, and no use where that is not small beside the edge.
 pub(super) fn loosely(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> Option<(PCurve, f64)> {
@@ -90,6 +207,18 @@ pub(super) fn loosely(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: 
         }).fold(0.0, f64::max)
     };
     let mut best: Option<(PCurve, f64)> = None;
+    if let Some(pc) = if along_on() { along_end(c, t0, t1, s, tol) } else { None } {
+        let d = off(&pc);
+        if std::env::var_os("BZK_DEBUG_PC").is_some() {
+            if let PCurve::Spline { knots, poles } = &pc {
+                eprintln!("along its end: off by {d:e}, {} pieces, {:?} {:?} {:?}", knots.len(), poles[0], poles[poles.len() / 2], poles[poles.len() - 1]);
+            }
+        }
+        if d <= 1e-5 * length {
+            return Some((pc, 1.05 * d));
+        }
+        best = d.is_finite().then_some((pc, d));
+    }
     for k in [1e1, 1e2, 1e3, 1e4] {
         for h in [hint, None] {
             let (pc, _) = pcurve(c, t0, t1, s, k * tol, h);
@@ -103,7 +232,10 @@ pub(super) fn loosely(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: 
             }
         }
     }
-    best.filter(|b| b.1 <= (1e-3 * length).min(1e-2)).map(|b| (b.0, 1.05 * b.1))
+    if std::env::var_os("BZK_DEBUG_PC").is_some() {
+        eprintln!("loosely: {:?} over length {length:e}, off by {:?}", std::mem::discriminant(s), best.as_ref().map(|b| b.1));
+    }
+    best.filter(|b| b.1 <= (2e-1 * length).min(1e-2)).map(|b| (b.0, 1.05 * b.1))
 }
 
 fn search_on() -> bool {
