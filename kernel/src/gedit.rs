@@ -17,6 +17,8 @@ use crate::gshell_free::free;
 use crate::gshell_meet::{Meets, meet};
 use std::f64::consts::TAU;
 
+mod cells;
+
 type R<T> = Result<T, String>;
 
 pub enum Edit {
@@ -228,7 +230,29 @@ fn by_itself(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
             None => {}
         }
     }
+    if let &[f] = faces {
+        match target(g, f, edit).and_then(|to| cells::put(g, f, &to)) {
+            Some(Ok(h)) => return Ok(h),
+            Some(Err(x)) => debug(|| format!("by cells: {x}")),
+            None => {}
+        }
+    }
     Err(e)
+}
+
+/// Where the edit puts a flat face: that plane, its normal out of the solid.
+fn target(g: &GBrep, f: usize, edit: &Edit) -> Option<Ax> {
+    let face = g.faces.get(f)?;
+    let Surface::Plane(_) = &face.surf else { return None };
+    let p = on_face(g, face).ok()?;
+    let n = n_out(face, p, None);
+    let s = match edit {
+        &Edit::Offset(d) => return Some(Ax::new(madd(p, n, d), n, None)),
+        &Edit::Draft(z, h, a) => leaning(&face.surf, p, n, z, h, a).ok()?,
+        Edit::Onto(to) => to.first()?.0.clone(),
+    };
+    let Surface::Plane(a) = s else { return None };
+    Some(Ax::new(a.o, if dot(a.z, n) > 0.0 { a.z } else { mul(a.z, -1.0) }, None))
 }
 
 /// A flat face whose neighbours all stand square to it, pushed by d: a slab on the face put on or
