@@ -48,6 +48,8 @@ pub enum LoftEnd<'a> {
     Tangent(f64),
     /// At a point: round, tangent to the plane with this normal.
     Plane(P3, f64),
+    /// At a point: along the straight lines from the outline next to it, like a cone.
+    Straight(f64),
 }
 
 #[derive(Default)]
@@ -136,9 +138,18 @@ pub fn loft_with(sections: &[LoftSection], o: &LoftOptions) -> Result<GBrep, Str
             None if o.closed => sub(c[(k + 1) % n], c[(k + n - 1) % n]),
             None => sub(c[(k + 1).min(n - 1)], c[k.max(1) - 1]),
         };
-        let f = dot(s.ax.z, way);
-        if !(f.abs() > 0.02 * len(way)) || !(len(way) > 10.0 * TOL) {
-            return Err("loft: the way of the loft lies in an outline's plane".into());
+        let mut f = dot(s.ax.z, way);
+        if !(len(way) > 10.0 * TOL) {
+            return Err("loft: two outlines in one place".into());
+        }
+        // A wall that is given a direction may first go another way than to the next outline: out
+        // of a solid's face, or along the normal of an outline whose plane holds the way.
+        let given = centre.is_none() && n > 1 && ((k == 0 && !free(&o.start)) || (k + 1 == n && !free(&o.end)));
+        let face = matches!(sections[k], LoftSection::Face(..));
+        if given && f.abs() <= if face { 0.5 } else { 0.02 } * len(way) {
+            f = if face && k > 0 { -1.0 } else { 1.0 };
+        } else if !(f.abs() > 0.02 * len(way)) {
+            return Err("loft: the way of the loft lies in an outline's plane; let the walls leave it square, or give a centre line".into());
         }
         outs[k] = Some(if f < 0.0 { s.flipped() } else { s });
     }
@@ -146,6 +157,24 @@ pub fn loft_with(sections: &[LoftSection], o: &LoftOptions) -> Result<GBrep, Str
     let middles: Vec<P3> = (first..n - tip[1] as usize).map(|k| c[k]).collect();
     let loops = around(outs.into_iter().flatten().collect(), &middles)?;
     let mut guides = placed(o, &loops, &planes, sections)?;
+    let explained = |e: String| {
+        if !e.contains("folds") && !e.contains("crosses") {
+            return e;
+        }
+        let ends = [&o.start, &o.end];
+        let more = if n > 2 && (0..2).any(|e| tip[e] && free(ends[e])) {
+            "end straight at the point, or loft ruled"
+        } else if o.centre.is_none() && planes[0].zip(planes[n - 1]).is_some_and(|(a, b)| dot(a.z, b.z) < 0.0) {
+            "the loft turns back on itself: give a centre line, or an outline in the middle"
+        } else if ends.iter().any(|e| !free(e)) {
+            "use a smaller strength at the ends, or a direction that leans less"
+        } else if !o.guides.is_empty() || o.centre.is_some() {
+            "the guides or the centre line bend too much for these outlines"
+        } else {
+            "move the outlines apart, or loft ruled"
+        };
+        format!("loft: {}; {more}", e.trim_start_matches("loft: "))
+    };
     let mut strips = Vec::new();
     for (i, mut secs) in loops.into_iter().enumerate() {
         let g: Vec<Guide> = guides.iter_mut().filter(|g| g.on == i).map(|g| Guide { on: i, run: g.run.take(), touch: std::mem::take(&mut g.touch) }).collect();
@@ -160,11 +189,11 @@ pub fn loft_with(sections: &[LoftSection], o: &LoftOptions) -> Result<GBrep, Str
         } else {
             fastened(&mut secs, &g, first)?
         };
-        strips.push(Skin { o, sections, planes: &planes, c: &c, tip, secs: &secs, centre: centre.as_ref(), guides: g, at }.strip()?);
+        strips.push(Skin { o, sections, planes: &planes, c: &c, tip, secs: &secs, centre: centre.as_ref(), guides: g, at }.strip().map_err(&explained)?);
     }
     let caps = |k: usize| planes[k].map(|a| if k == 0 { Ax { o: a.o, z: mul(a.z, -1.0), x: a.x, y: mul(a.y, -1.0) } } else { a });
     let g = closed_by(&[strips], (!o.closed).then(|| [caps(0), caps(n - 1)]))?;
-    finish(g, Expect { volume: None, apart: false, off: OFF })
+    finish(g, Expect { volume: None, apart: false, off: OFF }).map_err(explained)
 }
 
 /// Whether the last outline's pieces lie to the first one's as they do to the ones before.
@@ -683,7 +712,7 @@ impl Skin<'_> {
         let end = if e == 0 { &self.o.start } else { &self.o.end };
         let strength = match end {
             LoftEnd::Free => return Ok(None),
-            LoftEnd::Square(s) | LoftEnd::Angle(_, s) | LoftEnd::Along(_, s) | LoftEnd::Tangent(s) | LoftEnd::Plane(_, s) => *s,
+            LoftEnd::Square(s) | LoftEnd::Angle(_, s) | LoftEnd::Along(_, s) | LoftEnd::Tangent(s) | LoftEnd::Plane(_, s) | LoftEnd::Straight(s) => *s,
         };
         if !(strength > 0.0 && strength < 1e3) {
             return Err("loft: the strength of a direction must be positive".into());
@@ -691,9 +720,16 @@ impl Skin<'_> {
         let v = |k: usize| -> R<f64> {
             Ok(match self.centre { Some(c) => c.v[k + 1] - c.v[k], None => { let h = self.heights()?; h[k + 1] - h[k] } })
         };
+        if let (true, LoftEnd::Straight(_)) = (self.tip[e], end) {
+            let near = if e == 0 { 0 } else { self.secs.len() - 1 };
+            let f = strength / v(if e == 0 { 0 } else { n - 2 })? * if e == 0 { 1.0 } else { -1.0 };
+            let c = self.c[k];
+            let s = &self.secs[near];
+            return Ok(Some(Leave { l: &s.l, how: How::Flat(Box::new(move |q| mul(sub(q, c), f))), corner: Vec::new(), strength: 1.0, z: s.ax.z }));
+        }
         if self.tip[e] {
             let LoftEnd::Plane(normal, _) = end else {
-                return Err("loft: at a point the walls can only be round (tangent to a plane) or free".into());
+                return Err("loft: at a point the walls can only be round (tangent to a plane), straight or free".into());
             };
             if !(len(*normal) > 0.0) {
                 return Err("loft: a plane without a normal".into());
@@ -719,7 +755,7 @@ impl Skin<'_> {
         let l = self.pieces(k).unwrap();
         let ax = self.planes[k].unwrap();
         let how = match end {
-            LoftEnd::Plane(..) => return Err("loft: only a point can be round; an outline's walls can leave it square, at an angle or tangent".into()),
+            LoftEnd::Plane(..) | LoftEnd::Straight(_) => return Err("loft: only a point can be round or straight; an outline's walls can leave it square, at an angle or tangent".into()),
             LoftEnd::Square(_) => How::Same(ax.z),
             LoftEnd::Angle(a, _) => {
                 if !(a.abs() < 1.5) {

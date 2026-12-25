@@ -83,7 +83,7 @@ pub(crate) fn around(outs: Vec<Outline>, c: &[P3]) -> R<Vec<Vec<Section>>> {
         let mut order: Vec<usize> = (0..m).collect();
         if k > 0 && m > 0 {
             let before: Vec<(P3, f64)> = last.iter().map(|&i| { let s: &Section = &all[1 + i][k - 1]; (s.c, s.r) }).collect();
-            let turn = tilt(outs[k - 1].ax.z, outs[k].ax.z);
+            let turn = over(outs[k - 1].ax.z, outs[k].ax.z, sub(c[k], c[k - 1]));
             let (r0, r1) = (all[0][k - 1].r, all[0][k].r);
             let off = |i: usize, j: usize| {
                 let (p, q) = (mul(turn(sub(before[i].0, c[k - 1])), 1.0 / r0), mul(sub(hs[j].c, c[k]), 1.0 / r1));
@@ -133,6 +133,14 @@ pub(crate) fn strip(mut secs: Vec<Section>, ruled: bool) -> R<Strip> {
     })
 }
 
+/// The turn from direction a to b; where the two are all but opposite, by the way between.
+fn over(a: P3, b: P3, way: P3) -> impl Fn(P3) -> P3 {
+    let w = if dot(a, b) < -0.9 && len(way) > 0.0 { unit(way) } else { b };
+    let (first, then) = (tilt(a, w), tilt(w, b));
+    let direct = w == b;
+    move |p| if direct { first(p) } else { then(first(p)) }
+}
+
 /// Brings all sections to the same count of pieces, each starting at its match.
 pub(crate) fn matched(s: &mut [Section]) -> R<()> {
     let count = |x: &Section| if x.l.len() == 1 && x.l[0].whole() { 0 } else { x.l.len() };
@@ -145,7 +153,7 @@ pub(crate) fn matched(s: &mut [Section]) -> R<()> {
     let order = (r + 1..s.len()).map(|k| (k, k - 1)).chain((0..r).rev().map(|k| (k, k + 1)));
     for (k, from) in order.collect::<Vec<_>>() {
         // The neighbour's corners as seen from this section's middle, in its plane.
-        let turn = tilt(s[from].ax.z, s[k].ax.z);
+        let turn = over(s[from].ax.z, s[k].ax.z, mul(sub(s[k].c, s[from].c), if k > from { 1.0 } else { -1.0 }));
         let want: Vec<P3> = s[from].l.iter().map(|p| mul(turn(sub(p.a(), s[from].c)), 1.0 / s[from].r)).collect();
         // Shares of the outline's length up to each corner.
         let lens: Vec<f64> = s[from].l.iter().map(|p| p.length()).collect();

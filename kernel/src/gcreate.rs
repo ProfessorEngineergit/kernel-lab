@@ -14,6 +14,7 @@ mod carry;
 mod check;
 mod face;
 mod fit;
+mod join;
 mod loft;
 mod lofted;
 mod path;
@@ -30,6 +31,7 @@ use crate::geom::*;
 use seg::{Piece, R, TOL};
 
 pub use carry::{sweep_with, SweepOptions};
+pub use join::joined;
 pub use loft::loft;
 pub use lofted::{loft_with, LoftEnd, LoftOptions, LoftSection};
 pub use path::{edge_path, Seg3};

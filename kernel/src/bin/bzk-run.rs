@@ -634,8 +634,8 @@ fn solid(t: &mut Tok, shapes: &[Shape]) -> Result<bzk::gbrep::GBrep, Fail> {
 /// Lofts and sweeps with options.
 /// `loftWith ruled closed keep n section.. end end guides path.. centre [path]`: a section is a profile
 /// `P ..`, a point `T x y z` or a solid's flat face `F shape x y z` (a point on it); an end is
-/// `free`, `square k`, `angle degrees k`, `along x y z k`, `tangent k` or `plane nx ny nz k`, k the
-/// strength; `keep` 1: guides scale the outline as a whole; `centre` is 0 or 1 and then the path.
+/// `free`, `square k`, `angle degrees k`, `along x y z k`, `tangent k`, `plane nx ny nz k` or
+/// `straight k`, k the strength; `keep` 1: guides scale the outline as a whole; `centre` is 0 or 1 and then the path.
 /// `sweepWith profile path twist(degrees) scale guide [path scales]`: guide is 0 or 1; scales 0 or 1.
 fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     use bzk::gcreate::{LoftEnd, LoftOptions, LoftSection, Profile, SweepOptions};
@@ -651,7 +651,7 @@ fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         return bzk::gcreate::sweep_with(&p, &path, &o).map(Shape::G).map_err(Fail::Unsupported);
     }
     enum Own { P(Profile), F(bzk::gbrep::GBrep, usize), T(P3) }
-    enum End { Free, Square(f64), Angle(f64, f64), Along(P3, f64), Tangent(f64), Plane(P3, f64) }
+    enum End { Free, Square(f64), Angle(f64, f64), Along(P3, f64), Tangent(f64), Plane(P3, f64), Straight(f64) }
     let (ruled, closed, keep_shape) = (t.int()? == 1, t.int()? == 1, t.int()? == 1);
     let mut own = Vec::new();
     for _ in 0..t.int()? {
@@ -675,6 +675,7 @@ fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             "along" => End::Along(t.p3()?, t.num()?),
             "tangent" => End::Tangent(t.num()?),
             "plane" => End::Plane(t.p3()?, t.num()?),
+            "straight" => End::Straight(t.num()?),
             k => return Err(Fail::Error(format!("loft end {k}"))),
         })
     };
@@ -689,6 +690,7 @@ fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
         End::Along(_, s) => LoftEnd::Along(&dirs[k], *s),
         End::Tangent(s) => LoftEnd::Tangent(*s),
         End::Plane(n, s) => LoftEnd::Plane(*n, *s),
+        End::Straight(k) => LoftEnd::Straight(*k),
     };
     let secs: Vec<LoftSection> = own.iter().map(|s| match s { Own::P(p) => LoftSection::Profile(p), Own::F(g, f) => LoftSection::Face(g, *f), Own::T(p) => LoftSection::Point(*p) }).collect();
     bzk::gcreate::loft_with(&secs, &LoftOptions { ruled, start: as_end(0), end: as_end(1), guides, keep_shape, centre, closed }).map(Shape::G).map_err(Fail::Unsupported)
@@ -701,6 +703,15 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
     match op {
         "loftWith" | "sweepWith" => create_with(line, shapes),
+        // Shape a with b, made on the flat faces of a at the points, sewn to it there: a b n points.
+        "joinAt" => {
+            let mut t = Tok { it: line.split_whitespace() };
+            t.word()?;
+            let (a, b) = (solid(&mut t, shapes)?, solid(&mut t, shapes)?);
+            let at = (0..t.int()?).map(|_| t.p3()).collect::<Result<Vec<_>, _>>()?;
+            let on = bzk::gshell::pick_faces(&a, &at).map_err(Fail::Unsupported)?;
+            bzk::gcreate::joined(&a, &on, &b).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "box" => Ok(Shape::Poly(Solid::boxed(t.p3()?, t.p3()?))),
         // Testing only: a cylinder as a general B-rep (base, axis, radius, height), written as
         // STEP for the other kernel when BZK_TEST_STEP is set.

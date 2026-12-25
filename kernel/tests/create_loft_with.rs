@@ -168,6 +168,15 @@ fn to_a_point() {
     let both = |o: &LoftOptions| loft_with(&[LoftSection::Point([0.0, 0.0, -10.0]), LoftSection::Profile(&flat(0.0, rect(10.0, 10.0))), LoftSection::Point([0.0, 0.0, 10.0])], o).unwrap();
     near(volume(&both(&free)), 400.0 * 20.0 * 8.0 / 15.0, 1e-12);
     near(volume(&both(&LoftOptions { ruled: true, ..Default::default() })), 8000.0 / 3.0, 1e-12);
+    // Straight into the point: a pyramid as it is, and after a start square to the outline.
+    near(volume(&to_point(&flat(0.0, rect(10.0, 10.0)), [0.0, 0.0, 10.0], &ends(LoftEnd::Free, LoftEnd::Straight(1.0)))), 4000.0 / 3.0, 1e-12);
+    let (z, a) = (cubic(0.0, 10.0, 300f64.sqrt(), 10.0), cubic(10.0, 0.0, 0.0, -10.0));
+    near(volume(&to_point(&flat(0.0, rect(10.0, 10.0)), [0.0, 0.0, 10.0], &ends(LoftEnd::Square(1.0), LoftEnd::Straight(1.0)))), simpson(0.0, 1.0, &|x| 4.0 * a(x).0.powi(2) * z(x).1), 1e-10);
+    // Outlines that shrink fast would pass through themselves before a free point.
+    let (a, b) = (flat(0.0, rect(12.0, 12.0)), flat(10.0, rect(2.0, 2.0)));
+    let s = [LoftSection::Profile(&a), LoftSection::Profile(&b), LoftSection::Point([0.0, 0.0, 30.0])];
+    assert!(loft_with(&s, &free).unwrap_err().contains("end straight"));
+    loft_with(&s, &ends(LoftEnd::Free, LoftEnd::Straight(1.0))).unwrap();
     assert_eq!(both(&ends(LoftEnd::Plane(Z, 1.0), LoftEnd::Plane(Z, 1.0))).faces.len(), 4);
 }
 
