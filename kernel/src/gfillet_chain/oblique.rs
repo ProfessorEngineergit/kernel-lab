@@ -64,20 +64,20 @@ impl Ctx {
             if !under {
                 continue;
             }
-            // The next edge of the face there, and that between the wall and the one beyond it.
-            let bad = || "blend: the blend runs past a side edge".to_string();
+            // The next edge of the face there, and that between the wall and the one beyond it. At any other
+            // corner the end is as it is without; where it does not come out the cut says so.
             let g = &self.g;
             let at: Vec<usize> = at_vertex(g, &live_edges(g), u).into_iter().filter(|&x| x != e).collect();
-            let [a, b] = at[..] else { return Err(bad()) };
+            let [a, b] = at[..] else { continue };
             let on = |x: usize, f: usize| uses_of(g, x).iter().any(|u| u.0 == f);
             let wall = if i == 0 { fan.h[0] } else { fan.h[fan.h.len() - 1] };
             let (y, z) = if on(a, s.f[i]) && on(b, wall) { (a, b) } else { (b, a) };
             if !on(y, s.f[i]) || !on(z, wall) {
-                return Err(bad());
+                continue;
             }
             let next = self.other_face(y, s.f[i])?;
             if next != self.other_face(z, wall)? || s.f.contains(&next) || fan.h.contains(&next) {
-                return Err(bad());
+                continue;
             }
             let new = [Side { e: y, u, gone: Some(e), just: false }, Side { e: z, u, gone: None, just: false }];
             if i == 0 {

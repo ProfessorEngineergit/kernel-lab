@@ -1122,7 +1122,8 @@ impl Free {
         let x = 0.5 * (lo + hi);
         let (b, o) = (self.at(x)?, self.edge(x).0);
         let w = sub(b.p[i], o);
-        Some((dist(b.p[i], p), dot(sub(p, o), w) < dot(w, w)))
+        // Nor one far off, where a side edge leads round to the other side.
+        Some((dist(b.p[i], p), dot(sub(p, o), w) < dot(w, w) && dist(p, o) < 1.5 * len(w)))
     }
 
     /// Whether p may lie in the corner taken away: between the faces and the blend.

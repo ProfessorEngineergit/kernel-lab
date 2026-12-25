@@ -2380,7 +2380,7 @@ impl Ctx {
         [e.v0, e.v1].into_iter().filter(|&u| dist(g.verts[u].p, p) < 0.25 * s.size).any(|u| {
             (0..2).any(|end| at_vertex(g, live, s.v[end]).into_iter().filter(|&x| x != s.e && (g.edges[x].v0 == u || g.edges[x].v1 == u)).any(|x| {
                 let i = (0..2).find(|&i| uses_of(g, x).iter().any(|w| w.0 == s.f[i]));
-                i.and_then(|i| free.covers(end, i, g.verts[u].p)).is_some_and(|c| !c.1)
+                i.and_then(|i| free.covers(end, i, g.verts[u].p)).is_some_and(|c| !c.1 && c.0 < s.size)
             }))
         })
     }
