@@ -38,7 +38,7 @@ pub(super) struct Fan {
 impl Fan {
     pub(super) fn walls(&self, g: &GBrep, size: f64) -> Vec<free::Wall> {
         self.h.iter().enumerate().map(|(i, &h)| free::Wall {
-            on: Level::new(&g.faces[h].surf, 4.0 * size),
+            on: Level::wall(&g.faces[h].surf, 4.0 * size),
             next: if i + 1 < self.h.len() { g.edges[self.x[i + 1].e].curve.as_ref().map(|c| crate::gextend::curve(c, size)) } else { None },
         }).collect()
     }
@@ -189,6 +189,7 @@ impl Ctx {
         let mut nv = [0; 2];
         let mut side = [Vec::new(), Vec::new()];
         let mut from = 0.0;
+        let mut hint = None;
         for i in 0..2 {
             let p = ends[i];
             let ed = &old.edges[x[i]];
@@ -196,8 +197,18 @@ impl Ctx {
             let (tv, far) = if ed.v0 == v { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };
             let t = ec.project(p, Some(tv));
             let miss = dist(ec.at(t), p);
-            if miss > 100.0 * self.tol {
-                return Err("blend: an edge at an end lies off its face".into());
+            if miss > 100.0 * self.tol || ((t - tv) / (far - tv)).abs() < 1e-9 && miss > 10.0 * self.tol {
+                // Beyond the corner, where both faces go on and the edge with them.
+                if ((t - tv) / (far - tv)) > 1e-6 || crate::budget::env_on!("BZK_NO_END_GROWN") {
+                    return Err("blend: an edge at an end lies off its face".into());
+                }
+                nv[i] = self.vert(p, self.tol);
+                let (line, uv) = self.grow(s, x[i], v, nv[i], s.f[i], h)?;
+                if i == 0 {
+                    hint = Some(uv);
+                }
+                side[i] = line;
+                continue;
             }
             let at = (t - tv) / (far - tv);
             // The contact line just ends in the corner: it stays, and the edge as it is.
@@ -210,8 +221,8 @@ impl Ctx {
                 nv[i] = v;
                 continue;
             }
-            // Beyond the corner the flat face there goes on, and its straight edge with it.
-            let grows = at <= 0.0 && miss < 10.0 * self.tol && matches!((ec, &old.faces[h].surf), (Curve::Line { .. }, Surface::Plane(_))) && !crate::budget::env_on!("BZK_NO_END_GROWN");
+            // Beyond the corner the flat face there goes on, and its edge with it.
+            let grows = at <= 0.0 && miss < 10.0 * self.tol && matches!((ec, &old.faces[h].surf), (Curve::Line { .. } | Curve::Circle { .. } | Curve::Ellipse { .. }, Surface::Plane(_))) && !crate::budget::env_on!("BZK_NO_END_GROWN");
             if !(at > 0.0 || grows) || !(at < 1.0) {
                 return Err("blend: the blend runs past a side edge".into());
             }
@@ -228,7 +239,15 @@ impl Ctx {
             (0..=32).map(|k| dot(sub(c.at(t0 + (t1 - t0) * k as f64 / 32.0), ax.o), ax.z).abs()).fold(0.0, f64::max)
         } else {
             let k = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: vec![], corners: vec![], legs: None, opened: vec![], ..*self };
-            let (pc, dev) = pcurve(&c, t0, t1, sf, 1e-9 * self.scale, Some(k.uv_on(x[0], h, from)));
+            let start = hint.unwrap_or_else(|| k.uv_on(x[0], h, from));
+            let (mut pc, mut dev) = pcurve(&c, t0, t1, &self.g.faces[h].surf, 1e-9 * self.scale, Some(start));
+            if dev > 10.0 * self.tol {
+                let wide = crate::gextend::surface_to(sf, 4.0 * self.size, 1e3);
+                (pc, dev) = pcurve(&c, t0, t1, &wide, 1e-9 * self.scale, Some(start));
+                if dev <= 10.0 * self.tol {
+                    self.g.faces[h].surf = wide;
+                }
+            }
             self.g.edges[e].pcs.push((h, pc, None));
             dev
         };
@@ -243,6 +262,101 @@ impl Ctx {
         poly.extend(side[1].iter().skip(1).rev());
         regions.push((h, poly, x.to_vec()));
         Ok(Cap { v: nv, a: s.span, cuts: vec![(e, true)], side, skip: x.to_vec(), under: Vec::new() })
+    }
+
+    /// The edge x of the wall h and the side face f goes on beyond its end v, up to the vertex `to`, where
+    /// both faces go on: the way from v to there, and the wall's parameters at its end.
+    fn grow(&mut self, s: &Seg, x: usize, v: usize, to: usize, f: usize, h: usize) -> R<(Vec<P3>, P2)> {
+        const M: usize = 64;
+        let bad = || "blend: an edge does not extend on its face".to_string();
+        let ed = self.g.edges[x].clone();
+        let c = ed.curve.as_ref().ok_or_else(bad)?;
+        let first = ed.v0 == v;
+        let (tv, far) = if first { (ed.t0, ed.t1) } else { (ed.t1, ed.t0) };
+        let (p, q, vp) = (self.g.verts[to].p, c.at(far), c.at(tv));
+        let by = 4.0 * self.size;
+        let wide = |s: &Surface| crate::gextend::surface_to(s, by, 1e3);
+        let i = usize::from(s.f[1] == f);
+        let on = [(f, s.free.as_ref().map_or_else(|| wide(&self.g.faces[f].surf), |b| b.host(i).clone())), (h, wide(&self.g.faces[h].surf))];
+        let lev = [0, 1].map(|k| Level::on(&on[k].1, by));
+        let l = dist(p, q);
+        let d = unit(sub(p, q));
+        if dot(unit(sub(p, vp)), d) < 0.2 || dot(sub(vp, q), d) < 0.2 * dist(vp, q) {
+            return Err(bad());
+        }
+        // The place on both faces at the height y (of 0 to 1) from the far end to the new one.
+        let place = |y: f64, near: P3| {
+            let e = 1e-5 * by;
+            let mut w = near;
+            for _ in 0..30 {
+                let mut m = [[0.0; 4]; 3];
+                for k in 0..2 {
+                    for a in 0..3 {
+                        let mut o = [0.0; 3];
+                        o[a] = e;
+                        m[k][a] = (lev[k].at(add(w, o)) - lev[k].at(sub(w, o))) / (2.0 * e);
+                    }
+                    m[k][3] = -lev[k].at(w);
+                }
+                m[2] = [d[0], d[1], d[2], y * l - dot(sub(w, q), d)];
+                let r = |k: usize| [m[k][0], m[k][1], m[k][2]];
+                let det = dot(r(0), cross(r(1), r(2)));
+                if !(det.abs() > 1e-6) {
+                    return [f64::NAN; 3];
+                }
+                let z = [cross(r(1), r(2)), cross(r(2), r(0)), cross(r(0), r(1))];
+                let dw = [0, 1, 2].map(|a| (m[0][3] * z[0][a] + m[1][3] * z[1][a] + m[2][3] * z[2][a]) / det);
+                w = add(w, dw);
+                if len(dw) < 1e-13 * (1.0 + len(w)) {
+                    break;
+                }
+            }
+            if lev.iter().all(|x| x.at(w).abs() < 1e-10 * self.scale.max(1.0)) { w } else { [f64::NAN; 3] }
+        };
+        let mut row = vec![q];
+        for j in 1..=M {
+            let near = if j > 1 { sub(mul(row[j - 1], 2.0), row[j - 2]) } else { add(q, mul(d, l / M as f64)) };
+            row.push(place(j as f64 / M as f64, near));
+        }
+        // It ends where the contact line does, and is the old edge as far as that went.
+        let mid = c.at(0.5 * (tv + far));
+        let at = |y: f64| place(y, row[((y * M as f64).round() as usize).min(M)]);
+        if row.iter().flatten().any(|x| x.is_nan()) || dist(row[M], p) > 10.0 * self.tol || dist(at(dot(sub(mid, q), d) / l), mid) > 10.0 * self.tol.max(ed.tol) {
+            return Err(bad());
+        }
+        let (c, t0, t1) = crate::gfillet_sweep::through(&|y: f64| at(if first { 1.0 - y } else { y }), self.tol)?;
+        let mut new = GEdge { curve: Some(c.clone()), t0, t1, v0: if first { to } else { ed.v0 }, v1: if first { ed.v1 } else { to }, tol: ed.tol.max(self.tol), pcs: Vec::new() };
+        let mut end = [0.0; 2];
+        for (k, old, two) in &ed.pcs {
+            if two.is_some() {
+                return Err("blend: a seam to extend at an end".into());
+            }
+            // The hint is known at the end that stays; the curve starts there or is followed back from there.
+            let keep = old.at(far);
+            let fit = |sf: &Surface| {
+                let near = if first { (0..=M).fold(keep, |u, j| sf.invert(c.at(t1 + (t0 - t1) * j as f64 / M as f64), Some(u))) } else { keep };
+                pcurve(&c, t0, t1, sf, 1e-9 * self.scale, Some(near))
+            };
+            let (mut pc, mut dev) = fit(&self.g.faces[*k].surf);
+            if dev > 10.0 * self.tol {
+                let Some((_, sf)) = on.iter().find(|x| x.0 == *k) else { return Err(bad()) };
+                (pc, dev) = fit(sf);
+                if dev > 10.0 * self.tol {
+                    return Err(bad());
+                }
+                self.g.faces[*k].surf = sf.clone();
+            }
+            if *k == h {
+                end = pc.at(if first { t0 } else { t1 });
+            }
+            new.tol = new.tol.max(1.5 * dev);
+            new.pcs.push((*k, pc, None));
+        }
+        self.g.edges[x] = new;
+        self.fresh.push(x);
+        self.touched.push(h);
+        let y0 = dot(sub(vp, q), d) / l;
+        Ok(((0..=32).map(|j| at(y0 + (1.0 - y0) * j as f64 / 32.0)).collect(), end))
     }
 
     /// The same over several walls: a cut across each, from edge to edge between them.

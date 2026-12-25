@@ -6,6 +6,11 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-25, evening (work in progress)
+Blade roots and ribs: see the end of results.md. Regression of fillets and chamfers clean up to the memory of failed
+attempts; still to do on this state: `ff` regression, outline corpus, whole unit suite, histories for blades and ribs,
+speed at sharp trailing edges. Last fully tested commit: c30b09b.
+
 ### 2026-12-25, night
 - Rounds and chamfers where walls, rims and floors of pockets and bosses meet: 746 systematic programs, all solved,
   all valid (tests/histories/pockets.txt holds 20). Face boxes hold arcs between samples.

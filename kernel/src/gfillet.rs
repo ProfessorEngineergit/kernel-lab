@@ -84,6 +84,12 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
 }
 
 fn blend_any(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+    crate::gfillet_chain::failed::forget();
+    blend_ways(g, edges, size, fillet, true)
+}
+
+/// `end`: whether an end of the solid in the way may be moved.
+fn blend_ways(g: &GBrep, edges: &[usize], size: f64, fillet: bool, end: bool) -> R<GBrep> {
     // Several picks may hit one edge.
     let mut edges = edges.to_vec();
     edges.sort_unstable();
@@ -96,7 +102,38 @@ fn blend_any(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
         let (h, es) = thirds(g, edges);
         blend_kinds(&h, &es, size, fillet)
     };
+    // Walls over an outline of short spline pieces have a face for each. A blend wider than they are would
+    // run into every border between them: there the walls are made one first, elsewhere where nothing else
+    // helps (off: BZK_NO_BLEND_SMOOTH_WALLS).
+    let run = crate::gfillet_chain::wide(|| crate::gfillet_chain::onward(g, &edges));
+    let narrow = run.len() > 2 && run.iter().any(|&e| g.edges[e].v0 != g.edges[e].v1 && dist(g.verts[g.edges[e].v0].p, g.verts[g.edges[e].v1].p) < size);
+    let smooth = || {
+        if crate::budget::env_on!("BZK_NO_BLEND_SMOOTH_WALLS") {
+            return None;
+        }
+        let h = crate::gsmooth::walls(g, &run)?;
+        let mut es: Vec<usize> = edges.iter().map(|&e| mark(g, e).and_then(|m| find_mark(&h, m))).collect::<Option<_>>()?;
+        es.sort_unstable();
+        es.dedup();
+        let r = crate::gextend::straight_first(|| whole(&h, &es));
+        if debug() {
+            eprintln!("smooth walls: {} faces from {}: {:?}", h.faces.len(), g.faces.len(), r.as_ref().map(|_| ()));
+        }
+        r.ok()
+    };
+    crate::gfillet_cut::over_rim(None);
+    let past = || if end { crate::gfillet_cut::past_end(g, &edges, size, &|g, es| blend_ways(g, es, size, fillet, false)) } else { None };
+    if narrow {
+        if let Some(h) = smooth().or_else(past) {
+            return Ok(h);
+        }
+    }
     let mut r = whole(g, &edges);
+    if r.is_err() {
+        if let Some(h) = past().or_else(|| if narrow { None } else { smooth() }) {
+            return Ok(h);
+        }
+    }
     if r.is_err() && !crate::budget::env_on!("BZK_NO_BLEND_SEAMS") {
         // The seam of a round face may be what is in the way.
         if let Some(h) = crate::gseam::into_gaps(g) {

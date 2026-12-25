@@ -25,6 +25,8 @@ pub(super) struct Joint {
     /// The other's further curve on the first one's side face, from the crease to its own contact;
     /// `true` where this is the blend that goes on.
     more: Option<(Curve, f64, f64)>,
+    /// The side face's surface as that curve was found on it, continued beyond its end.
+    wall: Option<Surface>,
     longer: bool,
     /// The common face's side.
     t: usize,
@@ -164,11 +166,11 @@ pub(super) fn joint(s: &Free, q: &Free, t: usize, tol: f64, scale: f64) -> R<[Jo
         let curve = sw::through(&on, tol)?;
         let wide = |r: &mut dyn Iterator<Item = f64>| r.fold([f64::INFINITY, f64::NEG_INFINITY], |a, x| [a[0].min(x), a[1].max(x)]);
         let lt = |x: f64, y: f64| if t == 0 { [x, y] } else { [y, x] };
-        let a = Joint { lt: lt(x[0], end[0]), span: wide(&mut rows.iter().map(|r| r[0])), curve: curve.clone(), more: None, longer: false, t };
-        let mut b = Joint { lt: lt(x[1], end[1]), span: wide(&mut rows.iter().map(|r| r[1])), curve, more: None, longer: false, t };
+        let a = Joint { lt: lt(x[0], end[0]), span: wide(&mut rows.iter().map(|r| r[0])), curve: curve.clone(), more: None, wall: None, longer: false, t };
+        let mut b = Joint { lt: lt(x[1], end[1]), span: wide(&mut rows.iter().map(|r| r[1])), curve, more: None, wall: None, longer: false, t };
         if !one {
             // On over a's side face.
-            let wall = Level::on(two.a.host(o), scale.min(1.0));
+            let wall = Level::from(two.a.host(o), scale.min(1.0), two.b.point_at(end[1], end[2]).ok_or(NONE)?);
             let r = Two::range(two.b, two.end[1]);
             let h = 1e-6 * r;
             let down = |f: f64, near: f64| {
@@ -185,6 +187,19 @@ pub(super) fn joint(s: &Free, q: &Free, t: usize, tol: f64, scale: f64) -> R<[Jo
                     }
                 }
                 if v(x).abs() < 1e-12 * scale.max(1.0) { x } else { f64::NAN }
+            };
+            // Where the section runs along the wall at a small angle a step may leap to another place that lies
+            // on it: the nearest one then.
+            let place = |f: f64, x: f64| two.b.point_at(x, f);
+            let down = |f: f64, near: f64| {
+                let x = down(f, near);
+                let far = match (place(f, x), place(f, near)) { (Some(p), Some(q)) => dist(p, q) > 0.5 * two.b.size(), _ => true };
+                if !far || crate::budget::env_on!("BZK_NO_CREASE_NEAREST") {
+                    return x;
+                }
+                let v = |x: f64| place(f, x).map_or(f64::NAN, |p| wall.at(p));
+                let near_by = [1.0, -1.0].iter().filter_map(|d| over::root(&v, near, *d, 0.25 * r)).filter(|&y| v(y).abs() < 1e-9 * scale.max(1.0)).min_by(|a, b| (a - near).abs().total_cmp(&(b - near).abs()));
+                near_by.filter(|y| !((x - near).abs() <= (y - near).abs())).unwrap_or(x)
             };
             let f = |x: f64| end[2] + (o as f64 - end[2]) * x;
             let mut xs = vec![end[1]];
@@ -205,8 +220,8 @@ pub(super) fn joint(s: &Free, q: &Free, t: usize, tol: f64, scale: f64) -> R<[Jo
             };
             let more = Some(sw::through(&on, tol)?);
             let w = wide(&mut xs.iter().copied());
-            b = Joint { lt: lt(x[1], xs[M]), span: [b.span[0].min(w[0]), b.span[1].max(w[1])], more: more.clone(), longer: true, ..b };
-            let a = Joint { more, ..a };
+            b = Joint { lt: lt(x[1], xs[M]), span: [b.span[0].min(w[0]), b.span[1].max(w[1])], more: more.clone(), wall: Some(two.a.host(o).clone()), longer: true, ..b };
+            let a = Joint { more, wall: b.wall.clone(), ..a };
             return Ok(if swap { [b, a] } else { [a, b] });
         }
         return Ok(if swap { [b, a] } else { [a, b] });
@@ -322,12 +337,14 @@ impl Ctx {
                 let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: vec![], corners: vec![], legs: None, opened: vec![], ..*self };
                 c.uv_on(x, f, y)
             };
-            let (mut pc, mut dev) = pcurve(more, *m1, *m0, sf, 1e-9 * self.scale, Some(h));
+            // A parameter curve runs with its edge: the hint, known where that ends, is taken along to its start.
+            let start = |s: &Surface| (0..=16).fold(h, |h, j| s.invert(more.at(m1 + (m0 - m1) * j as f64 / 16.0), Some(h)));
+            let (mut pc, mut dev) = pcurve(more, *m0, *m1, sf, 1e-9 * self.scale, Some(start(sf)));
             if dev > 50.0 * self.tol {
-                // Beyond the end of the face's surface: continued, with the parameters it has.
+                // Beyond the end of the face's surface: continued as for the blend, with the parameters it has.
                 let far = (0..=8).map(|j| dist(old.verts[v].p, more.at(m0 + (m1 - m0) * j as f64 / 8.0))).fold(0.0, f64::max);
-                let wide = crate::gextend::surface_to(sf, 1.5 * far, 1e3);
-                (pc, dev) = pcurve(more, *m1, *m0, &wide, 1e-9 * self.scale, Some(h));
+                let wide = js.wall.clone().filter(|_| !crate::budget::env_on!("BZK_NO_CREASE_WALL")).unwrap_or_else(|| crate::gextend::surface_to(sf, 1.5 * far, 1e3));
+                (pc, dev) = pcurve(more, *m0, *m1, &wide, 1e-9 * self.scale, Some(start(&wide)));
                 if dev <= 50.0 * self.tol {
                     self.g.faces[f].surf = wide;
                 }

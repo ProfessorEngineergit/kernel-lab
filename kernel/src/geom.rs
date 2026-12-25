@@ -1927,19 +1927,68 @@ impl PCurve {
         }
         PCurve::Spline { knots, poles }
     }
-    /// Knots, multiplicities and poles of the C1 cubic B-spline form (for writing).
+    /// Over [t0, t1] as cubic Bezier pieces: the breaks, and three poles a piece and one.
+    pub(crate) fn cubics(&self, t0: f64, t1: f64) -> (Vec<f64>, Vec<P2>) {
+        match self {
+            PCurve::Line { .. } => {
+                let (a, b) = (self.at(t0), self.at(t1));
+                (vec![t0, t1], [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].iter().map(|k| [a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1])]).collect())
+            }
+            PCurve::Trig { .. } => match self.trig_spline(t0, t1) {
+                PCurve::Spline { knots, poles } => (knots, poles),
+                _ => unreachable!(),
+            },
+            PCurve::Spline { knots, poles } => {
+                // The pieces' parts within.
+                let (mut ks, mut ps) = (vec![t0], vec![self.at(t0)]);
+                for (k, w) in knots.windows(2).enumerate() {
+                    let first = k == 0;
+                    let last = k + 2 == knots.len();
+                    let (lo, hi) = (if first { t0 } else { w[0].max(t0) }, if last { t1 } else { w[1].min(t1) });
+                    if hi - lo <= 1e-13 * (t1 - t0) {
+                        continue;
+                    }
+                    let (a, b) = ((lo - w[0]) / (w[1] - w[0]), (hi - w[0]) / (w[1] - w[0]));
+                    for m in 1..4 {
+                        // The polar form at m times b, else a.
+                        let mut q = [0, 1, 2, 3].map(|j| poles[3 * k + j]);
+                        for r in 0..3 {
+                            let t = if r < m { b } else { a };
+                            for j in 0..3 - r {
+                                q[j] = [q[j][0] + t * (q[j + 1][0] - q[j][0]), q[j][1] + t * (q[j + 1][1] - q[j][1])];
+                            }
+                        }
+                        ps.push(q[0]);
+                    }
+                    ks.push(hi);
+                }
+                (ks, ps)
+            }
+        }
+    }
+    /// Knots, multiplicities and poles of the cubic B-spline form (for writing): C1, but where the pieces
+    /// leave a break at different speeds.
     pub fn bspline(&self) -> Option<(Vec<f64>, Vec<usize>, Vec<P2>)> {
         match self {
             PCurve::Line { .. } | PCurve::Trig { .. } => None,
             PCurve::Spline { knots, poles } => {
                 let n = knots.len() - 1;
+                let kink = |i: usize| {
+                    let (h, k) = (knots[i] - knots[i - 1], knots[i + 1] - knots[i]);
+                    let (a, p, b) = (poles[3 * i - 1], poles[3 * i], poles[3 * i + 1]);
+                    (0..2).any(|c| (((b[c] - p[c]) * h - (p[c] - a[c]) * k) / (h + k)).abs() > 1e-7 * (1.0 + p[c].abs()))
+                };
+                let kinks: Vec<bool> = (0..=n).map(|i| i > 0 && i < n && kink(i)).collect();
                 let mut ps = vec![poles[0]];
                 for k in 0..n {
+                    if kinks[k] {
+                        ps.push(poles[3 * k]);
+                    }
                     ps.push(poles[3 * k + 1]);
                     ps.push(poles[3 * k + 2]);
                 }
                 ps.push(poles[3 * n]);
-                let mults = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
+                let mults = (0..=n).map(|i| if i == 0 || i == n { 4 } else if kinks[i] { 3 } else { 2 }).collect();
                 Some((knots.clone(), mults, ps))
             }
         }

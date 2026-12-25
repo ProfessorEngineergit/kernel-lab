@@ -22,6 +22,7 @@ use crate::geom::*;
 use std::f64::consts::{PI, TAU};
 use tight::{Crease, Fit};
 
+pub(crate) mod failed;
 mod about;
 mod body;
 mod crease;
@@ -565,6 +566,11 @@ fn away(g: &GBrep, e: usize, v: usize) -> Option<P3> {
     let d = c.d1(t).1;
     let l = len(d);
     (l > 0.0).then(|| mul(d, s / l))
+}
+
+/// Whether runs go on over turns of up to 0.1 rad now.
+fn is_wide() -> bool {
+    WIDE.with(|w| w.get())
 }
 
 thread_local! {
@@ -3162,6 +3168,7 @@ impl Ctx {
                                     if dbg_on() {
                                         eprintln!("face {f}: uses {i} and {j} cross at {p:?}, ends {:?} {:?}", ends[i], ends[j]);
                                     }
+                                    crate::gfillet_cut::over_rim(Some(p));
                                     return Err("blend: a changed face's boundary crosses itself".into());
                                 }
                             }
@@ -3406,6 +3413,20 @@ pub(crate) fn blend(g: &GBrep, edges: &[usize], shape: &Shape, scale: f64, tol: 
     if bounded() && extra > allow {
         return Err("blend: the run continues far beyond the picked edges".into());
     }
+    // One way after another comes to the same runs: what failed once fails again.
+    let key = (shape.legs.is_none() && shape.taper.is_none()).then(|| failed::key(&c.g, edges, &runs, size, fillet, joined));
+    if let Some(e) = key.and_then(failed::known) {
+        return Err(e);
+    }
+    let r = blend_runs(c, edges, &blended, &runs, joined);
+    if let (Err(e), Some(k)) = (&r, key) {
+        failed::keep(k, e);
+    }
+    r
+}
+
+/// The runs one after another, and what comes at their corners.
+fn blend_runs(mut c: Ctx, edges: &[usize], blended: &[usize], runs: &[(Vec<Seg>, bool)], joined: bool) -> R<GBrep> {
     let mut ends: Vec<(Seg, usize)> = runs.iter().filter(|r| !r.1).flat_map(|r| [(r.0[0].clone(), 0), (r.0[r.0.len() - 1].clone(), 1)]).collect();
     ends.sort_by_key(|(s, end)| s.v[*end]);
     for l in ends.chunk_by(|a, b| a.0.v[a.1] == b.0.v[b.1]) {
@@ -3421,7 +3442,7 @@ pub(crate) fn blend(g: &GBrep, edges: &[usize], shape: &Shape, scale: f64, tol: 
         let now = if i == 0 {
             (r.clone(), *closed)
         } else {
-            let mut x = if joined { c.whole(r[0].e, edges, &blended)? } else { c.run(r[0].e, edges)? };
+            let mut x = if joined { c.whole(r[0].e, edges, blended)? } else { c.run(r[0].e, edges)? };
             if x.0.len() != r.len() || x.1 != *closed {
                 return Err("blend: two blends meet".into());
             }

@@ -28,22 +28,37 @@ pub(crate) struct Level {
     s: Surface,
     near: Cell<Option<P2>>,
     by: f64,
+    /// Goes on from the last foot: another part of the surface may be nearer than the one that is meant.
+    still: bool,
 }
 
 impl Level {
     pub(crate) fn new(s: &Surface, by: f64) -> Level {
         let s = if closed_form(s) { s.clone() } else { crate::gextend::surface(s, by) };
-        Level { s, near: Cell::new(None), by }
+        Level { s, near: Cell::new(None), by, still: false }
+    }
+    /// Of the wall at an end, which may be narrower than the blend is wide.
+    pub(super) fn wall(s: &Surface, by: f64) -> Level {
+        if closed_form(s) || crate::budget::env_on!("BZK_NO_BLEND_NARROW_WALL") { Level::new(s, by) } else { Level::on(&crate::gextend::surface_to(s, by, 1e3), by) }
     }
     /// From a surface already continued far enough; `by` as the length to measure against.
     pub(super) fn on(s: &Surface, by: f64) -> Level {
-        Level { s: s.clone(), near: Cell::new(None), by }
+        Level { s: s.clone(), near: Cell::new(None), by, still: false }
+    }
+    /// So from the foot of p on.
+    pub(super) fn from(s: &Surface, by: f64, p: P3) -> Level {
+        let l = Level { still: !crate::budget::env_on!("BZK_NO_LEVEL_STILL"), ..Level::on(s, by) };
+        l.at(p);
+        l
     }
     pub(crate) fn at(&self, p: P3) -> f64 {
         if let Some(d) = crate::gxsect::implicit(&self.s, p) {
             return d;
         }
-        let uv = foot(&self.s, p, self.near.get());
+        let uv = match self.near.get() {
+            Some(h) if self.still => newton(&self.s, p, h),
+            h => foot(&self.s, p, h),
+        };
         let (q, n) = (self.s.at(uv[0], uv[1]), self.s.normal(uv[0], uv[1]));
         let l = len(n);
         let w = sub(p, q);
@@ -60,10 +75,11 @@ impl Level {
 /// The foot of p on a surface from the parameters h. The general inversion leaves out the curvature, and at
 /// a distance close to the radius of curvature it creeps: Newton steps with it finish the search.
 fn foot(s: &Surface, p: P3, h: Option<P2>) -> P2 {
-    let mut uv = s.invert(p, h);
-    if closed_form(s) {
-        return uv;
-    }
+    let uv = s.invert(p, h);
+    if closed_form(s) { uv } else { newton(s, p, uv) }
+}
+
+fn newton(s: &Surface, p: P3, mut uv: P2) -> P2 {
     let (du, dv) = s.domain();
     let step = |d: [f64; 2]| if d[0].is_finite() && d[1].is_finite() { 1e-5 * (d[1] - d[0]) } else { 1e-5 };
     let (hu, hv) = (step(du), step(dv));
@@ -736,6 +752,10 @@ impl Free {
     /// A face's surface, continued.
     pub(super) fn host(&self, i: usize) -> &Surface {
         &self.s[i]
+    }
+
+    pub(super) fn size(&self) -> f64 {
+        self.size
     }
 
     /// Where the ball's centre is at c, near an end.

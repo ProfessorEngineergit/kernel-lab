@@ -118,6 +118,26 @@ thread_local! {
     static LONG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(crate) fn straight() -> bool {
+    STRAIGHT.with(|x| x.get())
+}
+
+/// f with long continuations that go straight on at once; where it fails, as usual.
+pub(crate) fn straight_first<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let was = STRAIGHT.with(|x| x.replace(true));
+    let r = f();
+    STRAIGHT.with(|x| x.set(was));
+    r.or_else(|_| f())
+}
+
+pub(crate) fn long() -> bool {
+    LONG.with(|x| x.get())
+}
+
+pub(crate) fn was_long() {
+    LONG.with(|x| x.set(true));
+}
+
 /// f, and where it fails with long continuations that go on as the piece does at first, once more with
 /// such that go straight on: a polynomial may bend back within the length of its range.
 pub(crate) fn either_way<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
@@ -138,7 +158,10 @@ fn far(kn: &Knots, rows: Vec<Vec<[f64; 4]>>, da: f64, db: f64) -> (Knots, Vec<Ve
     let one = |kn: Knots, rows: Vec<Vec<[f64; 4]>>, by: f64| {
         // As it goes for the length of its range, then straight on.
         LONG.with(|x| x.set(true));
-        let short = if STRAIGHT.with(|x| x.get()) && by > 0.25 * (b - a) { 0.0 } else { by.min(b - a) };
+        // The last piece of many may be short: its polynomial says nothing about places so many times farther.
+        let last = |kn: &Knots| if crate::budget::env_on!("BZK_NO_STRAIGHT_SPANS") { f64::INFINITY } else { kn.k[kn.n()] - kn.k[kn.n() - 1] };
+        // (One of the first degree is straight as it is.)
+        let short = if kn.deg == 1 { by } else if STRAIGHT.with(|x| x.get()) && (by > 0.25 * (b - a) || by > last(&kn)) { 0.0 } else { by.min(b - a) };
         let grown: Option<Vec<_>> = rows.iter().map(|r| end_to(&kn, r, kn.domain().1 + short)).collect();
         let (kn, rows) = match grown {
             _ if short == 0.0 => (kn, rows),

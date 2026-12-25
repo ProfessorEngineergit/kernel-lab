@@ -48,6 +48,85 @@ pub(crate) fn keeping_bosses<T>(f: impl FnOnce() -> T) -> T {
 
 pub(crate) fn in_way(p: Option<P3>) {
     IN_WAY.with(|x| x.set(p));
+    if p.is_some() {
+        over_rim(p);
+    }
+}
+
+thread_local! {
+    /// A place on the border of a face that the last blend ran over.
+    static OVER_RIM: std::cell::Cell<Option<P3>> = const { std::cell::Cell::new(None) };
+}
+
+/// What blends found in their way: see `in_way` and `over_rim`.
+pub(crate) fn ways() -> [Option<P3>; 2] {
+    [IN_WAY.with(|x| x.get()), OVER_RIM.with(|x| x.get())]
+}
+
+pub(crate) fn set_ways([a, b]: [Option<P3>; 2]) {
+    IN_WAY.with(|x| x.set(a));
+    OVER_RIM.with(|x| x.set(b));
+}
+
+pub(crate) fn over_rim(p: Option<P3>) {
+    OVER_RIM.with(|x| x.set(p));
+}
+
+/// A blend that runs over the end of the solid, where this is flat: with the end moved outwards, and cut off
+/// again where it was. `blend` is the direct way, and has said where it ran over a border.
+pub(crate) fn past_end(g: &GBrep, edges: &[usize], size: f64, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> Option<GBrep> {
+    if crate::budget::env_on!("BZK_NO_BLEND_PAST_END") {
+        return None;
+    }
+    let p = OVER_RIM.with(|x| x.take())?;
+    let r = beyond(g, edges, size, p, blend);
+    note(|| format!("past an end near {p:?}: {:?}", r.as_ref().map(|_| ())));
+    r.ok()
+}
+
+fn beyond(g: &GBrep, edges: &[usize], size: f64, p: P3, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+    let (lo, hi) = crate::gprim::bbox(g);
+    let tol = 1e-6 * dist(lo, hi).max(1.0);
+    let near = |e: usize| g.edges[e].curve.as_ref().is_some_and(|c| crate::gbool::near_curve(c, g.edges[e].t0, g.edges[e].t1, p).0 < 1e-2 * size);
+    // Nothing of the solid stands beyond it, so that all beyond it can go again.
+    let last = |f: usize| {
+        let Surface::Plane(a) = &g.faces[f].surf else { return None };
+        let n = if g.faces[f].rev { mul(a.z, -1.0) } else { a.z };
+        let within = g.edges.iter().filter(|e| !e.pcs.is_empty() || e.curve.is_some()).all(|e| {
+            e.curve.as_ref().is_none_or(|c| (0..=16).all(|k| dot(sub(c.at(e.t0 + (e.t1 - e.t0) * k as f64 / 16.0), a.o), n) < tol))
+        });
+        within.then_some((f, a.o, n))
+    };
+    let (f, o, n) = (0..g.faces.len())
+        .filter(|&f| g.faces[f].wires.iter().flatten().any(|u| near(u.0)) && !g.faces[f].wires.iter().flatten().any(|u| edges.contains(&u.0)))
+        .find_map(last)
+        .ok_or("no flat end there")?;
+    let marks: Vec<_> = edges.iter().map(|&e| crate::gfillet::mark(g, e)).collect::<Option<_>>().ok_or("an edge without a middle")?;
+    let mut e = String::from("no way");
+    for by in [2.5, 10.0] {
+        let h = crate::gedit::edit(g, &[f], crate::gedit::Edit::Offset(by * size))?;
+        let es = marks.iter().map(|m| crate::gfillet::find_mark(&h, *m)).collect::<Option<Vec<_>>>().ok_or("an edge that moves with the end")?;
+        over_rim(None);
+        match blend(&h, &es) {
+            Ok(r) => {
+                let (r, _) = crate::gsplit::split_plane(&r, o, n)?;
+                if r.solids.len() != g.solids.len() {
+                    return Err("a piece comes off".into());
+                }
+                // The part with the rest of the solid, not what stood beyond.
+                let deep = |g: &GBrep| g.verts.iter().map(|v| dot(sub(v.p, o), n)).fold(0.0, f64::min);
+                if deep(&r) > 0.9 * deep(g) {
+                    return Err("the wrong part".into());
+                }
+                return Ok(r);
+            }
+            Err(x) => e = x,
+        }
+        if OVER_RIM.with(|x| x.take()).is_none() {
+            break;
+        }
+    }
+    Err(e)
 }
 
 fn narrow_on() -> bool {

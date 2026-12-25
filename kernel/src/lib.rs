@@ -45,6 +45,7 @@ mod gshell_ribbon;
 mod gshell_sheet;
 mod gshell_split;
 mod gseam;
+mod gsmooth;
 mod gtrue;
 mod gpole;
 pub mod gsplit;

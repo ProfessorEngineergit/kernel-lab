@@ -6367,3 +6367,32 @@ Volumes differ from OCCT's by up to 0.19 mm3 of 450 where rounds of both kinds m
 is not determined there. Rounds and chamfers of the four development sets: no case changed (531).
 Edits of 60 fresh models (564): none invalid. 7242: a push of one flank of a fan's blade moves that flank and its
 rounds here, the whole tangent chain in OCCT; both valid.
+
+### 2026-12-25, evening: rounds at the root of blades, and on ribs with one end left sharp
+
+- **Smooth walls as one face** (`gsmooth.rs`, off: BZK_NO_BLEND_SMOOTH_WALLS). A lofted blade has a face for each
+  piece of its outline, some narrower than the round at its root. Spline faces (and extrusions) that go on smoothly in
+  each other are made one, exactly, before the blend; one that comes back to its start stays in two. Kept.
+- **Past a flat end** (`gfillet_cut::past_end`, off: BZK_NO_BLEND_PAST_END). Where the blend runs over the end of the
+  solid, the end is moved out, the edge blended, and the end cut off again where it was. Kept.
+- **Edges at an end go on with their faces** (`oblique.rs::grow`, off: BZK_NO_END_GROWN). Three of the four foot edges of
+  a rib on a pipe or a ball were refused, as was the blunt trailing edge of a blade. Kept.
+- **A parameter curve was fitted backwards** (`crease.rs`, t from 1 to 0): right for lines, garbage for splines. Fixed.
+- **Failed attempts are remembered** within one operation (`failed.rs`, off: BZK_NO_BLEND_MEMORY): the ways overlap, the
+  same runs were tried up to six times. About three times faster where the first ways fail.
+- Not the reason, tried on the way: longer straight continuation of the last short piece. The foot search leapt between
+  two sheets of one surface (a wall round the nose, continued over the other side); it now goes on from the last foot
+  (off: BZK_NO_LEVEL_STILL).
+
+| set | before | now | OCCT 7.6 |
+|---|---|---|---|
+| blades, root round (6) | 0 | 6, all valid | 5 |
+| ribs on pipe, ball, plate; rounds and chamfers (180) | not run as a whole | 179, all valid | 162 valid |
+
+The 531 fillet and chamfer cases of the four sets keep their status (build before the memory and the foot search; those
+two are not regression tested yet, nor has the unit suite run on this state). Open: sharp trailing edges take 0.7 to
+3.4 s, OCCT 0.19 s. The volumes at sharp trailing edges differ from OCCT's (0.06 to 2.8 mm3): the shape of the mitre
+there has not been looked into.
+
+Full comparison of c30b09b with the build before (7293 cases): 11 more solved, none lost, one more counted wrong
+(746 fuse-turned-copy: valid, volume unchanged, the check's mesh is not closed).
