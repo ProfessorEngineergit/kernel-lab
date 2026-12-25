@@ -839,6 +839,11 @@ fn ruled_strip(m: &mut Mesh, p: &[(P2, u32)], f: &GFace, fi: usize, defl: f64, a
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The time budget, looked at now and then while a triangulation grows.
+fn in_time(n: usize) -> Result<(), String> {
+    if n % 1024 == 0 { crate::budget::check("tessellate") } else { Ok(()) }
+}
+
 fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], spikes: &[u8], bad: &mut Option<usize>) -> Result<Mesh, String> {
     // A boolean's mesh: short triangles, refined at spots.
     let labels = output == Output::Labeled;
@@ -1449,6 +1454,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                             if is(x, y) && is(x - 1, y) && is(x, y - 1) && is(x - 1, y - 1) {
                                 continue;
                             }
+                            in_time(cdt.num_vertices())?;
                             let g = id[at(i, j)];
                             let uv = [us[i], vs[j]];
                             let h = cdt.insert(TV { p: if grid_shift() { scb(uv, g) } else { sc(uv) }, g }).map_err(|e| format!("tessellate: {e:?}"))?;
@@ -1478,6 +1484,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 }
                 // A regular grid is cocircular in every cell: the same tiny shift as the boundary's.
                 for uv in grid_pts.into_iter().map(|(iu, iv)| [us[iu], vs[iv]]) {
+                    in_time(cdt.num_vertices())?;
                     let g = new_point(&mut m, uv);
                     cdt.insert(TV { p: if grid_shift() { scb(uv, g) } else { sc(uv) }, g }).map_err(|e| format!("tessellate: {e:?}"))?;
                 }
@@ -1649,6 +1656,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                     adds.sort_by_cached_key(cell);
                 }
                 for uv in adds {
+                    in_time(cdt.num_vertices())?;
                     let g = new_point(&mut m, uv);
                     fresh.push(cdt.insert(TV { p: sc(uv), g }).map_err(|e| format!("tessellate: {e:?}"))?);
                 }

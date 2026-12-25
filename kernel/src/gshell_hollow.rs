@@ -1490,13 +1490,14 @@ fn join_up(cs: &[Cand], out: &mut Vec<Part>) {
 }
 
 /// The curve along which a round wall's parameter k has the value x.
-fn iso(s: &Surface, k: usize, x: f64) -> Option<Curve> {
+pub(crate) fn iso(s: &Surface, k: usize, x: f64) -> Option<Curve> {
     let e = |a: &Ax| add(mul(a.x, x.cos()), mul(a.y, x.sin()));
     Some(match (s, k) {
         (Surface::Cyl(..) | Surface::Cone(..), 0) => {
             let p = s.at(x, 0.0);
             Curve::Line { p, d: unit(sub(s.at(x, 1.0), p)) }
         }
+        (Surface::Sphere(a, r), 0) => Curve::Circle { ax: Ax::new(a.o, cross(e(a), a.z), Some(e(a))), r: *r },
         (Surface::Torus(a, rr, r), 0) => Curve::Circle { ax: Ax::new(madd(a.o, e(a), *rr), unit(cross(e(a), a.z)), Some(e(a))), r: *r },
         (Surface::Torus(a, rr, r), 1) => Curve::Circle { ax: Ax { o: madd(a.o, a.z, r * x.sin()), ..*a }, r: rr + r * x.cos() },
         _ => return None,

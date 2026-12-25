@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { KernelResult } from '../errors.js';
+import type { GeometryKernel } from '../kernel.js';
 import { createOcctKernel } from '../occt-kernel.js';
 import { keyOf } from '../shape-store.js';
 import { createBzkKernel } from './bzk-kernel.js';
@@ -14,7 +15,7 @@ function value<T>(result: KernelResult<T>) {
   return result.value;
 }
 
-async function sample(kernel: Awaited<ReturnType<typeof createBzkKernel>>) {
+async function sample(kernel: GeometryKernel) {
   const a = { x: 0, y: 0 };
   const b = { x: 4, y: 0 };
   const c = { x: 0, y: 3 };

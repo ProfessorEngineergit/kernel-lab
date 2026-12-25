@@ -64,7 +64,7 @@ pub(super) fn sweep(g: &GBrep, s: &Seg, tol: f64) -> Option<Sweep> {
     let lines = [line(m), line(n)];
     let ends = [0.0, 1.0].map(|t| [lines[0].at(t), lines[1].at(t)]);
     let rev = dot(surf.normal(0.5, 0.5), sub(surf.at(0.5, 0.5), c)) < 0.0;
-    Some(Sweep { lines, t: [0.0, 1.0], lt: [[0.0, 1.0]; 2], cut: [None, None], surf, rev, ends, mid: [Some(c); 2], off: 0.0 })
+    Some(Sweep { lines, t: [0.0, 1.0], lt: [[0.0, 1.0]; 2], cut: [None, None], also: Default::default(), surf, rev, ends, mid: [Some(c); 2], off: 0.0 })
 }
 
 /// The blend of an oblique edge between a flat face and a round of the blend's size, or None.
@@ -92,7 +92,7 @@ pub(super) fn flat(g: &GBrep, s: &Seg, h: &Host, tol: f64) -> Option<Sweep> {
     let x = add(h.n, unit(add(m, n)));
     let surf = super::tight::ball(c, unit(x), r);
     let (lines, ends) = if h.plane == 0 { ([point, arc], [[p, on(m)], [p, on(n)]]) } else { ([arc, point], [[on(m), p], [on(n), p]]) };
-    Some(Sweep { lines, t: [0.0, 1.0], lt: [[0.0, 1.0]; 2], cut: [None, None], surf, rev: false, ends, mid: [Some(c); 2], off: 0.0 })
+    Some(Sweep { lines, t: [0.0, 1.0], lt: [[0.0, 1.0]; 2], cut: [None, None], also: Default::default(), surf, rev: false, ends, mid: [Some(c); 2], off: 0.0 })
 }
 
 /// Whether p may lie in what such a blend takes away: over its piece of the sphere, between that and the

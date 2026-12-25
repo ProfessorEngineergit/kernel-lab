@@ -1809,6 +1809,11 @@ pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult
 }
 
 thread_local! {
+    /// While the attempts run on solids whose edges were made exact.
+    static TRUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
     static ONLY_CONTACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1924,25 +1929,52 @@ fn truly_empty(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> bool {
     let scale = boolean_scale(a, b);
     let within = |g: &GBrep, other: &GBrep| -> Option<bool> {
         let (of, to) = (crate::gxsect::RayClass::new(g, scale)?, crate::gxsect::RayClass::new(other, scale)?);
-        let m = crate::tess::tessellate(g, 2e-3 * scale, 0.5).ok()?;
+        let Ok(m) = crate::tess::tessellate(g, 2e-3 * scale, 0.5) else {
+            // Too coarse a boundary may cross itself on its face: places on the edges, then, which are clear of the other solid.
+            let (mut all, mut sure) = (None, 0);
+            let curves: Vec<_> = g.edges.iter().filter_map(|e| e.curve.as_ref().map(|c| (c, e.t0, e.t1))).collect();
+            for (c, t0, t1) in curves.iter().step_by(curves.len().div_ceil(48).max(1)) {
+                let p = c.at(t0 + (t1 - t0) * 0.43);
+                let Some(y) = to.inside(p) else { continue };
+                let around = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().flat_map(|d| [madd(p, d, 4e-4 * scale), madd(p, d, -4e-4 * scale)]);
+                if around.into_iter().any(|q| to.inside(q) != Some(y)) {
+                    continue;
+                }
+                if all.is_some_and(|z| z != y) {
+                    return None;
+                }
+                all = Some(y);
+                sure += 1;
+            }
+            return all.filter(|_| sure >= 3);
+        };
         let n = m.idx.len() / 3;
         let (mut all, mut sure) = (None, 0);
-        for t in (0..n).step_by(n.div_ceil(24).max(1)) {
+        let step = n.div_ceil(24).max(1);
+        // Thin parts have their inside closer to the surface; a few more places where many did not tell.
+        let depths: &[f64] = if crate::budget::env_on!("BZK_NO_THIN_EMPTY") { &[4e-3] } else { &[4e-3, 4e-4, 4e-5] };
+        for (t, k) in (0..n).step_by(step).flat_map(|t| depths.iter().map(move |&k| (t, k))) {
             let [p, q, r] = [0, 1, 2].map(|k| m.pos[m.idx[3 * t + k] as usize]);
             let u = cross(sub(q, p), sub(r, p));
             if len(u) < 1e-9 * scale * scale {
                 continue;
             }
-            let x = add(mul(add(add(p, q), r), 1.0 / 3.0), mul(u, -4e-3 * scale / len(u)));
+            let x = add(mul(add(add(p, q), r), 1.0 / 3.0), mul(u, -k * scale / len(u)));
             if of.inside(x) != Some(true) {
                 continue;
             }
             let Some(y) = to.inside(x) else { continue };
             if all.is_some_and(|z| z != y) {
+                if crate::budget::debug_on() {
+                    eprintln!("empty? {x:?} ({k} deep) is {}", if y { "within" } else { "outside" });
+                }
                 return None;
             }
             all = Some(y);
             sure += 1;
+        }
+        if crate::budget::debug_on() {
+            eprintln!("empty? {sure} points tell {all:?}");
         }
         all.filter(|_| sure >= 3)
     };
@@ -1966,8 +1998,8 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
             return Ok(vec![result]);
         }
     }
-    let with_contact = |free: bool| {
-        let _part = free.then(|| crate::budget::part(4000));
+    let with_contact_for = |free: bool, ms: u64| {
+        let _part = free.then(|| crate::budget::part(ms));
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
         let r = overlay::boolean(a, b, op, boolean_scale(a, b), free);
@@ -1977,6 +2009,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         }
         r
     };
+    let with_contact = |free: bool| with_contact_for(free, 4000);
     // Only that one knows of solids that touch themselves along an edge.
     if ONLY_CONTACT.with(|x| x.get()) || doubled_edges(a) || doubled_edges(b) {
         return with_contact(true);
@@ -2019,17 +2052,58 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     // Then with contact as the ordinary case.
     let first = with_contact(false);
     // Where freeform faces kept it from that: last of all, as it takes its time there.
+    let at_pole = matches!(&first, Err(e) if e.contains("at a pole"));
     let free_left = matches!(&first, Err(e) if e.contains("not elementary"));
-    let or_contact = |e: String| if free_left { with_contact(true).map_err(|_| e) } else { Err(e) };
+    let tried = std::cell::Cell::new(false);
+    let or_contact = |e: String| {
+        if !free_left || tried.get() {
+            return Err(e);
+        }
+        with_contact(true).or_else(|x| if x == EMPTY && truly_empty(a, b, op) { Ok(vec![Default::default()]) } else { Err(e) })
+    };
     match first {
         Ok(r) => return Ok(r),
         Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
         _ => {}
     }
+    // On two sides of a plane: nothing in common.
+    if op.iter().all(|o| *o != BoolOp::Fuse) && !crate::budget::env_on!("BZK_NO_SIDES") && contact::sides_of_a_plane(a, b, 1e-7 + 1e-9 * boolean_scale(a, b)) {
+        return Ok(op.iter().map(|o| if *o == BoolOp::Cut { (a.clone(), (0..a.faces.len()).map(|f| (0, f)).collect()) } else { Default::default() }).collect());
+    }
+    // At the pole of a sphere's patch: the same on another axis.
+    if at_pole {
+        let (ta, tb) = (crate::gpole::elsewhere(a), crate::gpole::elsewhere(b));
+        if ta.is_some() || tb.is_some() {
+            if let Ok(r) = boolean_attempts(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, jitter, &mut true) {
+                return Ok(r);
+            }
+        }
+    }
+    // Edges written more coarsely than contact can be told from crossing: made exact from their faces, and again.
+    if TRUED.with(|x| x.get()) {
+        return Err("boolean: no exact section".into());
+    }
+    let (ta, tb) = (crate::gtrue::trued(a), crate::gtrue::trued(b));
+    if ta.is_some() || tb.is_some() {
+        TRUED.with(|x| x.set(true));
+        let r = boolean_attempts(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, jitter, &mut true);
+        TRUED.with(|x| x.set(false));
+        if let Ok(r) = r {
+            return Ok(r);
+        }
+    }
     if !*freeform_tried && free_first() {
         *freeform_tried = true;
         if let Some(r) = freeform_attempt(a, b, op) {
             return Ok(r);
+        }
+    }
+    // With contact before any mesh, which takes far longer and fails where the solids only touch.
+    if free_left && !crate::budget::env_on!("BZK_CONTACT_LAST") {
+        match with_contact_for(true, 400) {
+            Ok(r) => return Ok(r),
+            Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
+            Err(e) => tried.set(!e.contains("time budget")),
         }
     }
     let mut last = String::new();
@@ -3739,6 +3813,17 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         let crosses = crosses && {
             let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
             let xs = poly_crossings(&fine.iter().collect::<Vec<_>>(), false);
+            // Where boundaries touch in a vertex at next to no angle they part beyond its tolerance: it has to cover that.
+            for x in xs.iter().filter(|_| !crate::budget::env_on!("BZK_NO_PINCH_GROW")) {
+                let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
+                let v = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| uses[u].v1).filter(|&v| out.verts[v].tol >= PINCH_TOL).min_by(|&a, &b| dist(p, out.verts[a].p).total_cmp(&dist(p, out.verts[b].p)));
+                if let Some(v) = v {
+                    let d = dist(p, out.verts[v].p);
+                    if d <= 10.0 * PINCH_TOL {
+                        out.verts[v].tol = out.verts[v].tol.max(1.5 * d);
+                    }
+                }
+            }
             xs.is_empty() || xs.into_iter().any(|x| {
                 let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
                 !grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol)

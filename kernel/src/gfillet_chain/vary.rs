@@ -135,7 +135,7 @@ impl Ctx {
             regions.push((s.f[i], poly, skip));
         }
         crate::gfillet::check_regions(&old, &regions, self.tol)?;
-        self.clear_corner(&[s.clone()], &old, &live)?;
+        self.clear_corner(&[s.clone()], &old, &live, &[])?;
 
         // As in a run: line 0 back, the first cut, line 1, the second cut back.
         let (c0, c1) = (caps[0].cuts[0].0, caps[1].cuts[0].0);

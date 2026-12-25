@@ -1143,7 +1143,7 @@ impl Surface {
                     Surface::Nurbs(n) if span_grid_on() => {
                         let spans = |k: &Knots| { let (a, b) = k.domain(); k.distinct().0.iter().filter(|&&x| x > a && x <= b).count().max(1) };
                         let (mut mu, mut mv) = ((4 * spans(&n.ku)).max(24), (4 * spans(&n.kv)).max(24));
-                        while mu * mv > 160_000 {
+                        while mu * mv > 40_000 {
                             if mu >= mv { mu = (mu / 2).max(24) } else { mv = (mv / 2).max(24) }
                             if mu == 24 && mv == 24 { break; }
                         }
@@ -1302,7 +1302,7 @@ impl Surface {
 
 fn span_grid_on() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *G.get_or_init(|| std::env::var_os("BZK_SPAN_GRID").is_some())
+    *G.get_or_init(|| std::env::var_os("BZK_NO_SPAN_GRID").is_none())
 }
 
 fn fit_fast() -> bool {
@@ -1356,6 +1356,17 @@ impl PCurve {
                 let f = |i: usize| q * q * q * b0[i] + 3.0 * q * q * s * b1[i] + 3.0 * q * s * s * b2[i] + s * s * s * b3[i];
                 [f(0), f(1)]
             }
+        }
+    }
+    /// The same curve with its parameter counted from t0.
+    pub(crate) fn from_parameter(&self, t0: f64) -> PCurve {
+        match self {
+            PCurve::Line { o, d } => PCurve::Line { o: [o[0] + d[0] * t0, o[1] + d[1] * t0], d: *d },
+            PCurve::Trig { o, d, x, y } => {
+                let (s, c) = t0.sin_cos();
+                PCurve::Trig { o: [o[0] + d[0] * t0, o[1] + d[1] * t0], d: *d, x: [x[0] * c + y[0] * s, x[1] * c + y[1] * s], y: [y[0] * c - x[0] * s, y[1] * c - x[1] * s] }
+            }
+            PCurve::Spline { knots, poles } => PCurve::Spline { knots: knots.iter().map(|k| k - t0).collect(), poles: poles.clone() },
         }
     }
     pub fn shifted(&self, du: f64, dv: f64) -> PCurve {

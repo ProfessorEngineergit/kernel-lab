@@ -131,6 +131,29 @@ impl GBrep {
         }
     }
 
+    /// Rings (circles and ellipses that start and end in one vertex) counted from their vertex. Where a ring touches another
+    /// boundary of its face in that vertex, OCCT's check looks for the place at a parameter of the first turn.
+    pub(crate) fn rings_from_zero(&mut self) {
+        for ed in &mut self.edges {
+            let by = ed.t0;
+            if ed.v0 != ed.v1 || by.abs() < 1e-12 || ((ed.t1 - ed.t0).abs() - std::f64::consts::TAU).abs() > 1e-9 {
+                continue;
+            }
+            let turned = |ax: &Ax| {
+                let (s, c) = by.sin_cos();
+                let x = add(mul(ax.x, c), mul(ax.y, s));
+                Ax { o: ax.o, z: ax.z, x, y: sub(mul(ax.y, c), mul(ax.x, s)) }
+            };
+            // (An ellipse's axes stay where they are.)
+            let Some(Curve::Circle { ax, r }) = &ed.curve else { continue };
+            ed.curve = Some(Curve::Circle { ax: turned(ax), r: *r });
+            for p in ed.pcs.iter_mut().flat_map(|p| [Some(&mut p.1), p.2.as_mut()]).flatten() {
+                *p = p.from_parameter(by);
+            }
+            (ed.t0, ed.t1) = (0.0, ed.t1 - by);
+        }
+    }
+
     /// Vertex tolerances covering the edges' ends: their 3D curves and parameter curves.
     pub fn fix_tolerances(&mut self) {
         let mut vt: Vec<f64> = self.verts.iter().map(|v| v.tol).collect();

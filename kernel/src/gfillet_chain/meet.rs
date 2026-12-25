@@ -208,7 +208,7 @@ impl Ctx {
         let place = |va: usize, a: f64, at: f64| if t == 0 { ([vt, va], [at, a]) } else { ([va, vt], [a, at]) };
         let cap = |(v, a): ([usize; 2], [f64; 2]), cuts, down: Vec<P3>| {
             let flat = vec![old.verts[segs[0].v[1]].p, pt];
-            Cap { v, a, cuts, side: if t == 0 { [flat, down] } else { [down, flat] }, skip: Vec::new() }
+            Cap { v, a, cuts, side: if t == 0 { [flat, down] } else { [down, flat] }, skip: Vec::new(), under: Vec::new() }
         };
         if one {
             self.trim(x, v, par[k], va)?;
@@ -299,7 +299,7 @@ impl Ctx {
         let live = live_edges(&self.g);
         let skip = [v0, v1].iter().flat_map(|&v| at_vertex(&self.g, &live, v)).collect();
         let old = self.g.verts[co.v].p;
-        Some(Ok(Cap { v: [v0, v1], a, cuts: vec![(e, true)], side: p.map(|p| vec![old, p]), skip }))
+        Some(Ok(Cap { v: [v0, v1], a, cuts: vec![(e, true)], side: p.map(|p| vec![old, p]), skip, under: Vec::new() }))
     }
 
     /// The corners' own faces, once all runs are made.

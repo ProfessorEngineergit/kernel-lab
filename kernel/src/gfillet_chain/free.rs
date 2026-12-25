@@ -126,6 +126,11 @@ pub(super) struct Free {
     size: f64,
     /// The radius at the edge's start and per parameter, where it changes.
     taper: Option<[f64; 2]>,
+    /// The size where it changes otherwise. Each section then is the arc of the ball that stands there, from
+    /// contact to contact, not where the balls beside it touch their envelope: it has just the size
+    /// asked for, and goes on without a gap where the curvature of the run or the slope of the size jumps.
+    law: Option<(shape::Law, shape::Length)>,
+    style: Style,
     fillet: bool,
     scale: f64,
     grid: Vec<(f64, Ball)>,
@@ -188,7 +193,7 @@ impl Free {
     /// a right angle.
     pub(super) fn new(g: &GBrep, s: &Seg, scale: f64) -> R<Free> {
         let first = Free::with(g, s, scale, false, None);
-        if first.is_ok() || !s.fillet || s.taper.is_some() || !fans_on() {
+        if first.is_ok() || !s.fillet || s.taper.is_some() || s.law.is_some() || !fans_on() {
             return first;
         }
         Free::with(g, s, scale, true, None)
@@ -206,7 +211,7 @@ impl Free {
         let by = 4.0 * s.size;
         let own = if s.fwd { [ed.t0, ed.t1] } else { [-ed.t1, -ed.t0] };
         let sf = fc.map(|f| crate::gextend::surface(&f.surf, by));
-        let calm = smooth(c, 1e-4 * s.size);
+        let calm = smooth(c, 1e-4 * s.least.unwrap_or(s.size));
         let mut b = Free {
             rim: calm.as_ref().map(|(_, k)| (Box::new(sf.clone()), k.clone())),
             s: sf,
@@ -217,6 +222,8 @@ impl Free {
             t: own,
             size: s.size,
             taper: s.taper.map(|r| [r[0], (r[1] - r[0]) / (own[1] - own[0])]),
+            law: None,
+            style: if s.fillet { s.style } else { Style::Ball },
             fillet: s.fillet,
             scale,
             grid: Vec::new(),
@@ -224,6 +231,10 @@ impl Free {
             fade: None,
             fan: None,
         };
+        if let Some(l) = s.law {
+            let c = shape::Length::new(&b.guide, b.fwd, own, &|x| b.speed(x));
+            b.law = Some((l, c));
+        }
         if fan {
             let f = own.map(|x| b.edge(x));
             if dot(f[0].1, f[1].1) < -1e-3 {
@@ -248,7 +259,8 @@ impl Free {
             o
         };
         let dirs = [cross(n[0], d), cross(d, n[1])];
-        let mut ball = Ball { c: near, m: near, q: b.size, p: [0, 1].map(|i| madd(o, unit(dirs[i]), b.size)), uv };
+        let first = if b.law.is_some() { b.radius(x0) } else { b.size };
+        let mut ball = Ball { c: near, m: near, q: first, p: [0, 1].map(|i| madd(o, unit(dirs[i]), first)), uv };
         for k in 0..=STEPS {
             let k = if back { STEPS - k } else { k };
             let x = own[0] + (own[1] - own[0]) * k as f64 / STEPS as f64;
@@ -267,7 +279,7 @@ impl Free {
             }
             ball = b.ball(x, &ball).ok_or_else(|| {
                 if dbg_on() {
-                    eprintln!("  no ball at edge {} parameter {x} from {ball:?}, edge {:?}", s.e, b.edge(x));
+                    eprintln!("  no ball at edge {} parameter {x} of size {} from {ball:?}, edge {:?}", s.e, b.radius(x), b.edge(x));
                 }
                 "blend: no ball touches both faces of a curved edge"
             })?;
@@ -295,7 +307,7 @@ impl Free {
     /// both sides from the last one before.
     fn fade_at(&mut self, x: f64, last: (f64, Ball)) -> R<Ball> {
         let bad = || "blend: a blend does not run out at the end of its edge".to_string();
-        if !self.fillet || self.taper.is_some() {
+        if !self.fillet || self.taper.is_some() || self.law.is_some() || self.style != Style::Ball {
             return Err(bad());
         }
         let d = 1e-3 * (self.own[1] - self.own[0]);
@@ -347,7 +359,14 @@ impl Free {
         (b.p, b.m)
     }
 
+    fn speed(&self, x: f64) -> f64 {
+        len(self.guide.d1(self.turned(if self.fwd { x } else { -x })).1)
+    }
+
     fn radius(&self, x: f64) -> f64 {
+        if let Some((l, c)) = &self.law {
+            return l.at(c.at(x, &|x| self.speed(x)));
+        }
         self.taper.map_or(self.size, |[r, k]| r + k * (x - self.own[0]))
     }
 
@@ -521,11 +540,50 @@ impl Free {
         if !self.fillet {
             return madd(b.p[0], sub(b.p[1], b.p[0]), f);
         }
+        if self.style != Style::Ball {
+            return shape::point(&self.poles(b), f);
+        }
         let (u, v) = (sub(b.p[0], b.m), sub(b.p[1], b.m));
         let r = b.q;
         let w = unit(sub(v, mul(u, dot(u, v) / (r * r))));
         let (s, c) = (f * dot(v, w).atan2(dot(u, v) / r)).sin_cos();
         madd(madd(b.m, u, c), w, r * s)
+    }
+
+    /// The point of a section as far round from its contacts as f says.
+    fn seen(&self, b: &Ball, f: f64) -> P3 {
+        if let Style::Conic(rho) = self.style { shape::seen(rho, b.m, b.p, f) } else { self.across(b, f) }
+    }
+
+    /// The section's poles from contact to contact.
+    fn poles(&self, b: &Ball) -> Vec<[f64; 4]> {
+        if !self.fillet {
+            return b.p.map(|p| sw::hom(p, 1.0)).to_vec();
+        }
+        let s = add(sub(b.p[0], b.m), sub(b.p[1], b.m));
+        let w = 0.5 * len(s) / b.q;
+        let apex = madd(b.m, s, 0.5 / (w * w));
+        let n = [0, 1].map(|i| self.normal(i, b.uv[i]));
+        let k = if self.style == Style::Smooth {
+            [0, 1].map(|i| shape::bend(&self.s[i], b.uv[i], unit(sub(apex, b.p[i])), n[i], b.q))
+        } else {
+            [0.0; 2]
+        };
+        shape::poles(self.style, b.p, apex, w, n, k)
+    }
+
+    /// The section at an end as a curve, where it is no arc of the ball.
+    pub(super) fn styled(&self, end: usize) -> Option<(Curve, f64, f64)> {
+        if self.style == Style::Ball {
+            return None;
+        }
+        Some(shape::curve(&self.poles(&self.at(self.t[end])?), 0.0, 1.0))
+    }
+
+    /// Points of the section at an end, to compare with the neighbour's.
+    pub(super) fn section_points(&self, end: usize) -> Option<[P3; 3]> {
+        let b = self.at(self.t[end])?;
+        Some([0.25, 0.5, 0.75].map(|f| self.across(&b, f)))
     }
 
     /// Between two parameters every part of the section goes forward, and the edge stays convex.
@@ -613,18 +671,34 @@ impl Free {
     }
 
     /// The blend as a surface, up to the walls at open ends.
-    pub(super) fn sweep(&self, tol: f64, walls: [Option<&dyn Fn(P3) -> f64>; 2]) -> R<Sweep> {
+    /// `walls`: at an open end the faces it runs up to, from the first host face to the second.
+    pub(super) fn sweep(&self, tol: f64, walls: [&[Wall]; 2]) -> R<Sweep> {
         let none = "blend: no ball touches both faces of a curved edge";
         let (mut t, mut lt) = (self.t, [self.t; 2]);
         let mut cut = [None, None];
+        let mut also = [Vec::new(), Vec::new()];
         let range = self.own[1] - self.own[0];
         for (k, wall) in walls.iter().enumerate() {
-            let Some(wall) = wall else { continue };
+            let wall = match wall {
+                [] => continue,
+                [w] => |p: P3| w.on.at(p),
+                _ => {
+                    let (parts, row) = self.over(k, wall, tol)?;
+                    let (lo, hi) = row.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| (a.0.min(x), a.1.max(x)));
+                    let more = 0.05 * (hi - lo);
+                    t[k] = if k == 0 { lo - more } else { hi + more };
+                    (lt[0][k], lt[1][k]) = (row[0], row[row.len() - 1]);
+                    let mut parts = parts.into_iter();
+                    cut[k] = parts.next();
+                    also[k] = parts.collect();
+                    continue;
+                }
+            };
             let h = 1e-6 * range;
             // Short edges go on by up to twice their length: the balls there hold by the faces alone, the
             // edge only says how they are counted.
             let newton = |f: f64, near: f64| {
-                let v = |x: f64| self.at(x).map_or(f64::NAN, |b| wall(self.across(&b, f)));
+                let v = |x: f64| self.at(x).map_or(f64::NAN, |b| wall(self.seen(&b, f)));
                 let mut x = near;
                 for _ in 0..50 {
                     let dx = v(x) * 2.0 * h / (v(x + h) - v(x - h));
@@ -644,7 +718,7 @@ impl Free {
                 if !x.is_nan() || crate::budget::env_on!("BZK_NO_FREE_WALL") {
                     return x;
                 }
-                let v = |x: f64| self.at(x).map(|b| wall(self.across(&b, f)));
+                let v = |x: f64| self.at(x).map(|b| wall(self.seen(&b, f)));
                 root(&v, near, 0.02 * range, range).filter(|&x| v(x).is_some_and(|d| d.abs() < 1e-12 * self.scale.max(1.0))).unwrap_or(f64::NAN)
             };
             const M: usize = 32;
@@ -655,7 +729,7 @@ impl Free {
             if row.iter().any(|x| x.is_nan()) {
                 if dbg_on() {
                     let b = self.at(self.own[k]);
-                    eprintln!("end {k} of {:?} at {:?}: {row:?}; there {:?}", self.own, self.edge(self.own[k]), b.map(|b| [0.0, 0.5, 1.0].map(|f| wall(self.across(&b, f)))));
+                    eprintln!("end {k} of {:?} at {:?}: {row:?}; there {:?}", self.own, self.edge(self.own[k]), b.map(|b| [0.0, 0.5, 1.0].map(|f| wall(self.seen(&b, f)))));
                 }
                 return Err("blend: a blend with a changing section does not reach the end's wall".into());
             }
@@ -668,9 +742,14 @@ impl Free {
             }
             let on = |f: f64| {
                 let x = meet(f, row[((f * M as f64).round().max(0.0) as usize).min(M)]);
-                self.at(x).map_or([f64::NAN; 3], |b| self.across(&b, f))
+                self.at(x).map_or([f64::NAN; 3], |b| self.seen(&b, f))
             };
-            cut[k] = Some(sw::through(&on, tol)?);
+            cut[k] = Some(if (self.law.is_some() || self.style != Style::Ball) && hi - lo < 1e-10 * range {
+                // The section itself.
+                shape::curve(&self.poles(&self.at(0.5 * (lo + hi)).ok_or(none)?), 0.0, 1.0)
+            } else {
+                sw::through(&on, tol)?
+            });
         }
         if (0..2).any(|i| lt[i][1] - lt[i][0] < 1e-3 * range) {
             return Err("blend: the ends of a blend meet".into());
@@ -681,25 +760,38 @@ impl Free {
                 self.advances(a, b)?;
             }
         }
+        if let Some(w) = self.drawn(t, lt, &cut, &also) {
+            return Ok(w);
+        }
         // Round one axis with both faces: no fit.
-        if let (Curve::Circle { ax, .. }, None, None, None, None) = (&self.guide, &self.fade, &self.taper, &self.rim, &self.fan) {
+        if let (Curve::Circle { ax, .. }, None, None, None, None, None) = (&self.guide, &self.fade, &self.taper, &self.rim, &self.fan, &self.law) {
             let ax = if self.fwd { *ax } else { Ax { z: mul(ax.z, -1.0), y: mul(ax.y, -1.0), ..*ax } };
             let at = |x: f64| self.at(x).map(|b| about::At { p: b.p, ball: self.fillet.then_some((b.m, b.q)) });
             if let Some(mut w) = about::sweep(&self.s, &ax, t, lt, &at, self.edge(0.5 * (t[0] + t[1])).0, 10.0 * tol) {
                 w.cut = cut;
+                w.also = also;
+                if self.style != Style::Ball {
+                    // The section at the start, turned.
+                    let b = self.at(t[0]).ok_or(none)?;
+                    let c = shape::curve(&self.poles(&b), 0.0, 1.0).0;
+                    w.surf = Surface::Revolution(Box::new(c), ax.o, ax.z);
+                    let u = 0.5 * (w.t[0] + w.t[1]);
+                    let m = self.at(0.5 * (t[0] + t[1])).ok_or(none)?;
+                    w.rev = dot(w.surf.normal(u, 0.5), sub(w.surf.at(u, 0.5), m.m)) < 0.0;
+                }
                 return Ok(w);
             }
         }
-        let row = |i: usize| move |x: f64| self.at(x).map_or([f64::NAN; 4], |b| sw::hom(b.p[i], 1.0));
-        let (ca, cb) = (row(0), row(1));
-        let cm = |x: f64| {
-            let Some(b) = self.at(x) else { return [f64::NAN; 4] };
-            let s = add(sub(b.p[0], b.m), sub(b.p[1], b.m));
-            let w = 0.5 * len(s) / b.q;
-            sw::hom(madd(b.m, s, 0.5 / (w * w)), w)
+        let count = self.at(0.5 * (t[0] + t[1])).map_or(2, |b| self.poles(&b).len());
+        let kept: RefCell<HashMap<u64, Vec<[f64; 4]>>> = RefCell::new(HashMap::new());
+        let row = |i: usize| {
+            let kept = &kept;
+            move |x: f64| kept.borrow_mut().entry(x.to_bits()).or_insert_with(|| self.at(x).map_or(vec![[f64::NAN; 4]; count], |b| self.poles(&b)))[i]
         };
+        let rows: Vec<_> = (0..count).map(row).collect();
+        let rows: Vec<&dyn Fn(f64) -> [f64; 4]> = rows.iter().map(|r| r as &dyn Fn(f64) -> [f64; 4]).collect();
         let knots: Vec<f64> = self.rim.iter().flat_map(|r| &r.1).map(|&x| if self.fwd { x } else { -x }).collect();
-        let fitted = |tol: f64| if self.fillet { fit(&[&ca, &cm, &cb], t, &knots, tol) } else { fit(&[&ca, &cb], t, &knots, tol) };
+        let fitted = |tol: f64| fit(&rows, t, &knots, tol);
         // Wavy faces and edges (within what their file means by the same place) keep the sections from
         // settling to the last digit: as near as such a model's own edges lie to their faces, then.
         let mut r = fitted(tol);
@@ -714,13 +806,15 @@ impl Free {
             }
         }
         let (p, k) = r?;
-        if self.fillet && p[1].iter().any(|x| !(x[3] > 0.2)) {
+        // Of the ball's arc: the weight is the cosine of half its angle.
+        let sharp = |b: &Ball| 0.5 * dist(sub(b.p[0], b.m), sub(b.m, b.p[1])) / b.q;
+        if self.fillet && (p[1].iter().any(|x| !(x[3] > if self.style == Style::Ball { 0.2 } else { 1e-3 })) || self.style != Style::Ball && self.grid.iter().any(|b| !(sharp(&b.1) > 0.2))) {
             return Err("blend: the faces at a curved edge nearly fold back".into());
         }
         let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 6 } else { 3 }).collect();
         let deg = p.len() - 1;
         let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| p.iter().map(move |q| q[r])).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(5, &k, &mu), Knots::from_mults(deg, &[0.0, 1.0], &[deg + 1, deg + 1]), pw, self.fillet, tol)));
+        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(5, &k, &mu), shape::knots(count), pw, self.fillet && self.style != Style::Smooth, tol)));
         let tm = 0.5 * (t[0] + t[1]);
         let b = self.at(tm).ok_or(none)?;
         let inside = if self.fillet { sub(surf.at(tm, 0.5), b.m) } else { sub(self.edge(tm).0, surf.at(tm, 0.5)) };
@@ -732,7 +826,167 @@ impl Free {
         let lines = [line(&p[0]), line(&p[deg])];
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
         let mid = [self.at(self.t[0]).ok_or(none)?.m, self.at(self.t[1]).ok_or(none)?.m].map(|c| self.fillet.then_some(c));
-        Ok(Sweep { lines, t, lt, cut, surf, rev, ends, mid, off })
+        Ok(Sweep { lines, t, lt, cut, also, surf, rev, ends, mid, off })
+    }
+
+    /// The end over several walls one after another: the curve on each, and places on the run where the
+    /// section's points, from contact to contact, reach the wall in their way.
+    fn over(&self, end: usize, walls: &[Wall], tol: f64) -> R<(Vec<(Curve, f64, f64)>, Vec<f64>)> {
+        const M: usize = 64;
+        let none = "blend: a blend with a changing section does not reach the end's wall";
+        let range = self.own[1] - self.own[0];
+        let h = 1e-6 * range;
+        let meet = |i: usize, f: f64, near: f64| {
+            let v = |x: f64| self.at(x).map_or(f64::NAN, |b| walls[i].on.at(self.seen(&b, f)));
+            let mut x = near;
+            for _ in 0..50 {
+                let dx = v(x) * 2.0 * h / (v(x + h) - v(x - h));
+                if !dx.is_finite() || dx.abs() > range || (x - self.own[end]).abs() > 2.0 * range {
+                    return f64::NAN;
+                }
+                x -= dx.clamp(-0.25 * range, 0.25 * range);
+                if dx.abs() < 1e-14 * (range + x.abs()) {
+                    break;
+                }
+            }
+            if v(x).abs() < 1e-12 * self.scale.max(1.0) { x } else { f64::NAN }
+        };
+        // Along each wall from the side it lies on; it need not be met all the way.
+        let n = walls.len();
+        let rows: Vec<Vec<f64>> = (0..n).map(|i| {
+            let mut r = vec![f64::NAN; M + 1];
+            let mut near = self.own[end];
+            for j in 0..=M {
+                let j = if 2 * i < n { j } else { M - j };
+                r[j] = meet(i, j as f64 / M as f64, near);
+                near = if r[j].is_nan() { self.own[end] } else { r[j] };
+            }
+            r
+        }).collect();
+        if dbg_on() {
+            rows.iter().for_each(|r| eprintln!("  end {end} over walls: {:?}", r.iter().step_by(4).collect::<Vec<_>>()));
+        }
+        // Where the edge to the next wall is passed, once. (The walls may be tangent to each other there.)
+        let least = self.at(self.own[end]).map_or(1e-3, |b| (1e3 * tol / dist(b.p[0], b.p[1])).min(1e-3));
+        let mut at = vec![0.0];
+        for i in 0..n - 1 {
+            let c = walls[i].next.as_ref().ok_or(none)?;
+            let hint = std::cell::Cell::new(None);
+            let side = |f: f64, x: f64| {
+                let Some(b) = self.at(x) else { return f64::NAN };
+                let p = self.seen(&b, f);
+                let t = c.project(p, hint.get());
+                hint.set(Some(t));
+                let (q, d) = c.d1(t);
+                let e = 1e-4 * self.size;
+                let g = [0, 1, 2].map(|k| {
+                    let mut w = [0.0; 3];
+                    w[k] = e;
+                    walls[i].on.at(add(q, w)) - walls[i].on.at(sub(q, w))
+                });
+                dot(sub(p, q), unit(cross(g, d)))
+            };
+            let gap: Vec<f64> = (0..=M).map(|j| side(j as f64 / M as f64, rows[i][j])).collect();
+            let turns: Vec<usize> = (0..M).filter(|&j| (j + 1) as f64 > at[i] * M as f64 && gap[j] * gap[j + 1] <= 0.0).collect();
+            let &[j] = &turns[..] else {
+                if dbg_on() {
+                    eprintln!("  the edge to the next wall is passed at {turns:?}: {gap:?}");
+                }
+                return Err(none.into());
+            };
+            let (mut lo, mut hi) = (j as f64 / M as f64, (j + 1) as f64 / M as f64);
+            let mut x = rows[i][j];
+            for _ in 0..60 {
+                let m = 0.5 * (lo + hi);
+                x = meet(i, m, x);
+                let g = side(m, x);
+                if g.is_nan() {
+                    return Err(none.into());
+                }
+                if (g > 0.0) == (gap[j] > 0.0) { lo = m } else { hi = m }
+            }
+            // Not a piece too short to be an edge.
+            if !(lo > at[i] + least && lo < 1.0 - least) {
+                if dbg_on() {
+                    eprintln!("  wall {i} from {} to {lo}", at[i]);
+                }
+                return Err("blend: the blend ends at a wall's corner".into());
+            }
+            at.push(lo);
+        }
+        at.push(1.0);
+        let (mut out, mut all) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let (a, b) = (at[i], at[i + 1]);
+            let near = |f: f64| rows[i][((f * M as f64).round().max(0.0) as usize).min(M)];
+            let on = |x: f64| {
+                let f = a + (b - a) * x;
+                self.at(meet(i, f, near(f))).map_or([f64::NAN; 3], |c| self.seen(&c, f))
+            };
+            all.push(meet(i, a, near(a)));
+            all.extend((0..=M).filter(|&j| j as f64 > a * M as f64 && (j as f64) < b * M as f64).map(|j| rows[i][j]));
+            all.push(meet(i, b, near(b)));
+            out.push(sw::through(&on, tol)?);
+        }
+        if all.iter().any(|x| x.is_nan()) {
+            return Err(none.into());
+        }
+        Ok((out, all))
+    }
+
+    /// Along a straight edge between flat faces all sections are alike, and their points run as the size does:
+    /// a surface without a fit, and flat for a chamfer whose size changes evenly.
+    fn drawn(&self, t: [f64; 2], lt: [[f64; 2]; 2], cut: &[Option<(Curve, f64, f64)>; 2], also: &[Vec<(Curve, f64, f64)>; 2]) -> Option<Sweep> {
+        let ((law, _), Curve::Line { .. }) = (self.law.as_ref()?, &self.guide) else { return None };
+        if self.fan.is_some() || self.s.iter().any(|s| !matches!(s, Surface::Plane(_))) {
+            return None;
+        }
+        let x0 = self.own[0];
+        let (o, d) = self.edge(x0);
+        let (b, r0) = (self.at(x0)?, self.radius(x0));
+        // Per size: where the poles lie from the edge.
+        let w: Vec<(P3, f64)> = self.poles(&b).iter().map(|p| (mul(sub([p[0] / p[3], p[1] / p[3], p[2] / p[3]], o), 1.0 / r0), p[3])).collect();
+        let c = law.moved();
+        let r = |l: f64| c[0] + l * (c[1] + l * (c[2] + l * c[3]));
+        let even = c[2..] == [0.0; 2];
+        // Both contacts run equally fast; where they are straight their length is the parameter.
+        let g = if even { (1.0 + c[1] * c[1] * dot(w[0].0, w[0].0)).sqrt() } else { 1.0 };
+        let [a, z] = t.map(|t| t - x0);
+        let deg = if even { 1 } else { 3 };
+        // Bernstein coefficients over the part: from the values and slopes at its ends.
+        let along = |v: P3| -> Vec<P3> {
+            let at = |l: f64| madd(madd(o, d, l), v, r(l));
+            let go = |l: f64| madd(d, v, c[1] + l * (2.0 * c[2] + 3.0 * l * c[3]));
+            let h = (z - a) / 3.0;
+            if even { vec![at(a), at(z)] } else { vec![at(a), madd(at(a), go(a), h), madd(at(z), go(z), -h), at(z)] }
+        };
+        let n = w.len();
+        let rows: Vec<Vec<P3>> = w.iter().map(|w| along(w.0)).collect();
+        let k = Knots::from_mults(deg, &[t[0] * g, t[1] * g], &[deg + 1; 2]);
+        let lines = [0, n - 1].map(|j| {
+            if even {
+                let u = unit(sub(rows[j][1], rows[j][0]));
+                Curve::Line { p: madd(rows[j][0], u, -t[0] * g), d: u }
+            } else {
+                Curve::Nurbs(Box::new(Nurbs::new(deg, &rows[j], None, &[t[0], t[1]], &[deg + 1; 2])))
+            }
+        });
+        let tm = 0.5 * (t[0] + t[1]);
+        let mid = self.at(tm)?;
+        let (surf, p) = if !self.fillet && even {
+            let x = unit(sub(rows[1][0], rows[0][0]));
+            let z = unit(cross(x, sub(rows[0][1], rows[0][0])));
+            (Surface::Plane(Ax { o: rows[0][0], z, x, y: cross(z, x) }), [0.0; 2])
+        } else {
+            let pw: Vec<[f64; 4]> = (0..=deg).flat_map(|i| rows.iter().zip(&w).map(move |(r, w)| sw::hom(r[i], w.1))).collect();
+            let conic = self.fillet && self.style != Style::Smooth;
+            (Surface::Nurbs(Box::new(NurbsS::new(k, shape::knots(n), pw, conic, 0.0))), [tm * g, 0.5])
+        };
+        let inside = if self.fillet { sub(surf.at(p[0], p[1]), mid.m) } else { sub(self.edge(tm).0, self.across(&mid, 0.5)) };
+        let rev = dot(surf.normal(p[0], p[1]), inside) < 0.0;
+        let ends = [0, 1].map(|k| [0, 1].map(|i| lines[i].at(lt[i][k] * g)));
+        let mid = [self.at(self.t[0])?.m, self.at(self.t[1])?.m].map(|c| self.fillet.then_some(c));
+        Some(Sweep { lines, t: t.map(|t| t * g), lt: lt.map(|l| l.map(|x| x * g)), cut: cut.clone(), also: also.clone(), surf, rev, ends, mid, off: 0.0 })
     }
 
     /// How far the contacts lie from the edge at most.
@@ -747,7 +1001,7 @@ impl Free {
     /// The same blend, going on beyond ends of its edge by the lengths `on`.
     pub(super) fn longer(&self, on: [Option<f64>; 2]) -> R<Free> {
         let bad = "blend: a blend does not go on beyond its edge";
-        if self.fade.is_some() || self.taper.is_some() || (0..2).any(|k| on[k].is_some() && self.t[k] != self.own[k]) {
+        if self.fade.is_some() || self.taper.is_some() || self.law.is_some() || (0..2).any(|k| on[k].is_some() && self.t[k] != self.own[k]) {
             return Err(bad.into());
         }
         let said = |w: &str| {
@@ -849,6 +1103,29 @@ impl Free {
         sw::through(&|x| self.rim_at(t[0] + (t[1] - t[0]) * x).unwrap_or([f64::NAN; 3]), tol)
     }
 
+    /// How far a point of face i, near an end, lies from the contact line there, and whether between that
+    /// line and the edge.
+    pub(super) fn covers(&self, end: usize, i: usize, p: P3) -> Option<(f64, bool)> {
+        let range = self.own[1] - self.own[0];
+        let far = |x: f64| self.at(x).map_or(f64::INFINITY, |b| dist(b.p[i], p));
+        const M: usize = 64;
+        // On the run and as far beyond as the blend may go on.
+        let reach = 2.0 * self.size / len(self.guide.d1(self.turned(if self.fwd { self.own[end] } else { -self.own[end] })).1);
+        let (a, b) = if end == 0 { (self.own[0] - reach, self.own[0] + reach.min(range)) } else { (self.own[1] - reach.min(range), self.own[1] + reach) };
+        let h = (b - a) / M as f64;
+        let k = (0..=M).min_by(|&j, &k| far(a + h * j as f64).total_cmp(&far(a + h * k as f64)))?;
+        let (mut lo, mut hi) = (a + h * (k as f64 - 1.0), a + h * (k as f64 + 1.0));
+        for _ in 0..80 {
+            let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if far(x) < far(y) { hi = y } else { lo = x }
+        }
+        let x = 0.5 * (lo + hi);
+        let (b, o) = (self.at(x)?, self.edge(x).0);
+        let w = sub(b.p[i], o);
+        // Nor one far off, where a side edge leads round to the other side.
+        Some((dist(b.p[i], p), dot(sub(p, o), w) < dot(w, w) && dist(p, o) < 1.5 * len(w)))
+    }
+
     /// Whether p may lie in the corner taken away: between the faces and the blend.
     pub(super) fn holds(&self, p: P3) -> bool {
         let n = self.grid.len();
@@ -881,8 +1158,20 @@ impl Free {
         let o = self.corner(x, &b);
         let mid = mul(add(b.p[0], b.p[1]), 0.5);
         let past = dot(sub(p, mid), unit(sub(o, mid))) < -m;
-        !(apart || past || (self.fillet && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
+        // Seen from the corner nothing of it lies beyond a contact. Between faces that hardly turn the rest here
+        // does not tell (off: BZK_NO_BLEND_BEYOND_CONTACT).
+        let beyond = b.p.iter().any(|&c| {
+            let w = sub(c, o);
+            dot(sub(p, c), w) > 1e-6 * dot(w, w)
+        }) && !crate::budget::env_on!("BZK_NO_BLEND_BEYOND_CONTACT");
+        !(apart || past || beyond || (self.fillet && self.style == Style::Ball && dist(p, b.c) < self.radius(x) - m) || dist(p, o) > 2.0 * dist(b.p[0], o).max(dist(b.p[1], o)))
     }
+}
+
+/// A face at the end of a run, and its edge with the next one there.
+pub(super) struct Wall {
+    pub(super) on: Level,
+    pub(super) next: Option<Curve>,
 }
 
 /// Where two surfaces meet in the plane through o across d, near o.
@@ -1181,7 +1470,7 @@ impl Ctx {
             if run[k].free.is_none() {
                 continue;
             }
-            let mut walls: [Option<Box<dyn Fn(P3) -> f64>>; 2] = [None, None];
+            let mut walls = [Vec::new(), Vec::new()];
             for end in 0..2 {
                 if closed || [k == 0, k + 1 == n][end] == false || run[k].fade == Some(end) {
                     continue;
@@ -1189,10 +1478,9 @@ impl Ctx {
                 if self.corners.iter().any(|c| run[k].v.contains(&c.v)) {
                     return Err("blend: a corner at a curved edge".into());
                 }
-                let l = Level::new(&self.g.faces[self.end_wall(&run[k], end)?.0].surf, 4.0 * self.size);
-                walls[end] = Some(Box::new(move |p| l.at(p)));
+                walls[end] = self.fan(&run[k], end)?.walls(&self.g, self.size);
             }
-            let w = run[k].free.as_ref().unwrap().sweep(0.1 * self.tol, [walls[0].as_deref(), walls[1].as_deref()])?;
+            let w = run[k].free.as_ref().unwrap().sweep(0.1 * self.tol, [&walls[0], &walls[1]])?;
             run[k].sweep = Some(Box::new(w));
         }
         Ok(run)

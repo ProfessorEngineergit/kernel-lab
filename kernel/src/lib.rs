@@ -43,6 +43,8 @@ mod gshell_ribbon;
 mod gshell_sheet;
 mod gshell_split;
 mod gseam;
+mod gtrue;
+mod gpole;
 pub mod gsplit;
 mod gsplit_zero;
 pub mod gxsect;
