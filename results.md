@@ -5977,3 +5977,29 @@ One edit of each kind per file, 1095 in all; valid results (ours / OCCT / OCCT a
 flattering: rerun with the volumes measured, 20 of its 25 pushes and 9 of its 17 bores leave a body of no volume at
 all (or none within the time), and removals often hand the body back unchanged. Real misses are about 3 pushes, 5 bores and
 20 blends. State before the entries above.
+
+### 2026-12-25: Flat faces moved past the solid's arrangement (`gedit/cells.rs`)
+
+Moving a face used to need the same edges and corners afterwards as before; a corner where more than
+three faces meet, an edge that shrinks away or a neighbour that comes in were refused ("a corner comes
+apart", "an edge turns round", "wires of a face would meet").
+- **Idea, kept:** the space between the old and the new plane is divided by the surfaces of the face's
+  neighbours, continued. The cells that stand on the face are put on (or cut off, on the other side), and
+  faces that go on in one surface are joined. It also takes tilted faces (drafts, faces put onto another
+  plane), with space on both sides. Switched off by `BZK_NO_CELLS`.
+- **Refused on purpose:** a neighbour that goes over smoothly into the face (there is no saying where the
+  space ends), a wall of that space that does not start at an edge of the face, a face that would vanish
+  or stay behind in part, free-form walls.
+- **Measured** on user-like edits of 200 foreign files, those refused before (91 pushes and drafts): 40
+  solved instead of 21, every one valid. There is no reference for them (OCCT mostly returns an empty
+  body), so the change of volume was checked at 1, 1/2, 1/4 and 1/50 of the step: it runs smoothly into
+  area times step for 18 of the 19; at the last one (1437) the face closes a gap 80 % on the way, and the
+  slope changes there as it should. Exact volumes in `tests/edit_cells.rs`.
+- Face-edit regression of the state before (four development sets, 1071 cases): nothing lost, 4 more solved.
+
+### 2026-12-25: What OCCT does with removals we refuse
+
+Of 48 single-face removals on those files that we refuse and OCCT reports as done, OCCT hands back the
+solid **unchanged** in 35, and in 2 the volume is absurd. About ten are real gaps of ours, most of them one
+piece out of a cluster of small rounds. Counting "OCCT solves it" without looking at the volume is
+misleading for this operation.

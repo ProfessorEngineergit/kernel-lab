@@ -6,6 +6,16 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-25
+- Blends meet in a corner of any three faces, also beside curved walls (`gfillet_chain/meet.rs`, `about.rs`); faces are moved with their rounds made
+  again (`gunround.rs`); flat faces move past the solid's arrangement (`gedit/cells.rs`); freeform touches in booleans.
+- Regressions of these against the last clean run: blends (four sets) and face edits (four sets), nothing lost. Two cases of model 1486 count as wrong
+  because of how its reference is read (results.md).
+- User-like edits on 200 foreign files, bzk / OCCT: shell 65/42, draft 82/51, push 89/83, bore 82/76, chamfer 95/80, fillet 212/193, removal 68/109. OCCT's
+  pushes are mostly empty bodies and most of its extra removals the unchanged solid (results.md). Scripts are not in the repository.
+- **Running:** the same on 200 more files; face-edit regression of 2ef85ea; the import of the remaining foreign files (branch wt/imp8, not merged).
+- **Next:** merge the import, whole unit suite, optimised build over all sets, holdout, Bezier's suite, clean timings, `BENCHMARKS.md`.
+
 ### 2026-12-24, night
 - STEP files of other systems: of 8383 public files in none of the sets 97.7 % import sound (92.9 % before); 189 are left, 29 of them without a solid (results.md).
 - Volumes that the file itself does not settle are marked in the results (`openReference`), and count as failed as before.
