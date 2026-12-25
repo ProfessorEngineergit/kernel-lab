@@ -696,6 +696,18 @@ fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     bzk::gcreate::loft_with(&secs, &LoftOptions { ruled, start: as_end(0), end: as_end(1), guides, keep_shape, centre, closed }).map(Shape::G).map_err(Fail::Unsupported)
 }
 
+/// `round`, `curvature`, `conic rho` or `chamfer`.
+fn blend_section(t: &mut Tok) -> Result<bzk::gfillet::Section, Fail> {
+    use bzk::gfillet::Section;
+    Ok(match t.word()? {
+        "round" => Section::Round,
+        "curvature" => Section::Curvature,
+        "conic" => Section::Conic(t.num()?),
+        "chamfer" => Section::Chamfer,
+        x => return Err(Fail::Error(format!("unknown section {x}"))),
+    })
+}
+
 /// The steps over prisms, solids of revolution, planar solids and general B-reps.
 fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let mut t = Tok { it: line.split_whitespace() };
@@ -911,18 +923,19 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             bzk::gfillet::blend_linear(&g, &edges).map(Shape::G).map_err(Fail::Unsupported)
         }
+        "filletFaces" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fillet between faces".into()))?;
+            let section = blend_section(&mut t)?;
+            let size = t.num()?;
+            let f = bzk::gshell::pick_faces(&g, &[t.p3()?, t.p3()?]).map_err(Fail::Unsupported)?;
+            bzk::gfillet::blend_faces(&g, f[0], f[1], size, section).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "filletWith" => {
             let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("fillet with options".into()))?;
             let mut blends = Vec::new();
             for _ in 0..t.int()? {
-                use bzk::gfillet::{RunBlend, Section, Size};
-                let section = match t.word()? {
-                    "round" => Section::Round,
-                    "curvature" => Section::Curvature,
-                    "conic" => Section::Conic(t.num()?),
-                    "chamfer" => Section::Chamfer,
-                    x => return Err(Fail::Error(format!("unknown section {x}"))),
-                };
+                use bzk::gfillet::{RunBlend, Size};
+                let section = blend_section(&mut t)?;
                 let kind = t.word()?;
                 let size = if kind == "constant" {
                     Size::Constant(t.num()?)

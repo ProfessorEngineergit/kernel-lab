@@ -9,6 +9,9 @@
 //! to the edge). A chamfer is the same with the plane through L1 and L2 and a straight cut in G.
 //! Blended edges must not share a vertex. Anything else is refused.
 
+mod faces;
+pub use faces::blend_faces;
+
 use crate::gbool::{local2, Use};
 use crate::gbrep::*;
 use crate::geom::*;
