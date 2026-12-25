@@ -437,3 +437,41 @@ fn kinks(s: &NurbsS, d: f64, tol: f64) -> [Vec<f64>; 2] {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cubic in the xz plane of two pieces, whose bend jumps where they meet; it starts on the axis,
+    /// or a hair beyond it.
+    fn section(x0: f64) -> Curve {
+        let p = [[x0, 0., 0.], [1.0, 0., 0.], [2.0, 0., 0.3], [3.0, 0., 0.9], [4.0, 0., 1.5], [5.0, 0., 1.5], [6.0, 0., 0.0]];
+        Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])))
+    }
+
+    #[test]
+    fn a_section_whose_bend_jumps_and_that_starts_on_the_axis() {
+        for x0 in [0.0, -1e-8, 1e-8] {
+            let base = Surface::Revolution(Box::new(section(x0)), [0.; 3], [0., 0., 1.]);
+            for d in [0.5, -0.5] {
+                let out = surface(base.clone(), d).unwrap();
+                for i in 1..400 {
+                    let v = 2.0 * i as f64 / 400.0;
+                    let (p, su, sv) = base.d1(0.7, v);
+                    let e = dist(out.at(0.7, v), madd(p, unit(cross(su, sv)), d));
+                    assert!(e < 1e-7, "x0 {x0} d {d}: {e} at {v}");
+                }
+                let Surface::Revolution(c, ..) = &out else { panic!() };
+                let Curve::Nurbs(n) = &**c else { panic!() };
+                assert!(n.pw.len() < 2000, "{} poles", n.pw.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_with_a_corner_has_no_offset() {
+        let p = [[1., 0., 0.], [2., 0., 0.], [3., 0., 0.], [4., 0., 0.], [4., 0., 1.], [4., 0., 2.], [4., 0., 3.]];
+        let c = Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])));
+        assert!(surface(Surface::Revolution(Box::new(c), [0.; 3], [0., 0., 1.]), 0.1).is_err());
+    }
+}

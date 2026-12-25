@@ -28,7 +28,8 @@ impl Axis {
             return Err("STEP: inconsistent spline knots".into());
         }
         let values = values.iter().map(Imp::num).collect::<R<Vec<f64>>>()?;
-        let rounding = 1e-10 * (values[values.len() - 1] - values[0]).abs();
+        // (Knots that differ by no more than this were one value before they were written.)
+        let rounding = (1e-10 * (values[values.len() - 1] - values[0]).abs()).max(1e-20);
         let mut knots: Vec<f64> = Vec::with_capacity(values.len());
         let mut mults: Vec<usize> = Vec::with_capacity(counts.len());
         let mut remaining = poles + degree + 1;
@@ -69,6 +70,14 @@ impl Axis {
     /// The items, one per pole, without those of pieces without length.
     pub fn kept<T: Clone>(&self, items: &[T]) -> Vec<T> {
         items.iter().enumerate().filter(|(i, _)| !self.out.contains(i)).map(|x| x.1.clone()).collect()
+    }
+
+    /// One Bezier piece on [0, long], if its poles are as many as that takes and it is not a point.
+    pub fn bezier(degree: &Val, poles: usize, long: f64) -> Option<Self> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let d = Imp::num(degree).ok()? as usize;
+        let on = *ON.get_or_init(|| std::env::var_os("BZK_NO_BEZIER_KNOTS").is_none());
+        (on && poles == d + 1 && long > 1e-7).then(|| Self { degree: d, knots: vec![0.0, long], mults: vec![d + 1; 2], out: Vec::new() })
     }
 
     /// The knots of a spline given only by the way they are spaced.

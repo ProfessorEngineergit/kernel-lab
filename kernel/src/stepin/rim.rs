@@ -554,4 +554,33 @@ mod tests {
         let (pc, _) = fit(&c, 0., 6., &s, 1e-7, None);
         assert!(matches!(pc, PCurve::Spline { .. }));
     }
+
+    // An edge that sways about the end of its surface, by less than the files allow and more often
+    // than a projection can follow.
+    #[test]
+    fn an_edge_that_sways_about_the_end_runs_on_it() {
+        let grid = |x: f64, y: f64| [x, y, 0.02 * x * x + 0.05 * y, 1.0];
+        let k = [0.0, 10.0 / 3.0, 20.0 / 3.0, 10.0];
+        let pw = k.iter().flat_map(|&x| k.map(|y| grid(x, y))).collect();
+        let ks = || Knots::from_mults(3, &[0., 1.], &[4, 4]);
+        let s = Surface::Nurbs(Box::new(NurbsS::new(ks(), ks(), pw, false, 1e-7)));
+        let points: Vec<P3> = (0..=120).map(|i| {
+            let u = i as f64 / 120.0;
+            let (p, _, sv) = s.d1(u, 1.0);
+            madd(p, unit(sv), if i % 2 == 0 { 1e-4 } else { -1e-4 })
+        }).collect();
+        let n = points.len();
+        let mut m = vec![1; n - 2];
+        (m[0], m[n - 3]) = (4, 4);
+        let knots: Vec<f64> = (0..n - 2).map(|i| i as f64).collect();
+        let c = Curve::Nurbs(Box::new(Nurbs::new(3, &points, None, &knots, &m)));
+        let end = (n - 3) as f64;
+        let (pc, dev) = loosely(&c, 0.0, end, &s, 1e-7, None).unwrap();
+        assert!(dev < 1.1e-4, "{dev}");
+        for i in 0..=1000 {
+            let t = end * i as f64 / 1000.0;
+            let [u, v] = pc.at(t);
+            assert!((v - 1.0).abs() < 1e-12 && dist(s.at(u, v), c.at(t)) <= dev, "{u} {v} at {t}: {}", dist(s.at(u, v), c.at(t)));
+        }
+    }
 }

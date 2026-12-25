@@ -57,6 +57,8 @@ struct Imp<'a> {
     seam: Option<(usize, f64)>,
     /// Points the curve or surface being read must reach: an unbounded conic is cut to them.
     near: Vec<P3>,
+    /// Reading the curve of an edge whose vertices lie apart, though its knots are one value.
+    one_knot: bool,
     /// Edges of polygons, by their ends.
     sides: FxMap<(usize, usize), usize>,
     /// Vertices of polygons, by their place.
@@ -89,7 +91,7 @@ impl<'a> Imp<'a> {
             f, len, ang, tol, healed: false, own: false, gaps: false, joined: false, wide: false, seam: None, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
             pcs: FxMap::default(), vuv: FxMap::default(),
-            near: Vec::new(), sides: FxMap::default(), corners: FxMap::default(),
+            near: Vec::new(), one_knot: false, sides: FxMap::default(), corners: FxMap::default(),
         }
     }
     fn ent(&self, r: &Val) -> R<&'a Ent> {
@@ -172,7 +174,16 @@ impl<'a> Imp<'a> {
         let axis = match kind {
             None => {
                 let [mults, knots, ..] = rest else { return Err("STEP: incomplete curve knots".into()) };
-                spline::Axis::read(deg, mults, knots, points.len())?
+                match spline::Axis::read(deg, mults, knots, points.len()) {
+                    // Knots written as one value, under an edge between two places: a single Bezier
+                    // piece has its shape all the same.
+                    Err(x) if x == spline::NO_LENGTH && self.one_knot => {
+                        let q = points.iter().map(|p| self.point(p)).collect::<R<Vec<_>>>()?;
+                        let long: f64 = q.windows(2).map(|w| dist(w[0], w[1])).sum();
+                        spline::Axis::bezier(deg, q.len(), long).ok_or(x)?
+                    }
+                    x => x?,
+                }
             }
             Some(k) => spline::Axis::spaced(deg, k, points.len())?,
         };
@@ -442,6 +453,12 @@ impl<'a> Imp<'a> {
                 self.join_vertices(va, vb);
                 self.edges.insert(id, (usize::MAX, true));
                 return Ok((usize::MAX, true));
+            }
+            Err(x) if x == spline::NO_LENGTH => {
+                self.one_knot = true;
+                let c = self.oriented_curve(&a[3]);
+                self.one_knot = false;
+                c?
             }
             // So does one shorter than a vertex is sure.
             Ok((c, _)) if dist(self.near[0], self.near[1]) <= 1e-7 && empty_on() && match &c {
