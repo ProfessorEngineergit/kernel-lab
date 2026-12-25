@@ -6482,4 +6482,14 @@ patch at the corner is no exact envelope of the ball there. Which of the two is 
   boundary now looks closer towards the ends before it refuses (off: BZK_NO_GRADED_CHECK), but the case is
   still refused. Shells of a body of several solids are made solid by solid; the five cases found get past the
   old refusal and are refused for other reasons (too thick, mostly).
+- The flush bores are solved now: where two boundaries of a flat face touch in a vertex at no angle, the vertex
+  takes in the stretch over which they are the same to 1e-7 (up to 1e-4 long). 34 bores, bosses and pockets flush
+  with walls: all solved, OCCT's volumes (three were refused before).
+- Shells round a pocket with sharp corners and a rounded floor (an everyday part, OCCT solves it) were refused:
+  the nearest point of an ellipse was searched by a step that runs apart where the point is farther off than the
+  curve is round there. Now found by bisection in its quarter then. 240 systematic shells: all that OCCT solves,
+  68 more; the rest refused by both, nearly all because the opened face leaves a part floating.
+- 409 unit tests pass (`tests/histories/flush.txt`: 14 of these).
+- Left: a round exactly as large as the wall at the rim of an opening with rounded corners (a knife edge, OCCT
+  refuses it too), and about 35 steps deep in random histories that OCCT gave up long before.
 

@@ -36,6 +36,12 @@ fn blends_at_ribs_and_blades_keep_their_volumes() {
     keep(include_str!("histories/ribs.txt"), 32);
 }
 
+/// Bores and bosses that only just touch a wall, and hollows round pockets with a rounded floor.
+#[test]
+fn flush_bores_and_hollowed_pockets_keep_their_volumes() {
+    keep(include_str!("histories/flush.txt"), 14);
+}
+
 fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert!(cases.len() >= least);

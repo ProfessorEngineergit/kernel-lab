@@ -13,11 +13,10 @@ our kernel and stay good. Cases and checks are not changed until then. Wait with
 file says here: **ready to measure: not yet**; fetch and run `setup` again first. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
-### 2026-12-25, late
-- Rounds and chamfers larger than the rounded corners they go over, with leaning walls too; such rounds come off again and
-  such housings are hollowed (tests `blend_lean.rs`, `shell_again.rs`). Fillets and chamfers of the four sets were unchanged
-  before the last three changes (removal, shell, clearance test). **To do before anything else:** the same comparison again,
-  with shells and face edits, then the whole unit suite; the affected test files pass.
+### 2026-12-26: final checks
+- 409 unit tests pass. Flush bores and hollowed pockets with rounded floors are solved. No more search for new special
+  cases; what is left are checks: full comparison of 7293 cases against f0c1a9b, Bezier's suite and browser suite,
+  WebAssembly, unseen models, then "ready to measure".
 
 ### 2026-12-25, evening
 Blade roots and ribs done: see the end of results.md (531 + 674 + 788 cases and 397 unit tests clean). Next: full
