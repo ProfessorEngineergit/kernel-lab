@@ -82,7 +82,7 @@ is no such file.
   ball of constant size is larger than an arc's radius, where that integral counts twice (the same as `blend` gives
   there). The other 146 are open runs whose ends lie at slanted walls, where the integral does not hold either: these were only
   checked for validity. For such ends the test `ends_at_slanted_walls` integrates the cut sections: 48 cases within 1e-3,
-  mostly 1e-5.
+  mostly 3e-5.
 - Refused are sizes above the bend of an edge, looked at one by one for the first seeds only.
 
 ## A loss found late

@@ -515,9 +515,8 @@ fn ends_at_slanted_walls() {
                 };
                 let v = if fill { props(&g).unwrap().volume } else { v };
                 let h = blend_with(&g, &[RunBlend { edges: vec![edge_at(&g, [15., 0., 12.])], size, section }]).unwrap();
-                // What lies in each section between the walls. Under a block the round fills outside the edge, where
-                // the walls go on: there it ends square to nothing but the block, and the sections stop
-                // at the walls' planes.
+                // What lies in each section between the walls. Under a block the round fills outside the edge, as far
+                // as the walls' planes.
                 let s = if fill { -1. } else { 1. };
                 let (x0, x1, n, m) = (-4., 34., 1900, 400);
                 let mut want = 0.;
