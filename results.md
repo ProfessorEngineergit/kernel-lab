@@ -6415,3 +6415,20 @@ Kept. The volume was right before, so only the validity check could see it: the 
 
 Bezier's own suite with this day's kernel: 1912 of 1912, the adapter's tests 129 of 129.
 
+### 2026-12-25: small corners under a leaning wall, smooth walls under a leaning top
+
+60 new random histories (seeds 92, 93). Of all steps where the kernels differ or only OCCT made something, two were gaps
+of ours:
+- An extrusion with leaning walls was refused when a small round or a cut corner shrinks to nothing on the way. Such a
+  corner ends in a tip now and is sharp above it (`gcreate/vanish.rs`; off: BZK_NO_TAPER_CLOSING). Volumes against the closed
+  form to 1e-12. OCCT gives an invalid body in 5 of 7 such cases and refuses one.
+- A pocket with rounded corners in a leaning top could not be pushed wider: where two walls run smoothly into each other
+  their surfaces do not fix the corner on the top (off: BZK_NO_EDIT_SMOOTH_CORNER). Same volume as OCCT to 1e-10.
+The others: OCCT takes material away for a round at a hollow edge (93.10.8), reads the leg of a chamfer over a round as a
+straight distance (92.8.1; we cut along the wall as if it went on), drops an open hole when its wall is pushed (92.9.7), and
+makes two closed ring-shaped hollows instead of a wall (93.0.2). Refusing 93.0.2 and the removal 92.8.7 stays.
+
+Bezier says now by how many degrees walls can lean when the angle asked for does not go.
+
+The full comparison of f0c1a9b with c30b09b: 0 of 7293 cases changed. Edit regression with `unfolded`: 1031 offset and
+draft cases, one more solved (4106 offset-in), none lost.

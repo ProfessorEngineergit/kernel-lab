@@ -165,8 +165,32 @@ pub fn taper(p: &Profile, d: f64, angle: f64) -> Result<GBrep, String> {
     }
     let o = Outline::new(p)?;
     let o = if d < 0.0 { o.flipped() } else { o };
-    let (z, h, tan) = (o.ax.z, d.abs(), angle.tan());
-    let s = h * tan;
+    let (h, s) = (d.abs(), d.abs() * angle.tan());
+    // Corners that close on the way, one after another as they do, and the outlines with them.
+    let mut closing = Vec::new();
+    let mut sharp = o;
+    while let Some(c) = super::vanish::first(&sharp, s).filter(|_| !crate::budget::env_on!("BZK_NO_TAPER_CLOSING")) {
+        // One that closes just at the end leaves no height for what is above it.
+        if (s - c.at).abs() * h / s.abs() < 100.0 * TOL {
+            return Err(GONE.into());
+        }
+        let next = c.sharp(&sharp);
+        closing.push((c, std::mem::replace(&mut sharp, next)));
+    }
+    let (mut g, mut volume) = lifted(&sharp, h, s)?;
+    if closing.is_empty() {
+        return Ok(g);
+    }
+    for (c, o) in closing.iter().rev() {
+        c.put(&mut g, o, h, s)?;
+        volume += c.volume(o, h, s);
+    }
+    finish(g, Expect { volume: Some(volume), apart: false, off: OFF })
+}
+
+/// An outline lifted by h while its pieces move to their left by s, and the volume.
+fn lifted(o: &Outline, h: f64, s: f64) -> R<(GBrep, f64)> {
+    let z = o.ax.z;
     let mut corners = Vec::new();
     for l in o.loops() {
         let n = l.len();
@@ -241,7 +265,7 @@ pub fn taper(p: &Profile, d: f64, angle: f64) -> Result<GBrep, String> {
     let start = Ax { o: o.ax.o, z: mul(z, -1.0), x: o.ax.x, y: mul(o.ax.y, -1.0) };
     let m = Motion { pt: &|p| add(p, up), dir: &|d| d };
     let g = assemble(&shapes, Some([start, o.ax.moved(&m)]))?;
-    finish(g, Expect { volume: Some(volume), apart: false, off: OFF })
+    Ok((finish(g, Expect { volume: Some(volume), apart: false, off: OFF })?, volume))
 }
 
 /// Twice the area between the parallel of a piece and the point o, halved: its part of a section.

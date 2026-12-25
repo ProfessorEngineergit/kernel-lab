@@ -69,6 +69,7 @@ const OPS = {
   count: 0,
   extrude: 1,
   taper: 51,
+  taperFits: 69,
   boolean: 2,
   translate: 3,
   tessellate: 4,
@@ -255,14 +256,21 @@ class Bzk {
     }
   }
 
-  extrude(profile: Profile, distance: number, taper?: number) {
-    return this.#try('open-profile', 'This sketch could not be turned into a solid.', () => {
-      if (taper !== undefined && taper !== 0) {
-        const args = [...encodeProfile(profile, distance), taper];
-        return shape(this.#call(OPS.taper, args)[0] as number);
-      }
-      return shape(this.#call(OPS.extrude, encodeProfile(profile, distance))[0] as number);
-    });
+  async extrude(profile: Profile, distance: number, taper = 0) {
+    const run = (op: number, ...more: number[]) =>
+      this.#try('open-profile', 'This sketch could not be turned into a solid.', () =>
+        shape(this.#call(op, [...encodeProfile(profile, distance), ...more])[0] as number),
+      );
+    if (taper === 0) return run(OPS.extrude);
+    const made = await run(OPS.taper, taper);
+    if (made.ok) return made;
+    // A sketch that only leans too far is told how far it could.
+    const found = await run(OPS.taperFits, taper);
+    if (!found.ok || !(found.value > 0)) return made;
+    const words =
+      `The walls run into each other when they lean by ${String(taper)}°. ` +
+      `Up to ${String(Math.sign(taper) * found.value)}° fits.`;
+    return err(made.error.code, words, made.error.detail);
   }
 
   loft(profiles: readonly Profile[], ruled = false) {

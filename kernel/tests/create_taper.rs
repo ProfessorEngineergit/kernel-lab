@@ -88,6 +88,43 @@ fn ellipses_and_splines() {
     assert_eq!((i.faces.len(), o.faces.len()), (4, 4));
 }
 
+/// Rounded and cut corners smaller than the way the walls go: each closes in a tip, and the corner is sharp
+/// above it.
+#[test]
+fn corners_that_close() {
+    let (h, a, n) = (20.0, 10f64.to_radians(), 20.0);
+    let t = a.tan();
+    // Between a corner of the square at the inset s and its round of radius 1 - s, or its cut.
+    let up = 1.0 / t;
+    let round = (1.0 - PI / 4.0) * up / 3.0;
+    let q = 0.5f64.sqrt();
+    let arc = |a: P2, b: P2, c: P2, o: P2| Seg2::Arc { a, m: [c[0] + q * o[0], c[1] + q * o[1]], b };
+    let line = |a: P2, b: P2| Seg2::Line { a, b };
+    let one = vec![line([0.0, 0.0], [n, 0.0]), line([n, 0.0], [n, n - 1.0]), arc([n, n - 1.0], [n - 1.0, n], [n - 1.0, n - 1.0], [1.0, 1.0]), line([n - 1.0, n], [0.0, n]), line([0.0, n], [0.0, 0.0])];
+    let all = vec![
+        line([1.0, 0.0], [n - 1.0, 0.0]), arc([n - 1.0, 0.0], [n, 1.0], [n - 1.0, 1.0], [1.0, -1.0]),
+        line([n, 1.0], [n, n - 1.0]), arc([n, n - 1.0], [n - 1.0, n], [n - 1.0, n - 1.0], [1.0, 1.0]),
+        line([n - 1.0, n], [1.0, n]), arc([1.0, n], [0.0, n - 1.0], [1.0, n - 1.0], [-1.0, 1.0]),
+        line([0.0, n - 1.0], [0.0, 1.0]), arc([0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [-1.0, -1.0]),
+    ];
+    let cut = poly(&[[0.0, 0.0], [n, 0.0], [n, n - 1.0], [n - 1.0, n], [0.0, n]]);
+    // The cut and the lines beside it all move by one: a cut of length root 2 is gone after 1 + 1 / root 2.
+    let nick = 0.5 * (1.0 + q) / t / 3.0;
+    let full = steiner(n * n, 4.0 * n, 4.0, h, a);
+    for (l, less, faces) in [(one.clone(), round, 7), (all, 4.0 * round, 10), (cut, nick, 7)] {
+        for d in [h, -h] {
+            let g = taper(&flat(3.0, vec![l.clone()]), d, a).unwrap();
+            near(volume(&g).unwrap(), full - less, 1e-12);
+            assert_eq!(g.faces.len(), faces);
+        }
+    }
+    // In a hole the same corner closes when the walls lean the other way.
+    let hole = |l: Vec<Seg2>| flat(0.0, vec![rect(-20.0, -20.0, 60.0, 60.0), l]);
+    let g = taper(&hole(one), h, -a).unwrap();
+    near(volume(&g).unwrap(), steiner(6400.0, 320.0, 4.0, h, -a) - (full - round), 1e-12);
+    assert!(g.faces.iter().any(|f| matches!(f.surf, Surface::Cone(..)) && f.wires[0].iter().any(|&(e, _)| g.edges[e].curve.is_none())));
+}
+
 #[test]
 fn refused() {
     // A circle gone before the top; a hole that reaches the wall; a hollow curve that leaves the

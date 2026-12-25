@@ -171,6 +171,8 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             };
             out.push(bzk::gfits::largest(size.abs(), 400, works).unwrap_or(0.0));
         }
+        // The most degrees an outline's walls can lean over the way asked for, below the angle given.
+        69 => out.push(general::leaning(i)?),
         52 => {
             let target = i.num()?;
             let (first, second) = (i.num()?, i.num()?);

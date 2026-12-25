@@ -56,6 +56,13 @@ pub(super) fn create(op: u32, i: &mut In) -> Result<GBrep, String> {
     }
 }
 
+/// The largest angle at which a sketch's walls can lean, below the one asked for: 0 if none was found.
+pub(super) fn leaning(i: &mut In) -> Result<f64, String> {
+    let ((p, by), angle) = (sketch(i)?, i.num()?);
+    let works = |x: f64| gcreate::taper(&p, by, x.copysign(angle).to_radians()).is_ok();
+    Ok(bzk::gfits::largest(angle.abs(), 400, works).unwrap_or(0.0))
+}
+
 /// The solid with its faces numbered from 1, to tell where the result's faces come from.
 pub(super) fn numbered(g: &GBrep) -> GBrep {
     let mut g = g.clone();

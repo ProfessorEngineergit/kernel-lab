@@ -111,3 +111,44 @@ fn a_round_removed_above_the_corner_of_another_block() {
         }
     }
 }
+
+/// A pocket with rounded corners in a leaning top: its walls pushed out keep the corners on the top.
+#[test]
+fn a_rounded_pocket_in_a_leaning_top() {
+    use bzk::{gcreate::{Profile, Seg2, extrude}, gsplit::split_plane};
+    let made = |w: f64| {
+        // w wider all round than 8 by 6 with corners of radius 1.
+        let (x, y, r) = (3.0, 2.0, 1.0 + w);
+        let q = r * 0.5f64.sqrt();
+        let arc = |a: [f64; 2], m: [f64; 2], b: [f64; 2]| Seg2::Arc { a, m, b };
+        let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+        let l = vec![
+            line([-x, -y - r], [x, -y - r]), arc([x, -y - r], [x + q, -y - q], [x + r, -y]),
+            line([x + r, -y], [x + r, y]), arc([x + r, y], [x + q, y + q], [x, y + r]),
+            line([x, y + r], [-x, y + r]), arc([-x, y + r], [-x - q, y + q], [-x - r, y]),
+            line([-x - r, y], [-x - r, -y]), arc([-x - r, -y], [-x - q, -y - q], [-x, -y - r]),
+        ];
+        let tool = extrude(&Profile { o: [15., 14., 12.], n: Z, x: [1., 0., 0.], loops: vec![l] }, 20.).unwrap();
+        let g = boolean(&block([30., 30., 20.]), &tool, BoolOp::Cut).unwrap();
+        let (a, b) = split_plane(&g, [15., 15., 16.], [0.1, 0.03, 1.]).unwrap();
+        if volume(&a).unwrap() > volume(&b).unwrap() { a } else { b }
+    };
+    let g = made(0.);
+    let walls: Vec<usize> = (0..g.faces.len())
+        .filter(|&f| match &g.faces[f].surf {
+            Surface::Cyl(..) => true,
+            Surface::Plane(a) => a.z[2].abs() < 1e-9 && g.faces[f].wires[0].iter().all(|&(e, _)| {
+                let p = g.verts[g.edges[e].v0].p;
+                p[0] > 1. && p[0] < 29. && p[1] > 1. && p[1] < 29.
+            }),
+            _ => false,
+        })
+        .collect();
+    assert_eq!(walls.len(), 8);
+    for w in [2., -0.5] {
+        let h = edit(&g, &walls, Edit::Offset(-w)).unwrap();
+        let want = volume(&made(w)).unwrap();
+        assert!((volume(&h).unwrap() - want).abs() < 1e-9 * want, "{w}");
+        assert_eq!(h.faces.len(), g.faces.len());
+    }
+}

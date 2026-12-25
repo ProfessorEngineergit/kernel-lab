@@ -1116,6 +1116,27 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             cons.push(Con::Plane(p, t));
             [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8))
         });
+        // Two faces that run smoothly into each other, and others across their edge: the corner stays
+        // in the plane of that edge and the normal there.
+        let hit = hit.or_else(|| {
+            if crate::budget::env_on!("BZK_NO_EDIT_SMOOTH_CORNER") {
+                return None;
+            }
+            vedges[v].iter().find_map(|&e| {
+                let &[(a, _), (b, _)] = ef[e].as_slice() else { return None };
+                let (n, m) = (n_out(&h.faces[a], p, None), n_out(&h.faces[b], p, None));
+                if a == b || len(cross(n, m)) > 1e-6 || dot(n, m) < 0.0 || (shift[a] - shift[b]).abs() > 1e-12 {
+                    return None;
+                }
+                let ed = &h.edges[e];
+                let t = unit(ed.curve.as_ref()?.d1(if ed.v0 == v { ed.t0 } else { ed.t1 }).1);
+                let mut c = vec![Con::Surf(&surfs[a]), Con::Plane(p, cross(t, n))];
+                c.extend(faces.iter().filter(|&&f| f != a && f != b).map(|&f| Con::Surf(&surfs[f])));
+                [madd(p, n, shift[a]), sum].into_iter().find_map(|q| {
+                    solve_point(&c, q, scale).filter(|r| r.1 > 1e-8 && faces.iter().all(|&f| sdist(&surfs[f], r.0).is_some_and(|d| d.abs() <= tol)))
+                })
+            })
+        });
         let Some((q, _)) = hit else {
             debug(|| {
                 let on: Vec<f64> = faces.iter().map(|&f| sdist(&h.faces[f].surf, p).unwrap_or(f64::NAN)).collect();

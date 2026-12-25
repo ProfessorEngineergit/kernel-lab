@@ -25,6 +25,7 @@ mod sweep;
 mod taper;
 mod track;
 mod turn;
+mod vanish;
 
 use crate::gbrep::GBrep;
 use crate::geom::*;

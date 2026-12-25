@@ -375,6 +375,18 @@ describe.skipIf(!existsSync(binary))('drafted extrusions', () => {
       expect((await k.extrude({ ...rect, loops: [...rect.loops, hole] }, 5, 5)).ok).toBe(false);
     }
   });
+  it('says how far the walls can lean when they cannot lean as far as asked', async () => {
+    const k = await createBzkKernel(readFileSync(binary));
+    const disc = {
+      ...rect,
+      loops: [[{ kind: 'circle' as const, center: { x: 0, y: 0 }, radius: 1 }]],
+    };
+    const made = await k.extrude(disc, 20, 5);
+    // The disc is a tip at atan(1 / 20), 2.86 degrees.
+    expect(made).toMatchObject({ ok: false });
+    if (!made.ok) expect(made.error.message).toMatch(/Up to 2\.8° fits\.$/);
+    expect((await k.extrude(disc, 20, 2.8)).ok).toBe(true);
+  });
   it('keeps separated polygonal openings and refuses colliding ones', async () => {
     const k = await createBzkKernel(readFileSync(binary));
     const pair = (x: number) => ({
