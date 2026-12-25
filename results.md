@@ -6003,3 +6003,31 @@ Of 48 single-face removals on those files that we refuse and OCCT reports as don
 solid **unchanged** in 35, and in 2 the volume is absurd. About ten are real gaps of ours, most of them one
 piece out of a cluster of small rounds. Counting "OCCT solves it" without looking at the volume is
 misleading for this operation.
+
+### 2026-12-25: The same user-like edits on 200 more files (build k84)
+
+1042 edits on files 201 to 400 of the list, none of which had been used for these operations before:
+
+| edit | all | bzk | OCCT 7.6 | only OCCT |
+|---|---|---|---|---|
+| radius of a round face | 104 | 84 | 73 | 5 |
+| chamfer | 122 | 101 | 98 | 5 |
+| draft | 93 | 77 | 59 | 0 |
+| one fillet | 244 | 214 | 191 | 8 |
+| three fillets | 121 | 93 | 79 | 6 |
+| push of a flat face | 125 | 108 | 91 | 5 |
+| removal | 108 | 67 | 104 | 38 |
+| shell | 125 | 69 | 49 | 2 |
+
+None of ours is invalid. OCCT's removals are mostly the unchanged solid (see above).
+- **Wrong result found and fixed:** the outer wall of a ring-shaped recess round a boss taken away counted the
+  boss twice (7079). `plug` is for floors with something that goes on below them; with something standing on the
+  floor it now steps back and the recess is filled. Exact volume in `tests/edit_cells.rs`.
+- **Threads:** a profile turned along a helix cuts bolts and nuts exactly (volumes by Pappus to 1e-6,
+  `tests/threads.rs`), and the threaded bolt can be split, drilled, meshed, written to STEP and joined with a head: 9 of 9 valid,
+  50 to 190 ms, the split 1.1 s. Native OCCT 7.6 with the tool as our runner builds it: 2 of 9 right.
+- **A judge for shells, `bench/tools/shelljudge`:** random points of the solid before; those nearer than the
+  thickness to the faces that stay must lie in the shell, others must not (except beside edges, where walls are
+  continued until they meet). All 122 shells accepted in the two samples pass with 400 points each. At 6546, where
+  the volumes differ from OCCT's by 0.2 %, OCCT's shell lacks a piece of wall.
+- Face-edit regression of the cell way (four sets): nothing lost, 10 more solved.

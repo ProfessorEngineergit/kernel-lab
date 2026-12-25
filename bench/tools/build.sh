@@ -30,4 +30,5 @@ g++ -w -O1 -std=c++17 voidclass.cpp -I/usr/include/opencascade $L -o voidclass |
 g++ -w -O1 -std=c++17 polewire.cpp -I/usr/include/opencascade $L -o polewire || exit 1
 g++ -w -O1 -std=c++17 wirexing.cpp -I/usr/include/opencascade $L -lTKShHealing -o wirexing || exit 1
 g++ -w -O1 -std=c++17 refspread.cpp -I/usr/include/opencascade $L -lTKSTEP -lTKXSBase -lTKShHealing -lTKSTEPBase -lTKSTEPAttr -lTKSTEP209 -o refspread || exit 1
+g++ -w -O2 -std=c++17 shelljudge.cpp -I/usr/include/opencascade $L -o shelljudge || exit 1
 g++ -w -O1 -std=c++17 picks.cpp -I/usr/include/opencascade $L -o picks || exit 1
