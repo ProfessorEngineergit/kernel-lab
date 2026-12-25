@@ -111,6 +111,12 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64
         if worst < tol {
             return Ok((p, m));
         }
+        // Halved spans leave a sixteenth of the error of a smooth curve; what would need far more than that
+        // up to the last halving does not come.
+        if m >= 32 && worst * f64::powi(1.0 / 64.0, (256 / m).ilog2() as i32) > tol {
+            break;
+        }
+        crate::budget::check("blend")?;
         m *= 2;
     }
     Err("blend: the changing section does not converge".into())

@@ -6,6 +6,14 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-25, evening
+- Rounds and chamfers all along pointed outlines (`gfillet_chain/crease.rs`): 540 of the 545 that OCCT solves on 674 programs of our own, 43 more beyond it, none
+  invalid. Histories in `kernel/tests/histories/outlines.txt`. Lofts go on smoothly where all outlines do.
+- 2416 (fused, twelve holes) is valid again; the other newly wrong ones of the last comparison have the volume they had.
+- 374 unit tests pass; fillets and chamfers of the four development sets are unchanged against the build before.
+- **Open:** lofted blades of many short pieces are refused, and slowly (13 to 20 s, see results.md).
+- **Next:** merge faces without volume (branch wt/sheet9); then an optimised build over all sets, Bezier's suite, the holdout, clean timings.
+
 ### 2026-12-25, night
 - The import of 98 more foreign files is merged; nuts, bosses with holes, pockets at the end of a spline face and mirrored copies go (results.md, last entry).
 - Everyday models (nut, bottle, impeller, knurl, honeycomb, enclosure ...) are a test: `kernel/tests/histories/everyday.txt`.

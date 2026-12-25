@@ -139,3 +139,43 @@ fn holes_go_with_their_outlines() {
     near(meshed(&g), 0.64 * 4.0 * 25.0 * 10.0 * 2.0 * (1.0 + 2.0 / 3.0 + 0.2), 1e-3);
     assert!(loft(&[ring(0.0, 10.0, 6.0), flat(10.0, vec![square(5.0)])], true).is_err());
 }
+
+/// Two splines of an outline that go on into each other do so in every outline; the walls between must too, though
+/// the speeds of the two stand in another relation in each.
+#[test]
+fn walls_go_on_smoothly_where_their_outlines_do() {
+    // A drop with a smooth joint at the far side: speeds a and b into and out of it.
+    let drop = |z: f64, w: f64, turn: f64, a: f64, b: f64| {
+        let q = |x: f64, y: f64| [x * turn.cos() - y * turn.sin(), x * turn.sin() + y * turn.cos()];
+        let p = |v: &[P2]| Seg2::Spline { poles: v.iter().map(|v| q(v[0], v[1])).collect() };
+        flat(z, vec![vec![p(&[[0.0, 0.0], [w, -w], [2.0 * w, -a], [2.0 * w, 0.0]]), p(&[[2.0 * w, 0.0], [2.0 * w, b], [w, w], [0.0, 0.0]])]])
+    };
+    for n in [3, 4] {
+        let all = [drop(0.0, 8.0, 0.0, 5.0, 5.0), drop(20.0, 6.0, 0.4, 2.0, 6.0), drop(45.0, 5.0, 0.9, 6.0, 2.0), drop(60.0, 4.0, 1.0, 3.0, 3.0)];
+        let g = loft(&all[..n], false).unwrap();
+        near(bzk::gmass::props(&g).unwrap().volume, meshed(&g), 1e-4);
+        let normal = |f: usize, p: P3| {
+            let s = &g.faces[f].surf;
+            let uv = s.invert(p, None);
+            let m = s.normal(uv[0], uv[1]);
+            let l = dot(m, m).sqrt() * if g.faces[f].rev { -1.0 } else { 1.0 };
+            [m[0] / l, m[1] / l, m[2] / l]
+        };
+        let mut smooth = 0;
+        for (e, ed) in g.edges.iter().enumerate() {
+            let on: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
+            let c = ed.curve.as_ref().unwrap();
+            let (p, q) = (c.at(ed.t0), c.at(ed.t1));
+            if (p[2] - q[2]).abs() < 1.0 || p[0].hypot(p[1]) < 1.0 {
+                continue;
+            }
+            smooth += 1;
+            for k in 0..=20 {
+                let p = c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 20.0);
+                let x = cross(normal(on[0], p), normal(on[1], p));
+                assert!(dot(x, x).sqrt() < 1e-7, "{n} outlines: a turn of {:e} at {p:?}", dot(x, x).sqrt());
+            }
+        }
+        assert_eq!(smooth, 1);
+    }
+}

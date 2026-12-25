@@ -200,7 +200,9 @@ impl Ctx {
                 return Err("blend: an edge at an end lies off its face".into());
             }
             let at = (t - tv) / (far - tv);
-            if !(at > 0.0 && at < 1.0) {
+            // Beyond the corner the flat face there goes on, and its straight edge with it.
+            let grows = at <= 0.0 && miss < 10.0 * self.tol && matches!((ec, &old.faces[h].surf), (Curve::Line { .. }, Surface::Plane(_))) && !crate::budget::env_on!("BZK_NO_END_GROWN");
+            if !(at > 0.0 || grows) || !(at < 1.0) {
                 return Err("blend: the blend runs past a side edge".into());
             }
             if i == 0 {

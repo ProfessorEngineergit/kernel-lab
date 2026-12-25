@@ -24,6 +24,7 @@ use tight::{Crease, Fit};
 
 mod about;
 mod body;
+mod crease;
 mod free;
 mod meet;
 mod oblique;
@@ -110,6 +111,12 @@ struct Seg {
     rim: Option<Rim>,
     /// Meets the next segment there at a sharp corner.
     mitre: [bool; 2],
+    /// Goes on into the next segment there but for a turn too slight for a mitre.
+    loose: [bool; 2],
+    /// The run ends there at a wall.
+    open: [bool; 2],
+    /// Where it meets it, if one of the two has a changing section.
+    joint: [Option<crease::Joint>; 2],
     /// The radii at the segment's start and end, linear between them.
     taper: Option<[f64; 2]>,
     /// The size along the segment, where it changes otherwise (shape.rs).
@@ -721,7 +728,7 @@ impl Ctx {
             }
         };
         let oblique = !bent && !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) && self.host_faces(f);
-        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], taper: None, law: None, least: None, style: Style::Ball, fade: None, tip: None, still: false };
+        let mut s = Seg { e, fwd, picked, f, v: [va, vb], path, len: sl, d: [[0.0; 2]; 2], legs: [0.0; 2], t: 0.0, c: [0.0; 2], half: 0.0, size: self.size, fillet: self.fillet, span: [0.0, sl], sweep: None, bent: false, free: None, part: false, rim: None, mitre: [false; 2], loose: [false; 2], open: [false; 2], joint: [None, None], taper: None, law: None, least: None, style: Style::Ball, fade: None, tip: None, still: false };
         s.bent = bent;
         // Straight sections: planes along a straight edge; planes across the axis and coaxial
         // cylinders and cones along an arc.
@@ -840,7 +847,19 @@ impl Ctx {
                 }
             }
         }
-        for s in run.iter_mut().filter(|s| s.bent && s.law.is_none() && !s.styled()) {
+        // At a mitre with a curved edge the sections are found one by one.
+        for k in 0..n {
+            let j = (k + 1) % n;
+            if (k + 1 < n || closed) && run[k].mitre[1] && crease::on() {
+                for k in [k, j] {
+                    if run[k].sweep.is_some() && !run[k].still {
+                        run[k].sweep = None;
+                        run[k].bent = true;
+                    }
+                }
+            }
+        }
+        for s in run.iter_mut().filter(|s| s.bent && s.law.is_none() && !s.styled() && !(crease::on() && s.mitre != [false; 2])) {
             if let Some(w) = still::sweep(&self.g, s, 10.0 * self.tol) {
                 s.sweep = Some(Box::new(w));
                 s.bent = false;
@@ -854,6 +873,11 @@ impl Ctx {
                     s.sweep = None;
                     s.bent = true;
                 }
+            }
+        }
+        if !closed {
+            for (k, end) in [(0, 0), (n - 1, 1)] {
+                run[k].open[end] = !self.corners.iter().any(|c| c.v == run[k].v[end]);
             }
         }
         for s in run.iter_mut().filter(|s| s.bent) {
@@ -1826,6 +1850,12 @@ impl Ctx {
             }
             let (s, q) = (&run[k], &run[(k + 1) % n]);
             let v = s.v[1];
+            if s.mitre[1] && s.joint[1].is_some() {
+                let [a, b] = self.crease_caps(s, q)?;
+                caps[k][1] = Some(a);
+                caps[(k + 1) % n][0] = Some(b);
+                continue;
+            }
             if s.mitre[1] {
                 let [a, b] = self.mitre(s, q, [&surfs[k].0, &surfs[(k + 1) % n].0])?;
                 caps[k][1] = Some(a);
@@ -1846,7 +1876,8 @@ impl Ctx {
                     section = run[m].section(run[m].span[c], if t == 0 { f } else { 0.0 }, if t == 0 { 1.0 } else { f });
                 }
             }
-            if gap > 100.0 * self.tol {
+            let far = if s.loose[1] { (100.0 * self.tol).max(2e-3 * self.size) } else { 100.0 * self.tol };
+            if gap > far {
                 if dbg_on() {
                     eprintln!("joint at v{v}: {p:?} and {:?}", [q.end_point(0, 0), q.end_point(0, 1)]);
                 }
@@ -1891,7 +1922,7 @@ impl Ctx {
                 let ed = &old.edges[x];
                 let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
                 let t = c.project(p[i], Some(if ed.v0 == v { ed.t0 } else { ed.t1 }));
-                if dist(c.at(t), p[i]) > 100.0 * self.tol {
+                if dist(c.at(t), p[i]) > far {
                     if dbg_on() {
                         eprintln!("joint at v{v} of edges {} and {}, side {i}: {:?} is {:e} off side edge {x} {} ({:?} at {t})", s.e, q.e, p[i], dist(c.at(t), p[i]), kind_c(c), c.at(t));
                     }

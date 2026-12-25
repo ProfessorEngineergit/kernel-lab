@@ -6190,3 +6190,35 @@ B-rep integral. Seven are valid but not meshed: "boundary crosses itself in para
   taste (it cuts the whole collar off where the faces beside the picked one are parallel). Left refused.
 - `a_changing_radius_round_an_arc` now measures by the exact integral instead of the difference of two
   meshes, and to 1e-5 + 5e-6 of the volume instead of 5e-4 + 2e-5.
+
+### 2026-12-25: rounds and chamfers all along pointed outlines (drops, leaves, streamlined struts)
+
+- **Measure first:** 648 programs of our own (ten outlines of cubic splines with one or two sharp corners, as a boss,
+  a pocket and a whole body; foot, rim and wall; three sizes; one or all edges), later 26 with NACA-like profiles.
+  Checked for validity and against native OCCT. Before: 360 of the 533 that OCCT solves.
+- **Idea:** where two blends with changing sections meet at a corner, the crease between them is found point by point:
+  for a place across the one the place along and across the other (three equations). The one whose contact with its
+  side face comes first ends there; the other goes on over that side face (`gfillet_chain/crease.rs`). For that the
+  faces must go on beyond their ends: first as their last piece does, for the length of their range, then straight on
+  with the curvature running out (`gextend.rs`). Where a polynomial bends back within that, the straight way at once,
+  as a second attempt.
+- **Result:** 540 of the 545 that OCCT solves (674 programs) and 43 more on which it fails or returns something
+  invalid; nothing invalid from here. A sharp strut on a plate with radius 5 equals the formula (area times height,
+  sections along the outline and round the tip) to 5e-9; OCCT refuses the chamfers there.
+- **Learned:** which way a spline goes on beyond its end is a choice: with the straight one from the start 20 results
+  moved by 1e-7 to 3e-6 away from OCCT's, all of them valid. It is only the second choice now. A distance measured
+  against a length of zero is never small enough: creases on free-form side walls were refused for that.
+- **Loft:** where outlines go on smoothly from one piece into the next, the walls between them did not quite: the
+  speeds of two pieces stand in another relation in each outline. Both walls now leave the joint along one lofted
+  direction (`smooth_joints`), exact to 1e-7 rad (test); up to five outlines through one polynomial.
+- **Four cases newly counted as wrong in the last comparison (k98 against k61):** 2416 fused and with twelve holes were
+  really invalid: an edge in a pole no longer began where its redrawn neighbours end, 3e-7 away. Fixed (`gtrue.rs`).
+  abc 2 cut and 746 fused have the volume they had, to 1e-8, and pass OCCT's check; its mesh for the check is not manifold.
+- **Left:** a lofted blade of 24 short pieces on a plate or hub (OCCT solves 5 of 6). Tried: the ball may roll far beyond
+  the faces' own ends where the run ends at a wall, and takes shorter steps where it goes to and fro. Neither solves one
+  of them, and nothing else changed on the outline set; both stay in, as second attempts. These refusals got slow: up to 20 s where they took
+  1.4 s, because every way of ending a run is tried with both continuations. A fit that cannot come any more stops early
+  now (13 to 20 s left). To do: keep what a run's rolling balls gave between the attempts.
+- Models of the third everyday round: a manifold's fillet has 182.017 mm3 by an independent sum, 182.147 here, 182.717 from
+  OCCT; threads cut into a bolt come back uncut from OCCT (4191.2; here 4067.6). Hinge, keyboard and phone stand are
+  histories in the tests now.

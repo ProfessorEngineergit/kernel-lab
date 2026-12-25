@@ -242,7 +242,7 @@ fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> 
     }
     let (scale, tol) = sizes(g);
     let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
-    let w = crate::gfillet_chain::wide(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true)).and_then(|h| forward(g, h));
+    let w = crate::gfillet_chain::wide(|| crate::gextend::either_way(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, true))).and_then(|h| forward(g, h));
     if let (Err(e), true) = (&w, debug()) {
         eprintln!("over slight turns: {e}");
     }
@@ -292,7 +292,7 @@ fn blend_ending(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep>
     // Runs that go on over tangent edges first (gfillet_chain.rs). Single edges with three edges at
     // each end, corners and mitres are built directly; other ends by the walk of the runs.
     let shape = crate::gfillet_chain::Shape { size, fillet, legs: None, taper: None };
-    let chain = |continued| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, continued);
+    let chain = |continued| crate::gextend::either_way(|| crate::gfillet_chain::blend(g, edges, &shape, scale, tol, continued));
     if chain_first() {
         return chain(false);
     }

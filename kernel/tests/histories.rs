@@ -12,7 +12,13 @@ fn histories_keep_their_volumes() {
 /// Whole models of everyday kinds: a plate with 144 holes, gears, an enclosure, a bottle, a knob.
 #[test]
 fn everyday_models_keep_their_volumes() {
-    keep(include_str!("histories/everyday.txt"), 30);
+    keep(include_str!("histories/everyday.txt"), 33);
+}
+
+/// Rounds and chamfers all along spline outlines with sharp corners.
+#[test]
+fn blends_round_pointed_outlines_keep_their_volumes() {
+    keep(include_str!("histories/outlines.txt"), 18);
 }
 
 fn keep(text: &str, least: usize) {

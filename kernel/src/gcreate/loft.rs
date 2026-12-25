@@ -414,6 +414,78 @@ pub(crate) fn hangers(p: &Piece) -> Vec<P3> {
     out
 }
 
+/// One side's outlines as poles over common knots.
+struct Skin {
+    ku: Knots,
+    cols: Vec<Vec<P3>>,
+}
+
+/// The product of a curve and a number that both run over one span, from their Bezier poles.
+fn product(p: &[P3], f: &[f64]) -> Vec<P3> {
+    let (a, b) = (p.len() - 1, f.len() - 1);
+    let binom = |n: usize, k: usize| (0..k).fold(1.0, |b, i| b * (n - i) as f64 / (i + 1) as f64);
+    let mut out = vec![[0.0; 3]; a + b + 1];
+    for (i, p) in p.iter().enumerate() {
+        for (j, f) in f.iter().enumerate() {
+            out[i + j] = madd(out[i + j], *p, f * binom(a, i) * binom(b, j) / binom(a + b, i + j));
+        }
+    }
+    out
+}
+
+/// Where all outlines go on smoothly from one piece to the next, the sides must do so between them too.
+/// Lofted by themselves they need not: the speeds of the two pieces there stand in another relation in
+/// each outline, and in between the mean of one side's directions is not that of the other's. So both
+/// sides leave the joint along one lofted direction, each with a lofted speed of its own. The poles of
+/// the second and the last but one row of each side where that changes something, span by span.
+fn smooth_joints(skins: &[Skin], round: bool, parts: &dyn Fn(&[P3]) -> Vec<Vec<P3>>) -> Vec<[Option<Vec<Vec<P3>>>; 2]> {
+    let m = skins.len();
+    let mut out = vec![[None, None]; m];
+    // Beyond four outlines through one polynomial the products' degree gets too high.
+    let q = parts(&vec![[0.0; 3]; skins[0].cols.len()])[0].len() - 1;
+    if m < 2 || q > 4 || crate::budget::env_on!("BZK_NO_SMOOTH_LOFT_JOINTS") {
+        return out;
+    }
+    for j in 0..m {
+        let i = (j + 1) % m;
+        let (a, b) = (&skins[j], &skins[i]);
+        // A row between two joints belongs to one of them only.
+        if (i == 0 && !round) || a.ku.n() < 4 || b.ku.n() < 4 {
+            continue;
+        }
+        let na = a.ku.n();
+        let w: Vec<(P3, P3, P3)> = a.cols.iter().zip(&b.cols).map(|(a, b)| (a[na - 1], sub(a[na - 1], a[na - 2]), sub(b[1], b[0]))).collect();
+        if !w.iter().all(|(_, x, y)| dot(*x, *y) > 0.0 && len(cross(*x, *y)) <= 1e-7 * len(*x) * len(*y)) {
+            continue;
+        }
+        let r: Vec<f64> = w.iter().map(|(_, x, y)| (len(*x) / len(*y)).sqrt()).collect();
+        if r.iter().all(|x| (x / r[0] - 1.0).abs() <= 1e-10) {
+            continue;
+        }
+        let number = |f: &dyn Fn(f64) -> f64| parts(&r.iter().map(|x| [f(*x), 0.0, 0.0]).collect::<Vec<_>>()).iter().map(|p| p.iter().map(|x| x[0]).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let (up, down) = (number(&|x| x), number(&|x| 1.0 / x));
+        // Forwards everywhere.
+        let least = |p: &Vec<f64>| (0..=32).map(|k| {
+            let (x, mut b) = (k as f64 / 32.0, p.clone());
+            for n in (1..b.len()).rev() {
+                (0..n).for_each(|i| b[i] += x * (b[i + 1] - b[i]));
+            }
+            b[0]
+        }).fold(f64::INFINITY, f64::min);
+        if !up.iter().chain(&down).all(|p| least(p) > 0.05) {
+            continue;
+        }
+        let o = parts(&w.iter().map(|w| w.0).collect::<Vec<_>>());
+        let d = parts(&w.iter().zip(&r).map(|((_, x, _), r)| mul(*x, 1.0 / r)).collect::<Vec<_>>());
+        let row = |f: &[Vec<f64>], s: f64| -> Vec<Vec<P3>> {
+            o.iter().zip(&d).zip(f).map(|((o, d), f)| product(o, &vec![1.0; q + 1]).into_iter().zip(product(d, f)).map(|(o, d)| madd(o, d, s)).collect()).collect()
+        };
+        out[j][1] = Some(row(&up, -1.0));
+        out[i][0] = Some(row(&down, 1.0));
+    }
+    out
+}
+
 /// The walls of a smooth loft; None where it is straight.
 fn smooth(secs: &[&Vec<Piece>]) -> R<Option<Strip>> {
     let (n, m) = (secs.len(), secs[0].len());
@@ -436,33 +508,45 @@ fn smooth(secs: &[&Vec<Piece>]) -> R<Option<Strip>> {
     let w = if one { polynomial(&v) } else { slopes(&v) };
     let br = if one { vec![v[0], v[n - 1]] } else { v.clone() };
     let kv = if one { knots(&br, n - 1, 1) } else { knots(&br, 3, 1) };
-    let through = |d: &[P3]| -> Vec<P3> {
+    // Through one point of each outline: the Bezier poles over each span.
+    let parts = |d: &[P3]| -> Vec<Vec<P3>> {
         let mix = |k: usize| (0..n).fold([0.0; 3], |s, i| madd(s, d[i], w[k][i]));
         if one {
             let mut p: Vec<P3> = (0..n).map(mix).collect();
             (p[0], p[n - 1]) = (d[0], d[n - 1]);
-            return p;
+            return vec![p];
         }
-        // Bezier poles from values and slopes.
-        let s: Vec<Vec<P3>> = (0..n - 1)
+        // From values and slopes.
+        (0..n - 1)
             .map(|k| {
                 let h = (v[k + 1] - v[k]) / 3.0;
                 vec![d[k], madd(d[k], mix(k), h), madd(d[k + 1], mix(k + 1), -h), d[k + 1]]
             })
-            .collect();
-        knit(&br, &s, &kv)
+            .collect()
+    };
+    let through = |d: &[P3]| -> Vec<P3> {
+        let mut p = parts(d);
+        if one { p.remove(0) } else { knit(&br, &p, &kv) }
     };
     let mut strip = Strip { sec: vec![secs[0].clone(), secs[n - 1].clone()], ..Default::default() };
     let mut straight = true;
     let mut walls = Vec::new();
     let mut rails = Vec::new();
-    for j in 0..m {
+    let skins: Vec<Skin> = (0..m)
+        .map(|j| {
+            let (ub, deg, s) = common(&secs.iter().map(|s| &s[j]).collect::<Vec<_>>());
+            let ku = knots(&ub, deg, if deg == 7 { 4 } else { 1 });
+            let cols = s.iter().map(|s| knit(&ub, s, &ku)).collect();
+            Skin { ku, cols }
+        })
+        .collect();
+    let round = (0..n).all(|k| dist(secs[k][m - 1].b(), secs[k][0].a()) <= 10.0 * TOL);
+    let bends = smooth_joints(&skins, round, &parts);
+    for (j, skin) in skins.into_iter().enumerate() {
         let ps: Vec<&Piece> = secs.iter().map(|s| &s[j]).collect();
         let corners: Vec<P3> = ps.iter().map(|p| p.a()).collect();
         rails.push(Rail::Way(Piece { c: spline(kv.clone(), through(&corners)), t0: v[0], t1: v[n - 1] }));
-        let (ub, deg, s) = common(&ps);
-        let ku = knots(&ub, deg, if deg == 7 { 4 } else { 1 });
-        let cols: Vec<Vec<P3>> = s.iter().map(|s| knit(&ub, s, &ku)).collect();
+        let Skin { ku, cols } = skin;
         for (k, c) in cols.iter().enumerate() {
             let f = v[k] / v[n - 1];
             straight &= c.iter().enumerate().all(|(i, p)| dist(*p, add(mul(cols[0][i], 1.0 - f), mul(cols[n - 1][i], f))) <= 1e-9);
@@ -476,8 +560,28 @@ fn smooth(secs: &[&Vec<Piece>]) -> R<Option<Strip>> {
             walls.push(Some(Wall { surf: Surface::Revolution(Box::new(meridian), o, z), pcs: Some(pcs) }));
             continue;
         }
-        let rows: Vec<Vec<P3>> = (0..ku.n()).map(|i| through(&cols.iter().map(|c| c[i]).collect::<Vec<_>>())).collect();
-        let surf = surface(ku, kv.clone(), rows.clone());
+        let across = |i: usize| cols.iter().map(|c| c[i]).collect::<Vec<_>>();
+        let [first, last] = &bends[j];
+        let (rows, kr): (Vec<Vec<P3>>, Knots) = if first.is_none() && last.is_none() {
+            ((0..ku.n()).map(|i| through(&across(i))).collect(), kv.clone())
+        } else {
+            // The rows next to the smooth joints as those say, all of their degree.
+            let nu = ku.n();
+            let q = kv.deg;
+            let kr = if one { knots(&br, 2 * q, 1) } else { knots(&br, 2 * q, q + 1) };
+            let rows = (0..nu)
+                .map(|i| {
+                    let p = match (first, last) {
+                        (Some(b), _) if i == 1 => b.clone(),
+                        (_, Some(b)) if i + 2 == nu => b.clone(),
+                        _ => parts(&across(i)).iter().map(|p| product(p, &vec![1.0; q + 1])).collect(),
+                    };
+                    if one { p[0].clone() } else { knit(&br, &p, &kr) }
+                })
+                .collect();
+            (rows, kr)
+        };
+        let surf = surface(ku, kr, rows.clone());
         // All poles in a plane: flat, if the lines across nowhere turn back.
         let nm = surf.normal(0.5, 0.5 * v[n - 1]);
         if len(nm) > 0.0 {
