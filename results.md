@@ -6403,3 +6403,15 @@ of the continued surface. It starts at the known contact now: 0.2, 0.7 and 0.5 s
 outline cases, none lost, 29 more solved, none invalid; 788 sockets, prisms and radii all solved and valid (OCCT 719 valid);
 ribs 179 of 180, all volumes that OCCT gives within 1e-5; unit suite 397 of 397, with 26 ribs and 6 blades as new
 histories. Still refused: a propeller blade whose round runs out over a sharp tip (the ball leaves the edge before its end).
+
+### 2026-12-25: boundaries that ran back over themselves after an edit
+
+60 more foreign models (files 621 to 680, 325 edits as a user makes them): in seven of eight kinds of edit we solve at least
+as many as OCCT; removals 20 to 32, but 7 of the 13 that only OCCT solves come back unchanged from it. One of our results
+was invalid (5257, a round taken away): a ledge's boundary ran out along a line and back over it. Two stacked blocks, the
+upper one overhanging with a rounded corner above the lower one's edge, show the same. `gnarrow::unfolded` gives the faces
+on the other sides of the two edges the shorter one in common (off: BZK_NO_UNFOLD); refused where that does not go.
+Kept. The volume was right before, so only the validity check could see it: the new test looks for boundaries that turn back.
+
+Bezier's own suite with this day's kernel: 1912 of 1912, the adapter's tests 129 of 129.
+

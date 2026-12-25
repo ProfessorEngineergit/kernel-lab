@@ -6,6 +6,11 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### The Linux machine for measuring (a session of its own)
+It measures, the kernel is worked on in `claude/busy-johnson-gca21j` only. In `bench/`: `bash machine.sh setup`, then
+`bash machine.sh try`. Wait with `measure` until this file says here: **ready to measure: not yet**. FreeCAD and Bezier:
+install, write down the versions, and which OCCT FreeCAD brings.
+
 ### 2026-12-25, evening
 Blade roots and ribs done: see the end of results.md (531 + 674 + 788 cases and 397 unit tests clean). Next: full
 comparison (7293 cases) of this commit with c30b09b, then Bezier's suite and browser suite, WebAssembly, unseen models.

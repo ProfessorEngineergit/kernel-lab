@@ -1,7 +1,8 @@
 //! Faces moved and tilted that go over into rounds: the rounds follow with their radius.
 use bzk::{
+    gbool::{BoolOp, boolean},
     gbrep::GBrep,
-    gedit::{Edit, edit},
+    gedit::{Edit, edit, remove},
     gfillet::blend,
     gmass::volume,
     gprim::box_brep,
@@ -75,4 +76,38 @@ fn one_round() {
     let wedge = 0.5 * 40. * 40. * a.tan();
     let want = [PI / 2. - a, PI / 2. + a].map(|x| (800. + if x < PI / 2. { -wedge } else { wedge } - cut(x)) * 30.);
     assert!(want.iter().any(|w| (tilted - w).abs() < 1e-6), "{tilted} {want:?}");
+}
+
+/// Two blocks one on the other, the upper one overhanging, with a round that ends above the lower one's edge:
+/// without the round the ledge ends at the corner, and no boundary runs out and back over one line.
+#[test]
+fn a_round_removed_above_the_corner_of_another_block() {
+    let at = |o: [f64; 3], size: [f64; 3]| box_brep(o, [1., 0., 0.], [0., 1., 0.], Z, size);
+    let upper = at([-30., -10., 11.5], [20., 20., 10.]);
+    let e = at_height(&upper, 16.5)
+        .into_iter()
+        .find(|&e| {
+            let ed = &upper.edges[e];
+            let p = ed.curve.as_ref().unwrap().at(ed.t0);
+            (p[0] + 10.).abs() < 1e-9 && (p[1] + 10.).abs() < 1e-9
+        })
+        .unwrap();
+    let g = boolean(&at([-15., -10., 0.], [18., 20., 11.5]), &blend(&upper, &[e], 5., true).unwrap(), BoolOp::Fuse).unwrap();
+    let f = g.faces.iter().position(|f| matches!(f.surf, Surface::Cyl(..))).unwrap();
+    let h = remove(&g, &[f]).unwrap();
+    assert!((volume(&h).unwrap() - 8140.).abs() < 1e-8);
+    assert!(h.faces.iter().all(|f| matches!(f.surf, Surface::Plane(_))));
+    for w in h.faces.iter().flat_map(|f| &f.wires) {
+        for (i, &(a, fa)) in w.iter().enumerate() {
+            let (b, fb) = w[(i + 1) % w.len()];
+            let way = |e: usize, fw: bool| {
+                let ed = &h.edges[e];
+                let (p, q) = (h.verts[ed.v0].p, h.verts[ed.v1].p);
+                let l = bzk::geom::dist(p, q);
+                [0, 1, 2].map(|k| (q[k] - p[k]) / if fw { l } else { -l })
+            };
+            let (x, y) = (way(a, fa), way(b, fb));
+            assert!(x[0] * y[0] + x[1] * y[1] + x[2] * y[2] > -0.999, "a boundary turns back");
+        }
+    }
 }

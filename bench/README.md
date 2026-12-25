@@ -13,6 +13,9 @@ for bzk and for OCCT.
     (cd ../kernel && cargo build --release)
     (cd ../kernel && cargo build --release --target wasm32-wasip1 --bin bzk-run)
 
+On a machine that is there for measuring only, `bash machine.sh` does all of this: `setup`, `try` (a few cases with every
+driver), `measure` (all sets, one case after another, goes on where it stopped), `report`.
+
 ## Run
 
     node src/run.ts --driver lab-native  --out ours.jsonl

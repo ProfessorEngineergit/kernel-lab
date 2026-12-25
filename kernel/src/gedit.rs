@@ -171,6 +171,10 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    edit_ways(g, faces, edit).and_then(crate::gnarrow::unfolded)
+}
+
+fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     for &f in faces.iter().filter(|&&f| f < g.faces.len()) {
         debug(|| {
             let ef = edge_faces(g);
@@ -1495,6 +1499,10 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    remove_ways(g, faces).and_then(crate::gnarrow::unfolded)
+}
+
+fn remove_ways(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let said = |what: &str, x: &str| {
         if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
             eprintln!("{what}: {x}");
