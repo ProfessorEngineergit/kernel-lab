@@ -5789,3 +5789,27 @@ under load (each to be run again alone).
   whose STEP file marks it the wrong way round refused; such files are read by the cavity's volume now, and the test
   wants that volume (26.25), and a file with the cavity's shell missing refused.
 
+### 2026-12-25: what a user does to an imported model
+
+A test that edits public ABC models as a user would: holes and blind holes in flat faces, bosses, pads and pockets flush with a
+face's corner and walls, the mirror image fused. Judged by the balance of volumes (fuse + common = a + b, cut + common = a), a
+validity check, and OCCT's answer where bzk refuses. Flush edits are the point: they put corners on faces, edges on edges and
+tangent places on corners, which the corpus cases mostly avoid. At first about 6 % of the steps were refused. Kept, each with a
+switch to turn it off:
+
+| What | Where |
+|---|---|
+| Edges written more coarsely than contact can be told from crossing are recomputed from their two faces, corners settled first; seams of round faces as well | `gtrue.rs`, BZK_NO_TRUE |
+| Parallel cylinders that cross at a shallow angle, coplanar circles and lines that do: in closed form | BZK_NO_SHALLOW_CYL, BZK_NO_FLAT_CROSS |
+| Planes along the rulings of an extruded face, and across an extruded circle or ellipse (lines and conics, not traced) | BZK_NO_RULINGS, BZK_NO_ACROSS |
+| Planes nearly along a cylinder: ellipses up to 3e7 times as long as wide | BZK_NO_LONG_ELLIPSE |
+| A pole on both boundaries (balls, caps, three-sided patches): parted where cuts end in it, else it goes with its neighbours | BZK_NO_POLE_KEPT |
+| Sphere patches with a pole in a corner turned to another axis, where that is not enough | `gpole.rs`, BZK_NO_POLE_TURN |
+| Freeform faces that reach a plane only at their end, or along several of their sides | BZK_NO_END_TOUCH, BZK_NO_TOUCH_SIDES |
+| Whether a piece is inside, told from its surroundings where rays graze | BZK_NO_INSIDE_NEAR |
+| Vertices where boundaries touch at next to no angle cover the place where they part | BZK_NO_PINCH_GROW |
+| Closed circles counted from their vertex: OCCT's check calls a face "IntersectingWires" where the ring touches the outer boundary at a parameter past the first turn | `rings_from_zero` |
+
+Full comparison before the pole work (7293 cases, k36 against k22): 19 refused cases solved, none lost, no new wrong result.
+On the first 544 steps of the user-like test 4 are refused now. Learned: a contact is rarely exotic. It is the ordinary case of
+edits that snap to what is there, and it has to be exact, not tolerated.

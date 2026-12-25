@@ -1974,8 +1974,8 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
             return Ok(vec![result]);
         }
     }
-    let with_contact = |free: bool| {
-        let _part = free.then(|| crate::budget::part(4000));
+    let with_contact_for = |free: bool, ms: u64| {
+        let _part = free.then(|| crate::budget::part(ms));
         let t0 = std::time::Instant::now();
         EXACT_MODE.with(|m| m.set(true));
         let r = overlay::boolean(a, b, op, boolean_scale(a, b), free);
@@ -1985,6 +1985,7 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         }
         r
     };
+    let with_contact = |free: bool| with_contact_for(free, 4000);
     // Only that one knows of solids that touch themselves along an edge.
     if ONLY_CONTACT.with(|x| x.get()) || doubled_edges(a) || doubled_edges(b) {
         return with_contact(true);
@@ -2029,8 +2030,9 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     // Where freeform faces kept it from that: last of all, as it takes its time there.
     let at_pole = matches!(&first, Err(e) if e.contains("at a pole"));
     let free_left = matches!(&first, Err(e) if e.contains("not elementary"));
+    let tried = std::cell::Cell::new(false);
     let or_contact = |e: String| {
-        if !free_left {
+        if !free_left || tried.get() {
             return Err(e);
         }
         with_contact(true).or_else(|x| if x == EMPTY && truly_empty(a, b, op) { Ok(vec![Default::default()]) } else { Err(e) })
@@ -2066,6 +2068,14 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         *freeform_tried = true;
         if let Some(r) = freeform_attempt(a, b, op) {
             return Ok(r);
+        }
+    }
+    // With contact before any mesh, which takes far longer and fails where the solids only touch.
+    if free_left && !crate::budget::env_on!("BZK_CONTACT_LAST") {
+        match with_contact_for(true, 400) {
+            Ok(r) => return Ok(r),
+            Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
+            Err(e) => tried.set(!e.contains("time budget")),
         }
     }
     let mut last = String::new();
