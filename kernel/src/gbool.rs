@@ -1929,7 +1929,25 @@ fn truly_empty(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> bool {
     let scale = boolean_scale(a, b);
     let within = |g: &GBrep, other: &GBrep| -> Option<bool> {
         let (of, to) = (crate::gxsect::RayClass::new(g, scale)?, crate::gxsect::RayClass::new(other, scale)?);
-        let m = crate::tess::tessellate(g, 2e-3 * scale, 0.5).ok()?;
+        let Ok(m) = crate::tess::tessellate(g, 2e-3 * scale, 0.5) else {
+            // Too coarse a boundary may cross itself on its face: places on the edges, then, which are clear of the other solid.
+            let (mut all, mut sure) = (None, 0);
+            let curves: Vec<_> = g.edges.iter().filter_map(|e| e.curve.as_ref().map(|c| (c, e.t0, e.t1))).collect();
+            for (c, t0, t1) in curves.iter().step_by(curves.len().div_ceil(48).max(1)) {
+                let p = c.at(t0 + (t1 - t0) * 0.43);
+                let Some(y) = to.inside(p) else { continue };
+                let around = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().flat_map(|d| [madd(p, d, 4e-4 * scale), madd(p, d, -4e-4 * scale)]);
+                if around.into_iter().any(|q| to.inside(q) != Some(y)) {
+                    continue;
+                }
+                if all.is_some_and(|z| z != y) {
+                    return None;
+                }
+                all = Some(y);
+                sure += 1;
+            }
+            return all.filter(|_| sure >= 3);
+        };
         let n = m.idx.len() / 3;
         let (mut all, mut sure) = (None, 0);
         let step = n.div_ceil(24).max(1);

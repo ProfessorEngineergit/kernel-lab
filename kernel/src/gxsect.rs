@@ -7442,6 +7442,26 @@ fn in_touching(why: &str, sa: &Surface, sb: &Surface) -> Option<Vec<Curve>> {
             let x = cross(p.z, m);
             return Some(vec![Curve::Ellipse { ax: Ax { o, z: p.z, x, y: cross(p.z, x) }, a: r / k.abs(), b: *r }]);
         }
+        ("plane nearly parallel to a cylinder", Plane(p), Cyl(a, r)) | ("plane nearly parallel to a cylinder", Cyl(a, r), Plane(p)) if !crate::budget::env_on!("BZK_NO_TILTED_RULING") => {
+            // Next to no tilt: straight as far as a body reaches, but not along the axis.
+            let d = dot(sub(a.o, p.o), p.z);
+            if d.abs() > r * (1.0 + 1e-3) {
+                return Some(Vec::new());
+            }
+            let w = (r * r - d * d).max(0.0).sqrt();
+            if w > 0.05 * r {
+                let m = unit(cross(a.z, p.z));
+                return Some(
+                    [w, -w]
+                        .map(|w| {
+                            let q = madd(madd(a.o, p.z, -d), m, w);
+                            let l = unit(cross(p.z, sub(q, a.o)));
+                            Curve::Line { p: q, d: if dot(l, a.z) < 0.0 { mul(l, -1.0) } else { l } }
+                        })
+                        .to_vec(),
+                );
+            }
+        }
         ("plane tangent to a sphere" | "spheres touching" | "plane through a cone's apex", ..) => return Some(Vec::new()),
         _ => {}
     }

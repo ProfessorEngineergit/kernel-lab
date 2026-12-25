@@ -517,9 +517,13 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
             continue;
         }
         let q = [pc.at(ed.t0), pc.at(0.5 * (ed.t0 + ed.t1)), pc.at(ed.t1)];
-        let Some(i) = ends.iter().position(|&(d, w)| q.iter().all(|q| (q[d] - w).abs() < 1e-6 * [u1 - u0, v1 - v0][d])) else { return false };
+        let Some(i) = ends.iter().position(|&(d, w)| q.iter().all(|q| (q[d] - w).abs() < 1e-6 * [u1 - u0, v1 - v0][d])) else {
+            note(|| format!("face {f} edge {e} along a surface, not at a side: {q:?} of {u0}..{u1} {v0}..{v1}"));
+            return false;
+        };
         on[i] = true;
     }
+    note(|| format!("face {f} along a surface: sides {on:?} of {u0}..{u1} {v0}..{v1}"));
     if !on.contains(&true) || (crate::budget::env_on!("BZK_NO_TOUCH_SIDES") && (on[0] || on[1] || (on[2] && on[3]))) {
         return false;
     }
@@ -534,6 +538,7 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
             }
             let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, v0 + (v1 - v0) * j as f64 / mv as f64));
             if d.abs() < GREY * eps || d * way < 0.0 {
+                note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
                 return false;
             }
             way = d;
@@ -1040,7 +1045,13 @@ impl<'a> Overlay<'a> {
         if m > GREY * self.eps {
             return Ok(false);
         }
-        if m.max(gap(0.2)).max(gap(0.83)) > 2.0 * self.eps {
+        let w = gap(0.2).max(gap(0.83));
+        // Only touching halfway.
+        if w > GREY * self.eps && !crate::budget::env_on!("BZK_NO_HALFWAY") {
+            return Ok(false);
+        }
+        if m.max(w) > 2.0 * self.eps {
+            note(|| format!("edge {} of {s} {d:?} [{} {}] and {c:?} [{t0} {t1}]: {:e} {m:e} {:e} apart", pc.e, pc.t0, pc.t1, gap(0.2), gap(0.83)));
             return Err("overlay: two edges nearly along each other".into());
         }
         Ok(true)
@@ -1705,14 +1716,14 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bo
             note(|| format!("{e}: once more, coarser"));
             attempt(a, b, ops, scale, free, GREY).map_err(|x| {
                 note(|| format!("coarser: {x}"));
-                e
+                if x.contains("time budget") { x } else { e }
             })
         }
         r => r,
     }
 }
 
-const COARSER: [&str; 4] = ["nearly on", "nearly in one place", "nearly meet", "not precise enough"];
+const COARSER: [&str; 6] = ["nearly along each other", "passes close", "nearly on", "nearly in one place", "nearly meet", "not precise enough"];
 
 fn attempt(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool, coarser: f64) -> R<Vec<BooleanResult>> {
     let mut o = Overlay::new(a, b, scale, free, coarser)?;
