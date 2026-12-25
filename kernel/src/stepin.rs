@@ -818,24 +818,29 @@ fn iso(s: &Surface, dir: usize, c: f64) -> Option<Curve> {
         (Surface::Nurbs(n), _) => {
             // The boundary row of poles at the domain's start; knots that go on beyond the domain
             // leave the surface's edge inside the net.
-            let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
-            let (a, b) = ka.domain();
+            let (a, b) = if dir == 0 { &n.ku } else { &n.kv }.domain();
             if ((c - a) / (b - a) - ((c - a) / (b - a)).round()).abs() > 1e-9 {
                 return None;
             }
-            let nv = n.kv.n();
-            let m = kb.n();
-            let row = |i: usize| -> Vec<[f64; 4]> { (0..m).map(|j| if dir == 0 { n.pw[i * nv + j] } else { n.pw[j * nv + i] }).collect() };
-            let q = if ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
-                extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), a)?
-            };
-            let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
-            let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
-            let (ks, ms) = kb.distinct();
-            Some(Curve::Nurbs(Box::new(Nurbs::new(kb.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
+            nurbs_line(n, dir, a)
         }
         _ => None,
     }
+}
+
+/// The line of constant u (dir 0) or v (dir 1) at a of a spline surface, as a curve.
+pub(crate) fn nurbs_line(n: &NurbsS, dir: usize, a: f64) -> Option<Curve> {
+    let (ka, kb) = if dir == 0 { (&n.ku, &n.kv) } else { (&n.kv, &n.ku) };
+    let nv = n.kv.n();
+    let m = kb.n();
+    let row = |i: usize| -> Vec<[f64; 4]> { (0..m).map(|j| if dir == 0 { n.pw[i * nv + j] } else { n.pw[j * nv + i] }).collect() };
+    let q = if ka.k[1..=ka.deg].iter().all(|&x| x == a) { row(0) } else {
+        extend::line_at(&ka.k, ka.deg, &(0..ka.n()).map(row).collect::<Vec<_>>(), a)?
+    };
+    let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
+    let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
+    let (ks, ms) = kb.distinct();
+    Some(Curve::Nurbs(Box::new(Nurbs::new(kb.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
 }
 
 impl<'a> Imp<'a> {

@@ -6036,3 +6036,29 @@ None of ours is invalid. OCCT's removals are mostly the unchanged solid (see abo
   past its tip; at 9298 it leaves a side face as long as it was; 6546 lacks wall; 6858, 6977, 848, 8247 differ by its fitted
   splines or by ends made another way. 6682 is a convention: a slot whose arcs meet its flats at 0.6 degrees. OCCT's
   fillet goes round it (it goes on over turns up to 0.1 rad), ours ends there (the line is 0.08 degrees, as in the bench).
+
+### 2026-12-25: everyday models, and what they showed
+
+Twenty-four whole models of kinds people really make (plate with 144 holes, gears, knurl, heat sink, honeycomb,
+engraved plate, enclosure, bracket, impeller, pulley, pipe bends, mug, phone case, helical gear, knob, mouse, bottle),
+built step by step as the app does. They are a permanent test now (`tests/histories/everyday.txt`). Where native
+OCCT can build them the volumes agree; last step, ours / OCCT in ms: holes 3.7/50, gear 4.0/38, fins 2.6/82,
+honeycomb 10/157, engraving 9.8/73, enclosure 3.8/7.7, impeller 2.2/31, knurl 25/228, pipe bend 6.8/7.8.
+
+- **Knurl 286 -> 25 ms.** Corners far from a circle's plane or line were projected onto it all the same; a bound
+  from the plane's height and the ellipse's equation says so at once (`far_off` in the overlay).
+- **Bottle: a wall thicker than the ledge below its neck** was refused. The hollow has to be built from its walls,
+  and a loft that closes on itself has no ends to build with. `gshell_halves.rs` divides such faces in two along a
+  line opposite the seam, clear of holes, and joins the outer halves again. Three faults behind it:
+  a closed line of intersection begun elsewhere kept the old parameters after its old start; the parameters on
+  the second wall were a turn off its range; and an edge that goes on smoothly from the curve's end cut it at a slant
+  0.00006 off that end (now the end itself; the three ways of integrating then agree to 1e-9 instead of 1e-7).
+  Points inside judge every one: none missing, none too much. `BZK_NO_SHELL_HALVES`.
+  Dev sets, shell: two more (2710, 3948), none lost.
+- **Hollowing free-form bodies 140 -> 67 ms** (bottle with 0.4 wall), 850 -> 540 ms (with halves): the start grid of a
+  projection is evaluated as a lattice, whose basis functions are worked out once a line (`BZK_NO_LATTICE`), the grid of a trace
+  in quarters instead of blocks of nine, fits seen along few lines first. No volume changed in any digit.
+- **Knob with 24 rounded grooves 3532 -> 156 ms.** At the groove at 270 degrees two seams met; the tool's was turned
+  away, but still through the solid, and left two corners in the middle of edges, which the round then ran past.
+  A seam now goes clear of the other solid where any of eight angles does that.
+

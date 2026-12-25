@@ -35,6 +35,7 @@ mod gshell_check;
 mod gshell_clear;
 mod gshell_corner;
 mod gshell_free;
+mod gshell_halves;
 mod gshell_hollow;
 mod gshell_joins;
 mod gshell_meet;

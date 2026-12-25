@@ -684,7 +684,13 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         if std::env::var_os("BZK_NO_SHELL_HOLLOW").is_some() {
             return Err(e);
         }
-        crate::gshell_hollow::hollow(g, open, t, scale).map_err(|x| {
+        let round = |x: String| {
+            if !x.contains("cannot be fitted") || crate::budget::env_on!("BZK_NO_SHELL_HALVES") {
+                return Err(x);
+            }
+            in_halves(g, open, t, scale).unwrap_or(Err(x))
+        };
+        crate::gshell_hollow::hollow(g, open, t, scale).or_else(round).map_err(|x| {
             if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
                 eprintln!("by its walls: {x}");
             }
@@ -712,6 +718,21 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             e
         })
     })
+}
+
+/// The shell built from its walls, those of free form that go all the way round in two halves. None where
+/// there are none.
+fn in_halves(g: &GBrep, open: &[usize], t: f64, scale: f64) -> Option<R<GBrep>> {
+    let mut h = crate::gshell_halves::halved(g)?;
+    // Outside the halves become one face again.
+    let n = g.faces.len();
+    let tags: Vec<u32> = h.faces.iter().map(|f| f.tag).collect();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    Some(crate::gshell_hollow::hollow(&h, open, t, scale).map(|r| {
+        let (mut r, _) = crate::gunify::unify_where(&r, &|a, b| r.faces[a].tag > 0 && r.faces[b].tag > 0 && (r.faces[a].tag as usize > n || r.faces[b].tag as usize > n));
+        r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| tags[k]));
+        r
+    }))
 }
 
 /// The shell of a solid with openings side by side: all but one of them are pushed out until the wall

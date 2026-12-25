@@ -26,6 +26,8 @@ struct Corner {
     sg: f64,
     /// Turns by more than half a circle.
     reflex: bool,
+    /// Where the vertex lies on the moved surface, for one of free form.
+    at: Option<P2>,
 }
 
 /// The pipe round a concave edge, seen from the vertex: the point at way s along the edge and
@@ -120,7 +122,8 @@ impl Site<'_> {
         match k {
             Prim::Corner(c) => {
                 let c = &self.corners[c];
-                -c.sg * sdist(&self.cx.surfs[c.f], q).unwrap_or(f64::NAN)
+                let s = &self.cx.surfs[c.f];
+                -c.sg * if c.at.is_some() { crate::gshell_free::distance(s, q, c.at).0 } else { sdist(s, q).unwrap_or(f64::NAN) }
             }
             Prim::Tube(i) => sdist(&self.tubes[i].surf, q).unwrap_or(f64::NAN),
             Prim::Ball => dist(q, self.p) - self.cx.t,
@@ -383,7 +386,9 @@ pub(crate) fn mixed(cx: &Ctx, pl: &mut Plan, ends: &mut Vec<(EdgeEnd, usize, End
                 (x, y) = (along(o), along(i));
             }
             let sg = if dot(grad(&g.faces[f].surf, p, h), n) >= 0.0 { 1.0 } else { -1.0 };
-            Corner { f, i, o, sg, reflex: dot(cross(x, y), n) < 0.0 }
+            let s = &cx.surfs[f];
+            let at = crate::gshell_free::free(s).then(|| s.invert(p, None));
+            Corner { f, i, o, sg, reflex: dot(cross(x, y), n) < 0.0, at }
         })
         .collect();
     let mut tubes = Vec::new();

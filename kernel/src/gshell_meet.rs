@@ -384,18 +384,29 @@ pub(crate) fn trace(sa: &Sheet, sb: &Sheet, bx: &[P3; 2], tol: f64, scale: f64, 
     let uv = |i: usize, j: usize| [u0 + (u1 - u0) * i as f64 / nu as f64, v0 + (v1 - v0) * j as f64 / nv as f64];
     let mut val = vec![0.0; (nu + 1) * (nv + 1)];
     let at = |i: usize, j: usize| i * (nv + 1) + j;
-    // Whole blocks of the grid lie farther from b than they are wide.
+    // Whole blocks of the grid lie farther from b than they are wide; the others in four.
     let (du, dv) = (1.001 * ru * (u1 - u0) / nu as f64, 1.001 * rv * (v1 - v0) / nv as f64);
-    for bi in (0..=nu).step_by(9) {
-        for bj in (0..=nv).step_by(9) {
-            let (ei, ej) = ((bi + 8).min(nu), (bj + 8).min(nv));
-            let (mi, mj) = ((bi + ei) / 2, (bj + ej) / 2);
-            let q = uv(mi, mj);
-            let x = f(q[0], q[1]);
-            let far = x.abs() > (ei - mi).max(mi - bi) as f64 * du + (ej - mj).max(mj - bj) as f64 * dv + tol;
-            for i in bi..=ei {
-                for j in bj..=ej {
-                    val[at(i, j)] = if far { x } else { let q = uv(i, j); f(q[0], q[1]) };
+    let mut blocks: Vec<([usize; 4], Option<P2>)> = Vec::new();
+    const BLOCK: usize = 32;
+    for bi in (0..=nu).step_by(BLOCK) {
+        blocks.extend((0..=nv).step_by(BLOCK).map(|bj| ([bi, (bi + BLOCK - 1).min(nu), bj, (bj + BLOCK - 1).min(nv)], None)));
+    }
+    while let Some(([i0, i1, j0, j1], near)) = blocks.pop() {
+        let (mi, mj) = ((i0 + i1) / 2, (j0 + j1) / 2);
+        let q = uv(mi, mj);
+        let (x, foot) = sb.dist_from(a.at(q[0], q[1]), near);
+        // (A few cells on the foot is near this one.)
+        let foot = foot.filter(|_| i1 - i0 < 4 && j1 - j0 < 4);
+        if x.abs() > (i1 - mi) as f64 * du + (j1 - mj) as f64 * dv + tol || i0 == i1 && j0 == j1 {
+            for i in i0..=i1 {
+                val[at(i, j0)..=at(i, j1)].fill(x);
+            }
+            continue;
+        }
+        for (a, b) in [(i0, mi), (mi + 1, i1)] {
+            for (c, d) in [(j0, mj), (mj + 1, j1)] {
+                if a <= b && c <= d {
+                    blocks.push(([a, b, c, d], foot));
                 }
             }
         }
@@ -671,14 +682,23 @@ fn on_sheet(a: &Surface, sb: &Sheet, (mut xs, closed): (Vec<crate::gbool::XS>, b
     use crate::gbool::XS;
     let (du, dv) = sb.surf.domain();
     let on = |x: &XS| [du, dv].iter().zip(x.ub).all(|(d, q)| { let e = 1e-7 * (d[1] - d[0]); q > d[0] + e && q < d[1] - e });
+    // Followed round a wall that closes on itself its parameters go on past its range.
+    if let Core::Moved(m, _) = &sb.core {
+        for (k, (per, d)) in [(m.s.uperiod(), du), (m.s.vperiod(), dv)].into_iter().enumerate() {
+            let Some(t) = per else { continue };
+            xs.iter_mut().for_each(|x| x.ub[k] += t * ((0.5 * (d[0] + d[1]) - x.ub[k]) / t).round());
+        }
+    }
     if xs.iter().all(on) {
         return vec![(xs, closed)];
     }
     let Some(first) = xs.iter().position(|x| !on(x)) else { return vec![] };
     if closed {
-        xs.pop();
-        xs.rotate_left(first);
-        xs.push(xs[0]);
+        // From a point beside the wall round to it again; what comes after the old start is a turn on.
+        let (o, z) = (xs[0].ua, xs[xs.len() - 1].ua);
+        let tail: Vec<XS> = xs[1..=first].iter().map(|x| XS { ua: [x.ua[0] + z[0] - o[0], x.ua[1] + z[1] - o[1]], ..*x }).collect();
+        xs.drain(..first);
+        xs.extend(tail);
     }
     // On the common curve near the parameters q of the first wall.
     let point = |mut q: P2, ub: P2| -> Option<XS> {

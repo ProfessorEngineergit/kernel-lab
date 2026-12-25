@@ -33,6 +33,11 @@ impl Net {
         const B: usize = 8;
         let at = |i: usize, j: usize| [lo[0] + (hi[0] - lo[0]) * i as f64 / N as f64, lo[1] + (hi[1] - lo[1]) * j as f64 / N as f64];
         let (mut pts, mut runs) = (Vec::with_capacity((N + 1) * (N + 1)), Vec::new());
+        let there = if let Surface::Nurbs(n) = s {
+            Some(n.lattice(&(0..=N).map(|i| at(i, 0)[0]).collect::<Vec<_>>(), &(0..=N).map(|j| at(0, j)[1]).collect::<Vec<_>>()))
+        } else {
+            None
+        };
         for bi in (0..=N).step_by(B) {
             for bj in (0..=N).step_by(B) {
                 let first = pts.len();
@@ -40,7 +45,7 @@ impl Net {
                 for i in bi..(bi + B).min(N + 1) {
                     for j in bj..(bj + B).min(N + 1) {
                         let q = at(i, j);
-                        let p = s.at(q[0], q[1]);
+                        let p = there.as_ref().map_or_else(|| s.at(q[0], q[1]), |t| t[i * (N + 1) + j]);
                         for k in 0..3 {
                             a[k] = a[k].min(p[k]);
                             b[k] = b[k].max(p[k]);
@@ -210,6 +215,16 @@ impl Sheet {
             Core::Own => sdist(&self.surf, p).unwrap(),
             Core::Moved(s, d) => s.dist(p) - d,
             Core::Tube { c, lo, hi, r, .. } => dist(p, c.at(foot(c, *lo, *hi, p))) - r,
+        }
+    }
+    /// The distance, and the foot on the face it was moved from; searched from there on where one near by is known.
+    pub(crate) fn dist_from(&self, p: P3, near: Option<P2>) -> (f64, Option<P2>) {
+        match &self.core {
+            Core::Moved(b, d) if b.net.is_some() => {
+                let (x, uv) = distance(&b.s, p, Some(near.unwrap_or_else(|| b.nearest(p))));
+                (x - d, Some(uv))
+            }
+            _ => (self.dist(p), None),
         }
     }
     /// The place of the face or edge itself that the wall's point at uv belongs to.

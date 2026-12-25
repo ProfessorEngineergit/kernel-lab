@@ -1223,10 +1223,23 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                         // Seen along the edge, in the face across it.
                         let (ed, c) = h.edge(*e);
                         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
-                        at.extend(zero(&|p| {
+                        let beyond = |p: P3| {
                             let t = foot(c, lo, hi, p);
                             dot(sub(p, c.at(t)), h.into(*f, *e, t))
-                        }));
+                        };
+                        // An edge that goes on smoothly from the curve's own is left at a slant: the
+                        // curve's end is known better than that cut.
+                        let end = |r: f64| {
+                            let d = 1e-3 * h.t / speed;
+                            let (p, q) = (x.c.at((r - d).max(x.s.0)), x.c.at((r + d).min(x.s.1)));
+                            if x.closed || (beyond(q) - beyond(p)).abs() > 0.1 * dist(p, q) {
+                                return r;
+                            }
+                            [x.s.0, x.s.1].into_iter().zip(x.stops).filter(|&(s, stop)| {
+                                stop && (s - r).abs() * speed < 0.05 * h.t && (0..=4).all(|i| beyond(x.c.at(r + (s - r) * i as f64 / 4.0)).abs() <= 2.0 * h.near)
+                            }).map(|x| x.0).next().unwrap_or(r)
+                        };
+                        at.extend(zero(&beyond).into_iter().map(end));
                     }
                 }
             }

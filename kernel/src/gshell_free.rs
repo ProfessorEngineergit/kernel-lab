@@ -16,7 +16,17 @@ pub(crate) fn free(s: &Surface) -> bool {
 
 /// The unit normal, also where the surface comes together in a point: there the limit from inside.
 pub(crate) fn normal(s: &Surface, uv: P2) -> P3 {
-    let (_, a, b) = s.d1(uv[0], uv[1]);
+    place(s, uv).1
+}
+
+/// The surface's point there, and that normal.
+pub(crate) fn place(s: &Surface, uv: P2) -> (P3, P3) {
+    let (p, a, b) = s.d1(uv[0], uv[1]);
+    (p, normal_of(s, uv, a, b))
+}
+
+/// The normal from the derivatives there.
+fn normal_of(s: &Surface, uv: P2, a: P3, b: P3) -> P3 {
     let (du, dv) = s.domain();
     if !(free(s) && du[0].is_finite() && dv[0].is_finite()) {
         return unit(cross(a, b));
@@ -42,8 +52,9 @@ pub(crate) fn normal(s: &Surface, uv: P2) -> P3 {
 /// parameters, searched from `hint`. Past the surface's end, to its tangent plane there.
 pub(crate) fn distance(s: &Surface, p: P3, hint: Option<P2>) -> (f64, P2) {
     let uv = s.invert(p, hint);
-    let w = sub(p, s.at(uv[0], uv[1]));
-    let x = dot(w, normal(s, uv));
+    let (q, n) = place(s, uv);
+    let w = sub(p, q);
+    let x = dot(w, n);
     let (du, dv) = s.domain();
     let inside = |t: f64, d: [f64; 2], per: Option<f64>| per.is_some() || t > d[0] && t < d[1];
     if inside(uv[0], du, s.uperiod()) && inside(uv[1], dv, s.vperiod()) { (len(w).copysign(x), uv) } else { (x, uv) }
@@ -206,13 +217,13 @@ pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface
             return Err("shell: a free-form face without extent".into());
         }
     }
-    let point = |u: f64, v: f64| madd(s.at(u, v), normal(s, [u, v]), d);
+    let point = |u: f64, v: f64| { let (p, n) = place(s, [u, v]); madd(p, n, d) };
     // The offset must not fold in the face.
     let check = |u: f64, v: f64, fit: &NurbsS| {
         if !per[0] && (u < lo[0] || u > hi[0]) || !per[1] && (v < lo[1] || v > hi[1]) {
             return Ok(());
         }
-        let ((_, a, b), (_, p, q)) = (s.d1(u, v), fit.d1(u, v));
+        let ((_, a, b), (_, p, q)) = (s.d1(u, v), fit.d1_deboor(u, v));
         // The offset's derivatives in terms of the surface's: both 1 - d k positive.
         let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
         let det = aa * bb - ab * ab;
@@ -248,7 +259,7 @@ pub(crate) fn offset_any(s: &Surface, rg: [[f64; 2]; 2], d: f64, tol: f64) -> R<
         None => b,
     };
     let br = [again(bu, s.uperiod()), again(bv, s.vperiod())];
-    let point = |u: f64, v: f64| madd(s.at(u, v), normal(s, [u, v]), d);
+    let point = |u: f64, v: f64| { let (p, n) = place(s, [u, v]); madd(p, n, d) };
     Ok(Surface::Nurbs(Box::new(fit(&point, br, rg, tol, &|_, _, _| Ok(()))?)))
 }
 
@@ -257,7 +268,9 @@ pub(crate) fn offset_any(s: &Surface, rg: [[f64; 2]; 2], d: f64, tol: f64) -> R<
 pub(crate) fn fit(point: &dyn Fn(f64, f64) -> P3, breaks: [Vec<(f64, usize)>; 2], rg: [[f64; 2]; 2], tol: f64, check: &dyn Fn(f64, f64, &NurbsS) -> R<()>) -> R<NurbsS> {
     let [bu, bv] = breaks;
     let mut dir = [Dir::new(&bu, rg[0][0], rg[0][1]), Dir::new(&bv, rg[1][0], rg[1][1])];
-    for _ in 0..12 {
+    // Seen along few lines until it seems to do, then along many.
+    let mut lines = 12;
+    for _ in 0..14 {
         crate::budget::check("shell")?;
         let k = [dir[0].knots(), dir[1].knots()];
         let st = [Dir::sites(&k[0]), Dir::sites(&k[1])];
@@ -276,25 +289,28 @@ pub(crate) fn fit(point: &dyn Fn(f64, f64) -> P3, breaks: [Vec<(f64, usize)>; 2]
         let pw = b.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
         let fit = NurbsS::new(k[0].clone(), k[1].clone(), pw, false, tol);
         // Along the lines through the sites of the other direction the fit errs in one alone.
-        let off = |u: f64, v: f64| dist(fit.at(u, v), point(u, v));
+        // (Asked a few times in every piece: no use working out each piece's polynomial.)
+        let off = |u: f64, v: f64| dist(fit.d1_deboor(u, v).0, point(u, v));
         let mut grown = false;
+        loop {
         for q in 0..2 {
-            let other: Vec<f64> = st[1 - q].iter().copied().step_by((st[1 - q].len() / 40).max(1)).collect();
-            let err: Vec<f64> = dir[q]
-                .at
-                .windows(2)
-                .map(|w| {
-                    let mut m: f64 = 0.0;
-                    for x in [0.07, 0.31, 0.5, 0.77, 0.94] {
-                        let x = w[0] + (w[1] - w[0]) * x;
-                        for &y in &other {
-                            m = m.max(if q == 0 { off(x, y) } else { off(y, x) });
-                        }
-                    }
-                    if m.is_finite() { m } else { f64::MAX }
-                })
-                .collect();
+            let other: Vec<f64> = st[1 - q].iter().copied().step_by((st[1 - q].len() / lines).max(1)).collect();
+            // Five places in each piece.
+            let xs: Vec<f64> = dir[q].at.windows(2).flat_map(|w| [0.07, 0.31, 0.5, 0.77, 0.94].map(|x| w[0] + (w[1] - w[0]) * x)).collect();
+            let there = if q == 0 { fit.lattice(&xs, &other) } else { fit.lattice(&other, &xs) };
+            let mut err = vec![0.0f64; dir[q].at.len() - 1];
+            for (i, &x) in xs.iter().enumerate() {
+                for (j, &y) in other.iter().enumerate() {
+                    let d = if q == 0 { dist(there[i * other.len() + j], point(x, y)) } else { dist(there[j * xs.len() + i], point(y, x)) };
+                    err[i / 5] = if d.is_finite() { err[i / 5].max(d) } else { f64::MAX };
+                }
+            }
             grown |= dir[q].split(&err, 0.25 * tol);
+        }
+        if grown || lines == 40 {
+            break;
+        }
+        lines = 40;
         }
         if grown {
             continue;
@@ -363,8 +379,8 @@ impl<'a> Moved<'a> {
         for ((f, h), pc) in self.f.iter().zip(&self.hint).zip(&self.pcs) {
             // The hint is the edge's middle: on a closed surface it keeps to one side.
             let uv = f.surf.invert(p, if free(&f.surf) { pc.filter(|_| t >= self.own.0 && t <= self.own.1).map(|c| c.at(t)) } else { *h });
-            let n = normal(&f.surf, uv);
-            m = add(m, madd(f.surf.at(uv[0], uv[1]), n, if f.rev { -self.d } else { self.d }));
+            let (q, n) = place(&f.surf, uv);
+            m = add(m, madd(q, n, if f.rev { -self.d } else { self.d }));
         }
         mul(m, 1.0 / self.f.len() as f64)
     }

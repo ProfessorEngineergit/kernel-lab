@@ -9,7 +9,13 @@ use crate::geom::*;
 
 /// The solid with every free full turn of coaxial faces rotated by `angle` about its axis; None
 /// if it has none.
-pub(crate) fn turned(g: &GBrep, angle: f64) -> Option<GBrep> {
+///
+/// Where another angle takes those edges clear of the `other` solid altogether, that one: they then leave no
+/// corners behind on the edges of the result.
+pub(crate) fn turned(g: &GBrep, angle: f64, other: &GBrep) -> Option<GBrep> {
+    let (lo, hi) = crate::gprim::bbox(other);
+    let margin = 1e-3 * dist(lo, hi);
+    let clear = |p: P3| (0..3).any(|k| p[k] < lo[k] - margin || p[k] > hi[k] + margin);
     let nf = g.faces.len();
     let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); g.edges.len()];
     let mut edges_at: Vec<Vec<usize>> = vec![Vec::new(); g.verts.len()];
@@ -80,8 +86,10 @@ pub(crate) fn turned(g: &GBrep, angle: f64) -> Option<GBrep> {
         if !free || !vs.iter().all(|&v| edges_at[v].iter().all(|&e| inset(e))) {
             continue;
         }
-        let r = out.get_or_insert_with(|| g.clone());
         let (o, z) = ax;
+        let across: Vec<P3> = es.iter().filter(|&&e| !ring(e)).filter_map(|&e| g.edges[e].curve.as_ref().map(|c| (c, &g.edges[e]))).flat_map(|(c, ed)| (0..=4).map(move |k| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 4.0))).collect();
+        let angle = (0..8).map(|k| angle + std::f64::consts::TAU * k as f64 / 8.0).find(|&x| across.iter().all(|&p| clear(add(o, rotv(sub(p, o), z, x))))).unwrap_or(angle);
+        let r = out.get_or_insert_with(|| g.clone());
         let dir = |w: P3| rotv(w, z, angle);
         let pt = |p: P3| add(o, rotv(sub(p, o), z, angle));
         let m = Motion { pt: &pt, dir: &dir };

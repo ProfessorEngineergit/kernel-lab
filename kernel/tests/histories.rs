@@ -6,9 +6,18 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn histories_keep_their_volumes() {
-    let text = include_str!("histories/agreed.txt");
+    keep(include_str!("histories/agreed.txt"), 101);
+}
+
+/// Whole models of everyday kinds: a plate with 144 holes, gears, an enclosure, a bottle, a knob.
+#[test]
+fn everyday_models_keep_their_volumes() {
+    keep(include_str!("histories/everyday.txt"), 24);
+}
+
+fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
-    assert!(cases.len() > 100);
+    assert!(cases.len() >= least);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let bad = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
@@ -20,7 +29,7 @@ fn histories_keep_their_volumes() {
                 let (head, program) = case.split_once('\n').unwrap();
                 let (name, want) = head.split_once(' ').unwrap();
                 let want: f64 = want.parse().unwrap();
-                let out = std::env::temp_dir().join(format!("bzk-history-{}-{n}.brep", std::process::id()));
+                let out = std::env::temp_dir().join(format!("bzk-history-{}-{least}-{n}.brep", std::process::id()));
                 let mut p = Command::new(env!("CARGO_BIN_EXE_bzk-run"))
                     .args([".", out.to_str().unwrap()])
                     .envs([("BZK_APP", "1"), ("BZK_PRINT_VOL", "1"), ("BZK_CHECK_PCURVES", "1")])

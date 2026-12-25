@@ -1952,7 +1952,7 @@ fn seams_elsewhere(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> Option<Vec<BooleanRes
     if !crate::gxsect::refused_at_edge() || crate::budget::env_on!("BZK_NO_RESEAM") {
         return None;
     }
-    let (ta, tb) = (crate::gseam::turned(a, 0.7), crate::gseam::turned(b, 1.1));
+    let (ta, tb) = (crate::gseam::turned(a, 0.7, b), crate::gseam::turned(b, 1.1, a));
     if ta.is_none() && tb.is_none() {
         return None;
     }

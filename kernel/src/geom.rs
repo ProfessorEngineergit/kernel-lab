@@ -482,6 +482,43 @@ fn patches_on() -> bool {
 }
 
 impl NurbsS {
+    /// The points at every one of `us` with every one of `vs` (those run faster): the functions along each
+    /// line are worked out once.
+    pub(crate) fn lattice(&self, us: &[f64], vs: &[f64]) -> Vec<P3> {
+        let (pu, pv, nv) = (self.ku.deg, self.kv.deg, self.kv.n());
+        if us.is_empty() || vs.is_empty() || pu > 15 || pv > 15 || crate::budget::env_on!("BZK_NO_LATTICE") {
+            return us.iter().flat_map(|&u| vs.iter().map(move |&v| self.at(u, v))).collect();
+        }
+        let mut d = [0.0; 16];
+        let across: Vec<(usize, [f64; 16])> = vs.iter().map(|&v| {
+            let mut b = [0.0; 16];
+            (self.kv.basis(self.wrap(us[0], v).1, &mut b, &mut d) - pv, b)
+        }).collect();
+        let mut out = Vec::with_capacity(us.len() * vs.len());
+        let mut row = vec![[0.0f64; 4]; nv];
+        for &u in us {
+            let mut b = [0.0; 16];
+            let s = self.ku.basis(self.wrap(u, vs[0]).0, &mut b, &mut d) - pu;
+            row.fill([0.0; 4]);
+            for (i, &w) in b[..=pu].iter().enumerate() {
+                for (r, q) in row.iter_mut().zip(&self.pw[(s + i) * nv..(s + i + 1) * nv]) {
+                    for k in 0..4 {
+                        r[k] += w * q[k];
+                    }
+                }
+            }
+            for (s, b) in &across {
+                let mut x = [0.0f64; 4];
+                for (r, &w) in row[*s..].iter().zip(&b[..=pv]) {
+                    for k in 0..4 {
+                        x[k] += w * r[k];
+                    }
+                }
+                out.push(if self.rational { [x[0] / x[3], x[1] / x[3], x[2] / x[3]] } else { [x[0], x[1], x[2]] });
+            }
+        }
+        out
+    }
     /// The same surface with its closed direction `dir` (0 = u) starting at c instead of the domain's
     /// start: domain [c, c + period], the old ends joined inside it (C0). Needs clamped ends; None
     /// otherwise. The other direction is unchanged.
@@ -1169,7 +1206,7 @@ impl Surface {
                 let grid = |i: usize, j: usize| [du2[0] + (du2[1] - du2[0]) * i as f64 / mu as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / mv as f64];
                 if let Surface::Nurbs(n) = self {
                     let feet = n.patches.feet.get_or_init(|| {
-                        Box::new(Feet::new((0..=mu).flat_map(|i| (0..=mv).map(move |j| (i, j))).map(|(i, j)| { let q = grid(i, j); self.at(q[0], q[1]) }).collect()))
+                        Box::new(Feet::new(n.lattice(&(0..=mu).map(|i| grid(i, 0)[0]).collect::<Vec<_>>(), &(0..=mv).map(|j| grid(0, j)[1]).collect::<Vec<_>>())))
                     });
                     let k = feet.nearest(p);
                     grid(k / (mv + 1), k % (mv + 1))
