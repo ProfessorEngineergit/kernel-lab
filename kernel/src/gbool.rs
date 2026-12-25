@@ -1947,10 +1947,16 @@ fn truly_empty(a: &GBrep, b: &GBrep, op: &[BoolOp]) -> bool {
             }
             let Some(y) = to.inside(x) else { continue };
             if all.is_some_and(|z| z != y) {
+                if crate::budget::debug_on() {
+                    eprintln!("empty? {x:?} ({k} deep) is {}", if y { "within" } else { "outside" });
+                }
                 return None;
             }
             all = Some(y);
             sure += 1;
+        }
+        if crate::budget::debug_on() {
+            eprintln!("empty? {sure} points tell {all:?}");
         }
         all.filter(|_| sure >= 3)
     };

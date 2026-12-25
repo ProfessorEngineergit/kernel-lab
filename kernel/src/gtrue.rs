@@ -73,9 +73,36 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
                 least = least.min(len(cross(n[0], n[1])));
             }
             if least <= 0.02 {
+                say(|| {
+                    // How far it is from the faces themselves, and across them.
+                    let mut w = String::new();
+                    for f in [*fa, *fb] {
+                        let s = &g.faces[f].surf;
+                        let d = (0..=32).map(|i| ed.t0 + (ed.t1 - ed.t0) * i as f64 / 32.0).fold((0.0f64, 0.0f64), |m, t| {
+                            let (p, h) = (c.at(t), start(e, f).at(t));
+                            let q = s.invert(p, Some(h));
+                            (m.0.max(dist(p, s.at(q[0], q[1]))), m.1.max(dist(p, s.at(h[0], h[1]))))
+                        });
+                        w += &format!(" face {f}: {:e} off, {:e} drawn", d.0, d.1);
+                    }
+                    format!("edge {e} between smooth faces:{w}")
+                });
                 say(|| format!("edge {e} off {:e}: its faces {fa} {fb} meet at {least:e}: {:?} {:?}", ed.tol, std::mem::discriminant(&g.faces[*fa].surf), std::mem::discriminant(&g.faces[*fb].surf)));
             }
-            least > 0.02
+            // Faces that go over into each other smoothly share a curve all the same, where they agree on it.
+            let agree = || {
+                (0..=16).all(|i| {
+                    let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / 16.0;
+                    let foot = |f: usize, p: P3| {
+                        let s = &g.faces[f].surf;
+                        let q = s.invert(p, Some(start(e, f).at(t)));
+                        s.at(q[0], q[1])
+                    };
+                    let p = foot(*fa, c.at(t));
+                    dist(foot(*fb, p), p) <= CLEAN
+                })
+            };
+            least > 0.02 || !crate::budget::env_on!("BZK_NO_TRUE_SMOOTH") && agree()
         })
         .collect();
     // Seams of round faces, which lie where their parameter says.

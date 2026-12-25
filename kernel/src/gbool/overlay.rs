@@ -543,7 +543,7 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
 }
 
 impl<'a> Overlay<'a> {
-    fn new(a: &'a GBrep, b: &'a GBrep, scale: f64, free: bool) -> R<Overlay<'a>> {
+    fn new(a: &'a GBrep, b: &'a GBrep, scale: f64, free: bool, coarser: f64) -> R<Overlay<'a>> {
         let g = [a, b];
         let ebox = g.map(|g| g.edges.iter().map(box_of_edge).collect::<Vec<_>>());
         let fbox = g.map(|g| (0..g.faces.len()).map(|f| box_of_face(g, f)).collect::<Vec<_>>());
@@ -583,8 +583,10 @@ impl<'a> Overlay<'a> {
             }
             format!("the least precise there: {}", w.join("; "))
         });
+        let most = if coarser > 1.0 { 1e-4 } else { 1e-6 } * scale;
         let eps = (2e-7f64).max(1e-9 * scale).max(1.5 * tol);
-        if eps > 1e-6 * scale {
+        let eps = if coarser > 1.0 { eps.max((coarser * eps).min(1e-6 * scale)) } else { eps };
+        if eps > most {
             return Err("overlay: the solids are not precise enough".into());
         }
         let ef = g.map(|g| {
@@ -1695,7 +1697,25 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bo
     if !on() {
         return Err("overlay: off".into());
     }
-    let mut o = Overlay::new(a, b, scale, free)?;
+    let r = attempt(a, b, ops, scale, free, 1.0);
+    // Contact written more coarsely than it is told from crossing: where nothing is decided between
+    // the two, once more with what is nearly in one place taken for one place.
+    match r {
+        Err(e) if COARSER.iter().any(|x| e.contains(x)) && !crate::budget::env_on!("BZK_NO_COARSER") => {
+            note(|| format!("{e}: once more, coarser"));
+            attempt(a, b, ops, scale, free, GREY).map_err(|x| {
+                note(|| format!("coarser: {x}"));
+                e
+            })
+        }
+        r => r,
+    }
+}
+
+const COARSER: [&str; 4] = ["nearly on", "nearly in one place", "nearly meet", "not precise enough"];
+
+fn attempt(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool, coarser: f64) -> R<Vec<BooleanResult>> {
+    let mut o = Overlay::new(a, b, scale, free, coarser)?;
     o.own_corners();
     o.corners()?;
     o.crossings()?;
