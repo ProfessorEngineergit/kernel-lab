@@ -72,6 +72,39 @@ pub fn extrude_face(g: &GBrep, f: usize, d: f64) -> R<GBrep> {
     sweep::straight(&s, mul(s.ax.z, d))
 }
 
+/// The space within the loop w of the flat face f (its border), or round it (an opening) as far as `margin`,
+/// from the face on along its outward normal by d.
+pub(crate) fn over_loop(g: &GBrep, f: usize, w: usize, d: f64, margin: f64) -> R<GBrep> {
+    let mut one = g.faces[f].clone();
+    let whole = outline(g, f)?;
+    one.wires = vec![one.wires.swap_remove(w)];
+    let mut h = g.clone();
+    h.faces[f] = one;
+    // Alone it comes round as a border does.
+    let alone = outline(&h, f)?;
+    let ax = whole.ax;
+    let mine = &alone.shapes[0][0];
+    let border = {
+        let p = mine[0].a();
+        whole.shapes[0][0].iter().any(|x| dist(x.a(), p) < 1e-9)
+    };
+    let shape = if border {
+        vec![mine.clone()]
+    } else {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in mine.iter().flat_map(|x| (0..=16).map(|k| ax.local(x.c.at(x.t0 + (x.t1 - x.t0) * k as f64 / 16.0)))) {
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k] - margin);
+                hi[k] = hi[k].max(q[k] + margin);
+            }
+        }
+        let at = |x: f64, y: f64| add(ax.o, add(mul(ax.x, x), mul(ax.y, y)));
+        let c = [at(lo[0], lo[1]), at(hi[0], lo[1]), at(hi[0], hi[1]), at(lo[0], hi[1])];
+        vec![(0..4).map(|k| Piece::line(c[k], c[(k + 1) % 4])).collect(), back(mine)]
+    };
+    sweep::straight(&Outline { ax, shapes: vec![shape] }, mul(ax.z, d))
+}
+
 /// A band along the one opening of a flat face, from the opening's edge outwards by `width`, and
 /// as high along the face's normal as `d` says.
 pub fn along_rim(g: &GBrep, f: usize, width: f64, d: f64) -> R<GBrep> {

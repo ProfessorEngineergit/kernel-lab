@@ -37,6 +37,7 @@ pub(crate) use join::sewn;
 pub use loft::loft;
 pub use lofted::{loft_with, LoftEnd, LoftOptions, LoftSection};
 pub use path::{edge_path, Seg3};
+pub(crate) use face::over_loop;
 pub use face::{along_rim, extrude_face, round_tool};
 pub use sweep::sweep;
 pub use taper::taper;

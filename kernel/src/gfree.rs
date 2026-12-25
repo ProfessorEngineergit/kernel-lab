@@ -1058,7 +1058,9 @@ fn hull_ssi(sa: &Surface, sb: &Surface, ca: &FaceCover, cb: &FaceCover, cap: usi
                 if through && known && cross_all {
                     continue;
                 }
-                if here && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !known {
+                // Beside a point the surfaces only touch in there is no curve, whatever their rounding says.
+                let touch = nodes.known.iter().any(|n| n.rays.is_empty() && dist(n.p, p) < 0.5 * nodes::REACH * scale);
+                if here && inside(ba, ua, [0.0; 2]) && inside(bb, ub, [0.0; 2]) && !known && !touch {
                     let s = (p, ua, ub);
                     let (fw, closed) = match trace_to(sa, sb, ta, tb, s, 1.0, hmax, Some(p), nodes, scale) {
                         Ok(r) => r,

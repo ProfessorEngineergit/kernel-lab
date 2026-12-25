@@ -6619,6 +6619,13 @@ fn ray_box(g: &GBrep, f: usize) -> (P3, P3) {
         }
         // The turned profile's poles bound its radius and its extent along the axis.
         Surface::Revolution(c, o, z, ..) if free_ray_on() => {
+            if let Some(Surface::Torus(ax, a, r)) = turned_arc(&g.faces[f].surf, 1.0) {
+                for k in 0..3 {
+                    let h = a * (1.0 - ax.z[k] * ax.z[k]).max(0.0).sqrt() + r;
+                    lo[k] = lo[k].max(ax.o[k] - h);
+                    hi[k] = hi[k].min(ax.o[k] + h);
+                }
+            }
             if let Curve::Nurbs(n) = &**c {
                 if n.pw.iter().all(|q| q[3] > 0.0) {
                     let z = unit(*z);
@@ -7276,7 +7283,7 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         Ssi::Curves(c) => return Ok(Meet::Curves(c)),
         Ssi::Unsupported(w) => w,
     };
-    if matches!(sa, Nurbs(_)) || matches!(sb, Nurbs(_)) {
+    if [sa, sb].iter().any(|s| matches!(s, Nurbs(_) | Revolution(..))) {
         let (ta, tb) = (turned_arc(sa, scale), turned_arc(sb, scale));
         if ta.is_some() || tb.is_some() {
             let (ta, tb) = (ta.as_ref().unwrap_or(sa), tb.as_ref().unwrap_or(sb));
@@ -7288,6 +7295,17 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
             }
             if let Some(c) = coaxial_torus(ta, tb, eps)? {
                 return Ok(Meet::Curves(c));
+            }
+            if let ((Plane(p), Torus(a, rr, r)) | (Torus(a, rr, r), Plane(p)), false) = ((ta, tb), crate::budget::env_on!("BZK_NO_TURNED_CIRCLE")) {
+                // Along the axis and at the widest circle: a point is all they share.
+                if dot(p.z, a.z).abs() * (rr + r) <= 0.1 * eps && (dot(sub(p.o, a.o), p.z).abs() - (rr + r)).abs() <= 0.5 * eps {
+                    return Ok(Meet::Curves(Vec::new()));
+                }
+                // Through the axis: the turned circle itself on either side.
+                if dot(p.z, a.z).abs() * (rr + r) < tau && dot(sub(a.o, p.o), p.z).abs() < tau {
+                    let e = unit(cross(p.z, a.z));
+                    return Ok(Meet::Curves([1.0, -1.0].iter().map(|s| circle(madd(a.o, e, s * rr), p.z, Some(mul(e, *s)), *r)).collect()));
+                }
             }
             match ssi(ta, tb, tau) {
                 Ssi::Curves(c) => return Ok(Meet::Curves(c)),
@@ -7500,6 +7518,17 @@ fn in_touching(why: &str, sa: &Surface, sb: &Surface) -> Option<Vec<Curve>> {
 /// The sphere or torus of a spline patch that is an arc turned about an axis: the blend's surface
 /// where its tube reaches over the axis, which has no torus of its own in the formats.
 pub(crate) fn turned_arc(s: &Surface, scale: f64) -> Option<Surface> {
+    if let (Surface::Revolution(c, o, z), false) = (s, crate::budget::env_on!("BZK_NO_TURNED_CIRCLE")) {
+        let Curve::Circle { ax, r } = &**c else { return None };
+        let q = sub(ax.o, *o);
+        let h = dot(q, *z);
+        if dot(ax.z, *z).abs() * r > 1e-10 * scale || dot(q, ax.z).abs() > 1e-10 * scale {
+            return None;
+        }
+        let big = len(sub(q, mul(*z, h)));
+        let a = Ax::new(madd(*o, *z, h), *z, None);
+        return Some(if big < 1e-10 * scale { Surface::Sphere(a, *r) } else { Surface::Torus(a, big, *r) });
+    }
     let Surface::Nurbs(n) = s else { return None };
     if n.ku.deg != 2 || n.kv.deg != 2 || !n.rational || crate::budget::env_on!("BZK_NO_TURNED_ARC") {
         return None;

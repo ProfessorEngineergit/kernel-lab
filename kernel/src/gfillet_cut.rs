@@ -14,6 +14,7 @@
 //! In both the boolean meets faces on faces and surfaces tangent along an edge throughout, the
 //! ordinary case of `gbool/overlay.rs`.
 
+mod block;
 mod narrow;
 mod walls;
 
@@ -203,7 +204,18 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         }
         Ok(h)
     });
-    r.map_err(|e| note(|| format!("cutting: {e}"))).ok()
+    let r = r.or_else(|e| {
+        note(|| format!("cutting: {e}"));
+        let run = crate::gfillet_chain::onward(g, edges);
+        let bodies = run.iter().try_fold(Vec::<Body>::new(), |mut all, &e| {
+            if !all.iter().any(|b| b.holds(e)) {
+                all.push(block::body(g, e, &run, size, fillet, inner)?);
+            }
+            Ok::<_, String>(all)
+        })?;
+        bodies.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner))
+    });
+    r.map_err(|e| note(|| format!("from a block: {e}"))).ok()
 }
 
 /// The blend of the run through each of the edges, as a body cut off (or put on) that goes on beyond the
@@ -494,6 +506,8 @@ enum Body {
     /// Of a full circle, reaching its axis (the round bottom of a hole, the round end of a pin):
     /// all of it up to the axis, and what is put back of that.
     Tip(GBrep, GBrep, Vec<usize>, Touch),
+    /// Of edges round a flat face with upright walls, from a plain block (block.rs).
+    Block(GBrep, Vec<usize>, Touch, walls::Walls),
     /// Of a run of edges that go on smoothly, straight ones and arcs, and the edges it goes over.
     Run { pieces: Vec<Piece>, closed: bool, reach: f64, edges: Vec<usize>, stops: [Vec<Stop>; 2], wide: Wide, walls: walls::Walls },
 }
@@ -741,7 +755,7 @@ impl Body {
     /// The same with the walls that stand in its way.
     fn beside(mut self, on: &mut walls::Walls) -> R<Body> {
         match &mut self {
-            Body::Ring(.., w) | Body::Run { walls: w, .. } => w.append(on),
+            Body::Ring(.., w) | Body::Block(.., w) | Body::Run { walls: w, .. } => w.append(on),
             Body::Tip(..) if on.is_empty() => {}
             Body::Tip(..) => return Err(format!("something stands beside the edge: {}", on[0].0)),
         }
@@ -750,7 +764,7 @@ impl Body {
 
     /// Whether this goes over the edge.
     fn holds(&self, e: usize) -> bool {
-        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, ..) | Body::Tip(_, _, edges, _) if edges.contains(&e))
+        matches!(self, Body::Run { edges, .. } | Body::Ring(_, edges, ..) | Body::Block(_, edges, ..) | Body::Tip(_, _, edges, _) if edges.contains(&e))
     }
 
     /// Cut from the solid, or joined to it; `of` is the solid it was made for, whose edges it names.
@@ -762,13 +776,13 @@ impl Body {
     fn apply_by(&self, g: &GBrep, of: &GBrep, inner: bool, steps: &[f64]) -> R<GBrep> {
         let op = if inner { BoolOp::Fuse } else { BoolOp::Cut };
         let (pieces, closed, reach, stops) = match self {
-            Body::Ring(b, es, t, on) => {
+            Body::Ring(b, es, t, on) | Body::Block(b, es, t, on) => {
                 let mut b = hosted(b.clone(), of, &[&es[..], &t.2.far].concat());
                 if !on.is_empty() {
                     let (lo, hi) = crate::gprim::bbox(&b);
                     b = walls::keep(b, of, on, 0.1 * dist(lo, hi))?;
                 }
-                let r = if t.2.fitted || !on.is_empty() { crate::gbool::boolean_in_contact(g, &b, op) } else { crate::gbool::boolean(g, &b, op) };
+                let r = if t.2.fitted || !on.is_empty() || matches!(self, Body::Block(..)) { crate::gbool::boolean_in_contact(g, &b, op) } else { crate::gbool::boolean(g, &b, op) };
                 return t.check(covered(r?, inner || t.2.fitted)?);
             }
             Body::Tip(b, left, es, t) => {
@@ -798,7 +812,9 @@ impl Body {
             }
             let r = match if changing || wide.fitted || !walls.is_empty() { crate::gbool::boolean_in_contact(g, &body, op) } else {
                 // (A round face beside the edge: the body lies on it.)
-                crate::gbool::boolean(g, &body, op).or_else(|e| if crate::budget::env_on!("BZK_NO_BENT_CONTACT") { Err(e) } else { crate::gbool::boolean_in_contact(g, &body, op).map_err(|_| e) })
+                let round = pieces.iter().any(|p| matches!(p, Piece::Turn { .. })) && !crate::budget::env_on!("BZK_NO_ROUND_FIRST");
+                let first = if round { crate::gbool::boolean_in_contact(g, &body, op).ok() } else { None };
+                first.map_or_else(|| crate::gbool::boolean(g, &body, op), Ok).or_else(|e| if crate::budget::env_on!("BZK_NO_BENT_CONTACT") { Err(e) } else { crate::gbool::boolean_in_contact(g, &body, op).map_err(|_| e) })
             } {
                 Ok(r) => r,
                 // An end that comes to lie close to an edge, say: once more with others.

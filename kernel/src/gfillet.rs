@@ -287,7 +287,7 @@ pub(crate) fn find_mark(g: &GBrep, (p, t): (P3, P3)) -> Option<usize> {
 
 /// Blends convex edges. A run ends where the edge turns by more than 0.08 degrees; where no end can be made
 /// there, because the faces beside it turn as little, it goes on over it (off: BZK_NO_BLEND_WIDE_TURNS).
-fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
+pub(crate) fn blend_plain(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let r = blend_ending(g, edges, size, fillet).and_then(|h| forward(g, h));
     if r.is_ok() || !wide_turns() {
         return r;
