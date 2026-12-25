@@ -3,12 +3,12 @@
 use bzk::{
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{add, cross, dist, dot, mul, Ax, Curve, Knots, NurbsS, Surface, P3},
-    gmass::volume,
+    gmass::{props, volume},
     gprim::box_brep,
     stepin, stepout,
     tess::tessellate,
 };
-use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 fn mesh_volume(g: &GBrep, deflection: f64) -> f64 {
     let m = tessellate(g, deflection, 0.05).unwrap();
@@ -155,40 +155,59 @@ fn neighbours_that_cross_beside_their_vertex() {
     assert_eq!(all.iter().filter(|p| dist(**p, [2.0 * c[0], 0.0, p[2]]) < 1e-4).count(), 2, "{all:?}");
 }
 
-/// The ball as a rational spline surface: closed round the axis, run together at both ends.
-fn spline_ball(r: f64) -> Surface {
+/// The ball stretched by k along the axis (so that no simple surface is recognised in it), as a
+/// rational spline surface: closed round the axis, run together at both ends.
+fn spline_ball(r: f64, k: f64) -> Surface {
     let w = FRAC_1_SQRT_2;
     let around = [[1., 0., 1.], [1., 1., w], [0., 1., 1.], [-1., 1., w], [-1., 0., 1.], [-1., -1., w], [0., -1., 1.], [1., -1., w], [1., 0., 1.]];
     let up = [[0., -1., 1.], [1., -1., w], [1., 0., 1.], [1., 1., w], [0., 1., 1.]];
     let pw = around.iter().flat_map(|a| up.iter().map(move |b| {
-        let k = a[2] * b[2];
-        [r * a[0] * b[0] * k, r * a[1] * b[0] * k, r * b[1] * k, k]
+        let w = a[2] * b[2];
+        [r * a[0] * b[0] * w, r * a[1] * b[0] * w, r * k * b[1] * w, w]
     })).collect();
     let ku = Knots::from_mults(2, &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3]);
     let kv = Knots::from_mults(2, &[0., 1., 2.], &[3, 2, 3]);
     Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, true, 1e-7)))
 }
 
-/// Half a ball given as a spline surface: its rim runs through the surface's collapsed end.
+/// An eighth of the ball: its loop meets the collapsed end once, at a corner of a right angle.
 #[test]
-fn a_loop_through_the_pole_of_a_closed_spline_surface() {
+fn a_corner_at_the_pole_of_a_closed_spline_surface() {
     let mut g = GBrep::default();
-    let ax = Ax::new([0.; 3], [1., 0., 0.], Some([0., 0., 1.]));
-    let rim = Curve::Circle { ax, r: 2.0 };
-    for t in [0.0, PI] {
-        g.verts.push(GVert { p: rim.at(t), tol: 1e-7 });
+    for p in [[0., 0., 3.], [2., 0., 0.], [0., 2., 0.], [0.; 3]] {
+        g.verts.push(GVert { p, tol: 1e-7 });
     }
-    for (t0, v0, v1) in [(0.0, 0, 1), (PI, 1, 0)] {
-        g.edges.push(GEdge { curve: Some(rim.clone()), t0, t1: t0 + PI, v0, v1, tol: 1e-7, pcs: vec![] });
+    let quarter = PI / 2.0;
+    let long = |z: P3, t: f64, x: P3| (Curve::Ellipse { ax: Ax::new([0.; 3], z, Some(x)), a: 3.0, b: 2.0 }, t, t + quarter);
+    let (ex, ey, ez) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let line = |d: P3, l: f64| (Curve::Line { p: [0.; 3], d }, 0.0, l);
+    // (Ellipses count from the long axis, which is z.)
+    for ((curve, t0, t1), v0, v1) in [
+        (long(ey, 0.0, ez), 0, 1),
+        ((Curve::Circle { ax: Ax::new([0.; 3], ez, Some(ex)), r: 2.0 }, 0.0, quarter), 1, 2),
+        (long(ex, -quarter, ez), 2, 0),
+        (line(ez, 3.0), 3, 0),
+        (line(ex, 2.0), 3, 1),
+        (line(ey, 2.0), 3, 2),
+    ] {
+        g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![] });
     }
-    g.faces.push(GFace { tag: 0, surf: spline_ball(2.0), rev: false, wires: vec![vec![(0, true), (1, true)]], tol: 1e-7 });
-    let flat = Surface::Plane(Ax::new([0.; 3], [-1., 0., 0.], None));
-    g.faces.push(GFace { tag: 0, surf: flat, rev: false, wires: vec![vec![(1, false), (0, false)]], tol: 1e-7 });
-    g.shells.push(vec![0, 1]);
+    let out = |n: P3| Surface::Plane(Ax::new([0.; 3], mul(n, -1.0), None));
+    for (surf, w) in [
+        (spline_ball(2.0, 1.5), vec![(0, true), (1, true), (2, true)]),
+        (out(ey), vec![(0, false), (3, false), (4, true)]),
+        (out(ez), vec![(1, false), (4, false), (5, true)]),
+        (out(ex), vec![(2, false), (5, false), (3, true)]),
+    ] {
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w], tol: 1e-7 });
+    }
+    g.shells.push((0..4).collect());
     g.solids.push(vec![0]);
     let got = stepin::import(stepout::export(&g).as_bytes()).unwrap();
-    let exact = 8.0 * TAU / 3.0;
-    let v = volume(&got).unwrap();
+    let exact = 2.0 * PI;
+    let v = props(&got).unwrap().volume;
     assert!((v - exact).abs() < 1e-6, "volume {v}, not {exact}");
+    // The corner is a line in the ball's parameters: an edge without a curve lies along it.
+    assert_eq!(got.edges.iter().filter(|e| e.curve.is_none()).count(), 1);
     assert!((mesh_volume(&got, 1e-3) - exact).abs() < 2e-2);
 }
