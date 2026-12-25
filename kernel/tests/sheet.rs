@@ -211,3 +211,30 @@ fn a_hole_that_outgrows_its_face() {
     check(&g, &picks, -2.0, 0.0, PI * ((64.0 - 36.0) * 18.0 + (100.0 - 36.0) * 2.0));
     check(&g, &picks, -4.5, 0.0, PI * (10.5 * 10.5 - 36.0) * 20.0);
 }
+
+#[test]
+fn sheets_go_through_files() {
+    use bzk::gsheet::{area, from_step, sheet, to_occt, to_step};
+    // The side of a cylinder with a hole through it, and its top.
+    let g = cut(&cylinder_brep([0.0; 3], Z, X, 5.0, 8.0), &cylinder_brep([0.0, 0.0, 4.0], X, Y, 1.0, 9.0));
+    let f = pick_faces(&g, &[[0.0, 5.0, 4.0], [0.0, 0.0, 8.0]]).unwrap();
+    let s = sheet(&g, &f);
+    assert!(s.solids.is_empty() && s.shells.len() == 1);
+    let a = area(&s).unwrap();
+    // The hole takes a little more than its cross-section.
+    assert!(a < PI * (80.0 + 25.0) - PI && a > PI * (80.0 + 25.0) - 1.02 * PI, "{a}");
+    let b = bzk::gextent::bounds(&s);
+    assert!((0..3).all(|k| (b.lo[k] - [-5.0, -5.0, 0.0][k]).abs() < 1e-6 && (b.hi[k] - [5.0, 5.0, 8.0][k]).abs() < 1e-6));
+    assert!(!bzk::tess::tessellate(&s, 0.01, 0.1).unwrap().idx.is_empty());
+    assert!(to_occt(&s).contains("\nSh\n\n0101000\n"));
+    let r = from_step(to_step(&s).unwrap().as_bytes()).unwrap();
+    assert!(r.solids.is_empty() && r.faces.len() == 2 && (area(&r).unwrap() - a).abs() < 1e-9 * a);
+    // What was read is as good to stand on as what was written.
+    let all: Vec<usize> = (0..r.faces.len()).collect();
+    let (x, y) = (thicken(&g, &f, 0.0, 1.0).unwrap(), thicken(&r, &all, 0.0, 1.0).unwrap());
+    assert!((vol(&x) - vol(&y)).abs() < 1e-8 * vol(&x));
+    // A closed one comes back as a solid.
+    let all: Vec<usize> = (0..g.faces.len()).collect();
+    let r = from_step(to_step(&sheet(&g, &all)).unwrap().as_bytes()).unwrap();
+    assert!(r.solids.len() == 1 && (vol(&r) - vol(&g)).abs() < 1e-8 * vol(&g));
+}
