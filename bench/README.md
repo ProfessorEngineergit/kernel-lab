@@ -16,6 +16,10 @@ for bzk and for OCCT.
 On a machine that is there for measuring only, `bash machine.sh` does all of this: `setup`, `try` (a few cases with every
 driver), `measure` (all sets, one case after another, goes on where it stopped), `report`.
 
+When the NYU archive is down, fetch.py takes the ABC models from a second source that holds about half of them, and says which
+are missing. Run with `--ids ../corpus/_cache/<set>-cases.txt` then (set: corpus, dev2, ...), or the others count as failed.
+`machine.sh` does so by itself.
+
 ## Run
 
     node src/run.ts --driver lab-native  --out ours.jsonl

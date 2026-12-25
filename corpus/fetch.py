@@ -27,6 +27,14 @@ corpus/dev2/ and corpus/dev2-manifest.json, ids "dev2/<id>". Free to look at and
 Third development set (--dev3): the same rule with offset 18, in none of the others; likewise.
 Fourth development set (--dev4): the same rule with offset 9, in none of the others; likewise.
 
+Second source (--mirror, and by itself when the NYU archive does not answer): step_abc.zip of the CADFS
+dataset, ABC's STEP files packed again, at a fixed revision. It holds only a part of the chunk (244 of
+the 500 models of the five sets), so the sample cannot be drawn from it: the models the manifest names are read
+one by one out of the archive (range requests, not its 10 GB) and must have the manifest's sha256. What it
+lacks is reported as missing, never replaced, and the exit code is 1. The cases whose models are all there are listed
+in corpus/_cache/<set>-cases.txt, for `node src/run.ts --ids`: without it cases of missing models count as failed.
+  https://huggingface.co/datasets/VladPyatov/CADFS (CC BY 4.0; the models' own copyright as above)
+
 Requires: curl, 7z (p7zip-full).
 """
 import argparse
@@ -37,7 +45,11 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.request
 import zipfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "_cache")
@@ -56,6 +68,8 @@ ABC_URL = "https://archive.nyu.edu/rest/bitstreams/88598/retrieve"
 ABC_MD5 = "695388be7a278c7798c8c8ae239772ac"
 ABC_LICENCE = ("ABC dataset (Koch et al. 2019): copyright of the models is owned by their creators, "
                "Onshape Terms of Use 1.g.ii; https://deep-geometry.github.io/abc-dataset/")
+MIRROR_URL = ("https://huggingface.co/datasets/VladPyatov/CADFS/resolve/"
+              "dd76a9b891a6921815fd13c0452afb2d61e5f833/cadfs/raw/step_abc.zip")
 
 
 def sha256(data: bytes) -> str:
@@ -159,6 +173,101 @@ def fetch_abc(entries: list, count: int, offset: int = 0, prefix: str = "abc") -
         })
 
 
+class RemoteFile(io.RawIOBase):
+    """A file on a web server, read in ranges."""
+
+    def __init__(self, url: str, size: int = 0) -> None:
+        self.url, self.pos = url, 0
+        self.size = size or int(self._get(0, 0).headers["Content-Range"].split("/")[1])
+
+    def _get(self, first: int, last: int):
+        req = urllib.request.Request(self.url, headers={"User-Agent": "corpus-fetch",
+                                                        "Range": f"bytes={first}-{last}"})
+        res = urllib.request.urlopen(req, timeout=60)
+        if res.status != 206:
+            raise OSError(f"no range requests: {self.url}")
+        return res
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.pos
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self.pos = offset + (0, self.pos, self.size)[whence]
+        return self.pos
+
+    def readinto(self, buf) -> int:
+        end = min(self.size, self.pos + len(buf))
+        if end <= self.pos:
+            return 0
+        for attempt in range(4):
+            try:
+                data = self._get(self.pos, end - 1).read()
+                break
+            except OSError:
+                if attempt == 3:
+                    raise
+                time.sleep(2 << attempt)
+        buf[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
+def fetch_mirror(entries: list, manifest: str, prefix: str) -> None:
+    """The manifest's ABC models from the second source, only those with the manifest's sha256."""
+    want = [m for m in json.load(open(manifest))["models"] if m["id"].startswith(prefix + "/")]
+    remote = RemoteFile(MIRROR_URL)
+    with zipfile.ZipFile(io.BufferedReader(remote, 1 << 20)) as z:
+        infos = {os.path.basename(i.filename): i for i in z.infolist()}
+    out = os.path.join(HERE, prefix)
+    os.makedirs(out, exist_ok=True)
+
+    def one(m: dict):
+        info = infos.get(os.path.basename(m["file"]))
+        if info is None:
+            return None
+        # Its own reader: zipfile's are not made for threads.
+        f = io.BufferedReader(RemoteFile(MIRROR_URL, remote.size), info.compress_size + 1024)
+        with f:
+            f.seek(info.header_offset)
+            head = f.read(30)
+            f.seek(int.from_bytes(head[26:28], "little") + int.from_bytes(head[28:30], "little"), 1)
+            data = f.read(info.compress_size)
+        if info.compress_type == zipfile.ZIP_DEFLATED:
+            data = zlib.decompress(data, -15)
+        if sha256(data) != m["sha256"]:
+            return None
+        with open(os.path.join(out, os.path.basename(m["file"])), "wb") as g:
+            g.write(data)
+        return m
+
+    with ThreadPoolExecutor(8) as pool:
+        got = [m for m in pool.map(one, want) if m]
+    entries.extend(got)
+    print(f"{prefix}: {len(got)} of {len(want)} models from the second source, sha256 as in the manifest",
+          file=sys.stderr)
+
+
+def list_cases(set_name: str) -> None:
+    """Ids of the generated cases whose models are here, for `node src/run.ts --ids`."""
+    path = os.path.join(HERE, "..", "bench", "cases", set_name + ".json")
+    if not os.path.exists(path):
+        return
+    cases = json.load(open(path))
+    ids = [c["id"] for c in cases
+           if all(os.path.exists(os.path.join(HERE, f)) for f in re.findall(r'"file": "([^"]+)"', json.dumps(c)))]
+    out = os.path.join(CACHE, set_name + "-cases.txt")
+    os.makedirs(CACHE, exist_ok=True)
+    with open(out, "w") as f:
+        f.write("\n".join(ids) + "\n")
+    print(f"{len(ids)} of {len(cases)} cases can run: {out}", file=sys.stderr)
+
+
 def present(manifest: str, no_abc: bool) -> bool:
     """Whether every file of the manifest is there already, with its sha256: then nothing is fetched."""
     for m in json.load(open(manifest))["models"]:
@@ -179,29 +288,39 @@ def main() -> None:
     ap.add_argument("--dev2", action="store_true", help="fetch the second development ABC set instead")
     ap.add_argument("--dev3", action="store_true", help="fetch the third development ABC set instead")
     ap.add_argument("--dev4", action="store_true", help="fetch the fourth development ABC set instead")
+    ap.add_argument("--mirror", action="store_true", help="read the ABC models from the second source")
     args = ap.parse_args()
+    if args.mirror and args.write_manifest:
+        ap.error("the second source is checked against the manifest, it cannot write one")
     entries: list = []
-    manifest = (HOLDOUT_MANIFEST if args.holdout else DEV2_MANIFEST if args.dev2 else DEV3_MANIFEST if args.dev3
-                else DEV4_MANIFEST if args.dev4 else MANIFEST)
+    manifest, prefix, offset = MANIFEST, "abc", 0
+    if args.holdout:
+        manifest, prefix, offset = HOLDOUT_MANIFEST, "holdout", 12
+    elif args.dev2:
+        manifest, prefix, offset = DEV2_MANIFEST, "dev2", 5
+    elif args.dev3:
+        manifest, prefix, offset = DEV3_MANIFEST, "dev3", 18
+    elif args.dev4:
+        manifest, prefix, offset = DEV4_MANIFEST, "dev4", 9
     if not args.write_manifest and present(manifest, args.no_abc):
         print("corpus is there and matches manifest", file=sys.stderr)
         return
-    if args.holdout:
-        manifest = HOLDOUT_MANIFEST
-        fetch_abc(entries, args.abc_count, offset=12, prefix="holdout")
-    elif args.dev2:
-        manifest = DEV2_MANIFEST
-        fetch_abc(entries, args.abc_count, offset=5, prefix="dev2")
-    elif args.dev3:
-        manifest = DEV3_MANIFEST
-        fetch_abc(entries, args.abc_count, offset=18, prefix="dev3")
-    elif args.dev4:
-        manifest = DEV4_MANIFEST
-        fetch_abc(entries, args.abc_count, offset=9, prefix="dev4")
-    else:
+    if prefix == "abc":
         fetch_nist(entries)
-        if not args.no_abc:
-            fetch_abc(entries, args.abc_count)
+    if prefix != "abc" or not args.no_abc:
+        mirror = args.mirror
+        if not mirror:
+            try:
+                download(ABC_URL, os.path.join(CACHE, "abc_0000_step_v00.7z"))
+            except subprocess.CalledProcessError as e:
+                if args.write_manifest:
+                    raise
+                print(f"{ABC_URL} does not answer (curl {e.returncode}): second source", file=sys.stderr)
+                mirror = True
+        if mirror:
+            fetch_mirror(entries, manifest, prefix)
+        else:
+            fetch_abc(entries, args.abc_count, offset=offset, prefix=prefix)
     if args.write_manifest:
         with open(manifest, "w") as f:
             json.dump({"note": "Written by corpus/fetch.py --write-manifest. Files are fetched, "
@@ -212,7 +331,10 @@ def main() -> None:
     bad = [e["id"] for e in entries if e["id"] in want and want[e["id"]]["sha256"] != e["sha256"]]
     got = {e["id"] for e in entries}
     lost = [i for i in want if i not in got]
+    list_cases("corpus" if prefix == "abc" else prefix)
     if bad or lost:
+        if prefix == "holdout":
+            lost = [f"{len(lost)} models"]
         sys.exit(f"corpus differs from manifest: changed {bad}, missing {lost}")
     print(f"corpus matches manifest: {len(entries)} models", file=sys.stderr)
 

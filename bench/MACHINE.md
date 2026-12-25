@@ -49,6 +49,8 @@ check tools 30 s. `occt-native/runner` is checked in as a binary: the one built 
 
 ## Open
 
-- The ABC models are missing: archive.nyu.edu answered 503 on every try. NIST is complete (11 of 11 checksums). Again with
-  `python3 corpus/fetch.py`.
+- ABC is half there: archive.nyu.edu is under maintenance (503, "temporarily offline"), so `corpus/fetch.py` took the models from
+  its second source (CADFS on Hugging Face, see the script's head): 244 of 500, each with the manifest's sha256. By set: 50, 50 (dev2), 43
+  (dev3), 48 (dev4), 53 (holdout). 4427 of the 8924 cases can run; `--ids ../corpus/_cache/<set>-cases.txt` picks them.
+  Totals over these are not comparable with the earlier tables of the whole sets. When NYU is back, the same command fetches the rest.
 - Not run: unit tests, Bezier's suite with this kernel, occt-wasm.

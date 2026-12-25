@@ -40,19 +40,36 @@ run() { # set driver
   local file="$dir/$1-$2.jsonl"
   [ -e "$file.done" ] && return
   echo "$1 $2 $(date +%T)"
-  BENCH_SET=$1 node --expose-gc src/run.ts --resume --driver "$2" --out "$file" > "$file.log" 2>&1 && touch "$file.done"
+  if whole $1; then
+    BENCH_SET=$1 node --expose-gc src/run.ts --resume --driver "$2" --out "$file" > "$file.log" 2>&1 && touch "$file.done"
+  else
+    # Cases of models that are not here would be kept as failures. Not done: with all models, the same call runs the rest.
+    echo "  models are missing: only the cases in corpus/_cache/$1-cases.txt"
+    BENCH_SET=$1 node --expose-gc src/run.ts --resume --driver "$2" --ids "../corpus/_cache/$1-cases.txt" --out "$file" > "$file.log" 2>&1
+  fi
+}
+
+whole() { # set: are all its models here?
+  python3 - "$1" <<'EOF'
+import json, os, sys
+name = "manifest" if sys.argv[1] == "corpus" else sys.argv[1] + "-manifest"
+models = json.load(open(f"../corpus/{name}.json"))["models"]
+sys.exit(any(not os.path.exists("../corpus/" + m["file"]) for m in models))
+EOF
 }
 
 case "${1:-}" in
   setup)
     set -e
-    python3 ../corpus/fetch.py; for s in dev2 dev3 dev4 holdout; do python3 ../corpus/fetch.py --$s; done
+    # Missing models (NYU down, see fetch.py) stop neither the build nor the cases whose models are here.
+    python3 ../corpus/fetch.py || true; for s in dev2 dev3 dev4 holdout; do python3 ../corpus/fetch.py --$s || true; done
     npm install; sh tools/build.sh; sh occt-native/build.sh
     rm -rf machine/source; mkdir -p machine/source
     git -C .. archive $kernel:kernel | tar -x -C machine/source
     (export CARGO_TARGET_DIR="$(cd ../kernel; pwd)/target"; cd machine/source
      cargo build --release; cargo build --release --target wasm32-wasip1 --bin bzk-run)
-    for s in $sets; do BENCH_SET=$s sh gen-corpus.sh; done ;;
+    # The checked-in cases stay until the measurement is complete: generated anew, some fillets and chamfers come out different.
+    for s in $sets; do [ -e cases/$s.json ] || BENCH_SET=$s sh gen-corpus.sh; done ;;
   try)
     about "$out"; cat "$out/machine.txt"
     for d in lab-native occt-native lab-wasm-warm occt-wasm; do
