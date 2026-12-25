@@ -1469,7 +1469,9 @@ impl<'a> FDom<'a> {
                 let e = 1e-9 * (d[1] - d[0]);
                 limited[k] && (uv[k] <= d[0] + e || uv[k] >= d[1] - e)
             });
-            return if border { Some((false, uv)) } else { None };
+            // Or it is nowhere near the face at all: on another part of the round surface this one is a piece of, say.
+            let far = || !crate::budget::env_on!("BZK_NO_FAR_POINT") && self.cover(s).is_some_and(|(c, _)| crate::gfree::comes_near(s, c, p, margin) == Some(false));
+            return if border || far() { Some((false, uv)) } else { None };
         }
         // A torus is periodic in v as well: v into the turn that starts at the boundary's
         // lowest v (a point below it is outside either way).

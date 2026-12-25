@@ -2042,6 +2042,10 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
         _ => {}
     }
+    // On two sides of a plane: nothing in common.
+    if op.iter().all(|o| *o != BoolOp::Fuse) && !crate::budget::env_on!("BZK_NO_SIDES") && contact::sides_of_a_plane(a, b, 1e-7 + 1e-9 * boolean_scale(a, b)) {
+        return Ok(op.iter().map(|o| if *o == BoolOp::Cut { (a.clone(), (0..a.faces.len()).map(|f| (0, f)).collect()) } else { Default::default() }).collect());
+    }
     // At the pole of a sphere's patch: the same on another axis.
     if at_pole {
         let (ta, tb) = (crate::gpole::elsewhere(a), crate::gpole::elsewhere(b));

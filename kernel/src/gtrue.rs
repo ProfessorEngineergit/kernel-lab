@@ -164,7 +164,9 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
             // Its ends follow the corners.
             if (moved[ed.v0] || moved[ed.v1]) && !ends_follow(&mut r, e, c) {
                 say(|| format!("edge {e} does not reach its corner any more"));
-                return coarse[e].then_some(Err(e));
+                // Its corner stays where it is, then, and with it a coarse edge there.
+                let at = |x: &GEdge| [x.v0, x.v1].iter().any(|v| moved[*v] && (*v == ed.v0 || *v == ed.v1));
+                return if coarse[e] { Some(e) } else { (0..g.edges.len()).find(|&x| coarse[x] && at(&g.edges[x])) }.map(Err);
             }
             continue;
         }

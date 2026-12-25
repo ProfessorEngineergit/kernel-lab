@@ -278,6 +278,61 @@ fn component_boxes(g: &GBrep) -> Option<Vec<(P3, P3)>> {
     (seen.into_iter().all(|v| v) && uses.iter().all(|&(_, mask)| mask == 3)).then_some(boxes)
 }
 
+/// The farthest a curve part reaches in a direction, or a little more.
+fn reach(e: &GEdge, g: &GBrep, n: P3) -> f64 {
+    let ends = dot(g.verts[e.v0].p, n).max(dot(g.verts[e.v1].p, n));
+    let conic = |ax: &Ax, a: f64, b: f64| {
+        let (x, y) = (a * dot(ax.x, n), b * dot(ax.y, n));
+        // Its top, if it is on this part.
+        let t = e.t0 + (y.atan2(x) - e.t0).rem_euclid(std::f64::consts::TAU);
+        if t <= e.t1 { dot(ax.o, n) + x.hypot(y) } else { f64::NEG_INFINITY }
+    };
+    ends.max(match &e.curve {
+        None | Some(Curve::Line { .. }) => f64::NEG_INFINITY,
+        Some(Curve::Circle { ax, r }) => conic(ax, *r, *r),
+        Some(Curve::Ellipse { ax, a, b }) => conic(ax, *a, *b),
+        Some(Curve::Nurbs(c)) if c.pw.iter().all(|p| p[3] > 0.0) => c.pw.iter().map(|p| dot([p[0], p[1], p[2]], n) / p[3]).fold(f64::NEG_INFINITY, f64::max),
+        _ => f64::INFINITY,
+    })
+}
+
+/// Whether all of a solid is within `d` along n.
+fn below(g: &GBrep, n: P3, d: f64) -> bool {
+    g.verts.iter().all(|v| dot(v.p, n) <= d)
+        && g.edges.iter().all(|e| reach(e, g, n) <= d)
+        // Flat and ruled faces reach no farther than their boundary.
+        && g.faces.iter().all(|f| match &f.surf {
+            Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Extrusion(..) => true,
+            Surface::Sphere(a, r) => dot(a.o, n) + r <= d,
+            Surface::Torus(a, r, q) => dot(a.o, n) + r * len(cross(a.z, n)) + q <= d,
+            Surface::Nurbs(s) => s.pw.iter().all(|p| p[3] > 0.0 && dot([p[0], p[1], p[2]], n) <= d * p[3]),
+            _ => false,
+        })
+}
+
+/// Whether the plane of a face of one of the solids has them on its two sides: they share no volume.
+pub(super) fn sides_of_a_plane(a: &GBrep, b: &GBrep, eps: f64) -> bool {
+    [(a, b), (b, a)].into_iter().any(|(a, b)| {
+        a.faces.iter().any(|f| {
+            let Surface::Plane(ax) = &f.surf else { return false };
+            let n = if f.rev { mul(ax.z, -1.0) } else { ax.z };
+            let d = dot(ax.o, n);
+            below(b, mul(n, -1.0), eps - d) && below(a, n, d + eps)
+        })
+    })
+}
+
+#[test]
+fn a_plane_between_solids() {
+    use crate::gprim::{box_brep, cylinder_brep, sphere_brep};
+    let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let block = box_brep([0.; 3], [0.6, 0.8, 0.], [-0.8, 0.6, 0.], z, [2.; 3]);
+    let ball = |t: f64| sphere_brep([1.2 + 0.6 * t, 1.6 + 0.8 * t, 1.], z, x, 1.);
+    assert!(sides_of_a_plane(&block, &ball(1.), 1e-7));
+    assert!(!sides_of_a_plane(&block, &ball(0.999), 1e-7));
+    assert!(sides_of_a_plane(&cylinder_brep([0.; 3], x, y, 1., 3.), &box_brep([0., -1., -2.], x, y, z, [3., 3., 1.]), 1e-7));
+}
+
 pub(super) fn separate_fuse(a: &GBrep, b: &GBrep) -> Option<BooleanResult> {
     let left = component_boxes(a)?;
     let right = component_boxes(b)?;

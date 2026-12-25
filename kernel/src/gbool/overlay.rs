@@ -617,13 +617,16 @@ impl<'a> Overlay<'a> {
         for s in 0..2 {
             for v in &g[s].verts {
                 // A solid's own vertices stay apart, however close, unless it touches itself there.
-                let id = match o.find(v.p)? {
-                    Some(i) if s == 1 && !o.own[1].contains(&i) => {
+                let of_other = if s == 1 { o.find_among(v.p, |i| !o.own[1].contains(&i))? } else { None };
+                let id = match of_other {
+                    Some(i) => {
                         o.v[i].both = true;
                         i
                     }
-                    Some(i) if dist(o.v[i].p, v.p) <= 1e-9 * scale => i,
-                    _ => o.put(v.p, v.tol),
+                    None => match o.nearest(v.p, |i| o.own[s].contains(&i)) {
+                        (d, i) if d <= 1e-9 * scale => i,
+                        _ => o.put(v.p, v.tol),
+                    },
                 };
                 o.own[s].push(id);
             }
@@ -647,17 +650,27 @@ impl<'a> Overlay<'a> {
 
     /// The vertex at p.
     fn find(&self, p: P3) -> R<Option<usize>> {
+        self.find_among(p, |_| true)
+    }
+
+    /// The nearest of some vertices, if one is in reach, and how far it is.
+    fn nearest(&self, p: P3, of: impl Fn(usize) -> bool) -> (f64, usize) {
         let c = self.cell(p);
         let mut best = (f64::INFINITY, 0);
         for i in 0..27i64 {
             let k = [c[0] + i % 3 - 1, c[1] + i / 3 % 3 - 1, c[2] + i / 9 - 1];
             for &v in self.grid.get(&k).into_iter().flatten() {
                 let d = dist(self.v[v].p, p);
-                if d < best.0 {
+                if d < best.0 && of(v) {
                     best = (d, v);
                 }
             }
         }
+        best
+    }
+
+    fn find_among(&self, p: P3, of: impl Fn(usize) -> bool) -> R<Option<usize>> {
+        let best = self.nearest(p, of);
         if best.0 <= 3.0 * self.eps {
             return Ok(Some(best.1));
         }
