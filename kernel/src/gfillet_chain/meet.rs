@@ -252,7 +252,13 @@ impl Ctx {
     pub(super) fn corner(&mut self, v: usize, ends: &[(Seg, usize)]) -> R<()> {
         let live = live_edges(&self.g);
         let refuse = || "blend: blended edges share a vertex".to_string();
-        if !on() || ends.len() != 3 || at_vertex(&self.g, &live, v).len() != 3 || ends.iter().any(|(s, _)| s.sweep.is_some() || s.bent || !matches!(s.path, Path::Line { .. })) {
+        let at = at_vertex(&self.g, &live, v).into_iter().filter(|&e| self.g.edges[e].curve.is_some()).count();
+        if !on() || ends.len() != 3 || at != 3 {
+            return Err(refuse());
+        }
+        let flat = ends.iter().all(|(s, _)| s.sweep.is_none() && !s.bent && matches!(s.path, Path::Line { .. }));
+        let round = free::on() && self.legs.is_none() && !crate::budget::env_on!("BZK_NO_ROUND_CORNER");
+        if !flat && (!round || ends.iter().any(|(s, _)| s.styled() || s.taper.is_some() || s.law.is_some() || s.fade.is_some())) {
             return Err(refuse());
         }
         let mut faces: Vec<usize> = ends.iter().flat_map(|(s, _)| s.f).collect();
@@ -262,6 +268,24 @@ impl Ctx {
             return Err(refuse());
         }
         let mut at = [(0, 0); 3];
+        if !flat && !self.fillet {
+            // A flat face through the three points where contact lines meet.
+            let lines = ends.iter().map(|(s, end)| self.lines_to(s, *end)).collect::<R<Vec<_>>>()?;
+            for (k, &f) in faces.iter().enumerate() {
+                let two: Vec<(usize, usize)> = ends.iter().enumerate().filter_map(|(m, (s, _))| s.f.iter().position(|&x| x == f).map(|i| (m, i))).collect();
+                let &[(a, i), (b, j)] = &two[..] else { return Err(refuse()) };
+                let p = lines[a].meets(i, &lines[b], j, self.tol).ok_or(APART)?;
+                at[k] = (f, self.vert(p, 0.0));
+            }
+            self.corners.push(Corner { v, at, c: None, sides: Vec::new() });
+            return Ok(());
+        }
+        if !flat {
+            let (c, p) = self.ball_on([faces[0], faces[1], faces[2]], v).ok_or("blend: no ball touches the three faces at a corner")?;
+            let at = [0, 1, 2].map(|k| (faces[k], self.vert(p[k], 0.0)));
+            self.corners.push(Corner { v, at, c: Some(c), sides: Vec::new() });
+            return Ok(());
+        }
         let mut c: Option<P3> = None;
         for (k, &f) in faces.iter().enumerate() {
             let two: Vec<(&Seg, usize, usize)> = ends.iter().filter_map(|(s, end)| s.f.iter().position(|&x| x == f).map(|i| (s, *end, i))).collect();
@@ -281,19 +305,93 @@ impl Ctx {
         Ok(())
     }
 
+    /// The contact lines of a segment near its end.
+    fn lines_to<'a>(&self, s: &'a Seg, end: usize) -> R<Lines<'a>> {
+        let free = if s.bent || s.sweep.is_some() { Some(free::Free::new(&self.g, &Seg { bent: true, sweep: None, ..s.clone() }, self.scale)?) } else { None };
+        let x = match &free {
+            Some(b) => b.own()[end],
+            None => end as f64 * s.len,
+        };
+        let range = free.as_ref().map_or(s.len, |b| b.own()[1] - b.own()[0]);
+        Ok(Lines { s, free, x, range })
+    }
+
+    /// The plane of a chamfer's corner at that end.
+    pub(super) fn corner_plane(&self, s: &Seg, end: usize) -> Option<Surface> {
+        let co = self.corners.iter().find(|c| c.v == s.v[end] && c.c.is_none())?;
+        let p = co.at.map(|x| self.g.verts[x.1].p);
+        Some(Surface::Plane(Ax::new(p[0], unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))), None)))
+    }
+
+    /// The ball that touches three faces near their common vertex: its centre and the points it touches.
+    fn ball_on(&self, f: [usize; 3], v: usize) -> Option<(P3, [P3; 3])> {
+        let g = &self.g;
+        let r = self.size;
+        let on = f.map(|f| (free::Level::new(&g.faces[f].surf, 4.0 * r), if g.faces[f].rev { -1.0 } else { 1.0 }));
+        // How far out of each face, less the ball's radius: grows outward.
+        let f = |k: usize, p: P3| on[k].1 * on[k].0.at(p) + r;
+        let h = 1e-6 * r;
+        let slope = |k: usize, p: P3| {
+            [0, 1, 2].map(|i| {
+                let mut d = [0.0; 3];
+                d[i] = h;
+                (f(k, add(p, d)) - f(k, sub(p, d))) / (2.0 * h)
+            })
+        };
+        let v = g.verts[v].p;
+        let mut c = v;
+        for _ in 0..60 {
+            let q = free::solve3([slope(0, c), slope(1, c), slope(2, c)], [-f(0, c), -f(1, c), -f(2, c)])?;
+            let l = len(q);
+            // Not past the next sheet of a face in one step.
+            c = madd(c, q, (r / l).min(1.0));
+            if !(dist(c, v) < 40.0 * r) {
+                return None;
+            }
+            if l < 1e-13 * self.scale {
+                break;
+            }
+        }
+        if (0..3).any(|k| !(f(k, c).abs() < 0.1 * self.tol)) {
+            return None;
+        }
+        Some((c, [0, 1, 2].map(|k| madd(c, unit(slope(k, c)), r))))
+    }
+
+    /// The parameter at which a blend with a changing section has its ball at the corner at its end.
+    pub(super) fn to_corner(&self, s: &Seg, end: usize) -> Option<R<f64>> {
+        let c = self.corners.iter().find(|c| c.v == s.v[end])?.c?;
+        Some(s.free.as_ref()?.standing(end, c, 10.0 * self.tol).ok_or_else(|| APART.to_string()))
+    }
+
     /// The end of a run at a corner.
-    pub(super) fn corner_end(&mut self, s: &Seg, end: usize) -> Option<R<Cap>> {
+    pub(super) fn corner_end(&mut self, s: &Seg, end: usize, surf: &Surface) -> Option<R<Cap>> {
         let k = self.corners.iter().position(|c| c.v == s.v[end])?;
         let co = self.corners[k].clone();
         let v = s.f.map(|f| co.at.iter().find(|x| x.0 == f).map(|x| x.1));
         let [Some(v0), Some(v1)] = v else { return Some(Err(APART.into())) };
         let p = [v0, v1].map(|v| self.g.verts[v].p);
         let a = p.map(|p| s.coords(p).0);
-        let (c, u0, u1) = if self.fillet { s.section(a[0], 0.0, 1.0) } else { (Curve::Line { p: p[0], d: unit(sub(p[1], p[0])) }, 0.0, dist(p[0], p[1])) };
+        let mut tol = self.tol;
+        let (c, u0, u1) = if let Some(c) = s.sweep.as_ref().and_then(|w| w.cut[end].clone()) {
+            c
+        } else if !self.fillet && matches!(s.path, Path::Arc { .. }) {
+            let wall = self.corner_plane(s, end).unwrap();
+            let hint = surf.invert(p[0], None);
+            match self.cut(s, surf, &wall, (0.0, p[0]), (1.0, p[1]), hint) {
+                Ok((_, _, _, dev, _)) if dev > 50.0 * self.tol => return Some(Err(APART.into())),
+                Ok((c, u0, u1, dev, _)) => {
+                    tol = tol.max(1.5 * dev);
+                    (c, u0, u1)
+                }
+                Err(e) => return Some(Err(e)),
+            }
+        } else if s.sweep.is_some() { s.end_section(end) } else if self.fillet { s.section(a[0], 0.0, 1.0) } else { (Curve::Line { p: p[0], d: unit(sub(p[1], p[0])) }, 0.0, dist(p[0], p[1])) };
         if dist(c.at(u0), p[0]).max(dist(c.at(u1), p[1])) > 10.0 * self.tol {
             return Some(Err(APART.into()));
         }
         let e = self.edge((c, u0, u1), v0, v1);
+        self.g.edges[e].tol = tol;
         self.corners[k].sides.push(e);
         // Lines of earlier runs in the same faces end in the same points.
         let live = live_edges(&self.g);
@@ -352,5 +450,52 @@ impl Ctx {
             self.g.shells[sh].push(nf[0]);
         }
         Ok(())
+    }
+}
+
+/// A segment's contact lines beyond its end, by a parameter of its own.
+struct Lines<'a> {
+    s: &'a Seg,
+    free: Option<free::Free>,
+    /// The parameter of the edge's end, and how far the edge goes.
+    x: f64,
+    range: f64,
+}
+
+impl Lines<'_> {
+    fn at(&self, i: usize, x: f64) -> Option<P3> {
+        match &self.free {
+            Some(b) => b.contact(x, i),
+            None => Some(self.s.point(x, self.s.contact(i))),
+        }
+    }
+
+    /// Where line i comes to line j of the other segment, in the face they share.
+    fn meets(&self, i: usize, o: &Lines, j: usize, tol: f64) -> Option<P3> {
+        let (mut x, mut y) = (self.x, o.x);
+        let (h, k) = (1e-6 * self.range, 1e-6 * o.range);
+        for _ in 0..60 {
+            let (p, q) = (self.at(i, x)?, o.at(j, y)?);
+            let a = mul(sub(self.at(i, x + h)?, self.at(i, x - h)?), 0.5 / h);
+            let b = mul(sub(o.at(j, y + k)?, o.at(j, y - k)?), 0.5 / k);
+            let w = sub(q, p);
+            // The nearest points of the two tangents.
+            let (aa, ab, bb, aw, bw) = (dot(a, a), dot(a, b), dot(b, b), dot(a, w), dot(b, w));
+            let d = aa * bb - ab * ab;
+            if !(d > 1e-6 * aa * bb) {
+                return None;
+            }
+            let (dx, dy) = ((aw * bb - bw * ab) / d, (aw * ab - bw * aa) / d);
+            x += dx.clamp(-0.25 * self.range, 0.25 * self.range);
+            y += dy.clamp(-0.25 * o.range, 0.25 * o.range);
+            if (x - self.x).abs() > 0.6 * self.range.max(4.0 * self.s.size) || (y - o.x).abs() > 0.6 * o.range.max(4.0 * o.s.size) {
+                return None;
+            }
+            if dx.abs() < 1e-14 * self.range && dy.abs() < 1e-14 * o.range {
+                break;
+            }
+        }
+        let (p, q) = (self.at(i, x)?, o.at(j, y)?);
+        (dist(p, q) < tol).then_some(p)
     }
 }

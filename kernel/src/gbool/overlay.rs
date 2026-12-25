@@ -624,6 +624,22 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> b
     true
 }
 
+/// Whether an edge can come as near as m to a face of a surface within a box, told piece by piece.
+fn comes_near(ed: &GEdge, s: &Surface, y: &Bx, m: f64) -> bool {
+    const N: usize = 32;
+    let Some(c) = &ed.curve else { return true };
+    if crate::budget::env_on!("BZK_NO_COMES_NEAR") {
+        return true;
+    }
+    let p: Vec<P3> = (0..=2 * N).map(|k| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / (2 * N) as f64)).collect();
+    (0..N).any(|k| {
+        let (a, q, b) = (p[2 * k], p[2 * k + 1], p[2 * k + 2]);
+        // No part of the piece is farther from its middle, unless it turns more than such a piece does.
+        let r = 1.5 * dist(a, q).max(dist(q, b)) + m;
+        meets(&(q, q), y, r) && crate::gxsect::off_surface(s, q).is_none_or(|d| d.abs() <= r)
+    })
+}
+
 impl<'a> Overlay<'a> {
     fn new(a: &'a GBrep, b: &'a GBrep, scale: f64, free: bool, coarser: f64) -> R<Overlay<'a>> {
         let g = [a, b];
@@ -640,7 +656,7 @@ impl<'a> Overlay<'a> {
         let near = |s: usize| {
             let m = 1e-3 * scale;
             g[s].edges.iter().enumerate().fold(0.0f64, |t, (e, ed)| {
-                let hit = ebox[s][e].as_ref().is_none_or(|x| fbox[1 - s].iter().any(|y| meets(x, y, m)));
+                let hit = ebox[s][e].as_ref().is_none_or(|x| (0..fbox[1 - s].len()).any(|f| meets(x, &fbox[1 - s][f], m) && comes_near(ed, &g[1 - s].faces[f].surf, &fbox[1 - s][f], m.max(4.0 * ed.tol))));
                 if !hit {
                     return t;
                 }
@@ -807,11 +823,11 @@ impl<'a> Overlay<'a> {
         for p in places {
             let p = p?;
             last = p;
-            // (A curve of the whole surface of which a spline is a part goes on off it.)
+            // (A curve of the whole surface of which a spline or a swept profile is a part goes on off it.)
             let off = |s: usize, f: usize, d: &FaceDomain| match &self.g[s].faces[f].surf {
-                n @ Surface::Nurbs(_) => {
+                n @ (Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)) => {
                     let uv = d.foot(p, None);
-                    dist(n.at(uv[0], uv[1]), p) > 1e-5 * self.scale
+                    dist(n.at(uv[0], uv[1]), p) > (10.0 * self.eps).max(1e-7 * self.scale).min(1e-5 * self.scale)
                 }
                 _ => false,
             };

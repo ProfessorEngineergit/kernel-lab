@@ -43,7 +43,7 @@ pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
 }
 
 pub(crate) fn grad(s: &Surface, p: P3, h: f64) -> P3 {
-    if free(s) {
+    if free(s) || matches!(s, Surface::Extrusion(c, _) if !matches!(**c, Curve::Nurbs(_))) {
         return normal(s, s.invert(p, None));
     }
     let mut g = [0.0; 3];
@@ -120,7 +120,7 @@ impl Con<'_> {
                 *near = Some(uv);
                 x
             }
-            Con::Surf(s) => sdist(s, p).unwrap(),
+            Con::Surf(s) => sdist(s, p).unwrap_or_else(|| distance(s, p, None).0),
             Con::Plane(o, n) => dot(sub(p, *o), *n),
             Con::Round(o, z, r) => {
                 let w = sub(p, *o);

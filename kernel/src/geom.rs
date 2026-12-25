@@ -1086,27 +1086,42 @@ impl Surface {
         let (_, sq, sp) = self.invert_at(p, q);
         (sq, dist(sq, sp))
     }
-    /// Parameters near the foot of p on a swept or turned spline: of the section's samples the one
+    /// Whether the start of a projection comes from the section of a sweep.
+    fn has_section(&self) -> bool {
+        let (Surface::Extrusion(c, _) | Surface::Revolution(c, ..)) = self else { return false };
+        match **c {
+            Curve::Nurbs(_) => true,
+            Curve::Circle { .. } | Curve::Ellipse { .. } => !crate::budget::env_on!("BZK_NO_ROUND_SECTION"),
+            _ => false,
+        }
+    }
+    /// Parameters near the foot of p on a swept or turned curve: of the section's samples the one
     /// nearest p as the sweep carries it, so a section of many bends starts on the right one.
     fn start_on_section(&self, p: P3) -> P2 {
         let (Surface::Extrusion(c, _) | Surface::Revolution(c, ..)) = self else { return [0.0; 2] };
-        let Curve::Nurbs(n) = &**c else { return [0.0; 2] };
-        let feet = n.spans.feet.get_or_init(|| c.samples(n));
-        let (a, b) = n.kn.domain();
-        let at = |i: usize| a + (b - a) * i as f64 / (feet.p.len() - 1) as f64;
-        let nearest = |off: &dyn Fn(P3) -> f64| (0..feet.p.len()).map(|i| (off(feet.p[i]), i)).min_by(|x, y| x.0.total_cmp(&y.0)).map_or(0, |x| x.1);
+        let round;
+        let ((a, b), feet): (_, &[P3]) = match &**c {
+            Curve::Nurbs(n) => (n.kn.domain(), &n.spans.feet.get_or_init(|| c.samples(n)).p),
+            _ => {
+                let (a, b) = c.domain();
+                round = std::array::from_fn::<P3, 33, _>(|i| c.at(a + (b - a) * i as f64 / 32.0));
+                ((a, b), &round)
+            }
+        };
+        let at = |i: usize| a + (b - a) * i as f64 / (feet.len() - 1) as f64;
+        let nearest = |off: &dyn Fn(P3) -> f64| (0..feet.len()).map(|i| (off(feet[i]), i)).min_by(|x, y| x.0.total_cmp(&y.0)).map_or(0, |x| x.1);
         match self {
             Surface::Extrusion(_, d) => {
                 let dd = dot(*d, *d);
                 let i = nearest(&|q| { let r = sub(p, q); dot(r, r) - dot(r, *d).powi(2) / dd });
-                [at(i), dot(sub(p, feet.p[i]), *d) / dd]
+                [at(i), dot(sub(p, feet[i]), *d) / dd]
             }
             Surface::Revolution(_, o, z) => {
                 let part = |q: P3| { let w = sub(q, *o); let h = dot(w, *z); (h, madd(w, *z, -h)) };
                 let (h, r) = part(p);
                 // The section may cross the axis: it is met on either side of it.
                 let i = nearest(&|q| { let (k, s) = part(q); (h - k).powi(2) + (len(r) - len(s)).powi(2) });
-                let (_, s) = part(feet.p[i]);
+                let (_, s) = part(feet[i]);
                 [dot(cross(s, r), *z).atan2(dot(s, r)).rem_euclid(TAU), at(i)]
             }
             _ => [0.0; 2],
@@ -1121,7 +1136,7 @@ impl Surface {
         let finite = |d: [f64; 2], c: f64| if d[0].is_finite() { d } else { [c - 1.0, c + 1.0] };
         let start = match hint {
             Some(h) => h,
-            None if section_on() && matches!(self, Surface::Extrusion(c, _) | Surface::Revolution(c, ..) if matches!(**c, Curve::Nurbs(_))) => self.start_on_section(p),
+            None if section_on() && self.has_section() => self.start_on_section(p),
             None => {
                 // Grid search over the domain (for infinite directions, around the projection).
                 let (du2, dv2) = match self {

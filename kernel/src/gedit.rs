@@ -183,23 +183,22 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
             t
         });
     }
-    let e = match alone(g, faces, &edit) {
+    let e = match by_itself(g, faces, &edit) {
         Err(e) => e,
         ok => return ok,
     };
-    if let (&Edit::Offset(d), &[f]) = (&edit, faces) {
-        match by_slab(g, f, d).or_else(|| by_ring(g, f, d)) {
-            Some(Ok(h)) => return Ok(h),
-            Some(Err(x)) => debug(|| format!("by a body of its own: {x}")),
-            None => {}
-        }
-    }
+    // Last of all with the rounds beside them made again; a face put elsewhere does so at once, since
+    // whoever moves it names the faces that come along.
+    let again = |e: String| match crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, &edit)) {
+        Some(Ok(h)) => Ok(h),
+        _ => Err(e),
+    };
     if matches!(edit, Edit::Onto(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
-        return Err(e);
+        return again(e);
     }
     let all = smooth_chain(g, faces);
     if all.len() == faces.len() {
-        return Err(e);
+        return again(e);
     }
     let x = match alone(g, &all, &edit) {
         Err(x) => x,
@@ -210,6 +209,22 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
         match without_rounds(g, &all, d) {
             Some(Ok(h)) => return Ok(h),
             Some(Err(x)) => debug(|| format!("without the rounds used up: {x}")),
+            None => {}
+        }
+    }
+    again(e)
+}
+
+/// Nothing but the faces themselves moved.
+fn by_itself(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
+    let e = match alone(g, faces, edit) {
+        Err(e) => e,
+        ok => return ok,
+    };
+    if let (&Edit::Offset(d), &[f]) = (edit, faces) {
+        match by_slab(g, f, d).or_else(|| by_ring(g, f, d)) {
+            Some(Ok(h)) => return Ok(h),
+            Some(Err(x)) => debug(|| format!("by a body of its own: {x}")),
             None => {}
         }
     }

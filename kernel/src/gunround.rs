@@ -92,3 +92,171 @@ pub(crate) fn remove(g: &GBrep, f: usize) -> R<GBrep> {
     }
     Ok(x)
 }
+
+/// A round that was taken away: its face, its radius, the middle of a side edge, and the faces it lay between.
+struct Taken {
+    face: usize,
+    r: f64,
+    mid: P3,
+    between: [usize; 2],
+}
+
+/// Faces that go over into each other as well as files have it.
+fn smooth(g: &GBrep, e: usize, a: usize, b: usize) -> bool {
+    let Some((p, _)) = crate::gfillet::mark(g, e) else { return false };
+    let n = |f: usize| crate::gfillet_chain::out_n(g, f, p);
+    matches!((n(a), n(b)), (Some(x), Some(y)) if dot(x, y) > 1.0 - 5e-9)
+}
+
+/// The rounds the given faces go over into, and all that these go over into in turn, as far as each lies between
+/// two faces; and the corners between rounds. None where one of the faces goes over smoothly into anything else.
+fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> {
+    let ef = crate::gshell::edge_faces(g);
+    let next: Vec<Vec<(usize, usize)>> = {
+        let mut next = vec![Vec::new(); g.faces.len()];
+        for (e, fs) in ef.iter().enumerate() {
+            if let &[(a, _), (b, _)] = fs.as_slice() {
+                if a != b && smooth(g, e, a, b) {
+                    next[a].push((e, b));
+                    next[b].push((e, a));
+                }
+            }
+        }
+        next
+    };
+    // The side edges of a face that is a round: those that are no circle the ball touches.
+    let sides = |f: usize| -> Option<(f64, Vec<(usize, usize)>)> {
+        let r = radius(g, f)?;
+        let [w] = &g.faces[f].wires[..] else { return None };
+        let mut out = Vec::new();
+        for &(e, _) in w {
+            if across(g, f, e).is_some_and(|q| (q - r).abs() < 1e-6 * r.max(1.0)) {
+                continue;
+            }
+            // Also an end at a wall, which is no smooth edge.
+            if let Some(&(_, q)) = next[f].iter().find(|x| x.0 == e) {
+                out.push((e, q));
+            }
+        }
+        Some((r, out))
+    };
+    let ball = |f: usize| matches!(g.faces[f].surf, Surface::Sphere(..)) && g.faces[f].wires.len() == 1;
+    let mut all: Vec<usize> = Vec::new();
+    let mut taken = Vec::new();
+    let mut todo: Vec<usize> = faces.iter().flat_map(|&f| next[f].iter().map(|x| x.1)).filter(|q| !faces.contains(q)).collect();
+    while let Some(f) = todo.pop() {
+        if all.contains(&f) || faces.contains(&f) {
+            continue;
+        }
+        if ball(f) {
+            all.push(f);
+            todo.extend(next[f].iter().map(|x| x.1));
+            continue;
+        }
+        let (r, on) = sides(f)?;
+        let mut between: Vec<usize> = on.iter().map(|x| x.1).collect();
+        between.sort_unstable();
+        between.dedup();
+        let &[a, b] = &between[..] else { return None };
+        let mid = crate::gfillet::mark(g, on[0].0)?.0;
+        taken.push(Taken { face: f, r, mid, between: [a, b] });
+        all.push(f);
+        // On along the run, and to the rounds of the same size that end in its corners.
+        todo.extend(next[f].iter().map(|x| x.1).filter(|q| !between.contains(q)));
+    }
+    // What a round lies on is no round itself that goes too.
+    (!taken.is_empty() && taken.iter().all(|t| t.between.iter().all(|f| !all.contains(f)))).then_some((all, taken))
+}
+
+/// Faces moved as `edit` does it, the rounds beside them made again: taken away first, and put with their
+/// radius on the edges there are afterwards. None where the faces do not go over into rounds.
+pub(crate) fn with_rounds(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> Option<R<GBrep>> {
+    if crate::budget::env_on!("BZK_NO_ROUNDS_AGAIN") {
+        return None;
+    }
+    let (all, mut taken) = beside(g, faces)?;
+    let say = |s: String| if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds again: {s}") };
+    say(format!("{} faces taken away, {} rounds", all.len(), taken.len()));
+    let mut run = || -> R<GBrep> {
+        let mut h = g.clone();
+        h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+        let h = crate::gedit::remove(&h, &all)?;
+        let on: Vec<usize> = faces
+            .iter()
+            .map(|&f| (0..h.faces.len()).find(|&k| h.faces[k].tag as usize == f + 1))
+            .collect::<Option<_>>()
+            .ok_or("face edit: a face that went with its rounds")?;
+        let m = edit(&h, &on)?;
+        // The edges between the two faces of each round, the nearest to where it was.
+        let ef = crate::gshell::edge_faces(&m);
+        let edge_of = |m: &GBrep, ef: &[Vec<(usize, bool)>], t: &Taken| -> Option<usize> {
+            let is = |f: usize, k: usize| m.faces[f].tag as usize == t.between[k] + 1;
+            (0..m.edges.len())
+                .filter(|&e| matches!(ef[e][..], [(a, _), (b, _)] if is(a, 0) && is(b, 1) || is(a, 1) && is(b, 0)))
+                .filter_map(|e| { let ed = &m.edges[e]; Some((crate::gbool::near_curve(ed.curve.as_ref()?, ed.t0, ed.t1, t.mid).0, e)) })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|x| x.1)
+        };
+        let mut edges: Vec<(f64, usize)> = Vec::new();
+        // A round goes with a wall that the move uses up.
+        let there = |f: usize| m.faces.iter().any(|x| x.tag as usize == f + 1);
+        for t in taken.iter().filter(|t| t.between.iter().all(|&f| there(f))) {
+            let e = edge_of(&m, &ef, t).ok_or("face edit: a round without its edge")?;
+            if !edges.iter().any(|x| x.1 == e) {
+                edges.push((t.r, e));
+            }
+        }
+        // All of one size at once; of several, the larger first, or else the other way round.
+        let mut sizes: Vec<f64> = Vec::new();
+        for x in &edges {
+            if !sizes.iter().any(|r| (r - x.0).abs() < 1e-6 * r.max(1.0)) {
+                sizes.push(x.0);
+            }
+        }
+        sizes.sort_by(|a, b| b.total_cmp(a));
+        say(format!("edges {:?}", edges.iter().map(|x| (x.0, m.edges[x.1].v0, m.edges[x.1].v1)).collect::<Vec<_>>()));
+        let put = |sizes: &[f64]| -> R<GBrep> {
+            let mut x = m.clone();
+            for r in sizes {
+                let marks: Vec<_> = edges.iter().filter(|e| (e.0 - r).abs() < 1e-6 * r.max(1.0)).filter_map(|e| crate::gfillet::mark(&m, e.1)).collect();
+                let mut es: Vec<usize> = marks.iter().map(|&k| crate::gfillet::find_mark(&x, k)).collect::<Option<_>>().ok_or("face edit: an edge that a larger round took")?;
+                es.sort_unstable();
+                es.dedup();
+                x = crate::gfillet::blend(&x, &es, *r, true)?;
+            }
+            Ok(x)
+        };
+        let mut x = put(&sizes).or_else(|e| {
+            if sizes.len() < 2 {
+                return Err(e);
+            }
+            sizes.reverse();
+            put(&sizes)
+        })?;
+        if x.solids.len() != g.solids.len() {
+            return Err("face edit: the rounds do not come back".into());
+        }
+        // The new rounds carry the marks of those they stand for.
+        let ef = crate::gshell::edge_faces(&x);
+        taken.sort_by_key(|t| t.face);
+        let new: Vec<Option<usize>> = (0..x.faces.len())
+            .map(|f| {
+                if x.faces[f].tag > 0 && x.faces[f].tag as usize <= g.faces.len() {
+                    return Some(x.faces[f].tag as usize - 1);
+                }
+                let by: Vec<u32> = x.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|q| x.faces[q.0].tag)).collect();
+                let p = x.faces[f].wires.iter().flatten().find_map(|u| crate::gfillet::mark(&x, u.0))?.0;
+                taken.iter().filter(|t| t.between.iter().all(|b| by.contains(&(*b as u32 + 1)))).min_by(|a, b| dist(a.mid, p).total_cmp(&dist(b.mid, p))).map(|t| t.face)
+            })
+            .collect();
+        for (f, k) in new.into_iter().enumerate() {
+            x.faces[f].tag = k.map_or(0, |k| g.faces[k].tag);
+        }
+        Ok(x)
+    };
+    let r = run();
+    if let Err(e) = &r {
+        say(e.clone());
+    }
+    Some(r)
+}

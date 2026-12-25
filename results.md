@@ -5923,3 +5923,57 @@ Same user-like edits on 400 public files (bosses, pockets, pads, mirrored copies
   got parameters of 1e14: the last step stays within a box size of the border.
 - **Tried**: only repairing the parameters of the samples (enclosures of the surface): not enough, the sides of the pieces
   are told by projections as well.
+
+### 2026-12-25: corners of three blends beside curved walls
+
+- Corners of three blended edges worked only between flat faces with straight edges. Now for any three
+  faces: **fillets** end on the ball that touches all three (Newton on the signed distances), its points of
+  contact are the corner's vertices; **chamfers** end in the flat face through the three points where
+  their contact lines meet, and the sides are where that plane cuts the chamfer faces.
+- All edges, or one corner, of a quarter disc, half disc and disc segments (60°, 90°, 110° between chord and arc):
+  valid; volumes equal to native OCCT's to 1e-10 for fillets and chamfers, 2-3 ms against 4-9 ms. Fillets also against
+  the closed formula of a rounded convex body (`tests/blend_corners.rs`).
+- One difference: chamfers at the 60° corner. OCCT puts a bulging spline patch there, we the plane
+  (2634.532 against 2631.979). Both valid; no closed definition says which is right.
+- Found on the way: a cut put into a face with only two edges (a half disc) could land at the wrong one
+  of its two corners. It now goes where its end vertices are.
+- Still refused: all edges of the octant of a sphere (OCCT fails for fillets, solves chamfers).
+- A straight edge between faces that stay the same all along it (a flat on a shaft) now gives an exact
+  cylinder or plane instead of a fitted surface, with a line, circle or ellipse where a flat face cuts it. A
+  recorded test noticed that the fitted one had come in through the fix above.
+- Tried and dropped: at the ends of blends, as much slack as the file's own edge tolerance. Of 14 refusals "an edge
+  at an end lies off its face" none is solved by it: they miss by 0.001 to 5 mm, because the blend really meets
+  another edge there.
+
+### 2026-12-25: faces moved together with the rounds beside them
+
+- A moved face that goes over smoothly into rounds: the rounds are taken away, the face moved, the
+  blends made again on the new edges, larger radii first. Checked against closed formulas
+  (`tests/edit_rounds.rs`).
+- Tried first in the order, it changed 12 of the 139 recorded histories, whose volumes agree with
+  OCCT (there the smooth neighbours move along). So it is only tried when the older ways refuse. A
+  move to a named place (Bezier's face pull) does it at once, because Bezier names the faces that come along.
+- Pushes, drafts and bores of foreign models that were refused: 18 of 90 solved, all valid. OCCT
+  refuses most of these itself. In the corpus: 4 cases more (dev2 0790 inwards, dev3 0578 outwards,
+  dev4 3028 both ways), none lost, no volume changed.
+
+### 2026-12-25: booleans of user-like edits, second seed
+
+- Volume balance over 400 files, seed 7: files 1-200 gave 958 of 976 right (98.2 %) with the state before; 7
+  more are solved since.
+- What helped: freeform faces that touch along their own edge a little inside their surface (2524, 0093),
+  ends taken as far off as the file says (7791), strips and cells reached from the side (2301, 1252),
+  the tolerances of edges in planes, a border tolerance for swept and turned faces.
+- Tried and dropped: a rule that lets a paper-thin sliver beside a touch go. It made an invalid
+  solid (5111), which therefore stays refused.
+- 5508: both booleans miss the balance by the same 1.1e-4. The file's edges lie up to 1.5e-3 off
+  their faces, and the area of one cap depends on which of the two is believed. Not proven either way.
+
+### 2026-12-25: blends and face edits of a user on 200 foreign files
+
+One edit of each kind per file, 1095 in all; valid results (ours / OCCT / OCCT alone): shell 65 / 42 / 2 of
+128, draft 64 / 51 / 1 of 103, bore 82 / 76 / 17 of 113, chamfer 95 / 80 / 4 of 127, fillet 212 / 193 / 9 of 254, face push
+76 / 83 / 25 of 128, three fillets at once 81 / 68 / 8 of 126, removing a face 62 / 109 / 48 of 116. "OCCT alone" is
+flattering: rerun with the volumes measured, 20 of its 25 pushes and 9 of its 17 bores leave a body of no volume at
+all (or none within the time), and removals often hand the body back unchanged. Real misses are about 3 pushes, 5 bores and
+20 blends. State before the entries above.

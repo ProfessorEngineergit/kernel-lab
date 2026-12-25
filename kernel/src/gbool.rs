@@ -1210,6 +1210,53 @@ thread_local! {
     static KEEP_SAMPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The parameters of samples on a surface that goes on past its border: where a projection stopped at the
+/// border, those beyond it, on the same turn as the sample before.
+fn past_border(f: &Surface, xs: &mut [XS], of: fn(&mut XS) -> &mut P2, scale: f64) {
+    if !matches!(f, Surface::Nurbs(_) | Surface::Extrusion(..) | Surface::Revolution(..)) {
+        return;
+    }
+    let mut changed = false;
+    for x in xs.iter_mut() {
+        let (p, q) = (x.p, of(x));
+        let far = dist(f.at(q[0], q[1]), p);
+        if !(far > 1e-6 * scale) {
+            continue;
+        }
+        let mut uv = *q;
+        for _ in 0..20 {
+            let (s, a, b) = f.d1(uv[0], uv[1]);
+            let w = sub(p, s);
+            let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+            let det = aa * bb - ab * ab;
+            if !(det > 1e-12 * aa * bb) {
+                break;
+            }
+            let (wa, wb) = (dot(w, a), dot(w, b));
+            let d = [(wa * bb - wb * ab) / det, (wb * aa - wa * ab) / det];
+            uv = [uv[0] + d[0], uv[1] + d[1]];
+            if len(add(mul(a, d[0]), mul(b, d[1]))) < 1e-12 * scale {
+                break;
+            }
+        }
+        if dist(f.at(uv[0], uv[1]), p) < 1e-3 * far {
+            *q = uv;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    for (k, w) in [f.uperiod(), f.vperiod()].into_iter().enumerate() {
+        let Some(w) = w else { continue };
+        for i in 1..xs.len() {
+            let before = of(&mut xs[i - 1])[k];
+            let x = &mut of(&mut xs[i])[k];
+            *x += w * ((before - *x) / w).round();
+        }
+    }
+}
+
 /// The intersection edge through exact samples (first and last fixed), refined until the 3D
 /// curve and both parameter curves stay within `tol` of the true intersection.
 pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, scale: f64) -> R<XEdge> {
@@ -1229,6 +1276,11 @@ pub(crate) fn build_edge(fa: &Surface, fb: &Surface, mut xs: Vec<XS>, tol: f64, 
         }
         t
     };
+    if !crate::budget::env_on!("BZK_NO_PAST_BORDER") {
+        for (f, of) in [(fa, (|x| &mut x.ua) as fn(&mut XS) -> &mut P2), (fb, |x| &mut x.ub)] {
+            past_border(f, &mut xs, of, scale);
+        }
+    }
     // Interior samples onto both surfaces at full precision (the exact section's samples are
     // good to its tolerance only, which can exceed the fit tolerance: refinement next to such a
     // sample would then never converge). The ends are vertices and stay.
@@ -2081,6 +2133,16 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
     }
     // Edges written more coarsely than contact can be told from crossing: made exact from their faces, and again.
     if TRUED.with(|x| x.get()) {
+        if free_left && !crate::budget::env_on!("BZK_NO_TRUED_FREE") {
+            if let Some(r) = freeform_attempt(a, b, op) {
+                return Ok(r);
+            }
+            match with_contact_for(true, 1500) {
+                Ok(r) => return Ok(r),
+                Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
+                _ => {}
+            }
+        }
         return Err("boolean: no exact section".into());
     }
     let (ta, tb) = (crate::gtrue::trued(a), crate::gtrue::trued(b));

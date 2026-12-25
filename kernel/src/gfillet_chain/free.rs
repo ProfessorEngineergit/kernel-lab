@@ -670,6 +670,31 @@ impl Free {
         self.at(x).map(|b| b.c)
     }
 
+    /// The contact with a face.
+    pub(super) fn contact(&self, x: f64, i: usize) -> Option<P3> {
+        self.at(x).map(|b| b.p[i])
+    }
+
+    /// Where the ball's centre is at c, near an end.
+    pub(super) fn standing(&self, end: usize, c: P3, tol: f64) -> Option<f64> {
+        let range = self.own[1] - self.own[0];
+        let h = 1e-6 * range;
+        let mut x = self.own[end];
+        for _ in 0..60 {
+            let (p, a, b) = (self.centre(x)?, self.centre(x - h)?, self.centre(x + h)?);
+            let d = mul(sub(b, a), 0.5 / h);
+            let dx = dot(sub(c, p), d) / dot(d, d);
+            if !dx.is_finite() || (x - self.own[end]).abs() > 2.0 * range {
+                return None;
+            }
+            x += dx.clamp(-0.25 * range, 0.25 * range);
+            if dx.abs() < 1e-14 * (range + x.abs()) {
+                break;
+            }
+        }
+        (dist(self.centre(x)?, c) < tol).then_some(x)
+    }
+
     /// The blend as a surface, up to the walls at open ends.
     /// `walls`: at an open end the faces it runs up to, from the first host face to the second.
     pub(super) fn sweep(&self, tol: f64, walls: [&[Wall]; 2]) -> R<Sweep> {
@@ -762,6 +787,26 @@ impl Free {
         }
         if let Some(w) = self.drawn(t, lt, &cut, &also) {
             return Ok(w);
+        }
+        // Along a straight edge both faces follow: no fit either.
+        if let (Curve::Line { d, .. }, None, None, None, None, None, Style::Ball) = (&self.guide, &self.fade, &self.taper, &self.rim, &self.fan, &self.law, self.style) {
+            let d = if self.fwd { *d } else { mul(*d, -1.0) };
+            let at = |x: f64| self.at(x).map(|b| about::At { p: b.p, ball: self.fillet.then_some((b.m, b.q)) });
+            if let Some(mut w) = about::along(&self.s, d, t, lt, &at, self.edge(0.5 * (t[0] + t[1])).0, tol) {
+                w.cut = cut;
+                w.also = also;
+                for (k, wall) in walls.iter().enumerate() {
+                    if let ([Wall { on: Level { s: Surface::Plane(ax), .. }, .. }], Some(c)) = (wall, &mut w.cut[k]) {
+                        if let Some(q) = about::flat_cut(&w.surf, ax, w.ends[k][0], w.ends[k][1]) {
+                            // The same as fitted.
+                            if (0..=8).map(|j| c.0.at(c.1 + (c.2 - c.1) * j as f64 / 8.0)).all(|p| dist(q.0.at(q.0.project(p, Some(0.5 * (q.1 + q.2)))), p) < 10.0 * tol) {
+                                *c = q;
+                            }
+                        }
+                    }
+                }
+                return Ok(w);
+            }
         }
         // Round one axis with both faces: no fit.
         if let (Curve::Circle { ax, .. }, None, None, None, None, None) = (&self.guide, &self.fade, &self.taper, &self.rim, &self.fan, &self.law) {
@@ -1475,8 +1520,10 @@ impl Ctx {
                 if closed || [k == 0, k + 1 == n][end] == false || run[k].fade == Some(end) {
                     continue;
                 }
-                if self.corners.iter().any(|c| run[k].v.contains(&c.v)) {
-                    return Err("blend: a corner at a curved edge".into());
+                if self.corners.iter().any(|c| c.v == run[k].v[end]) {
+                    // Up to the ball that stands there (`settle`), or to the flat corner of chamfers.
+                    walls[end].extend(self.corner_plane(&run[k], end).map(|s| Wall { on: Level::new(&s, self.size), next: None }));
+                    continue;
                 }
                 walls[end] = self.fan(&run[k], end)?.walls(&self.g, self.size);
             }

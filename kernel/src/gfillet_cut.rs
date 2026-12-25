@@ -64,6 +64,8 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
     if !on() {
         return None;
     }
+    // One body after the other is tried: a refusal must not take long.
+    let _part = crate::budget::part(3000);
     let way = IN_WAY.with(|x| x.take());
     let r = way.ok_or_else(|| "nothing in the way".to_string()).and_then(|p| filled(g, edges, size, p, inner.then_some(size), blend)).or_else(|e| {
         note(|| format!("filling: {e}"));

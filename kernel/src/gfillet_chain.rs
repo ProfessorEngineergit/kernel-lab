@@ -847,8 +847,24 @@ impl Ctx {
                 s.still = true;
             }
         }
+        if self.fillet && !closed {
+            for (k, end) in [(0, 0), (n - 1, 1)] {
+                let s = &mut run[k];
+                if !s.still && s.sweep.is_some() && self.corners.iter().any(|c| c.v == s.v[end]) {
+                    s.sweep = None;
+                    s.bent = true;
+                }
+            }
+        }
         for s in run.iter_mut().filter(|s| s.bent) {
             s.free = Some(Box::new(free::Free::new(&self.g, s, self.scale)?));
+        }
+        if self.fillet && !closed {
+            for (k, end) in [(0, 0), (n - 1, 1)] {
+                if let Some(x) = self.to_corner(&run[k], end) {
+                    run[k].free.as_mut().unwrap().t[end] = x?;
+                }
+            }
         }
         for k in 0..n {
             let j = (k + 1) % n;
@@ -1705,12 +1721,20 @@ impl Ctx {
             }
             w.retain(|x| !gone.contains(&x.0));
             let n = w.len();
+            // Both corners of a two-edge wire join a and b: the path goes where its ends are.
+            let first = path.first().map(|&(e, fw)| if fw { self.g.edges[e].v0 } else { self.g.edges[e].v1 });
+            let last = path.last().map(|&(e, fw)| if fw { self.g.edges[e].v1 } else { self.g.edges[e].v0 });
+            let fits = |j: usize| {
+                let (e, fw) = w[j];
+                let v = if fw { self.g.edges[e].v1 } else { self.g.edges[e].v0 };
+                Some(v) == if e == a { first } else { last }
+            };
+            let known = if n == 2 { (0..2).find(|&j| fits(j) && !fits(1 - j)) } else { None };
             for j in 0..n {
                 let (x, y) = (w[j].0, w[(j + 1) % n].0);
                 // The corner a new path goes into has no joint there any more.
                 if (x == a && y == b) || (x == b && y == a) {
-                    if n == 2 && path.len() > 0 && x == b {
-                        // Both corners of a two-edge wire join a and b: take the open one.
+                    if n == 2 && path.len() > 0 && known.map_or(x == b, |k| k != j) {
                         continue;
                     }
                     let p: Vec<(usize, bool)> = if x == a { path.to_vec() } else { path.iter().rev().map(|&(e, fw)| (e, !fw)).collect() };
@@ -1974,7 +1998,7 @@ impl Ctx {
             if closed {
                 break;
             }
-            let cap = match self.corner_end(&run[k], end) {
+            let cap = match self.corner_end(&run[k], end, &surfs[k].0) {
                 _ if run[k].fade == Some(end) => {
                     // The blend ends in the old vertex, with an edge that has no length.
                     let v = run[k].v[end];
@@ -2389,7 +2413,7 @@ impl Ctx {
     /// Of the edges the ends cut, only what is left.
     fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool], under: &[usize]) -> R<()> {
         let left = live_edges(&self.g);
-        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).chain(under.iter().copied()).collect();
+        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).chain(under.iter().copied()).chain(self.corners.iter().filter(|c| run.iter().any(|s| s.v.contains(&c.v))).flat_map(|c| c.at.map(|x| x.1))).collect();
         let faces: Vec<usize> = run.iter().flat_map(|s| s.f).collect();
         let boxes: Vec<Vec<(P3, P3)>> = run
             .iter()
