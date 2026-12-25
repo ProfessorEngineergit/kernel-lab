@@ -7,6 +7,8 @@
 # cannot make or that they disagree on is reported and left out; the history goes on without it.
 # FUZZ_ROUND=1: more bars, holes and stubs through their round faces, and blends on the rims. OCCT
 # fits those fillets loosely: a volume within 2 % of what the step changes counts as "close".
+# FUZZ_OWN=1: the history goes on with bzk's own valid solid also where OCCT has none or another, so
+# that it gets to parts OCCT cannot make; steps that neither makes are reported and kept as well.
 # Programs of reported steps are kept in $FUZZ_DIR (default /tmp/bzk-fuzz)/h.
 import math, os, random, subprocess, sys, collections
 HERE = os.path.dirname(os.path.abspath(__file__)); BENCH = os.path.join(HERE, "../..")
@@ -16,6 +18,7 @@ OCCT = BENCH + "/occt-native/runner"; T = BENCH + "/tools/"
 SHM = "/dev/shm/hist%d" % os.getpid()
 rnd = random.Random(SEED)
 env = dict(os.environ, BZK_APP="1"); ROUND = os.environ.get("FUZZ_ROUND") == "1"
+OWN = os.environ.get("FUZZ_OWN") == "1"
 
 def num(x): return "%.17g" % x
 def vec(p): return " ".join(num(x) for x in p)
@@ -184,13 +187,15 @@ for h in range(N):
         elif b2 and b2[2]: kind = "only bzk"
         elif b2: kind = "BOTH BAD"
         else: kind = "neither"
+        if OWN and b2 and not b2[2]: kind = "INVALID"
         by[name][kind] += 1
         if kind == "same": tb += mb; to += mo; ratio.append(mo / max(mb, 1e-3)); steps += new; cur = res; o = o2; b = b2; continue
-        if kind in ("REFUSED", "INVALID", "DIFFERS", "BOTH BAD"):
+        if kind in ("REFUSED", "INVALID", "DIFFERS", "BOTH BAD") or OWN and kind == "neither":
             f = "%s/%d.%d.%d-%s.in" % (DIR, SEED, h, q, name); p = steps + new
             open(f, "w").write("1 1e12 %d %d\n%s\n" % (len(p) - 1, len(p), "\n".join(p)))
             print("%d.%d.%d %s %s: %s | bzk %s occt %s | %s" % (SEED, h, q, name, kind, wb[:90], b2 and "%.9g" % b2[1], o2 and "%.9g" % o2[1], new[-1][:80]), flush=True)
-        o, _, _ = make(OCCT, steps)
+        if OWN and b2 and b2[2] and 0 < b2[1] < 50 * vol: steps += new; cur = res; o = b2; continue
+        o, _, _ = make(BZK if OWN else OCCT, steps)
 kinds = ["same", "close", "nothing", "REFUSED", "INVALID", "DIFFERS", "BOTH BAD", "only bzk", "neither", "bad"]
 print("%-12s" % "" + "".join("%10s" % k for k in kinds))
 for name in sorted(by): print("%-12s" % name + "".join("%10d" % by[name][k] for k in kinds))

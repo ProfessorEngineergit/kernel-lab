@@ -155,10 +155,12 @@ fn over_a_notch_in_an_edge() {
     let h = between(&g, [3., 3., 25.], [3., 20., 3.], 4., Section::Round).unwrap();
     assert!((sound(&h) - (15000. - ROUND * 16. * 30.)).abs() < 1e-6);
     assert_eq!(h.faces.len(), 7);
-    // This one goes past the contact in the top.
+    // This one goes past the contact in the top: there is nothing to touch there, so the edge is
+    // rounded on either side of it and the notch stays.
     let n = box_brep([10., 15., 24.], X, Y, Z, [5., 7., 3.]);
     let g = boolean(&g, &n, BoolOp::Cut).unwrap();
-    assert!(between(&g, [3., 3., 25.], [3., 20., 3.], 4., Section::Round).is_err());
+    let h = between(&g, [3., 3., 25.], [3., 20., 3.], 4., Section::Round).unwrap();
+    assert!((sound(&h) - (15000. - 25. - ROUND * 16. * 25.)).abs() < 1e-6, "{}", sound(&h));
 }
 
 #[test]
