@@ -33,7 +33,7 @@ pub(crate) fn straight(s: &Outline, v: P3) -> R<GBrep> {
         for l in sh {
             let end: Vec<Piece> = l.iter().map(|p| p.moved(&m)).collect();
             let (rails, walls) = pushed(l, l, &end, &vec![0.0; l.len()], &vec![0.0; l.len()], d)?;
-            strips.push(Strip { sec: vec![l.clone(), end], rail: vec![rails], wall: vec![walls] });
+            strips.push(Strip { sec: vec![l.clone(), end], rail: vec![rails], wall: vec![walls], ..Default::default() });
         }
         shapes.push(strips);
     }
@@ -44,7 +44,7 @@ pub(crate) fn straight(s: &Outline, v: P3) -> R<GBrep> {
 
 /// Where the piece, pushed along d, meets the plane through o with normal n: a piece again, and
 /// the shift s of its parameter (its own = the piece's - s).
-fn onto(p: &Piece, d: P3, o: P3, n: P3) -> R<(Piece, f64)> {
+pub(crate) fn onto(p: &Piece, d: P3, o: P3, n: P3) -> R<(Piece, f64)> {
     let k = 1.0 / dot(d, n);
     let pt = |q: P3| madd(q, d, dot(sub(o, q), n) * k);
     let vc = |q: P3| madd(q, d, -dot(q, n) * k);
@@ -65,7 +65,7 @@ fn onto(p: &Piece, d: P3, o: P3, n: P3) -> R<(Piece, f64)> {
 
 /// Rails and walls of a loop pushed along the unit vector d. `base` is the loop as it is carried,
 /// `sec` and `end` its sections at the two stations, with their parameter shifts.
-fn pushed(base: &[Piece], sec: &[Piece], end: &[Piece], s0: &[f64], s1: &[f64], d: P3) -> R<(Vec<Rail>, Vec<Option<Wall>>)> {
+pub(crate) fn pushed(base: &[Piece], sec: &[Piece], end: &[Piece], s0: &[f64], s1: &[f64], d: P3) -> R<(Vec<Rail>, Vec<Option<Wall>>)> {
     let n = base.len();
     let mut rails = Vec::new();
     for i in 0..n {

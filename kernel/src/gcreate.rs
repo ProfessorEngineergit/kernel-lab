@@ -8,12 +8,18 @@
 //! surface exactly; otherwise on a spline whose distance from the true surface is bounded, and which
 //! shares its boundary curves with its neighbours to the last bit.
 
+mod blend;
 mod build;
+mod carry;
 mod check;
 mod face;
+mod fit;
 mod loft;
+mod lofted;
+mod path;
 mod seg;
 pub(crate) use seg::{conic, conic_parts};
+mod skin;
 mod sweep;
 mod taper;
 mod track;
@@ -23,7 +29,10 @@ use crate::gbrep::GBrep;
 use crate::geom::*;
 use seg::{Piece, R, TOL};
 
+pub use carry::{sweep_with, SweepOptions};
 pub use loft::loft;
+pub use lofted::{loft_with, LoftEnd, LoftOptions, LoftSection};
+pub use path::{edge_path, Seg3};
 pub use face::{along_rim, extrude_face, round_tool};
 pub use sweep::sweep;
 pub use taper::taper;
@@ -230,7 +239,7 @@ impl Outline {
 /// The poles of a cubic that sets off and arrives with some speed: a pole that sits on the end
 /// beside it (an involute drawn from its base circle) goes a tolerance towards the next, which
 /// moves the curve by less than half of that.
-fn started(mut q: [P3; 4]) -> [P3; 4] {
+pub(crate) fn started(mut q: [P3; 4]) -> [P3; 4] {
     for (e, a, b, far) in [(0, 1, 2, 3), (3, 2, 1, 0)] {
         if dist(q[a], q[e]) < TOL {
             let to = if dist(q[b], q[e]) > 10.0 * TOL { q[b] } else { q[far] };

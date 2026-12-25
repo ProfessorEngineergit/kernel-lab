@@ -8,6 +8,7 @@
 use super::build::*;
 use super::check::{finish, Expect, OFF};
 use super::seg::*;
+use super::path::tilt;
 use super::sweep::push_wall;
 use super::track::{knit, knots, needs, spans, spline, surface};
 use super::{Outline, Profile};
@@ -16,12 +17,12 @@ use crate::geom::*;
 use std::f64::consts::TAU;
 
 /// An outline as the loft sees it: its frame facing the way the loft goes, and its middle.
-struct Section {
-    ax: Ax,
-    c: P3,
+pub(crate) struct Section {
+    pub ax: Ax,
+    pub c: P3,
     /// Mean distance of the outline from its middle, for comparing shapes of different size.
-    r: f64,
-    l: Vec<Piece>,
+    pub r: f64,
+    pub l: Vec<Piece>,
 }
 
 /// The solid through the outlines, in order.
@@ -61,7 +62,7 @@ pub fn loft(profiles: &[Profile], ruled: bool) -> Result<GBrep, String> {
 
 /// The sections of each loop: the outer ones, then those of each hole, which goes to the hole
 /// that lies as it does in the next outline, seen from the outline's middle and by its size.
-fn around(outs: Vec<Outline>, c: &[P3]) -> R<Vec<Vec<Section>>> {
+pub(crate) fn around(outs: Vec<Outline>, c: &[P3]) -> R<Vec<Vec<Section>>> {
     let size = |l: &[Piece], c: P3| l.iter().map(|p| dist(p.a(), c) + dist(p.mid(), c)).sum::<f64>() / (2 * l.len()) as f64;
     let one = |ax: Ax, l: &[Piece], c: P3| Section { ax, c, r: size(l, c), l: l.to_vec() };
     let holes: Vec<Vec<Section>> = outs.iter().map(|s| s.shapes[0][1..].iter().map(|l| {
@@ -107,7 +108,7 @@ fn around(outs: Vec<Outline>, c: &[P3]) -> R<Vec<Vec<Section>>> {
 }
 
 /// The walls through one loop's sections.
-fn strip(mut secs: Vec<Section>, ruled: bool) -> R<Strip> {
+pub(crate) fn strip(mut secs: Vec<Section>, ruled: bool) -> R<Strip> {
     let n = secs.len();
     matched(&mut secs)?;
     let secs2: Vec<&Vec<Piece>> = secs.iter().map(|s| &s.l).collect();
@@ -132,17 +133,8 @@ fn strip(mut secs: Vec<Section>, ruled: bool) -> R<Strip> {
     })
 }
 
-/// The rotation that brings the direction a to b the short way.
-fn tilt(a: P3, b: P3) -> impl Fn(P3) -> P3 {
-    let x = cross(a, b);
-    let (s, c) = (len(x), dot(a, b));
-    let axis = if s > 1e-12 { mul(x, 1.0 / s) } else { a };
-    let ang = if s > 1e-12 { s.atan2(c) } else { 0.0 };
-    move |p| rotv(p, axis, ang)
-}
-
 /// Brings all sections to the same count of pieces, each starting at its match.
-fn matched(s: &mut [Section]) -> R<()> {
+pub(crate) fn matched(s: &mut [Section]) -> R<()> {
     let count = |x: &Section| if x.l.len() == 1 && x.l[0].whole() { 0 } else { x.l.len() };
     let most = s.iter().map(count).max().unwrap();
     if most > 200 {
@@ -245,7 +237,7 @@ fn split_corners(s: &Section, want: &[P3], lens: &[f64]) -> Vec<Piece> {
 }
 
 /// The parameter at a share of the piece's length.
-fn at_share(p: &Piece, f: f64) -> f64 {
+pub(crate) fn at_share(p: &Piece, f: f64) -> f64 {
     if !matches!(p.c, Curve::Nurbs(_) | Curve::Ellipse { .. }) {
         return p.t0 + (p.t1 - p.t0) * f;
     }
@@ -260,7 +252,7 @@ fn at_share(p: &Piece, f: f64) -> f64 {
     ts[k] + (ts[k + 1] - ts[k]) * (want - sum[k]) / (sum[k + 1] - sum[k])
 }
 
-fn straight_rail(a: P3, b: P3) -> R<Rail> {
+pub(crate) fn straight_rail(a: P3, b: P3) -> R<Rail> {
     if !(dist(a, b) > 10.0 * TOL) {
         return Err("loft: two outlines meet in a corner".into());
     }
@@ -268,20 +260,20 @@ fn straight_rail(a: P3, b: P3) -> R<Rail> {
 }
 
 /// Matching pieces as Bezier poles over common spans of [0, 1].
-fn common(ps: &[&Piece]) -> (Vec<f64>, usize, Vec<Vec<Vec<P3>>>) {
+pub(crate) fn common(ps: &[&Piece]) -> (Vec<f64>, usize, Vec<Vec<Vec<P3>>>) {
     let (n, deg) = ps.iter().map(|p| needs(p)).fold((1, 1), |a, b| (a.0.max(b.0), a.1.max(b.1)));
     let br = (0..=n).map(|k| k as f64 / n as f64).collect();
     (br, deg, ps.iter().map(|p| spans(p, n, deg)).collect())
 }
 
 /// Along a station's edge, u = (t - t0) / (t1 - t0) at height v.
-fn along(p: &Piece, v: f64) -> PCurve {
+pub(crate) fn along(p: &Piece, v: f64) -> PCurve {
     let k = 1.0 / (p.t1 - p.t0);
     iso_v(-p.t0 * k, k, v)
 }
 
 /// The straight lines between two matching pieces.
-fn between(a: &Piece, b: &Piece) -> R<Wall> {
+pub(crate) fn between(a: &Piece, b: &Piece) -> R<Wall> {
     let (r0, r1) = (sub(b.a(), a.a()), sub(b.b(), a.b()));
     if a.is_line() && b.is_line() {
         let n = cross(sub(a.b(), a.a()), r0);
@@ -329,7 +321,7 @@ const ONE: usize = 9;
 
 /// The polynomial through values at v[0], v[1], ...: its Bezier poles over [v0, vn] as weights of
 /// the values.
-fn polynomial(v: &[f64]) -> Vec<Vec<f64>> {
+pub(crate) fn polynomial(v: &[f64]) -> Vec<Vec<f64>> {
     let n = v.len();
     let x: Vec<f64> = v.iter().map(|x| (x - v[0]) / (v[n - 1] - v[0])).collect();
     // The values in terms of the poles are the Bernstein polynomials; inverted.
@@ -364,7 +356,7 @@ fn slopes(v: &[f64]) -> Vec<Vec<f64>> {
 }
 
 /// a x = b by elimination with row exchange.
-fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+pub(crate) fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     let n = a.len();
     for c in 0..n {
         let r = (c..n).max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs())).unwrap();
@@ -377,6 +369,8 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
             let f = a[r][c] / a[c][c];
             for k in 0..n {
                 a[r][k] -= f * a[c][k];
+            }
+            for k in 0..b[r].len() {
                 b[r][k] -= f * b[c][k];
             }
         }
@@ -386,7 +380,7 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
 
 /// Points a piece's shape hangs on: corners, and poles of its curves. A loft's outlines are as far
 /// apart as these are on average, as in OCCT's lofts, so that both make one shape.
-fn hangers(p: &Piece) -> Vec<P3> {
+pub(crate) fn hangers(p: &Piece) -> Vec<P3> {
     if let Some(q) = poles(&p.c) {
         return q;
     }
