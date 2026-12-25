@@ -11,6 +11,7 @@ mod mesh;
 mod moves;
 mod packet;
 mod rounds;
+mod shaping;
 mod stl;
 pub mod store;
 
@@ -74,6 +75,8 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
     match op {
         0 => out.push(count() as f64),
         1 | 29 | 41 | 42 | 51 => out.push(new_body(general::create(op, i)?)),
+        65 => out.push(new_body(shaping::loft(i)?)),
+        66 => out.push(new_body(shaping::sweep(i)?)),
         2 => {
             let kind = [BoolOp::Fuse, BoolOp::Cut, BoolOp::Common].into_iter().nth(i.count()?).ok_or("unknown boolean")?;
             let (a, b) = (body(i.num()?)?, body(i.num()?)?);

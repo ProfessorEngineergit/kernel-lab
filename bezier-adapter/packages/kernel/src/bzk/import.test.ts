@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { KernelResult } from '../errors.js';
+import type { GeometryKernel } from '../kernel.js';
 import { createOcctKernel } from '../occt-kernel.js';
 import { keyOf } from '../shape-store.js';
 import { createBzkKernel } from './bzk-kernel.js';

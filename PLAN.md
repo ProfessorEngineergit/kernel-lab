@@ -224,14 +224,15 @@ of a refusal or a wrong result.
 
 ## Added 2026-12-24: the breadth of Shapr3D and Fusion (the owner's wish)
 1. Foreign STEP files open reliably (scan of all unused ABC files: about one in ten was refused).
-2. Loft: sections with holes, to a point, tangent to neighbouring faces, guide curves. (Several sections, smooth or ruled: done.)
-3. Sweep: paths in space, twist and scale on the way, a guide curve. (Planar paths: done.)
+2. Loft: sections with holes, to a point, tangent to neighbouring faces, guide curves, centre line, closed: done (`docs/loft-sweep.md`),
+   in the adapter as `loftWith`.
+3. Sweep: paths in space, twist and scale on the way, a guide curve: done, in the adapter as `sweepWith`.
 4. Fillets with a changing radius; between two faces; curvature-continuous.
 5. Faces without volume: fill a gap, thicken, sew.
 2 to 5 need new commands in Bezier as well: its kernel interface has none for them today.
 
 Better than the others, not only as good:
-- A refusal says why and what would work ("radius too large, up to 3.2 fits").
+- A refusal says why and what would work ("radius too large, up to 3.2 fits"): done for fillet, chamfer and shell.
 - Live preview while dragging: only what a changed step touches is made again.
 - Threads for meshing and import of large models.
 - Meshes (STL) in booleans with solids; thin walls found before printing.

@@ -38,6 +38,15 @@ import { type Call, loadBzk, Refused, Worded } from './load.js';
 import { faceMoves } from './move.js';
 import { AdoptedPackets, encodePacket, packetsOf } from './packets.js';
 import { placedParts } from './parts.js';
+import {
+  encodeLoft,
+  encodeSweep,
+  type LoftOptions,
+  type LoftSection,
+  type Path,
+  type Shaping,
+  type SweepOptions,
+} from './shaping.js';
 
 const SURFACES = [
   'plane',
@@ -110,6 +119,8 @@ const OPS = {
   nearby: 39,
   resize: 40,
   loft: 41,
+  loftWith: 65,
+  sweepWith: 66,
   sweep: 42,
   flat: 43,
   section: 44,
@@ -258,6 +269,26 @@ class Bzk {
         )[0] as number,
       ),
     );
+  }
+  loftWith(sections: readonly LoftSection[], options: LoftOptions = {}) {
+    return this.#shaped(OPS.loftWith, () =>
+      encodeLoft(sections, options, (p) => encodeProfile(p, 0)),
+    );
+  }
+  sweepWith(profile: Profile, path: Path, options: SweepOptions = {}) {
+    return this.#shaped(OPS.sweepWith, () =>
+      encodeSweep(profile, path, options, (p) => encodeProfile(p, 0)),
+    );
+  }
+  /** The kernel's reasons for these are sentences for the user. */
+  async #shaped(op: number, args: () => number[]): Promise<KernelResult<ShapeId>> {
+    const made = await this.#try('open-profile', '', () =>
+      shape(this.#call(op, args())[0] as number),
+    );
+    if (made.ok || made.error.message) return made;
+    const said = made.error.detail ?? 'This shape could not be made';
+    const text = said.replace(/^\w+: /, '');
+    return err('open-profile', `${text.charAt(0).toUpperCase()}${text.slice(1)}.`, said);
   }
   sweep(profile: Profile, path: Profile) {
     return this.#try('open-profile', 'The profile could not be swept along this path.', () =>
@@ -933,7 +964,7 @@ class Bzk {
 }
 
 /** Every call of the interface bzk has no answer to yet is refused by name. */
-function refuseTheRest(kernel: Bzk): GeometryKernel {
+function refuseTheRest(kernel: Bzk): GeometryKernel & Shaping {
   return new Proxy(kernel, {
     get(target, name) {
       // Not a promise, or `await createBzkKernel()` would call it.
@@ -946,12 +977,12 @@ function refuseTheRest(kernel: Bzk): GeometryKernel {
       };
       return () => Promise.resolve({ ok: false, error: refused });
     },
-  }) as unknown as GeometryKernel;
+  }) as unknown as GeometryKernel & Shaping;
 }
 
 export async function createBzkKernel(
   bytes: BufferSource,
   options: { store?: ShapeStore | undefined } = {},
-): Promise<GeometryKernel> {
+): Promise<GeometryKernel & Shaping> {
   return refuseTheRest(new Bzk(await loadBzk(bytes), options.store));
 }

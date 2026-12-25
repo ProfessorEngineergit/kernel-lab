@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { KernelResult } from '../errors.js';
 import type { GeometryKernel, Profile } from '../kernel.js';
-import type { ShapeId } from '../types.js';
 import { createOcctKernel } from '../occt-kernel.js';
+import type { ShapeId } from '../types.js';
 import { createBzkKernel } from './bzk-kernel.js';
 
 const binary = fileURLToPath(new URL('../../../../vendor/bzk/bzk.wasm', import.meta.url));
