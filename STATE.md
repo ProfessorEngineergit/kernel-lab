@@ -11,7 +11,7 @@ development set (99 fresh ABC models).
   again (`gunround.rs`); flat faces move past the solid's arrangement (`gedit/cells.rs`); freeform touches in booleans.
 - Regressions of these against the last clean run: blends (four sets) and face edits (four sets), nothing lost. Two cases of model 1486 count as wrong
   because of how its reference is read (results.md).
-- User-like edits on 200 foreign files, bzk / OCCT: shell 65/42, draft 82/51, push 89/83, bore 82/76, chamfer 95/80, fillet 212/193, removal 68/109. OCCT's
+- User-like edits on 200 foreign files, bzk / OCCT: shell 65/42 of 128, draft 82/51 of 103, push 98/83 of 128, bore 83/76 of 113, chamfer 95/80 of 127, fillet 212/193 of 254, removal 62/109 of 116. OCCT's
   pushes are mostly empty bodies and most of its extra removals the unchanged solid (results.md). Scripts are not in the repository.
 - **Running:** the same on 200 more files; face-edit regression of 2ef85ea; the import of the remaining foreign files (branch wt/imp8, not merged).
 - **Next:** merge the import, whole unit suite, optimised build over all sets, holdout, Bezier's suite, clean timings, `BENCHMARKS.md`.
