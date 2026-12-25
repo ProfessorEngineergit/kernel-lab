@@ -94,13 +94,20 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
 /// The edges out of the reach of a blend that are not in its result: what it must not touch.
 fn changed_far(g: &GBrep, r: &GBrep, edges: &[usize], size: f64) -> Vec<usize> {
     let run = crate::gfillet_chain::wide(|| crate::gfillet_chain::onward(g, edges));
-    let near = |ed: &GEdge, p: P3, d: f64| {
-        ed.curve.as_ref().is_some_and(|c| {
-            let t = c.project(p, None);
-            let t = if let Some(w) = c.period() { t + w * ((0.5 * (ed.t0 + ed.t1) - t) / w).round() } else { t };
-            [t.clamp(ed.t0.min(ed.t1), ed.t0.max(ed.t1)), ed.t0, ed.t1].iter().any(|&t| dist(c.at(t), p) <= d)
-        })
-    };
+    gone(g, r, &|_, p| run.iter().any(|&u| within(&g.edges[u], p, 6.0 * size)))
+}
+
+/// Whether the edge comes this near to the point.
+fn within(ed: &GEdge, p: P3, d: f64) -> bool {
+    ed.curve.as_ref().is_some_and(|c| {
+        let t = c.project(p, None);
+        let t = if let Some(w) = c.period() { t + w * ((0.5 * (ed.t0 + ed.t1) - t) / w).round() } else { t };
+        [t.clamp(ed.t0.min(ed.t1), ed.t0.max(ed.t1)), ed.t0, ed.t1].iter().any(|&t| dist(c.at(t), p) <= d)
+    })
+}
+
+/// The edges of g that are not in r, except where they may change.
+pub(crate) fn gone(g: &GBrep, r: &GBrep, may: &dyn Fn(usize, P3) -> bool) -> Vec<usize> {
     // Most edges are there as they were: their middles are.
     let mut middles: Vec<P3> = r.edges.iter().filter_map(|ed| ed.curve.as_ref().map(|c| c.at(0.5 * (ed.t0 + ed.t1)))).collect();
     middles.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
@@ -115,7 +122,7 @@ fn changed_far(g: &GBrep, r: &GBrep, edges: &[usize], size: f64) -> Vec<usize> {
             // (A seam may move, and an edge between two parts of one surface go.)
             !smooth_edge(g, e) && [0.31, 0.5, 0.69].iter().any(|x| {
                 let p = c.at(ed.t0 + (ed.t1 - ed.t0) * x);
-                !run.iter().any(|&u| near(&g.edges[u], p, 6.0 * size)) && !r.edges.iter().any(|o| near(o, p, 1e-6 + ed.tol + o.tol))
+                !may(e, p) && !r.edges.iter().any(|o| within(o, p, 1e-6 + ed.tol + o.tol))
             })
         })
         .collect()

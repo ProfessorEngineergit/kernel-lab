@@ -171,7 +171,26 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    edit_ways(g, faces, edit).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+    edit_ways(g, faces, edit).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+}
+
+/// Names the edges that went though they are neither at the faces, nor at one beside them, nor at one
+/// beside those (to look for faults with).
+fn far(g: &GBrep, r: &GBrep, faces: &[usize]) {
+    if !crate::budget::env_on!("BZK_CHECK_FAR") {
+        return;
+    }
+    let mut on: Vec<usize> = smooth_chain(g, faces);
+    let vs = |f: usize| g.faces[f].wires.iter().flatten().flat_map(|u| [g.edges[u.0].v0, g.edges[u.0].v1]).collect::<Vec<_>>();
+    for _ in 0..2 {
+        let at: Vec<usize> = on.iter().flat_map(|&f| vs(f)).collect();
+        on = (0..g.faces.len()).filter(|&f| vs(f).iter().any(|v| at.contains(v))).collect();
+    }
+    let free: Vec<usize> = on.iter().flat_map(|&f| g.faces[f].wires.iter().flatten().map(|u| u.0)).collect();
+    for e in crate::gfillet::gone(g, r, &|e, _| free.contains(&e)) {
+        let ed = &g.edges[e];
+        eprintln!("changed far from the face: edge {e} at {:?}", ed.curve.as_ref().map(|c| c.at(0.5 * (ed.t0 + ed.t1))));
+    }
 }
 
 fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
@@ -1532,7 +1551,7 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    remove_ways(g, faces).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+    remove_ways(g, faces).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
 }
 
 fn remove_ways(g: &GBrep, faces: &[usize]) -> R<GBrep> {

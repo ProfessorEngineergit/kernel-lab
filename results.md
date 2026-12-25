@@ -6583,3 +6583,10 @@ bore that the chamfer had nothing to do with (100.2.7), or both close a gap in a
 
 Left on purpose: a round whose edge is 0.5 beside a round hole (3559), so that it would run over the hole's rim four times.
 
+Moved, tilted and removed faces, checked the same way as blends (`BZK_CHECK_FAR=1`, only a message): edges that are gone
+though they lie neither at the faces, nor at one beside them, nor beside those. In the part of 1361 kept programs run so
+far five hits, none a fault: a wall tilted right through the wall behind it, a plate pushed in deeper than it is thick,
+and solids on the way to the result.
+
+Bezier's suite with the kernel of today: 1912 of 1912, the adapter's tests 130 of 130.
+
