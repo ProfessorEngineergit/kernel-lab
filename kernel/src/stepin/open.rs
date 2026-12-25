@@ -12,9 +12,21 @@ pub(super) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_CUT_OPEN").is_none())
 }
 
+fn strips_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_CUT_STRIPS").is_none())
+}
+
 type Wire = Vec<(usize, bool)>;
 
 const NO: &str = "STEP: a face cannot be cut open";
+
+fn no(at: usize) -> String {
+    if debug_apart() {
+        eprintln!("not cut open, at check {at}");
+    }
+    NO.into()
+}
 
 /// A use that starts on the cut: at height h (the face lies above where the boundary crosses
 /// towards the growing parameter, below where it comes back).
@@ -154,7 +166,7 @@ impl Imp<'_> {
         if let Curve::Nurbs(n) = &curve {
             let ((a, b), (lo, hi)) = (n.kn.domain(), (from.1.min(to.1), from.1.max(to.1)));
             if !n.periodic && (lo < a - 1e-6 * (b - a) || hi > b + 1e-6 * (b - a)) {
-                return Err(NO.into());
+                return Err(no(1));
             }
         }
         let gap = dist(curve.at(from.1), self.b.verts[from.0].p).max(dist(curve.at(to.1), self.b.verts[to.0].p));
@@ -299,25 +311,29 @@ impl Imp<'_> {
     pub(super) fn cut_open(&mut self, f: usize, wires: Vec<Wire>, vloops: &[usize]) -> R<Vec<Vec<Wire>>> {
         let mut wires = wires;
         let per = [self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod()];
-        let mut open = [per[0].is_none(), per[1].is_none()];
+        // Where the surface is cut open already.
+        let mut strip = None;
         let whole = self.inside_out(f, &wires);
         for dir in 0..2 {
             let Some(p) = per[dir] else { continue };
             if (whole && dir == 0) || wires.iter().any(|w| self.chain(f, w).1[dir] != 0) {
-                wires = self.cut_along(f, wires, dir, p, !open[1 - dir], vloops)?;
-                open[dir] = true;
+                let c;
+                (wires, c) = self.cut_along(f, wires, dir, p, strip, vloops)?;
+                strip = Some(c);
             }
         }
         self.regions(f, wires)
     }
 
-    /// Cuts along the line where parameter `dir` is constant. `round`: the line closes on itself.
-    fn cut_along(&mut self, f: usize, wires: Vec<Wire>, dir: usize, per: f64, round: bool, vloops: &[usize]) -> R<Vec<Wire>> {
+    /// Cuts along the line where parameter `dir` is constant, and returns where. The line closes on
+    /// itself if the other parameter does; `strip`: unless the face was cut open there already.
+    pub(super) fn cut_along(&mut self, f: usize, wires: Vec<Wire>, dir: usize, per: f64, strip: Option<f64>, vloops: &[usize]) -> R<(Vec<Wire>, f64)> {
         let mut wires = wires;
         let o = 1 - dir;
         // Left of the way forwards in u is +v; in v it is -u.
         let up = if dir == 0 { 1.0 } else { -1.0 };
         let per_o = if o == 0 { self.b.faces[f].surf.uperiod() } else { self.b.faces[f].surf.vperiod() };
+        let round = per_o.is_some() && strip.is_none();
         let red = |x: f64| x - per * (x / per).round();
         // The boundary at samples, and the places no cut may come near.
         struct Track { edge: usize, at: Vec<(f64, f64)> }
@@ -364,7 +380,7 @@ impl Imp<'_> {
             }
         }
         if !(best.0 > 1e-6 * per) {
-            return Err(NO.into());
+            return Err(no(2));
         }
         let start = match self.b.faces[f].surf.domain() {
             (u, _) if dir == 0 => u[0],
@@ -405,15 +421,25 @@ impl Imp<'_> {
         if let Some(s) = started_at(&self.b.faces[f].surf, dir, c) {
             self.b.faces[f].surf = s;
         } else {
-            return Err(NO.into());
+            return Err(no(3));
         }
         // Where the boundary crosses the line, in order along it.
         let mut on: Vec<Crossing> = Vec::new();
         for (wi, w) in wires.iter().enumerate() {
             let (sh, _, _) = self.chain(f, w);
-            let mids: Vec<f64> = w.iter().zip(&sh).map(|(&(e, _), s)| {
+            // The two sides of an earlier cut are a period apart: every loop lies between them.
+            let home = match (strip, per_o) {
+                (Some(c), Some(p)) if strips_on() => p * ((c - self.wire_range(f, w, o, 32).0) / p - 1e-6).ceil(),
+                _ => 0.0,
+            };
+            // Which way each use sets off from its start, and comes to its end. (A piece may go right
+            // round from the line to the line.)
+            let ways: Vec<(f64, f64)> = w.iter().map(|&(e, fw)| {
                 let ed = &self.b.edges[e];
-                self.pcs[&(e, f)].0.at(0.5 * (ed.t0 + ed.t1))[dir] + s[dir]
+                let pc = &self.pcs[&(e, f)].0;
+                let (a, b) = ends(pc, ed, fw);
+                let mid = pc.at(0.5 * (ed.t0 + ed.t1))[dir];
+                (mid - a[dir], mid - b[dir])
             }).collect();
             for i in 0..w.len() {
                 let (e, fw) = w[i];
@@ -423,19 +449,22 @@ impl Imp<'_> {
                 if red(a[dir] - c).abs() > 1e-6 * per {
                     continue;
                 }
-                let before = red(mids[(i + w.len() - 1) % w.len()] - a[dir]);
-                let after = red(mids[i] - a[dir]);
+                let before = ways[(i + w.len() - 1) % w.len()].1;
+                let after = ways[i].0;
                 if before * after >= 0.0 {
-                    return Err(NO.into());
+                    return Err(no(4));
                 }
-                let h = if round { a[o].rem_euclid(per_o.unwrap_or(1.0)) } else { a[o] };
+                let h = if round { a[o].rem_euclid(per_o.unwrap_or(1.0)) } else { a[o] + home };
                 on.push(Crossing { wire: wi, at: i, h: up * h, right: after > 0.0 });
             }
         }
         on.sort_by(|a, b| a.h.total_cmp(&b.h));
         let n = on.len();
         if n == 0 || (0..n - 1).any(|i| on[i].right == on[i + 1].right || !(on[i + 1].h > on[i].h)) {
-            return Err(NO.into());
+            if debug_apart() {
+                eprintln!("crossings on {dir} = {c}: {:?}", on.iter().map(|x| (x.wire, x.at, x.h, x.right)).collect::<Vec<_>>());
+            }
+            return Err(no(5));
         }
         let vertex = |me: &Self, x: &Crossing| {
             let (e, fw) = wires[x.wire][x.at];
@@ -500,13 +529,13 @@ impl Imp<'_> {
                 }
                 if !w.is_empty() {
                     if at != (wi, i0) {
-                        return Err(NO.into());
+                        return Err(no(6));
                     }
                     out.push(w);
                 }
             }
         }
-        Ok(out)
+        Ok((out, c))
     }
 
     /// An edge into a plane face and back again, on which nothing else stands, bounds nothing.
@@ -592,7 +621,7 @@ impl Imp<'_> {
     }
 
     /// Outer loops with the holes in them.
-    fn regions(&mut self, f: usize, wires: Vec<Wire>) -> R<Vec<Vec<Wire>>> {
+    pub(super) fn regions(&mut self, f: usize, wires: Vec<Wire>) -> R<Vec<Vec<Wire>>> {
         let per = [self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod()];
         let mut outer: Vec<(Vec<P2>, Vec<Wire>)> = Vec::new();
         let mut holes: Vec<(Vec<P2>, Wire)> = Vec::new();
@@ -604,7 +633,7 @@ impl Imp<'_> {
             }
         }
         if outer.is_empty() {
-            return Err(NO.into());
+            return Err(no(7));
         }
         for (line, w) in holes {
             let p = line[0];

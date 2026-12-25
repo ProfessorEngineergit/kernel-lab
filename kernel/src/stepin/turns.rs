@@ -11,7 +11,13 @@ pub(super) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("BZK_NO_TURN_SPLIT").is_none())
 }
 
-const TOO_LONG: &str = "STEP: a face winds more than once round its surface";
+pub(super) const TOO_LONG: &str = "STEP: a face winds more than once round its surface";
+
+/// Cutting open faces of any kind that reach further than one turn, not only simple strips.
+pub(super) fn wide_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_WIDE_CUT").is_none())
+}
 
 fn too_long(f: usize, at: usize) -> String {
     if std::env::var_os("BZK_DEBUG").is_some() {
@@ -80,8 +86,37 @@ impl Imp<'_> {
         e2
     }
 
+    /// The direction in which a loop of the face reaches further than one period, and the period.
+    pub(super) fn wider(&mut self, f: usize, wires: &[Vec<(usize, bool)>]) -> Option<(usize, f64)> {
+        let per = [self.b.faces[f].surf.uperiod(), self.b.faces[f].surf.vperiod()];
+        (0..2).find_map(|d| {
+            let p = per[d]?;
+            wires.iter().any(|w| { let (lo, hi) = self.wire_range(f, w, d, 32); hi - lo > p * (1.0 + 1e-6) }).then_some((d, p))
+        })
+    }
+
+    /// Cuts a face whose loops do not wind, but reach further than one period, along one line across.
+    fn cut_wide(&mut self, f: usize) -> R<()> {
+        let mut wires = self.b.faces[f].wires.clone();
+        let mut strip = None;
+        for _ in 0..2 {
+            let Some((dir, p)) = self.wider(f, &wires) else { break };
+            let c;
+            (wires, c) = self.cut_along(f, wires, dir, p, strip, &[])?;
+            strip = Some(c);
+        }
+        let regions = self.regions(f, wires)?;
+        self.take_regions(f, regions)
+    }
+
     /// Cuts face f into pieces of less than one turn, if it is longer.
     pub(super) fn split_turns(&mut self, f: usize) -> R<()> {
+        if self.wide {
+            let wires = self.b.faces[f].wires.clone();
+            if (wires.len() > 1 || !matches!(self.b.faces[f].surf, Surface::Cyl(..) | Surface::Cone(..))) && self.wider(f, &wires).is_some() {
+                return self.cut_wide(f);
+            }
+        }
         let surf = self.b.faces[f].surf.clone();
         if !matches!(surf, Surface::Cyl(..) | Surface::Cone(..) | Surface::Revolution(..)) {
             return Ok(());
@@ -94,8 +129,11 @@ impl Imp<'_> {
         }
         // Where a hole belongs along the strip is ambiguous by whole turns: not handled.
         let [wire] = wires.as_slice() else { return Err(too_long(f, 1)) };
-        if self.chain(f, wire).2 > 1e-4 {
-            return Err(too_long(f, 2));
+        let gap = self.chain(f, wire).2;
+        if gap > 1e-4 {
+            // Its ends miss each other: the file's error, not the turns'.
+            self.tell_chain(f, wire);
+            return Err(format!("STEP: wire not closed in parameter space ({gap:e})"));
         }
         let (lo, hi) = self.wire_range(f, wire, 0, 32);
         let (sh, _, _) = self.chain(f, wire);
@@ -243,6 +281,11 @@ impl Imp<'_> {
                 self.pcs.insert((e, g), pc);
             }
             self.b.faces[g].wires = vec![w];
+            // Turns apart on the strip, two places of its boundary may be one on the surface.
+            let wires = self.b.faces[g].wires.clone();
+            if let Some(regions) = if wide_on() { self.apart(g, &wires) } else { None } {
+                self.take_regions(g, regions)?;
+            }
         }
         Ok(())
     }

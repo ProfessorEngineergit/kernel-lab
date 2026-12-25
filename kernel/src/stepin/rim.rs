@@ -18,6 +18,44 @@ pub(super) fn fit(
     natural(c, t0, t1, s, tol, &projected.0).unwrap_or(projected)
 }
 
+pub(super) fn loose_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BZK_NO_LOOSE_PC").is_none())
+}
+
+/// The projection of an edge that no smooth curve follows closely, as near as it comes: measured on
+/// the curve itself, and no use where that is not small beside the edge.
+pub(super) fn loosely(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>) -> Option<(PCurve, f64)> {
+    let at = |i: usize, n: usize| c.at(t0 + (t1 - t0) * i as f64 / n as f64);
+    let length: f64 = (0..32).map(|i| dist(at(i, 32), at(i + 1, 32))).sum();
+    let off = |pc: &PCurve| {
+        let ks = match pc {
+            PCurve::Spline { knots, .. } => knots.clone(),
+            _ => vec![t0, t1],
+        };
+        let n = (128 / ks.len()).max(4);
+        ks.windows(2).flat_map(|w| (0..=n).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / n as f64)).map(|t| {
+            let q = pc.at(t);
+            dist(c.at(t), s.at(q[0], q[1]))
+        }).fold(0.0, f64::max)
+    };
+    let mut best: Option<(PCurve, f64)> = None;
+    for k in [1e1, 1e2, 1e3, 1e4] {
+        for h in [hint, None] {
+            let (pc, _) = pcurve(c, t0, t1, s, k * tol, h);
+            let d = off(&pc);
+            if d.is_finite() && best.as_ref().is_none_or(|b| d < b.1) {
+                best = Some((pc, d));
+            }
+            // (Another start only helps where this one went astray.)
+            if d <= 1e-3 * length {
+                break;
+            }
+        }
+    }
+    best.filter(|b| b.1 <= (1e-3 * length).min(1e-2)).map(|b| (b.0, 1.05 * b.1))
+}
+
 fn search_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BZK_NO_SPAN_SEARCH").is_none())
