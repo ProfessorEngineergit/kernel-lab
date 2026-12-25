@@ -50,7 +50,7 @@ fn solve(m: &[P3; 3], b: P3) -> P3 {
 /// The point nearest to all the surfaces (least squares), from p. With `slide`, a direction and a
 /// point: only in the plane through the point across the direction. Directions the surfaces hardly
 /// determine are left almost as they are.
-fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>) -> P3 {
+pub(crate) fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>) -> P3 {
     let mut p = p;
     let hold = 1e-3;
     let mut last = f64::INFINITY;
@@ -446,7 +446,7 @@ fn nearest(c: &Curve, p: P3, t: f64, span: f64) -> f64 {
 
 /// The common curve of two faces beside c over [t0, t1], from p0 to p1: the points of both faces
 /// (or nearest to both) in the planes across c, as a C1 cubic spline on c's parameter.
-fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], p0: P3, p1: P3, rest: [f64; 2], reach: f64, err: f64) -> Result<(Curve, f64, f64), String> {
+pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&PCurve; 2], p0: P3, p1: P3, rest: [f64; 2], reach: f64, err: f64) -> Result<(Curve, f64, f64), String> {
     let span = t1 - t0;
     let loose = rest.map(|x| x > CLOSE);
     let smooth = without_kinks(c, t0, t1);

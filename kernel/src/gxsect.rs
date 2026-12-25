@@ -149,6 +149,41 @@ fn circle(c: P3, z: P3, xref: Option<P3>, r: f64) -> Curve {
     Curve::Circle { ax: Ax::new(c, z, xref), r }
 }
 
+/// The common curve of two elementary surfaces in closed form, where it is a line, circle or ellipse that follows c over a
+/// range between two points of it, with its own range.
+pub(crate) fn closed_form(sa: &Surface, sb: &Surface, c: &Curve, t: [f64; 2], p: [P3; 2], reach: f64) -> Option<(Curve, f64, f64)> {
+    if implicit(sa, p[0]).is_none() || implicit(sb, p[0]).is_none() {
+        return None;
+    }
+    let Ssi::Curves(cs) = ssi(sa, sb, 1e-9 * (1.0 + len(p[0]))) else { return None };
+    let at = |x: f64| c.at(t[0] + (t[1] - t[0]) * x);
+    cs.into_iter().find_map(|k| {
+        let on = (0..=16).all(|i| { let q = at(i as f64 / 16.0); dist(k.at(k.project(q, None)), q) <= reach });
+        if !on || p.iter().any(|q| dist(k.at(k.project(*q, None)), *q) > 1e-7) {
+            return None;
+        }
+        // Along c, or the other way: then turned round.
+        let ahead = |k: &Curve| dot(k.d1(k.project(at(0.5), None)).1, c.d1(0.5 * (t[0] + t[1])).1) > 0.0;
+        let k = if ahead(&k) {
+            k
+        } else {
+            match k {
+                Curve::Line { p, d } => Curve::Line { p, d: mul(d, -1.0) },
+                Curve::Circle { ax, r } => Curve::Circle { ax: Ax::new(ax.o, mul(ax.z, -1.0), Some(ax.x)), r },
+                Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: Ax::new(ax.o, mul(ax.z, -1.0), Some(ax.x)), a, b },
+                Curve::Nurbs(_) => return None,
+            }
+        };
+        let t0 = k.project(p[0], None);
+        let t1 = match k.period() {
+            Some(_) if dist(p[0], p[1]) < 1e-7 => t0 + TAU,
+            Some(w) => { let x = k.project(p[1], None); if x > t0 { x } else { x + w } }
+            None => k.project(p[1], None),
+        };
+        (t1 > t0 && dist(k.at(0.5 * (t0 + t1)), at(0.5)) < 0.5 * dist(at(0.25), at(0.75)).max(reach)).then_some((k, t0, t1))
+    })
+}
+
 /// Intersection of two analytic surfaces where it is a set of lines, circles or ellipses.
 fn ssi(sa: &Surface, sb: &Surface, tau: f64) -> Ssi {
     use Surface::*;
@@ -727,10 +762,12 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
     // vertices, not by a fixed fraction of the size.
     let eband = etol.map(|x| if !param && !matches!(c, Curve::Nurbs(_)) && tight_touch_on() { (10.0 * tau).max(x) } else { 1e3 * tau });
     // On the surface, but perhaps far from the face: a touch, which counts only inside the face.
+    let mut ends_on = [false; 2];
     for (i, j, t) in [(0, 1, t0), (n, n - 1, t1)] {
         if gs[i].abs() < eband[(i > 0) as usize] && ENDS_TOUCH.with(|x| x.get()) && gs[j].abs() >= eband[(i > 0) as usize] {
             TOUCH_T.with(|x| x.borrow_mut().push(t));
             gs[i] = eband[(i > 0) as usize].copysign(gs[j]);
+            ends_on[(i > 0) as usize] = true;
         }
     }
     if gs[0].abs() < eband[0] || gs[n].abs() < eband[1] {
@@ -884,6 +921,12 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
                 continue;
             }
             if g1.abs().min(g2.abs()) < ttol {
+                // An arc that runs out along the surface is nearest at its end, which is noted already.
+                let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
+                let runs_out = |k: usize, t: f64| ends_on[k] && (0..=8).all(|j| g(t + (tm - t) * j as f64 / 8.0).abs() < eband[k]);
+                if (i0 == 0 && runs_out(0, t0) || i1 == n && runs_out(1, t1)) && !crate::budget::env_on!("BZK_NO_RUNS_OUT") {
+                    continue;
+                }
                 // Left to the caller, which knows the face: a touch outside it is no contact.
                 // Only an isolated touch (the edge clear of the surface at the neighbouring
                 // samples); an edge along the surface is refused here.
@@ -894,7 +937,6 @@ fn edge_roots(c: &Curve, t0: f64, t1: f64, s: &Surface, tau: f64, scale: f64, co
                     _ => false,
                 };
                 if touch_face_on() && (alone || gs[i0].abs() > ttol && gs[i1].abs() > ttol) {
-                    let tm = if g1.abs() < g2.abs() { c1 } else { c2 };
                     TOUCH_T.with(|x| x.borrow_mut().push(tm));
                     continue;
                 }
@@ -1523,6 +1565,21 @@ pub(crate) struct CVert {
     pub on: Vec<(usize, usize, f64)>,
     /// The section's event there, where an intersection curve ends at it.
     pub ev: Option<usize>,
+}
+
+impl CVert {
+    /// Whether an edge of solid s ends here or, in a contact plane, passes here.
+    fn at(&self, s: usize, e: usize, g: &GBrep) -> bool {
+        self.on.iter().any(|o| o.0 == s && o.1 == e) || self.v[s].is_some_and(|v| g.edges[e].v0 == v || g.edges[e].v1 == v)
+    }
+    /// Whether it lies on the boundary of a face of solid s.
+    fn of_face(&self, s: usize, f: usize, g: &GBrep) -> bool {
+        g.faces[f].wires.iter().flatten().any(|u| self.at(s, u.0, g))
+    }
+}
+
+fn corner_on() -> bool {
+    !crate::budget::env_on!("BZK_NO_CONTACT_CORNER")
 }
 
 #[derive(Clone, Debug)]
@@ -3635,6 +3692,14 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                     }
                                 }
                             }
+                            // An edge that leaves the contact plane from a contact point where the other face has
+                            // its own corner or edge: they meet there, and the section may start there.
+                            if copl.as_ref().is_some_and(|cp| cp.cv.iter().any(|x| dist(x.p, p) < 1e4 * tau && x.at(s as usize, e, g) && x.of_face(1 - s as usize, of, og))) && corner_on() {
+                                if !roots.iter().any(|&r| dist(c.at(r), p) < 1e4 * tau) {
+                                    roots.push(t);
+                                }
+                                continue;
+                            }
                             let dm = doms[1 - s as usize][of].as_ref().unwrap();
                             let cls = dm.classify(osurf, p, margin).or_else(|| dm.classify_tight(osurf, p, scale));
                             if crate::budget::debug_on() {
@@ -3658,8 +3723,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                 let ow = &og.faces[of];
                                 let hit = cp.cv.iter().position(|x| {
                                     dist(x.p, p) < 1e4 * tau
-                                        && x.on.iter().any(|o| o.0 == s as usize && o.1 == e)
+                                        && (x.on.iter().any(|o| o.0 == s as usize && o.1 == e)
                                         && (x.on.iter().any(|o| o.0 == 1 - s as usize && ow.wires.iter().flatten().any(|y| y.0 == o.1)))
+                                            || corner_on() && x.at(s as usize, e, g) && x.of_face(1 - s as usize, of, og))
                                 });
                                 if let Some(xi) = hit {
                                     let k = match xev[xi] {
@@ -6672,14 +6738,25 @@ impl<'a> RayClass<'a> {
     }
 
     pub(crate) fn inside_rays(&self, p: P3) -> Option<bool> {
-        self.inside_dirs(p, false).or_else(|| if free_ray_on() { self.inside_dirs(p, true) } else { None })
+        self.inside_dirs(p, false, None).or_else(|| if free_ray_on() { self.inside_dirs(p, true, None) } else { None })
+    }
+
+    /// As inside_rays, for a point known to be off the surface by more than a few times eps, however close to it: rays
+    /// are given up only near edges as the solid's own accuracy has it.
+    pub(crate) fn inside_near(&self, p: P3, eps: f64) -> Option<bool> {
+        self.inside_rays(p).or_else(|| if crate::budget::env_on!("BZK_NO_INSIDE_NEAR") { None } else { self.inside_dirs(p, true, Some(eps)) })
     }
 
     /// By the first of a few fixed directions whose ray settles it. `free`: also rays that meet
     /// the boxes of faces with no closed form, cut with those as the edges are.
-    fn inside_dirs(&self, p: P3, free: bool) -> Option<bool> {
+    fn inside_dirs(&self, p: P3, free: bool, eps: Option<f64>) -> Option<bool> {
         let tau = 1e-9 * self.scale.max(1.0);
         let margin = 1e-5 * self.scale;
+        let near = eps.map_or(1e-6 * self.scale, |e| 10.0 * e);
+        let locate = |dom: &FDom, s: &Surface, x: P3| match eps {
+            Some(_) => dom.classify(s, x, margin).or_else(|| dom.classify_tight(s, x, self.scale)),
+            None => dom.classify(s, x, margin),
+        };
         // Fixed, irregular directions (reproducible).
         const DIRS: [[f64; 3]; 7] = [[0.5773, 0.6312, 0.5180], [-0.2871, 0.8013, -0.5248], [0.9127, -0.3061, 0.2706], [-0.6649, -0.4472, 0.5983], [0.1102, -0.7743, -0.6231], [-0.8517, 0.1729, -0.4946], [0.3810, 0.3326, -0.8627]];
         'dir: for d in DIRS {
@@ -6716,9 +6793,9 @@ impl<'a> RayClass<'a> {
                         let cv = self.covers[f].get_or_init(|| uv_box(s, dom, 8e-4 * self.scale, self.scale).map(|(bx, tx)| crate::gfree::FaceCover::new(s, bx, tx)));
                         let Some(hits) = cv.as_ref().and_then(|cv| crate::gfree::line_hits(s, cv, p, d, t0, t1, self.scale)) else { continue 'dir };
                         for (t, _) in hits {
-                            match dom.classify(s, add(p, mul(d, t)), margin) {
+                            match locate(dom, s, add(p, mul(d, t))) {
                                 Some((false, _)) => {}
-                                Some((true, _)) if t > 1e-6 * self.scale => count += 1,
+                                Some((true, _)) if t > near => count += 1,
                                 Some((true, _)) => return None, // on the surface
                                 None => continue 'dir,
                             }
@@ -6728,7 +6805,7 @@ impl<'a> RayClass<'a> {
                     let line = Curve::Line { p, d };
                     let Some(roots) = edge_roots(&line, t0, t1, s, tau, self.scale, None, None, [0.0; 2]) else { continue 'dir };
                     for t in roots.into_iter().chain(TOUCH_T.with(|x| x.borrow().clone()).into_iter().map(|t| -t)) {
-                        match dom.classify(s, line.at(t.abs()), margin) {
+                        match locate(dom, s, line.at(t.abs())) {
                             Some((false, _)) => {}
                             Some((true, _)) if t > 0.0 => count += 1,
                             _ => continue 'dir,
@@ -6753,7 +6830,7 @@ impl<'a> RayClass<'a> {
                     if disc < 0.0 {
                         continue;
                     }
-                    if disc.sqrt() / qa.abs() < 1e-6 * self.scale {
+                    if disc.sqrt() / qa.abs() < near {
                         continue 'dir; // touching (two hits closer than 1e-6 x size)
                     }
                     let q = -0.5 * (qb + qb.signum() * disc.sqrt());
@@ -6763,12 +6840,12 @@ impl<'a> RayClass<'a> {
                     }
                 }
                 for t in roots {
-                    if t.abs() < 1e-6 * self.scale {
+                    if t.abs() < near {
                         // On the surface: undecided unless clearly outside the face (a point of
                         // a contact plane beside the other solid's face there).
                         if coplanar_on() {
                             let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
-                            if let Some((false, _)) = dom.as_ref()?.classify(s, p, margin) {
+                            if let Some((false, _)) = locate(dom.as_ref()?, s, p) {
                                 continue;
                             }
                         }
@@ -6786,7 +6863,7 @@ impl<'a> RayClass<'a> {
                         continue;
                     }
                     let dom = self.doms[f].get_or_init(|| face_dom(self.g, f, 2e-4 * self.scale, Some(1e-6 * self.scale)));
-                    match dom.as_ref()?.classify(s, x, margin) {
+                    match locate(dom.as_ref()?, s, x) {
                         None => continue 'dir,
                         Some((true, _)) => count += 1,
                         Some((false, _)) => {}
@@ -6957,6 +7034,33 @@ fn note_pair(s: impl Fn() -> String) {
     }
 }
 
+/// Parallel cylinders that cross at a shallow angle: two lines, as long as these are far enough apart to be told from
+/// the one along which the cylinders would touch, and known well enough from the coordinates.
+fn shallow_cylinders(sa: &Surface, sb: &Surface, eps: f64) -> Option<Vec<Curve>> {
+    let (Surface::Cyl(a, r1), Surface::Cyl(b, r2)) = (sa, sb) else { return None };
+    if len(cross(a.z, b.z)) > 1e-12 || crate::budget::env_on!("BZK_NO_SHALLOW_CYL") {
+        return None;
+    }
+    let q = sub(b.o, a.o);
+    let q = sub(q, mul(a.z, dot(q, a.z)));
+    let d = len(q);
+    let (over, under) = (r1 + r2 - d, d - (r1 - r2).abs());
+    if !(over > 0.0 && under > 0.0 && d > 1e2 * eps) {
+        return None;
+    }
+    let n = mul(q, 1.0 / d);
+    let x = 0.5 * (d + (r1 - r2) * (r1 + r2) / d);
+    let y = ((r1 - x) * (r1 + x)).max(0.0).sqrt();
+    // The coordinates' rounding, as far as it moves the lines sideways.
+    let known = 1e-14 * (len(a.o) + len(b.o) + r1 + r2) * r1.max(*r2) / y;
+    if !(y > 1e3 * eps && known < 0.1 * eps) {
+        return None;
+    }
+    let m = cross(a.z, n);
+    let f = add(a.o, mul(n, x));
+    Some(vec![Curve::Line { p: add(f, mul(m, y)), d: a.z }, Curve::Line { p: sub(f, mul(m, y)), d: a.z }])
+}
+
 fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), bb: (P3, P3), eps: f64, scale: f64) -> Result<Meet, String> {
     use Surface::*;
     let tau = 1e-9 * scale.max(1.0);
@@ -6976,6 +7080,9 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
     };
     let (pa, pb) = (straight(sa, sb), straight(sb, sa));
     let (sa, sb) = (pa.as_ref().unwrap_or(sa), pb.as_ref().unwrap_or(sb));
+    if let Some(c) = shallow_cylinders(sa, sb, eps) {
+        return Ok(Meet::Curves(c));
+    }
     let old = PLANE_SAME.with(|x| x.replace(1e2));
     let r = ssi(sa, sb, tau);
     // Special positions (axes that cross, equal radii) met only as well as the solids are known.

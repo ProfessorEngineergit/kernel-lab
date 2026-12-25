@@ -345,6 +345,45 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     Ok(Hits::At(out))
 }
 
+/// Where circles, or a line and a circle, of one plane cross in two places, however close these are to each other, as long
+/// as they are told from a touch. None where that is not so.
+fn flat_crossings(a: &Curve, b: &Curve, eps: f64) -> Option<[P3; 2]> {
+    if crate::budget::env_on!("BZK_NO_FLAT_CROSS") {
+        return None;
+    }
+    let (ax, r) = match (a, b) {
+        (Curve::Circle { ax, r }, _) | (_, Curve::Circle { ax, r }) => (ax, *r),
+        _ => return None,
+    };
+    let size = len(ax.o) + r;
+    // The middle of the common chord, its direction and half its length.
+    let (m, u, y) = match (a, b) {
+        (Curve::Circle { .. }, Curve::Circle { ax: bx, r: q }) => {
+            let w = sub(bx.o, ax.o);
+            let d = len(w);
+            if len(cross(ax.z, bx.z)) > 1e-10 || dot(w, ax.z).abs() > 0.01 * eps || !(d > 1e2 * eps) {
+                return None;
+            }
+            let x = 0.5 * (d + (r - q) * (r + q) / d);
+            let n = mul(w, 1.0 / d);
+            (madd(ax.o, n, x), cross(ax.z, n), (r - x) * (r + x))
+        }
+        (Curve::Line { p, d }, _) | (_, Curve::Line { p, d }) => {
+            let w = sub(ax.o, *p);
+            if dot(*d, ax.z).abs() > 1e-10 || dot(w, ax.z).abs() > 0.01 * eps {
+                return None;
+            }
+            let m = madd(*p, *d, dot(w, *d));
+            let x = dist(m, ax.o);
+            (m, *d, (r - x) * (r + x))
+        }
+        _ => return None,
+    };
+    let y = y.max(0.0).sqrt();
+    // Rounding moves the crossings along the curves the more, the shallower they are.
+    (y > 1e2 * eps && 1e-14 * size * r / y < 0.1 * eps).then(|| [madd(m, u, -y), madd(m, u, y)])
+}
+
 /// Places within eps of each other on two curves (not runs of them: those end at vertices).
 fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -> R<Vec<(f64, f64)>> {
     let d = |t: f64| near_curve(b, tb.0, tb.1, a.at(t));
@@ -365,6 +404,16 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
     }
     if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), GREY * eps, 4) {
         return Ok(Vec::new());
+    }
+    if let Some(ps) = flat_crossings(a, b, eps) {
+        let mut out = Vec::new();
+        for p in ps {
+            let ((g, t), (h, s)) = (near_curve(a, ta.0, ta.1, p), near_curve(b, tb.0, tb.1, p));
+            if g <= eps && h <= eps {
+                out.push((t, s));
+            }
+        }
+        return Ok(out);
     }
     let n = 96usize;
     let ts: Vec<f64> = (0..=n).map(|i| ta.0 + (ta.1 - ta.0) * i as f64 / n as f64).collect();
@@ -1442,7 +1491,7 @@ impl<'a> Overlay<'a> {
                 if rays.is_none() {
                     *rays = Some(RayClass::new(o, self.scale).ok_or("overlay: no rays")?);
                 }
-                [0.5, 0.37, 0.71, 0.19, 0.86].iter().find_map(|&x| rays.as_ref().unwrap().inside_rays(at(x))).ok_or_else(|| {
+                [0.5, 0.37, 0.71, 0.19, 0.86].iter().find_map(|&x| rays.as_ref().unwrap().inside_near(at(x), self.eps)).ok_or_else(|| {
                     note(|| format!("not classified: solid {s} edge {} {:?} .. {:?}", p.e, at(0.0), at(1.0)));
                     "overlay: a piece not classified"
                 })?

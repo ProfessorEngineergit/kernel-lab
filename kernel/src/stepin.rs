@@ -12,6 +12,7 @@ mod units;
 mod closed;
 mod extend;
 mod heal;
+pub(crate) use heal::{common_curve, settle};
 mod igesgeom;
 mod igesin;
 mod open;

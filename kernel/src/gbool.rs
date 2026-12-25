@@ -1809,6 +1809,11 @@ pub fn boolean_with_origins(a: &GBrep, b: &GBrep, op: BoolOp) -> R<BooleanResult
 }
 
 thread_local! {
+    /// While the attempts run on solids whose edges were made exact.
+    static TRUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
     static ONLY_CONTACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2025,6 +2030,19 @@ fn boolean_attempts(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool, freeform_
         Ok(r) => return Ok(r),
         Err(e) if e == EMPTY && truly_empty(a, b, op) => return Ok(vec![Default::default()]),
         _ => {}
+    }
+    // Edges written more coarsely than contact can be told from crossing: made exact from their faces, and again.
+    if TRUED.with(|x| x.get()) {
+        return Err("boolean: no exact section".into());
+    }
+    let (ta, tb) = (crate::gtrue::trued(a), crate::gtrue::trued(b));
+    if ta.is_some() || tb.is_some() {
+        TRUED.with(|x| x.set(true));
+        let r = boolean_attempts(ta.as_ref().unwrap_or(a), tb.as_ref().unwrap_or(b), op, jitter, &mut true);
+        TRUED.with(|x| x.set(false));
+        if let Ok(r) = r {
+            return Ok(r);
+        }
     }
     if !*freeform_tried && free_first() {
         *freeform_tried = true;
