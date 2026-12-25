@@ -159,32 +159,35 @@ fn law(at: &[(f64, f64)], smooth: bool, round: Option<f64>, s: f64) -> f64 {
     a.1 * (1. + 2. * x) * y * y + h * slope(k) * x * y * y + b.1 * (3. * x2 - 2. * x3) + h * slope(k + 1) * (x3 - x2)
 }
 
+/// The section of size 1 in a right angle at t: from (1, 0) on the flat face to (0, 1) on the wall, the edge
+/// at (0, 0).
+fn outline(s: Section, t: f64) -> P2 {
+    let y = 1. - t;
+    match s {
+        Section::Chamfer => [y, t],
+        Section::Round => {
+            let (a, b) = (0.5 * PI * t).sin_cos();
+            [1. - a, 1. - b]
+        }
+        Section::Conic(rho) => {
+            let w = rho / (1. - rho);
+            let d = y * y + 2. * w * t * y + t * t;
+            [y * y / d, t * t / d]
+        }
+        Section::Curvature => {
+            let b = 0.8 * 0.5f64.sqrt().sqrt();
+            let c = [1., 1. - 0.53 * b, 1. - b, 0., 0., 0.];
+            let w = [1., 5., 10., 10., 5., 1.];
+            let f = |t: f64, y: f64| (0..6).map(|k| c[k] * w[k] * t.powi(k as i32) * y.powi(5 - k as i32)).sum::<f64>();
+            [f(t, y), f(y, t)]
+        }
+    }
+}
+
 /// What a section takes off a right angle at size 1: its area, the area's moment about the wall, and the
 /// middle's distance from both faces.
 fn shape(s: Section) -> (f64, f64, f64) {
-    // From (1, 0) on the flat face to (0, 1) on the wall, the edge at (0, 0).
-    let p = |t: f64| -> P2 {
-        let y = 1. - t;
-        match s {
-            Section::Chamfer => [y, t],
-            Section::Round => {
-                let (a, b) = (0.5 * PI * t).sin_cos();
-                [1. - a, 1. - b]
-            }
-            Section::Conic(rho) => {
-                let w = rho / (1. - rho);
-                let d = y * y + 2. * w * t * y + t * t;
-                [y * y / d, t * t / d]
-            }
-            Section::Curvature => {
-                let b = 0.8 * 0.5f64.sqrt().sqrt();
-                let c = [1., 1. - 0.53 * b, 1. - b, 0., 0., 0.];
-                let w = [1., 5., 10., 10., 5., 1.];
-                let f = |t: f64, y: f64| (0..6).map(|k| c[k] * w[k] * t.powi(k as i32) * y.powi(5 - k as i32)).sum::<f64>();
-                [f(t, y), f(y, t)]
-            }
-        }
-    };
+    let p = |t: f64| outline(s, t);
     const N: usize = 20000;
     let (mut a, mut m) = (0., 0.);
     for k in 0..N {
@@ -487,4 +490,55 @@ fn the_curvature_goes_over() {
 fn at_edge(g: &GBrep, e: usize, x: f64) -> P3 {
     let ed = &g.edges[e];
     ed.curve.as_ref().unwrap().at(ed.t0 + x * (ed.t1 - ed.t0))
+}
+
+/// A run that ends at walls at a slant: the sections go on beyond the edge's end and stop at the wall, each a
+/// different part of it.
+#[test]
+fn ends_at_slanted_walls() {
+    // The edge from (0, 0) to (30, 0), the walls at its ends to (30 k0, 30) and (30 + 30 k1, 30).
+    for (k0, k1) in [(0.4, -0.3), (-0.5, 0.6), (0.2, 0.7)] {
+        let q = [[0., 0.], [30., 0.], [30. + 30. * k1, 30.], [30. * k0, 30.]];
+        let g = prism(&(0..4).map(|k| line(q[k], q[(k + 1) % 4])).collect::<Vec<_>>(), 0., 12.);
+        let v = sound(&g);
+        for (section, fill) in [Section::Round, Section::Curvature, Section::Conic(0.6), Section::Chamfer].into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            for smooth in [false, true] {
+                let at = [(6., 1.5), (15., 3.), (22., 2.)];
+                let places: Vec<(P3, f64)> = at.iter().map(|&(x, r)| ([x, 0., 12.], r)).collect();
+                let size = if smooth { Size::Smooth(places) } else { Size::Linear(places) };
+                // The same as a hollow: a big block round it, for a concave edge.
+                let g = if fill {
+                    let b = box_brep([-40., -20., 12.], X, Y, Z, [110., 80., 10.]);
+                    boolean(&b, &g, BoolOp::Fuse).unwrap()
+                } else {
+                    g.clone()
+                };
+                let v = if fill { props(&g).unwrap().volume } else { v };
+                let h = blend_with(&g, &[RunBlend { edges: vec![edge_at(&g, [15., 0., 12.])], size, section }]).unwrap();
+                // What lies in each section between the walls. Under a block the round fills outside the edge, where
+                // the walls go on: there it ends square to nothing but the block, and the sections stop
+                // at the walls' planes.
+                let s = if fill { -1. } else { 1. };
+                let (x0, x1, n, m) = (-4., 34., 1900, 400);
+                let mut want = 0.;
+                for i in 0..n {
+                    let x = x0 + (x1 - x0) * (i as f64 + 0.5) / n as f64;
+                    let r = law(&at, smooth, None, x);
+                    let mut last = outline(section, 0.);
+                    for k in 1..=m {
+                        let p = outline(section, k as f64 / m as f64);
+                        // Between two neighbours the depth 0.5 (p1 + q1) over a from p0 to q0, cut off by the walls.
+                        let a = 0.5 * (p[0] + last[0]) * r * s;
+                        if x > k0 * a && x < 30. + k1 * a {
+                            want += (last[0] - p[0]) * 0.5 * (p[1] + last[1]) * r * r * (x1 - x0) / n as f64;
+                        }
+                        last = p;
+                    }
+                }
+                let got = (sound(&h) - v) * -s;
+                println!("{k0} {k1} {section:?} {fill} {smooth}: {got} {want}");
+                assert!((got - want).abs() < 1e-3 * want, "{k0} {k1} {section:?} {fill} {smooth}: {got} not {want}");
+            }
+        }
+    }
 }
