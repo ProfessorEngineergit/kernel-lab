@@ -23,6 +23,10 @@ our kernel and stay good. Cases and checks are not changed until then. `measure`
 (2026-12-26, the kernel of 4e011ed, which `setup` builds whatever has been committed since); fetch and run `setup` again first, then `measure`, then `report`. `measure` waits until the machine is quiet. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
+### 2026-12-25, test machine
+A machine for timings is set up: hardware, versions, how to build and a check with 31 cases in `bench/MACHINE.md`. Still missing there: the ABC models
+(server answered 503). Next on it: `python3 corpus/fetch.py`, then the clean timings.
+
 ### Final checks (newest first)
 - 2026-12-26, later: 60 fresh foreign files (741 to 800, 353 edits): ours 281, OCCT 245, none of ours invalid. A pulled round changes
   its radius (`gedit::pull`, used by the adapter). The slowest push 12.9 -> 1.9 s. 419 unit tests, 7293 cases: none worse;

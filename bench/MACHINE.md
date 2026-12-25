@@ -1,0 +1,54 @@
+# Test machine
+
+Set up and checked on 2026-12-25 with commit 1c036d8. The kernel's sources are untouched. No timing run yet.
+
+| | |
+|---|---|
+| Processor | Intel Xeon E5-2680 v4 at 2.40 GHz (Broadwell, AVX2), 8 cores, one thread each |
+| Kind | virtual machine (KVM); no control over the clock from inside, other guests may disturb timings |
+| RAM | 15.5 GiB, 4 GiB swap |
+| System | Ubuntu 24.04.4, Linux 7.0.0-56-generic, x86_64 |
+| Rust | rustc and cargo 1.101.0, target wasm32-wasip1 |
+| C++ | g++ 13.3.0, ld 2.42 |
+| Node | 26.15.1 (npm 11.21.3) |
+| Native OCCT | 7.6.3 (Ubuntu 7.6.3+dfsg1-7.1build1) |
+| occt-wasm | 5.25.1 (installed, not run) |
+| FreeCAD | 26.3.0 (AppImage), brings OCCT 8.0.2 and Python 3.13.18 |
+| Bezier | 1.6.5 (AppImage); source 784182a in `~/tools/bezier-src`, nothing installed or built there |
+
+## Where things are
+
+No root was available, so everything lies in `~/tools` (Rust in `~/.cargo`, `~/.rustup`). The Ubuntu packages are unpacked
+in `~/tools/sysroot`, not installed. Before building or running anything:
+
+    . ~/tools/env.sh
+
+FreeCAD and Bezier start with `~/tools/bin/freecad` and `~/tools/bin/bezier`, or from the menu.
+
+## Build
+
+As in README.md; the scripts are unchanged. Native kernel 566 s and WebAssembly 275 s when built side by side, OCCT runner 6 s,
+check tools 30 s. `occt-native/runner` is checked in as a binary: the one built here was tried and is kept in
+`~/tools/orig/runner-built-here`, the checked-in one is back in place.
+
+## Check with 31 cases
+
+16 constructed cases and 15 on NIST ctc_01 and ftc_06, ids in `~/tools/logs/ids.txt`, results beside it.
+
+| driver | pass | fail | refused |
+|---|---|---|---|
+| lab-native | 30 | 0 | 1 |
+| lab-wasm-warm | 30 | 0 | 1 |
+| occt-native | 24 | 7 | 0 |
+
+- Refused by the kernel: ctc_01 shell ("a face shrinks to nothing"). OCCT fails on it too.
+- Failed by OCCT: ctc_01 fuse-turned-copy, cut-shifted-copy, fillet, chamfer, shell, offset-out; ftc_06 draft-face. The
+  checked-in runner fails on the same seven. Fillet and chamfer end with "ambiguous pick": the runner cannot tell which edge is meant, so
+  they say nothing about OCCT's blends.
+- The drivers ran at the same time, with few repetitions: the times in those files are not measurements.
+
+## Open
+
+- The ABC models are missing: archive.nyu.edu answered 503 on every try. NIST is complete (11 of 11 checksums). Again with
+  `python3 corpus/fetch.py`.
+- Not run: unit tests, Bezier's suite with this kernel, occt-wasm.
