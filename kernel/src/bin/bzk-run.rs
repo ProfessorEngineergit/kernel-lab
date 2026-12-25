@@ -999,6 +999,11 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             bzk::gsheet::from_step(text.as_bytes()).map(Shape::G).map_err(|e| Fail::Error(format!("re-import: {e}")))
         }
+        "sew" => {
+            let tol = t.num()?;
+            let parts = (0..t.int()?).map(|_| as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("sew".into()))).collect::<Result<Vec<_>, _>>()?;
+            bzk::gsheet::sew(&parts.iter().collect::<Vec<_>>(), tol).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "thicken" => {
             // From one distance to another along the outward normals of the picked faces.
             let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("thicken".into()))?;

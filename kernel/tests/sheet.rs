@@ -238,3 +238,103 @@ fn sheets_go_through_files() {
     let r = from_step(to_step(&sheet(&g, &all)).unwrap().as_bytes()).unwrap();
     assert!(r.solids.len() == 1 && (vol(&r) - vol(&g)).abs() < 1e-8 * vol(&g));
 }
+
+/// Every face a sheet of its own, each moved by up to `gap` and every other one turned over.
+fn apart(g: &GBrep, gap: f64) -> Vec<GBrep> {
+    (0..g.faces.len())
+        .map(|i| {
+            let d = [0.7, 1.9, 3.1].map(|x| gap * (x * (i + 1) as f64).sin());
+            let (pt, dir) = (move |p: P3| [p[0] + d[0], p[1] + d[1], p[2] + d[2]], |v: P3| v);
+            let mut s = bzk::gsheet::sheet(g, &[i]).moved(&bzk::geom::Motion { pt: &pt, dir: &dir });
+            s.faces[0].rev ^= i % 2 == 1;
+            s
+        })
+        .collect()
+}
+
+fn sewn(parts: &[GBrep], tol: f64) -> Result<GBrep, String> { bzk::gsheet::sew(&parts.iter().collect::<Vec<_>>(), tol) }
+
+/// Edges that one face uses.
+fn open(g: &GBrep) -> usize {
+    let mut n = vec![0; g.edges.len()];
+    g.faces.iter().flat_map(|f| f.wires.iter().flatten()).for_each(|u| n[u.0] += 1);
+    g.edges.iter().zip(&n).filter(|(e, n)| e.curve.is_some() && **n == 1).count()
+}
+
+#[test]
+fn faces_sewn_to_a_solid() {
+    let bodies = [
+        block([4.0, 5.0, 6.0]),
+        cylinder_brep([0.0; 3], Z, X, 5.0, 8.0),
+        cut(&block([20.0, 10.0, 6.0]), &cylinder_brep([7.0, 5.0, -1.0], Z, X, 2.0, 9.0)),
+        cut(&cylinder_brep([0.0; 3], Z, X, 5.0, 8.0), &cylinder_brep([0.0, -9.0, 4.0], Y, X, 1.0, 18.0)),
+    ];
+    for g in &bodies {
+        for (gap, tol, near) in [(0.0, 1e-5, 1e-9), (1e-4, 1e-3, 1e-3)] {
+            let s = sewn(&apart(g, gap), tol).unwrap();
+            assert!((s.solids.len(), s.shells.len(), s.faces.len()) == (1, 1, g.faces.len()));
+            assert!(open(&s) == 0 && bzk::gcheck::pcurves_off(&s, 1e-6).is_empty());
+            assert!((vol(&s) - vol(g)).abs() < near * vol(g), "{} {}", vol(&s), vol(g));
+        }
+        // Too far apart: nothing meets, or they stick through each other.
+        assert!(sewn(&apart(g, 1e-2), 1e-4).map_or(true, |s| s.solids.is_empty() && open(&s) > 0));
+    }
+}
+
+#[test]
+fn faces_sewn_to_a_sheet() {
+    // A box without its last face; it can then be made thick.
+    let g = block([4.0, 5.0, 6.0]);
+    let mut p = apart(&g, 0.0);
+    p.pop();
+    let s = sewn(&p, 1e-5).unwrap();
+    assert!((s.solids.len(), s.shells.len(), open(&s)) == (0, 1, 4));
+    let all: Vec<usize> = (0..5).collect();
+    let t = [thicken(&s, &all, 0.0, 0.5).unwrap(), thicken(&s, &all, -0.5, 0.0).unwrap()].map(|t| { sound(&t); vol(&t) });
+    let gone = bzk::gmass::face_props(&g, 5).unwrap().area;
+    let (h, a) = (120.0 / gone, [4.0, 5.0, 6.0]);
+    let b: Vec<f64> = a.into_iter().filter(|x| *x != h).collect();
+    let mut want = [(b[0] + 1.0) * (b[1] + 1.0) * (h + 0.5) - 120.0, 120.0 - (b[0] - 1.0) * (b[1] - 1.0) * (h - 0.5)];
+    let mut t = t;
+    t.sort_by(f64::total_cmp);
+    want.sort_by(f64::total_cmp);
+    assert!((0..2).all(|k| (t[k] - want[k]).abs() < 1e-7 * want[k]), "{t:?} {want:?}");
+}
+
+#[test]
+fn an_edge_that_ends_on_another() {
+    // The lid of a box in two halves; the walls have no corner where they meet.
+    let g = block([4.0, 5.0, 6.0]);
+    let lid = pick_faces(&g, &[[1.0, 1.0, 6.0]]).unwrap()[0];
+    let mut p = apart(&g, 0.0);
+    p.remove(lid);
+    for x in [0.0, 1.5] {
+        let h = box_brep([x, 0.0, 6.0], X, Y, Z, [if x == 0.0 { 1.5 } else { 2.5 }, 5.0, 1.0]);
+        let f = pick_faces(&h, &[[x + 1.0, 1.0, 6.0]]).unwrap();
+        p.push(bzk::gsheet::sheet(&h, &f));
+    }
+    let s = sewn(&p, 1e-5).unwrap();
+    assert!(s.solids.len() == 1 && s.faces.len() == 7 && open(&s) == 0);
+    assert!((vol(&s) - 120.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_hollow_and_what_does_not_sew() {
+    let (a, b) = (block([9.0; 3]), box_brep([2.0; 3], X, Y, Z, [3.0; 3]));
+    let mut p = apart(&a, 0.0);
+    p.extend(apart(&b, 0.0));
+    let s = sewn(&p, 1e-5).unwrap();
+    assert!(s.solids.len() == 1 && s.solids[0].len() == 2 && (vol(&s) - 702.0).abs() < 1e-8);
+    // A wall more inside the box: three faces at its edges.
+    let mut p = apart(&a, 0.0);
+    p.push(bzk::gsheet::sheet(&box_brep([0.0; 3], X, Y, Z, [9.0, 9.0, 4.0]), &pick_faces(&box_brep([0.0; 3], X, Y, Z, [9.0, 9.0, 4.0]), &[[1.0, 1.0, 0.0]]).unwrap()));
+    assert!(sewn(&p, 1e-5).is_err());
+    // One face twice, a solid, no tolerance, nothing.
+    let f = bzk::gsheet::sheet(&a, &[0]);
+    assert!(sewn(&[f.clone(), f.clone()], 1e-5).is_err());
+    assert!(sewn(std::slice::from_ref(&a), 1e-5).is_err() && sewn(&[f], 0.0).is_err() && sewn(&[], 1e-5).is_err());
+    // Two boxes that run into each other.
+    let mut p = apart(&a, 0.0);
+    p.extend(apart(&box_brep([5.0; 3], X, Y, Z, [9.0; 3]), 0.0));
+    assert!(sewn(&p, 1e-5).is_err());
+}

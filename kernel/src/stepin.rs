@@ -20,6 +20,7 @@ mod sew;
 #[path = "gsheet/step.rs"]
 mod sheets;
 pub use sheets::import_sheets;
+pub use sew::sew_sheets;
 mod offset;
 mod turned;
 mod turns;

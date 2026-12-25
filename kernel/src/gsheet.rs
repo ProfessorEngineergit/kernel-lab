@@ -1,14 +1,15 @@
 //! Faces that bound no volume. A sheet is a `GBrep` with shells that belong to no solid; an edge
 //! that only one of its faces uses is open. Faces of a solid or a sheet become a solid by thickening
-//! (`thicken`); sheets are written and read as bodies are (`to_occt`, `to_step`, `from_step`).
-//! `tess`, `gextent::bounds` and `gmass::face_props` take them as they are.
+//! (`thicken`), sheets whose edges meet become one, or a solid, by sewing (`sew`). They are written
+//! and read as bodies are (`to_occt`, `to_step`, `from_step`); `tess`, `gextent::bounds` and `gmass::face_props` take them as they are.
 
 mod files;
 mod thick;
 
-pub use crate::stepin::import_sheets as from_step;
+pub use crate::stepin::{import_sheets as from_step, sew_sheets as sew};
 pub use files::{to_occt, to_step};
 pub use thick::thicken;
+pub(crate) use thick::tolerances;
 
 use crate::gbrep::*;
 

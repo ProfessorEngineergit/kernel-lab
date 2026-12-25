@@ -64,7 +64,7 @@ fn settle(g: &mut GBrep, t: f64) -> R<()> {
 
 /// The edges' tolerances as measured, `most` at most; also from flat faces, and all along the edges
 /// of a fitted face, which wavers between places where a straight parameter curve is checked.
-fn tolerances(g: &mut GBrep, most: f64) -> R<()> {
+pub(crate) fn tolerances(g: &mut GBrep, most: f64) -> R<()> {
     measure(g, 0, |_| most).map_err(own)?;
     let mut used = vec![false; g.edges.len()];
     g.faces.iter().flat_map(|f| f.wires.iter().flatten()).for_each(|u| used[u.0] = true);
