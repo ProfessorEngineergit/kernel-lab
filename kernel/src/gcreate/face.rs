@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 
 /// An edge as pieces the sketch solids take: a spline as its cubic spans, or as cubics through
 /// it where it is not one.
-fn pieces(c: &Curve, t0: f64, t1: f64, out: &mut Vec<Piece>) -> R<()> {
+pub(crate) fn pieces(c: &Curve, t0: f64, t1: f64, out: &mut Vec<Piece>) -> R<()> {
     let Curve::Nurbs(n) = c else {
         out.push(match c {
             Curve::Line { .. } => Piece::line(c.at(t0), c.at(t1)),
@@ -42,7 +42,7 @@ fn pieces(c: &Curve, t0: f64, t1: f64, out: &mut Vec<Piece>) -> R<()> {
 }
 
 /// A flat face as an outline about its outward normal.
-fn outline(g: &GBrep, f: usize) -> R<Outline> {
+pub(crate) fn outline(g: &GBrep, f: usize) -> R<Outline> {
     let face = g.faces.get(f).ok_or("no such face")?;
     let Surface::Plane(a) = &face.surf else { return Err("that face is not flat".into()) };
     let ax = Ax::new(a.o, if face.rev { mul(a.z, -1.0) } else { a.z }, Some(a.x));

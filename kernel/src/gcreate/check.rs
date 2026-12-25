@@ -353,7 +353,12 @@ fn no_fold(g: &GBrep, fi: usize) -> R<()> {
         v.push(c[c.len() - 1]);
         v
     };
-    let (us, vs) = (fine(&us, ns.ku.deg), fine(&vs, ns.kv.deg));
+    let (us, mut vs) = (fine(&us, ns.ku.deg), fine(&vs, ns.kv.deg));
+    // Where the wall runs into a point, the normal is looked at just before it.
+    let m = vs.len() - 1;
+    let shut = |v: f64| (1..=4).all(|k| dist(f.surf.at(us[0], v), f.surf.at(us[us.len() * k / 4 - 1], v)) < TOL);
+    if shut(vs[0]) { vs[0] += 1e-2 * (vs[1] - vs[0]) }
+    if shut(vs[m]) { vs[m] -= 1e-2 * (vs[m] - vs[m - 1]) }
     let ns: Vec<Vec<P3>> = us.iter().map(|&u| vs.iter().map(|&v| f.surf.normal(u, v)).collect()).collect();
     let most = ns.iter().flatten().map(|n| len(*n)).fold(0.0, f64::max);
     for (i, r) in ns.iter().enumerate() {

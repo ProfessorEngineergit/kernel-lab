@@ -232,7 +232,7 @@ pub fn taper(p: &Profile, d: f64, angle: f64) -> Result<GBrep, String> {
                 walls.push(Some(wall));
             }
             let rails = c.iter().map(|c| Ok(Rail::Way(way(c, s, h, up)?))).collect::<R<_>>()?;
-            strips.push(Strip { sec: vec![l.clone(), end], rail: vec![rails], wall: vec![walls] });
+            strips.push(Strip { sec: vec![l.clone(), end], rail: vec![rails], wall: vec![walls], ..Default::default() });
         }
         shapes.push(strips);
     }

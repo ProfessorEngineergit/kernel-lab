@@ -149,7 +149,7 @@ pub(crate) fn turned(s: &Outline, ax: &Axis, ang: f64) -> R<GBrep> {
             if !full {
                 sec.push(l.iter().map(|p| p.moved(&m)).collect());
             }
-            strips.push(Strip { sec, rail: vec![rails], wall: vec![walls] });
+            strips.push(Strip { sec, rail: vec![rails], wall: vec![walls], ..Default::default() });
         }
         shapes.push(strips);
     }

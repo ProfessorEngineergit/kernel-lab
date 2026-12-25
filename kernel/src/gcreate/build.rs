@@ -32,6 +32,9 @@ pub(crate) struct Strip {
     pub rail: Vec<Vec<Rail>>,
     /// Per step and piece; None for a piece on the axis, which sweeps nothing.
     pub wall: Vec<Vec<Option<Wall>>>,
+    /// The first (last) station is a point: its pieces only say where it is and over which
+    /// parameters the walls collapse there.
+    pub tip: [bool; 2],
 }
 
 pub(crate) fn iso_v(u0: f64, du: f64, v: f64) -> PCurve { PCurve::Line { o: [u0, v], d: [du, 0.0] } }
@@ -110,7 +113,10 @@ impl Made {
 /// The solids of a grid: per region its strips (outer loop first). An open motion is closed by two
 /// caps, given by their frames (normals facing out); without caps the last step leads back to the
 /// first station.
-pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep> {
+pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep> { closed_by(shapes, caps.map(|c| c.map(Some))) }
+
+/// The same, where an open motion's end may be a point, which needs no cap.
+pub(crate) fn closed_by(shapes: &[Vec<Strip>], caps: Option<[Option<Ax>; 2]>) -> R<GBrep> {
     let mut m = Made { g: GBrep::default() };
     let mut shells: Vec<Vec<Vec<usize>>> = Vec::new();
     for strips in shapes {
@@ -128,6 +134,10 @@ pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep>
                     if k > 0 && matches!(s.rail[k - 1][i], Rail::Still(..)) {
                         vid[k][i] = vid[k - 1][i];
                     }
+                    let tip = (k == 0 && s.tip[0]) || (k + 1 == ns && s.tip[1]);
+                    if tip && i > 0 {
+                        vid[k][i] = vid[k][0];
+                    }
                     if vid[k][i] == usize::MAX {
                         vid[k][i] = m.vert(s.sec[k][i].a());
                     }
@@ -138,10 +148,16 @@ pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep>
             let mut faces = Vec::new();
             // A piece no wall uses lies on the axis: one edge for all stations it stays at.
             let on_axis = |j: usize| (0..steps).all(|k| s.wall[k][j].is_none());
+            let point = |k: usize| (k == 0 && s.tip[0]) || (k + 1 == ns && s.tip[1]);
             macro_rules! sec_edge {
                 ($k:expr, $j:expr) => {{
                     let k = if on_axis($j) && vid[$k][$j] == vid[0][$j] { 0 } else { $k };
-                    if sec[k][$j] == usize::MAX {
+                    if point(k) {
+                        // Each wall has a collapsed edge of its own.
+                        let p = &s.sec[k][$j];
+                        m.g.edges.push(GEdge { curve: None, t0: p.t0, t1: p.t1, v0: vid[k][0], v1: vid[k][0], tol: TOL, pcs: Vec::new() });
+                        sec[k][$j] = m.g.edges.len() - 1;
+                    } else if sec[k][$j] == usize::MAX {
                         sec[k][$j] = m.edge(&s.sec[k][$j], vid[k][$j], vid[k][($j + 1) % n]);
                     }
                     sec[k][$j]
@@ -173,13 +189,13 @@ pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep>
                     let pc = |q: usize| w.pcs.as_ref().map(|p| p[q].clone());
                     let mut wire: Vec<Use> = Vec::new();
                     let ring = flat && next(k) == k;
-                    if !ring {
+                    if !ring && !(flat && point(k)) {
                         wire.push((sec_edge!(k, j), true, pc(0)));
                     }
                     if !(flat && still(i1)) {
                         wire.push((rail_edge!(k, i1), true, pc(1)));
                     }
-                    if !ring {
+                    if !ring && !(flat && point(next(k))) {
                         wire.push((sec_edge!(next(k), j), false, pc(2)));
                     }
                     if !(flat && still(j)) {
@@ -191,15 +207,20 @@ pub(crate) fn assemble(shapes: &[Vec<Strip>], caps: Option<[Ax; 2]>) -> R<GBrep>
                     faces.push(m.face(w.surf.clone(), wires)?);
                 }
             }
-            if caps.is_some() {
-                ends[0].push((0..n).rev().map(|j| (sec_edge!(0, j), false, None)).collect());
-                ends[1].push((0..n).map(|j| (sec_edge!(ns - 1, j), true, None)).collect());
+            if let Some(c) = &caps {
+                if c[0].is_some() {
+                    ends[0].push((0..n).rev().map(|j| (sec_edge!(0, j), false, None)).collect());
+                }
+                if c[1].is_some() {
+                    ends[1].push((0..n).map(|j| (sec_edge!(ns - 1, j), true, None)).collect());
+                }
             }
             own.push(faces);
         }
         if let Some(c) = &caps {
             let mut all: Vec<usize> = own.concat();
             for (ax, wires) in c.iter().zip(ends) {
+                let Some(ax) = ax else { continue };
                 all.push(m.face(Surface::Plane(*ax), wires)?);
             }
             own = vec![all];

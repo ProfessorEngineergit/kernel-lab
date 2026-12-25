@@ -600,12 +600,118 @@ fn create(line: &str) -> Result<Shape, Fail> {
     r.map(Shape::G).map_err(Fail::Unsupported)
 }
 
+/// A path in space: `W n`, then n segments. `l` two points; `a` start, a point between, end; `c`
+/// centre, normal, radius; `e` centre, two half axes, angle from, turn (radians); `s` a count and
+/// 3k + 1 poles; `E` a shape and a point on its edge.
+fn path3(t: &mut Tok, shapes: &[Shape]) -> Result<Vec<bzk::gcreate::Seg3>, Fail> {
+    use bzk::gcreate::Seg3;
+    if t.word()? != "W" {
+        return Err(Fail::Error("path".into()));
+    }
+    let mut out = Vec::new();
+    for _ in 0..t.int()? {
+        match t.word()? {
+            "l" => out.push(Seg3::Line { a: t.p3()?, b: t.p3()? }),
+            "a" => out.push(Seg3::Arc { a: t.p3()?, m: t.p3()?, b: t.p3()? }),
+            "c" => out.push(Seg3::Circle { c: t.p3()?, n: t.p3()?, r: t.num()? }),
+            "e" => out.push(Seg3::Ellipse { c: t.p3()?, a: t.p3()?, b: t.p3()?, from: t.num()?, turn: t.num()? }),
+            "s" => { let n = t.int()?; out.push(Seg3::Spline { poles: (0..n).map(|_| t.p3()).collect::<Result<_, _>>()? }) }
+            "E" => {
+                let (g, p) = (solid(t, shapes)?, t.p3()?);
+                out.extend(bzk::gcreate::edge_path(&g, nearest_edge(&g, p)?).map_err(Fail::Unsupported)?);
+            }
+            k => return Err(Fail::Error(format!("path segment {k}"))),
+        }
+    }
+    Ok(out)
+}
+
+fn solid(t: &mut Tok, shapes: &[Shape]) -> Result<bzk::gbrep::GBrep, Fail> {
+    let s = shapes.get(t.int()?).ok_or_else(|| Fail::Error("ref".into()))?;
+    as_g(s)?.ok_or_else(|| Fail::Unsupported("no general solid".into()))
+}
+
+/// Lofts and sweeps with options.
+/// `loftWith ruled closed keep n section.. end end guides path.. centre [path]`: a section is a profile
+/// `P ..`, a point `T x y z` or a solid's flat face `F shape x y z` (a point on it); an end is
+/// `free`, `square k`, `angle degrees k`, `along x y z k`, `tangent k`, `plane nx ny nz k` or
+/// `straight k`, k the strength; `keep` 1: guides scale the outline as a whole; `centre` is 0 or 1 and then the path.
+/// `sweepWith profile path twist(degrees) scale guide [path scales]`: guide is 0 or 1; scales 0 or 1.
+fn create_with(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
+    use bzk::gcreate::{LoftEnd, LoftOptions, LoftSection, Profile, SweepOptions};
+    let mut t = Tok { it: line.split_whitespace() };
+    if t.word()? == "sweepWith" {
+        let (p, path) = (profile_any(&mut t)?, path3(&mut t, shapes)?);
+        let (twist, scale) = (t.num()?.to_radians(), t.num()?);
+        let mut o = SweepOptions { twist, scale, ..Default::default() };
+        if t.int()? == 1 {
+            o.guide = Some(path3(&mut t, shapes)?);
+            o.guide_scales = t.int()? == 1;
+        }
+        return bzk::gcreate::sweep_with(&p, &path, &o).map(Shape::G).map_err(Fail::Unsupported);
+    }
+    enum Own { P(Profile), F(bzk::gbrep::GBrep, usize), T(P3) }
+    enum End { Free, Square(f64), Angle(f64, f64), Along(P3, f64), Tangent(f64), Plane(P3, f64), Straight(f64) }
+    let (ruled, closed, keep_shape) = (t.int()? == 1, t.int()? == 1, t.int()? == 1);
+    let mut own = Vec::new();
+    for _ in 0..t.int()? {
+        own.push(match t.it.clone().next() {
+            Some("P") => Own::P(profile_any(&mut t)?),
+            Some("T") => { t.word()?; Own::T(t.p3()?) }
+            Some("F") => {
+                t.word()?;
+                let g = solid(&mut t, shapes)?;
+                let f = bzk::gshell::pick_faces(&g, &[t.p3()?]).map_err(Fail::Unsupported)?[0];
+                Own::F(g, f)
+            }
+            _ => return Err(Fail::Error("loft section".into())),
+        });
+    }
+    let mut end = || -> Result<End, Fail> {
+        Ok(match t.word()? {
+            "free" => End::Free,
+            "square" => End::Square(t.num()?),
+            "angle" => End::Angle(t.num()?.to_radians(), t.num()?),
+            "along" => End::Along(t.p3()?, t.num()?),
+            "tangent" => End::Tangent(t.num()?),
+            "plane" => End::Plane(t.p3()?, t.num()?),
+            "straight" => End::Straight(t.num()?),
+            k => return Err(Fail::Error(format!("loft end {k}"))),
+        })
+    };
+    let ends = [end()?, end()?];
+    let guides = (0..t.int()?).map(|_| path3(&mut t, shapes)).collect::<Result<Vec<_>, _>>()?;
+    let centre = if t.int()? == 1 { Some(path3(&mut t, shapes)?) } else { None };
+    let dirs = [0, 1].map(|k| { let d = if let End::Along(d, _) = &ends[k] { *d } else { [0.0; 3] }; move |_: P3| d });
+    let as_end = |k: usize| match &ends[k] {
+        End::Free => LoftEnd::Free,
+        End::Square(s) => LoftEnd::Square(*s),
+        End::Angle(a, s) => LoftEnd::Angle(*a, *s),
+        End::Along(_, s) => LoftEnd::Along(&dirs[k], *s),
+        End::Tangent(s) => LoftEnd::Tangent(*s),
+        End::Plane(n, s) => LoftEnd::Plane(*n, *s),
+        End::Straight(k) => LoftEnd::Straight(*k),
+    };
+    let secs: Vec<LoftSection> = own.iter().map(|s| match s { Own::P(p) => LoftSection::Profile(p), Own::F(g, f) => LoftSection::Face(g, *f), Own::T(p) => LoftSection::Point(*p) }).collect();
+    bzk::gcreate::loft_with(&secs, &LoftOptions { ruled, start: as_end(0), end: as_end(1), guides, keep_shape, centre, closed }).map(Shape::G).map_err(Fail::Unsupported)
+}
+
 /// The steps over prisms, solids of revolution, planar solids and general B-reps.
 fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
     let mut t = Tok { it: line.split_whitespace() };
     let op = t.word()?;
     let s = |i: usize| -> Result<&Shape, Fail> { shapes.get(i).ok_or_else(|| Fail::Error("ref".into())) };
     match op {
+        "loftWith" | "sweepWith" => create_with(line, shapes),
+        // Shape a with b, made on the flat faces of a at the points, sewn to it there: a b n points.
+        "joinAt" => {
+            let mut t = Tok { it: line.split_whitespace() };
+            t.word()?;
+            let (a, b) = (solid(&mut t, shapes)?, solid(&mut t, shapes)?);
+            let at = (0..t.int()?).map(|_| t.p3()).collect::<Result<Vec<_>, _>>()?;
+            let on = bzk::gshell::pick_faces(&a, &at).map_err(Fail::Unsupported)?;
+            bzk::gcreate::joined(&a, &on, &b).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "box" => Ok(Shape::Poly(Solid::boxed(t.p3()?, t.p3()?))),
         // Testing only: a cylinder as a general B-rep (base, axis, radius, height), written as
         // STEP for the other kernel when BZK_TEST_STEP is set.
