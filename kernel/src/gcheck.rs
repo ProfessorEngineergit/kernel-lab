@@ -328,6 +328,34 @@ fn closure_error(g: &GBrep, shell: &[usize], samples: usize, mode: Closure) -> (
             }
         }
     }
+    // Half an egg on its flat side: the edges alone have no height.
+    if (0..3).any(|k| hi[k] - lo[k] < 1e-6 * dist(lo, hi)) {
+        for &i in shell.iter().filter(|&&i| !matches!(g.faces[i].surf, Surface::Plane(_))) {
+            let f = &g.faces[i];
+            let mut r = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+            for &(e, _) in f.wires.iter().flatten() {
+                let ed = &g.edges[e];
+                for pc in ed.pcs.iter().filter(|x| x.0 == i).flat_map(|x| [Some(&x.1), x.2.as_ref()]).flatten() {
+                    for k in 0..=8 {
+                        let q = pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0);
+                        for j in 0..2 {
+                            (r[0][j], r[1][j]) = (r[0][j].min(q[j]), r[1][j].max(q[j]));
+                        }
+                    }
+                }
+            }
+            if !(r[0][0] <= r[1][0] && r[0][1] <= r[1][1]) {
+                continue;
+            }
+            for k in 0..25 {
+                let at = |j: usize, m: usize| r[0][j] + (r[1][j] - r[0][j]) * m as f64 / 4.0;
+                let p = f.surf.at(at(0, k / 5), at(1, k % 5));
+                for j in 0..3 {
+                    (lo[j], hi[j]) = (lo[j].min(p[j]), hi[j].max(p[j]));
+                }
+            }
+        }
+    }
     let [x, y, z] = sub(hi, lo);
     let shift = match mode {
         Closure::Import | Closure::Healed | Closure::Own => len(area) * dist(lo, hi),

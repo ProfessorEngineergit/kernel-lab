@@ -314,37 +314,89 @@ pub struct SpanCache {
     feet: std::sync::OnceLock<Box<Feet>>,
 }
 
-/// Points all along a curve, in blocks with a ball round each: the start of a projection onto it.
+/// Points all along a curve or all over a surface, in blocks with a ball round each, and blocks of those: the
+/// start of a projection.
 struct Feet {
     p: Vec<P3>,
-    balls: Vec<(P3, f64)>,
+    /// The points block after block, with their numbers.
+    tiled: Vec<(P3, u32)>,
+    /// Middle, radius, and where the points (the balls) of it begin and end.
+    balls: Vec<(P3, f64, u32, u32)>,
+    clumps: Vec<(P3, f64, u32, u32)>,
+    /// Of a surface: how many steps the points take in its two directions.
+    steps: (usize, usize),
 }
 
 const FEET: usize = 16;
 
 impl Feet {
+    /// Along a curve.
     fn new(p: Vec<P3>) -> Feet {
-        let ball = |q: &[P3]| {
-            let c = mul(q.iter().fold([0.0; 3], |c, x| add(c, *x)), 1.0 / q.len() as f64);
-            (c, q.iter().map(|x| dist(*x, c)).fold(0.0, f64::max) * (1.0 + 1e-12))
+        let of: Vec<(P3, u32)> = p.iter().enumerate().map(|(i, x)| (*x, i as u32)).collect();
+        let block = |i: u32| (i as usize / FEET / FEET, i as usize / FEET);
+        Feet::blocks(p, of, &block, (0, 0))
+    }
+    /// Over a surface, row after row: tiles of 4 by 4 in tiles of 16 by 16.
+    fn over(p: Vec<P3>, steps: (usize, usize)) -> Feet {
+        let nv = steps.1 + 1;
+        let block = |k: u32| {
+            let (i, j) = (k as usize / nv, k as usize % nv);
+            let wide = i / 16 * nv.div_ceil(16) + j / 16;
+            (wide, wide * 16 + i % 16 / 4 * 4 + j % 16 / 4)
         };
-        Feet { balls: p.chunks(FEET).map(ball).collect(), p }
+        let mut of: Vec<(P3, u32)> = p.iter().enumerate().map(|(i, x)| (*x, i as u32)).collect();
+        of.sort_by_key(|x| block(x.1).1);
+        Feet::blocks(p, of, &block, steps)
+    }
+    fn blocks(p: Vec<P3>, of: Vec<(P3, u32)>, block: &dyn Fn(u32) -> (usize, usize), steps: (usize, usize)) -> Feet {
+        let middle = |n: usize, at: &mut dyn Iterator<Item = P3>| mul(at.fold([0.0; 3], add), 1.0 / n as f64);
+        let (mut balls, mut clumps) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        for q in of.chunk_by(|x, y| block(x.1).1 == block(y.1).1) {
+            let c = middle(q.len(), &mut q.iter().map(|x| x.0));
+            let r = q.iter().map(|x| dist(x.0, c)).fold(0.0, f64::max);
+            balls.push((c, r * (1.0 + 1e-12), at, at + q.len() as u32));
+            at += q.len() as u32;
+        }
+        let wide = |b: &(P3, f64, u32, u32)| block(of[b.2 as usize].1).0;
+        let mut at = 0;
+        for q in balls.chunk_by(|x, y| wide(x) == wide(y)) {
+            let c = middle(q.len(), &mut q.iter().map(|x| x.0));
+            let r = q.iter().map(|x| dist(x.0, c) + x.1).fold(0.0, f64::max);
+            clumps.push((c, r * (1.0 + 1e-12), at, at + q.len() as u32));
+            at += q.len() as u32;
+        }
+        Feet { p, tiled: of, balls, clumps, steps }
     }
     /// The number of the first of the points nearest to q.
     fn nearest(&self, q: P3) -> usize {
-        let mut best = (f64::INFINITY, 0);
-        for (b, (c, r)) in self.balls.iter().enumerate() {
-            if dist(*c, q) - r > best.0 {
+        let part = |b: &(P3, f64, u32, u32)| b.2 as usize..b.3 as usize;
+        // How near one of them is at any rate: a point of the block that seems nearest.
+        let mut near = f64::INFINITY;
+        if self.clumps.len() > 1 {
+            let seems = |b: &[(P3, f64, u32, u32)]| b.iter().map(|x| dist(x.0, q)).enumerate().fold((0, f64::INFINITY), |m, x| if x.1 < m.1 { x } else { m }).0;
+            let balls = &self.balls[part(&self.clumps[seems(&self.clumps)])];
+            near = self.tiled[part(&balls[seems(balls)])].iter().map(|x| dist(x.0, q)).fold(near, f64::min);
+        }
+        let mut best = (f64::INFINITY, u32::MAX);
+        for m in &self.clumps {
+            if dist(m.0, q) - m.1 > near {
                 continue;
             }
-            for (k, x) in self.p[b * FEET..].iter().take(FEET).enumerate() {
-                let d = dist(*x, q);
-                if d < best.0 {
-                    best = (d, b * FEET + k);
+            for b in &self.balls[part(m)] {
+                if dist(b.0, q) - b.1 > near {
+                    continue;
                 }
+                for (x, k) in &self.tiled[part(b)] {
+                    let d = dist(*x, q);
+                    if d < best.0 || d == best.0 && *k < best.1 {
+                        best = (d, *k);
+                    }
+                }
+                near = near.min(best.0);
             }
         }
-        best.1
+        if best.1 == u32::MAX { 0 } else { best.1 as usize }
     }
 }
 
@@ -1191,30 +1243,31 @@ impl Surface {
                 }
                 // A B-spline surface of many knot spans (a thread winding many times) gets at least
                 // four samples per span, so the start lies on the right turn.
-                let (mu, mv) = match self {
-                    Surface::Nurbs(n) if span_grid_on() => {
-                        let spans = |k: &Knots| { let (a, b) = k.domain(); k.distinct().0.iter().filter(|&&x| x > a && x <= b).count().max(1) };
-                        let (mut mu, mut mv) = ((4 * spans(&n.ku)).max(24), (4 * spans(&n.kv)).max(24));
-                        while mu * mv > 40_000 {
-                            if mu >= mv { mu = (mu / 2).max(24) } else { mv = (mv / 2).max(24) }
-                            if mu == 24 && mv == 24 { break; }
-                        }
-                        (mu, mv)
+                let steps = |n: &NurbsS| {
+                    if !span_grid_on() {
+                        return (24, 24);
                     }
-                    _ => (24, 24),
+                    let spans = |k: &Knots| { let (a, b) = k.domain(); k.distinct().0.iter().filter(|&&x| x > a && x <= b).count().max(1) };
+                    let (mut mu, mut mv) = ((4 * spans(&n.ku)).max(24), (4 * spans(&n.kv)).max(24));
+                    while mu * mv > 40_000 {
+                        if mu >= mv { mu = (mu / 2).max(24) } else { mv = (mv / 2).max(24) }
+                        if mu == 24 && mv == 24 { break; }
+                    }
+                    (mu, mv)
                 };
-                let grid = |i: usize, j: usize| [du2[0] + (du2[1] - du2[0]) * i as f64 / mu as f64, dv2[0] + (dv2[1] - dv2[0]) * j as f64 / mv as f64];
+                let along = |d: [f64; 2], k: usize, m: usize| d[0] + (d[1] - d[0]) * k as f64 / m as f64;
                 if let Surface::Nurbs(n) = self {
                     let feet = n.patches.feet.get_or_init(|| {
-                        Box::new(Feet::new(n.lattice(&(0..=mu).map(|i| grid(i, 0)[0]).collect::<Vec<_>>(), &(0..=mv).map(|j| grid(0, j)[1]).collect::<Vec<_>>())))
+                        let (mu, mv) = steps(n);
+                        Box::new(Feet::over(n.lattice(&(0..=mu).map(|i| along(du2, i, mu)).collect::<Vec<_>>(), &(0..=mv).map(|j| along(dv2, j, mv)).collect::<Vec<_>>()), (mu, mv)))
                     });
-                    let k = feet.nearest(p);
-                    grid(k / (mv + 1), k % (mv + 1))
+                    let (k, (mu, mv)) = (feet.nearest(p), feet.steps);
+                    [along(du2, k / (mv + 1), mu), along(dv2, k % (mv + 1), mv)]
                 } else {
                     let mut best = (f64::INFINITY, [du2[0], dv2[0]]);
-                    for i in 0..=mu {
-                        for j in 0..=mv {
-                            let uv = grid(i, j);
+                    for i in 0..=24 {
+                        for j in 0..=24 {
+                            let uv = [along(du2, i, 24), along(dv2, j, 24)];
                             let d = dist(self.at(uv[0], uv[1]), p);
                             if d < best.0 {
                                 best = (d, uv);
@@ -1292,6 +1345,12 @@ impl Surface {
                     if len(add(mul(a, w.0), mul(b, w.1))) < 4.0 * plain {
                         (x, y) = w;
                     }
+                }
+            }
+            // Beside the axis of a turned surface one turn takes no way at all: never on by more than half of it.
+            for (d, per) in [(&mut x, self.uperiod()), (&mut y, self.vperiod())] {
+                if let Some(t) = per {
+                    *d = d.clamp(-0.5 * t, 0.5 * t);
                 }
             }
             let old = uv;
