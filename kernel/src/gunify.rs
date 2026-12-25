@@ -196,7 +196,9 @@ fn joined(g: &mut GBrep, fs: &[usize], scale: f64) -> R<()> {
         before.push((i, e.pcs.clone()));
         e.pcs.retain(|x| !fs.contains(&x.0));
     }
-    let made = faces_from_uses(g, &surf, rev, tol, &uses, scale).and_then(|m| if m[..] == [n] { Ok(()) } else { Err(format!("{} faces come out", m.len())) });
+    let made = faces_from_uses(g, &surf, rev, tol, &uses, scale)
+        .and_then(|m| if m[..] == [n] { Ok(()) } else { Err(format!("{} faces come out", m.len())) })
+        .and_then(|_| if turn_apart(g, n) { Err("the parts are a turn apart".into()) } else { Ok(()) });
     if made.is_err() {
         for (e, p) in before {
             g.edges[e].pcs = p;
@@ -211,6 +213,29 @@ fn joined(g: &mut GBrep, fs: &[usize], scale: f64) -> R<()> {
         e.pcs.iter_mut().filter(|x| x.0 == n).for_each(|x| x.0 = first);
     }
     Ok(())
+}
+
+/// Whether a boundary of the face jumps by a period in its parameters: two parts, each with a seam of its
+/// own, meet a turn away from where they are the same place.
+fn turn_apart(g: &GBrep, f: usize) -> bool {
+    let face = &g.faces[f];
+    let per = [face.surf.uperiod(), face.surf.vperiod()];
+    if per == [None, None] || crate::budget::env_on!("BZK_NO_TURN_APART") {
+        return false;
+    }
+    let ends = |&(e, fw): &(usize, bool)| {
+        let ed = &g.edges[e];
+        let (_, pc, pc2) = ed.pcs.iter().find(|x| x.0 == f)?;
+        let pc = if fw { pc } else { pc2.as_ref().unwrap_or(pc) };
+        Some(if fw { [pc.at(ed.t0), pc.at(ed.t1)] } else { [pc.at(ed.t1), pc.at(ed.t0)] })
+    };
+    face.wires.iter().any(|w| {
+        let e: Vec<_> = w.iter().map(ends).collect();
+        (0..e.len()).any(|k| match (e[k], e[(k + 1) % e.len()]) {
+            (Some(a), Some(b)) => (0..2).any(|i| per[i].is_some_and(|t| (a[1][i] - b[0][i]).abs() > 0.5 * t)),
+            _ => false,
+        })
+    })
 }
 
 /// A parameter curve of the surface a on b, the same surface in another frame.

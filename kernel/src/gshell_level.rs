@@ -51,7 +51,7 @@ pub(crate) fn shell_by_levels(g: &GBrep, open: &[usize], t: f64, scale: f64) -> 
         }
         // (A bent face can come nearer in its middle than its edges do.)
         let bent = !matches!(face.surf, Surface::Plane(_));
-        if lo > near && (lo < t || bent && lo < 4.0 * t) || hi < -near && (-hi < t || bent && -hi < 4.0 * t) || !(lo <= hi) {
+        if lo > near && (lo < t - near || bent && lo < 4.0 * t - near) || hi < -near && (-hi < t - near || bent && -hi < 4.0 * t - near) || !(lo <= hi) {
             if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
                 eprintln!("by levels: face {k} is near the plane of face {f}, {lo} .. {hi}");
             }
@@ -93,6 +93,9 @@ fn parted(g: &GBrep, open: &[usize], f: usize, ax: &Ax, n: P3, t: f64, scale: f6
             });
         }
         halves.push(crate::gprim::merge_all(&all));
+    }
+    if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+        eprintln!("by levels: parts {:?}", halves.iter().map(|h| (h.solids.len(), h.faces.len(), h.edges.len(), crate::gmass::props(h).map(|p| p.volume))).collect::<Vec<_>>());
     }
     let r = boolean(&halves[0], &halves[1], BoolOp::Fuse)?;
     if r.solids.len() != 1 {

@@ -171,7 +171,7 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
 pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    edit_ways(g, faces, edit).and_then(crate::gnarrow::unfolded)
+    edit_ways(g, faces, edit).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
 }
 
 fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
@@ -1099,13 +1099,14 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             cons.push(Con::Plane(p, unit(ed.curve.as_ref().unwrap().d1(t).1)));
         }
         let sum = faces.iter().filter(|&&f| shift[f] != 0.0).fold(p, |q, &f| madd(q, n_out(&h.faces[f], p, None), shift[f]));
-        let hit = [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8));
-        // Where faces run smoothly into each other their surfaces do not fix the corner: it goes
-        // straight out with them, if that is on every face.
-        let hit = hit.or_else(|| {
+        // Straight out with one of the moved faces, if that is on every face: no solution is nearer. (Where
+        // faces run smoothly into each other their surfaces hardly fix the corner, and the solver ends
+        // in one far off or in none.)
+        let hit = {
             let out = |f: usize| madd(p, n_out(&h.faces[f], p, None), shift[f]);
             faces.iter().filter(|&&f| shift[f] != 0.0).map(|&f| out(f)).find(|&q| faces.iter().all(|&f| sdist(&surfs[f], q).is_some_and(|d| d.abs() <= tol))).map(|q| (q, 1.0))
-        });
+        };
+        let hit = hit.or_else(|| [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8)));
         // Two such runs of faces crossing: the corner stays in the plane across their edge.
         let hit = hit.or_else(|| {
             let ns: Vec<P3> = faces.iter().map(|&f| n_out(&h.faces[f], p, None)).collect();
@@ -1460,6 +1461,17 @@ fn sound(g: &GBrep, (h, touched): (GBrep, Vec<bool>), was: &[usize], grows: f64,
     // Edges that no longer run into their corners: the corner's tolerance hides that.
     let loose = 1e3 * g.verts.iter().fold(sz.tol, |m, v| m.max(v.tol));
     if h.verts.iter().any(|v| v.tol > loose) && !crate::budget::env_on!("BZK_NO_LOOSE_CORNER") {
+        debug(|| {
+            let mut t = String::new();
+            for (k, v) in h.verts.iter().enumerate().filter(|x| x.1.tol > loose) {
+                t += &format!("corner {k} at {:?} tolerance {:.2e}:", v.p, v.tol);
+                for (i, e) in h.edges.iter().enumerate().filter(|x| x.1.v0 == k || x.1.v1 == k) {
+                    t += &format!("\n   edge {i} ends {:?} {:?}, {:?}", e.curve.as_ref().map(|c| c.at(e.t0)), e.curve.as_ref().map(|c| c.at(e.t1)), e.curve);
+                }
+            }
+            t
+        });
+        debug(|| format!("a corner known to {:.2e} only, {loose:.2e} at most", h.verts.iter().map(|v| v.tol).fold(0.0, f64::max)));
         return no("an edge ends beside its corner");
     }
     // The edited faces and their neighbours against all others and among each other.
@@ -1520,7 +1532,7 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    remove_ways(g, faces).and_then(crate::gnarrow::unfolded)
+    remove_ways(g, faces).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
 }
 
 fn remove_ways(g: &GBrep, faces: &[usize]) -> R<GBrep> {

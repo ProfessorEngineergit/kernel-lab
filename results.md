@@ -6527,3 +6527,26 @@ a build, more than its limit, and passes when run alone.
 - Full comparison of the build before (k130, 7293 cases) with k120: 12 changed, one lost (dev2/3487, a shell). Two
   parts of a wall's edge were not joined because the end of the first had been summed up and then compared
   exactly. Fixed, solved again.
+
+### Every kept history in six positions (2026-12-25)
+
+`bench/tools/fuzz/motions.py` runs a program as it is, turned freely, turned by a quarter, 400 mm away, at a tenth and at
+25.4 times its size. The results have to be the same solid. It needs no other kernel, so it finds wrong results
+where OCCT has none to compare with. (Volumes that differ are measured again along the edges: OCCT's integration over
+the faces is off by 3e-5 on one of these solids.)
+
+First run, 509 histories of the fuzzer: 474 the same in all positions, 35 solved in some and refused in others, and
+nine solids invalid or different. What was behind these nine:
+
+- **Boundaries that touch** (six: 95.27.9, 95.5.8, 42.19.2, 24.6.3, 51.28.7, 53.20.7, also 201.27.6 and 201.13.11 of the
+  second set). A blend whose rim reaches just as far as another edge of the face: the solid is right, but the two
+  boundaries have to share the point, and a face whose boundary comes through one point twice is two faces. The
+  boolean does this, blends and edits did not. Now `gtouch.rs` does it for every blend, edit and removal; boundaries that
+  cross, or touch all along (a bore moved up to a wall), are refused. OCCT returns invalid solids in most of these.
+- **A shell** (22.13.4) whose two halves, joined again, had parts of one cylinder a whole turn apart in the parameters.
+  Unifying leaves such parts apart now.
+- **A push** (11.38.8) that far from the origin found another corner of the same three surfaces, 6 mm off, was refused for
+  it and went another way. The corner straight out is tried first now: none is nearer.
+- **Left**: 3.1.5, a round that ends beside an earlier round. At a tenth of the size another way finds a way first, and closes
+  the end differently (volume 4e-5 larger). Both are solids one could want; OCCT's is the one found at full size.
+

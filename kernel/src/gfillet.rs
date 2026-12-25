@@ -80,7 +80,12 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    blend_any(g, edges, size, fillet).and_then(crate::gnarrow::without)
+    blend_any(g, edges, size, fillet).and_then(|r| settled(g, r))
+}
+
+/// The finished solid: without faces that have no width, and with boundaries that touch sharing the point.
+fn settled(g: &GBrep, r: GBrep) -> R<GBrep> {
+    crate::gtouch::welded(g, crate::gnarrow::without(r)?).map_err(|e| format!("blend: {}", e.trim_start_matches("blend: ")))
 }
 
 fn blend_any(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
@@ -564,7 +569,7 @@ fn one_blend(g: &GBrep, edges: &[usize], size: &Size, section: Section, scale: f
         Size::Smooth(l) => (l.clone(), true),
     };
     if style == Style::Ball && at.iter().all(|x| x.1 == at[0].1) {
-        return blend_any(g, edges, at[0].1, fillet).and_then(crate::gnarrow::without);
+        return blend_any(g, edges, at[0].1, fillet).and_then(|r| settled(g, r));
     }
     let inner: Vec<bool> = edges.iter().map(|&e| inner_edge(g, e) == Some(true)).collect();
     if inner.iter().any(|&i| i != inner[0]) {
@@ -576,7 +581,7 @@ fn one_blend(g: &GBrep, edges: &[usize], size: &Size, section: Section, scale: f
     };
     let from = if inner[0] { turned(g.clone()) } else { g.clone() };
     let r = crate::gfillet_chain::blend_with(&from, edges, &at, smooth, fillet, style, scale, tol)?;
-    forward(&from, r).and_then(crate::gnarrow::without).map(|r| if inner[0] { turned(r) } else { r })
+    forward(&from, r).and_then(|r| settled(g, r)).map(|r| if inner[0] { turned(r) } else { r })
 }
 
 /// A straight edge between two flat faces.
