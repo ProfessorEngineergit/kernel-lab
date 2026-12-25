@@ -4516,12 +4516,15 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
                 let sf = &out.faces[*fi].surf;
                 for pc in std::iter::once(p1).chain(p2.iter()) {
                     let mut dev: f64 = 0.0;
-                    for k in 0..=16 {
-                        let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0;
+                    // (Not where a fitted curve has its knots: it is exact there.)
+                    let n = if matches!(pc, PCurve::Spline { .. }) { 29 } else { 16 };
+                    for k in 0..=n {
+                        let t = ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64;
                         let uv = pc.at(t);
                         dev = dev.max(dist(c.at(t), sf.at(uv[0], uv[1])));
                     }
-                    if dev > 2.0 * ed.tol && dev <= most {
+                    // (Also where the edges of both solids became one, whose curves differ a little.)
+                    if dev > 0.9 * ed.tol && (dev <= most || dev <= 2.0 * ed.tol) {
                         wider.push((e, 1.2 * dev));
                     } else if dev > 2.0 * ed.tol {
                         if crate::budget::debug_on() {
@@ -4533,6 +4536,9 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
             }
         }
         for (e, t) in wider {
+            if crate::budget::debug_on() {
+                eprintln!("edge {e} lies {:e} from a face, tolerance {:e}", t / 1.2, out.edges[e].tol);
+            }
             let ed = &mut out.edges[e];
             ed.tol = ed.tol.max(t);
             for v in [ed.v0, ed.v1] {

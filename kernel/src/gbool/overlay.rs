@@ -1466,6 +1466,9 @@ impl<'a> Overlay<'a> {
             }
             // Off the chord by no more than the branch bends between two samples.
             if best.0 > self.slack(sa, sb, p) + 0.25 * best.3 {
+                if ends_in(sa, sb, p, self.slack(sa, sb, p)) {
+                    continue;
+                }
                 note(|| format!("vertex {v} {p:?} on faces {fa}/{fb} is {:e} off their branches (step {:e}): {sa:?} and {sb:?}, branches {:?}", best.0, best.3, cs.iter().map(|c| (c.pts.len(), c.pts[0].0, c.pts[c.pts.len() - 1].0)).collect::<Vec<_>>()));
                 return Err("overlay: a vertex off the curve in which its faces meet".into());
             }
@@ -2523,4 +2526,37 @@ fn a_patch_beside_a_plane() {
     assert!(beside_plane(&flat([0.5, 0.0, 0.0, 2.0]), &p, 1e-7));
     assert!(!beside_plane(&flat([0.0, 0.0, 0.0, 0.0]), &p, 1e-7));
     assert!(!beside_plane(&flat([0.0, 0.0, 1.0, -1.0]), &p, 1e-7));
+}
+
+/// Whether two surfaces have only the point p in common there, not a curve: one that is bounded has
+/// its corner in it, and the curve in which they would meet leaves it both ways.
+fn ends_in(sa: &Surface, sb: &Surface, p: P3, close: f64) -> bool {
+    if crate::budget::env_on!("BZK_NO_CORNER_ONLY") {
+        return false;
+    }
+    let at = [sa, sb].map(|s| {
+        let q = s.invert(p, None);
+        (q, s.d1(q[0], q[1]))
+    });
+    if at.iter().any(|x| dist(x.1.0, p) > close) {
+        return false;
+    }
+    let n = at.map(|x| unit(cross(x.1.1, x.1.2)));
+    let t = cross(n[0], n[1]);
+    if !(len(t) > 1e-2) {
+        return false;
+    }
+    let t = unit(t);
+    [1.0, -1.0].iter().all(|w| {
+        [sa, sb].iter().zip(&at).zip(&n).any(|((s, (q, (_, su, sv))), n)| {
+            let nn = len(cross(*su, *sv));
+            // The way of the curve in the parameters, in lengths.
+            let go = [dot(cross(t, *sv), *n) / nn, dot(cross(*su, t), *n) / nn];
+            let (du, dv) = s.domain();
+            [(du, s.uperiod(), *su), (dv, s.vperiod(), *sv)].iter().enumerate().any(|(k, (d, per, along))| {
+                let out = w * go[k] * len(*along);
+                per.is_none() && (d[0].is_finite() && (q[k] - d[0]) * len(*along) <= close && out < -1e-2 || d[1].is_finite() && (d[1] - q[k]) * len(*along) <= close && out > 1e-2)
+            })
+        })
+    })
 }

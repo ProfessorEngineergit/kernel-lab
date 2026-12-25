@@ -2037,9 +2037,11 @@ fn plug(g: &GBrep, patch: &[usize], rs: &[Run], ways: &[Option<bool>], sz: &Size
         if rest.is_empty() {
             return no("nothing would be left of a face beside the gap");
         }
-        // What stands on the floor instead of going on below it would then be there twice, once in
-        // the filled space.
-        if rest.iter().flatten().any(|u| crate::gfillet::inner_edge(g, u.0) == Some(true)) && !crate::budget::env_on!("BZK_NO_STANDING") {
+        // What stands on the floor of a recess instead of going on below it would then be there twice, once
+        // in the filled space. (Where a boss is taken off its end goes with it, whatever is in that.)
+        let inner = |u: &(usize, bool)| crate::gfillet::inner_edge(g, u.0);
+        let recess = here.iter().filter(|&&k| ways[k] == Some(true)).flat_map(|&k| &rs[k].edges).find_map(inner);
+        if recess == Some(true) && rest.iter().flatten().any(|u| inner(u) == Some(true)) && !crate::budget::env_on!("BZK_NO_STANDING") {
             return no("something stands on the floor of the gap");
         }
         for (k, w) in rest.into_iter().enumerate() {
@@ -2125,12 +2127,36 @@ fn corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<us
     let mut h = g.clone();
     let v = h.verts.len();
     h.verts.push(GVert { p: q, tol: sz.tol });
-    let ends: Vec<usize> = rs.iter().flat_map(|r| [r.from, r.to]).collect();
-    pull(&mut h, &ends, v);
-    for r in rs {
-        h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
+    // Where two of the faces only touched (the flats and the end of a chamfered nut), there is no edge
+    // between them to go on: a new one runs from there to the corner.
+    let on = |f: usize, e: usize| g.faces[f].wires.iter().flatten().any(|u| u.0 == e);
+    let mut fresh: Vec<(usize, usize)> = Vec::new();
+    let mut ends: Vec<usize> = rs.iter().flat_map(|r| [r.from, r.to]).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    for &w in ends.iter().filter(|_| !crate::budget::env_on!("BZK_NO_TOUCH_CORNER")) {
+        let at: Vec<usize> = rs.iter().filter(|r| r.from == w || r.to == w).map(|r| r.face).collect();
+        let &[a, b] = at.as_slice() else { continue };
+        let shared = (0..g.edges.len()).any(|e| (g.edges[e].v0 == w || g.edges[e].v1 == w) && on(a, e) && on(b, e));
+        let (p, long) = (g.verts[w].p, dist(g.verts[w].p, q));
+        if a == b || shared || long < 10.0 * sz.tol {
+            continue;
+        }
+        let half = mul(add(p, q), 0.5);
+        if ![a, b].iter().all(|&f| [p, half].iter().all(|&x| sdist(&g.faces[f].surf, x).is_some_and(|d| d.abs() <= sz.tol))) {
+            continue;
+        }
+        fresh.push((w, h.edges.len()));
+        h.edges.push(GEdge { curve: Some(Curve::Line { p, d: mul(sub(q, p), 1.0 / long) }), t0: 0.0, t1: long, v0: w, v1: v, tol: sz.tol, pcs: Vec::new() });
     }
-    finish(g, h, patch, &[(v, q)], &[], sz)
+    ends.retain(|w| !fresh.iter().any(|x| x.0 == *w));
+    pull(&mut h, &ends, v);
+    let new = |w: usize| fresh.iter().find(|x| x.0 == w).map(|x| x.1);
+    for r in rs {
+        let way: Vec<(usize, bool)> = new(r.from).map(|e| (e, true)).into_iter().chain(new(r.to).map(|e| (e, false))).collect();
+        put(&mut h, r, &way);
+    }
+    finish(g, h, patch, &[(v, q)], &fresh.iter().map(|x| x.1).collect::<Vec<_>>(), sz)
 }
 
 /// Closes a gap by letting the faces of two of its runs, `pair`, meet in a new edge; the faces

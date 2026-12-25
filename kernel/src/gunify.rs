@@ -354,7 +354,18 @@ fn run_on(g: &GBrep, v: usize, (a, ea): (usize, usize), (b, eb): (usize, usize),
     }
     // A line may run the way the first did or back; a circle always as the first.
     let fw = if matches!(c, Curve::Line { .. }) { ea == 1 } else { true };
-    Some((GEdge { curve: Some(c), t0, t1, v0, v1, tol: x.tol.max(y.tol), pcs }, fw))
+    // One curve for both parts: how far it is from their faces is measured anew.
+    let mut tol = x.tol.max(y.tol);
+    for (f, p, q) in &pcs {
+        for p in std::iter::once(p).chain(q) {
+            let off = (0..=29).map(|i| t0 + (t1 - t0) * i as f64 / 29.0).map(|t| { let u = p.at(t); dist(c.at(t), g.faces[*f].surf.at(u[0], u[1])) });
+            let off = off.fold(0.0, f64::max);
+            if off > tol {
+                tol = 1.2 * off;
+            }
+        }
+    }
+    Some((GEdge { curve: Some(c), t0, t1, v0, v1, tol, pcs }, fw))
 }
 
 #[cfg(test)]

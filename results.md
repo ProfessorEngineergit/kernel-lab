@@ -6146,3 +6146,25 @@ B-rep integral. Seven are valid but not meshed: "boundary crosses itself in para
   as a spline surface with one plane rim.
 - Of the 34 invalid ones OCCT's own reading is invalid too in 21 (arcs that meet in cusps); it is valid in 12: 13, 21,
   681 (four faces of 4e-7 mm2), 1192, 1218, 2113, 3188, 3693, 5445, 7020, 8186, 9944. 9628 has no OCCT reading.
+
+### 2026-12-25, night: what 160 fresh files and a chamfered nut showed
+
+- **Nuts.** Taking the chamfer rings or single flanks off a chamfered hexagon left corners in which two of the three faces only touch.
+  `gedit.rs::corner` now draws the edge from the touching corner to the new one. All chamfers off a nut: the volume is the closed form's to 1e-10.
+  Six nut histories are kept as a test. `BZK_NO_TOUCH_CORNER`.
+- **Removal of a boss** was refused since the check "something stands on the floor of the gap" when the boss had a hole in its end or stood on a floor
+  with a hole (2185, dev3/3174: solved before, lost, solved again). Only what stands to the same side as the wall that goes is there twice.
+- **Import**: the start of a projection onto a spline surface is searched in blocks of tiles (7180: 1303 to 729 ms, every B-rep unchanged to the bit);
+  strips instead of tiles did not help. Newton's step is no longer than half a period: 2127 and 6096 open newly.
+- **Booleans as a user would do them on 160 files never used before** (hole, boss, pad, pocket, mirrored copy; about 750): every result balances; about ten were
+  refused or invalid. Of these:
+  - 1287, two pockets: a spline face that ends in a single point on the other face. A curve was asked for where only a point exists
+    (`overlay.rs::ends_in`, `BZK_NO_CORNER_ONLY`). Cut plus rest is the original to 1e-9 by the integral over the edges (OCCT's surface integral is 2e-5 off there).
+  - 1287, mirrored copy: invalid because an edge of both solids lay 1.9e-7 off a face with a tolerance of 1.4e-7. The check looked at 17 places, just
+    those at which the fitted curve is exact. It looks between them now, and joined edges are measured anew.
+  - 5096, 8293, 9027: blends of the file lie 6e-7 to 1.2e-3 beside each other where the tool goes through. A smaller neighbourhood for the local accuracy
+    (1e-4, 1e-5 of the size) changed nothing: taken out again. The faces themselves do not meet, so making the edges exact (`gtrue.rs`) does not help either.
+  - Left: 3969 mirrored (OCCT: empty), 7099 pocket, 9594 hole (two freeform faces nearly tangent along their curve).
+- **What OCCT's removals are worth.** Of 38 single faces only OCCT "removes" on foreign files, 22 come back as the unchanged solid, others are nonsense;
+  about six are real.
+- Regression of the face edits (four sets, 1000 cases): ten more solved, none lost.

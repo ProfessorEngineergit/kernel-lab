@@ -6,6 +6,12 @@ WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` 
 experiments in results.md; `node src/run.ts --resume` continues an interrupted run; `BENCH_SET=dev2` is the second
 development set (99 fresh ABC models).
 
+### 2026-12-25, night
+- The import of 98 more foreign files is merged; nuts, bosses with holes, pockets at the end of a spline face and mirrored copies go (results.md, last entry).
+- Everyday models (nut, bottle, impeller, knurl, honeycomb, enclosure ...) are a test: `kernel/tests/histories/everyday.txt`.
+- **Running:** comparison of 5591a4b over all four sets (so far 14 more solved, two removals lost and solved again since), whole unit suite, faces without volume (branch wt/sheet9).
+- **Next:** user-like blends on fresh files, Bezier's suite and the holdout with the final build, clean timings, `BENCHMARKS.md`.
+
 ### 2026-12-25
 - Blends meet in a corner of any three faces, also beside curved walls (`gfillet_chain/meet.rs`, `about.rs`); faces are moved with their rounds made
   again (`gunround.rs`); flat faces move past the solid's arrangement (`gedit/cells.rs`); freeform touches in booleans.

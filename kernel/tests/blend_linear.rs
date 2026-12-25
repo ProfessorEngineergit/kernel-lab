@@ -235,11 +235,9 @@ fn a_changing_radius_round_an_arc() {
             let e = arc(&g, rad, r);
             let f = blend_linear(&g, &[e]).unwrap();
             closed(&f);
-            // The blend's face is a spline: the volume from a fine mesh.
-            let got = side * (meshed_at(&f, 1e-5) - meshed_at(&g, 1e-5));
+            let got = side * (bzk::gmass::props(&f).unwrap().volume - v);
             let want = out_of_reach_round(rad, side, r);
-            // Both meshes keep 1e-5 from the faces, all on one side of the wall.
-            assert!((got - want).abs() < 5e-4 + 2e-5 * want, "{boss} {r:?}: {got} {want}");
+            assert!((got - want).abs() < 1e-5 + 5e-6 * want, "{boss} {r:?}: {got} {want}");
             if r[0] == r[1] {
                 let one = volume(&blend(&g, &[e.0], r[0], true).unwrap()).unwrap();
                 assert!((one - v).abs() - want < 1e-4 * want, "{one} {want}");

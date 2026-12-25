@@ -12,7 +12,7 @@ fn histories_keep_their_volumes() {
 /// Whole models of everyday kinds: a plate with 144 holes, gears, an enclosure, a bottle, a knob.
 #[test]
 fn everyday_models_keep_their_volumes() {
-    keep(include_str!("histories/everyday.txt"), 24);
+    keep(include_str!("histories/everyday.txt"), 30);
 }
 
 fn keep(text: &str, least: usize) {
