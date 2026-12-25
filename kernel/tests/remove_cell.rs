@@ -65,3 +65,33 @@ fn a_blend_beside_a_square_boss() {
     is("round", &[&plate[..], &["fillet 2 3 1 30 0 10"]].concat(), 12960.0 - 40.0 * (9.0 - 9.0 * PI / 4.0) + 10.0 * under);
     is("chamfer", &[&plate[..], &["chamfer 2 3 1 30 0 10"]].concat(), 12960.0 - 180.0 + 20.0);
 }
+
+/// Two round faces with their seams at different places: the circle in which they meet again has a
+/// corner on each.
+#[test]
+fn a_round_between_faces_with_seams_apart() {
+    let l = 39f64.sqrt();
+    let h = 8.0 - l;
+    let want = 25.0 * PI * (14.0 - l) + 4.0 / 3.0 * PI * 512.0 - PI * h * h * (24.0 - h) / 3.0;
+    let neck = ["cylinder 0 0 0 0 0 1 5 10", "rotate 0 0 0 0 0 0 1 1.0", "sphere 0 0 14 8", "fuse 1 2"];
+    let z = 14.0 - l;
+    let on = [format!("fillet 3 1 1 5 0 {z}"), "removeFaces 4 1 5.0871 0 7.7001".to_string()];
+    is("neck", &[&neck[..], &on.each_ref().map(|x| &x[..])].concat(), want);
+    // The same as a hollow.
+    let hollow = ["box -20 -20 0 20 20 30", "cut 4 3"];
+    let on = [format!("fillet 5 1 1 5 0 {z}"), "removeFaces 6 1 5.0871 0 7.7001".to_string()];
+    is("hollow", &[&neck[..], &hollow, &on.each_ref().map(|x| &x[..])].concat(), 48000.0 - want);
+}
+
+/// Blends at a step of a shaft whose lower part is turned: rings about the axis (Pappus).
+#[test]
+fn blends_round_a_step_of_a_turned_shaft() {
+    let shaft = ["cylinder 0 0 0 0 0 1 5 10", "rotate 0 0 0 0 0 0 1 1.0", "cylinder 0 0 6 0 0 1 8 10", "fuse 1 2"];
+    let whole = 790.0 * PI;
+    let (area, off) = (1.0 - PI / 4.0, (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI));
+    let ring = |r: f64| 2.0 * PI * r * area;
+    is("foot", &[&shaft[..], &["fillet 3 1 1 5 0 6"]].concat(), whole + ring(5.0 + off));
+    is("rim", &[&shaft[..], &["fillet 3 1 1 8 0 6"]].concat(), whole - ring(8.0 - off));
+    is("bevel", &[&shaft[..], &["chamfer 3 1 1 5 0 6"]].concat(), whole + PI * (5.0 + 1.0 / 3.0));
+    is("back", &[&shaft[..], &["fillet 3 1 1 5 0 6", "removeFaces 4 1 5.2928932188 0 5.7071067812"]].concat(), whole);
+}

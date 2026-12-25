@@ -681,6 +681,15 @@ impl Free {
                 self.advances(a, b)?;
             }
         }
+        // Round one axis with both faces: no fit.
+        if let (Curve::Circle { ax, .. }, None, None, None, None) = (&self.guide, &self.fade, &self.taper, &self.rim, &self.fan) {
+            let ax = if self.fwd { *ax } else { Ax { z: mul(ax.z, -1.0), y: mul(ax.y, -1.0), ..*ax } };
+            let at = |x: f64| self.at(x).map(|b| about::At { p: b.p, ball: self.fillet.then_some((b.m, b.q)) });
+            if let Some(mut w) = about::sweep(&self.s, &ax, t, lt, &at, self.edge(0.5 * (t[0] + t[1])).0, 10.0 * tol) {
+                w.cut = cut;
+                return Ok(w);
+            }
+        }
         let row = |i: usize| move |x: f64| self.at(x).map_or([f64::NAN; 4], |b| sw::hom(b.p[i], 1.0));
         let (ca, cb) = (row(0), row(1));
         let cm = |x: f64| {

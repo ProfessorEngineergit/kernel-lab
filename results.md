@@ -5764,3 +5764,22 @@ under load (each to be run again alone).
 - **Shells on foreign files that are still refused** (4336, 4470, 4968, 6270, 5781, 8307): OCCT's results there have a negative volume, more
   material than before or next to nothing hollowed. Only 6942 is a real gap.
 
+### 2026-12-25: rounds about an axis are one exact face; removals of grooves and rounds with turned seams
+
+- **Blend round a common axis** (`gfillet_chain/about.rs`, off: `BZK_NO_BLEND_ABOUT`). Where both faces go round the
+  axis of the edge circle (a neck on a ball, a step of a shaft, a cone on a cylinder), the ball rolls round that axis:
+  its surface is a torus, the chamfer's a cone, a cylinder or a plane. Before, the general ball gave spline faces there.
+- **One face for the whole ring** (`round.rs`: `whole_circle`, `whole_ring`; off: `BZK_NO_BLEND_RING`), also where the
+  edge circle was in several arcs because the seams of its two faces end at different places.
+- **Removing such a round** (`gedit.rs`: `join_twice`, off: `BZK_NO_JOIN_TWICE`): the two faces' seams reach the new
+  circle at two places; one corner was used for both ("a face would turn"). The circle now gets a corner on each seam.
+  File 3005: 16258.574507886, OCCT 16258.574507945.
+- **Removing a groove that met others in mitres** (`one_stays`, off: `BZK_NO_ONE_STAYS`): the corner where the other
+  groove's edge ends stays, and that groove goes on through the wall. File 1289: 553182.0200384, OCCT 553182.0197792,
+  1.8 ms against 58 ms.
+- **Tried and not kept:** letting a split pass whose parts differ from the whole by as much as the file's own gaps (up
+  to four times that, and 1e-5). It solved 4211 and dev2/543, but two tests exist because a gap that is harmless in the
+  whole body is not in a thin slice of it. The splits stay refused.
+- **Unseen models** (aggregates only, build e0f699d with walls, under load): 1421 of OCCT's 1457 cases (97.5 %, was
+  1401), 174 of its 243 failures, 39 of 1700 counted wrong, 66 refused, 17.3 times as fast (geometric mean).
+

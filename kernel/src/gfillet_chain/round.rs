@@ -42,7 +42,7 @@ impl Ctx {
     /// One blend face round a whole circle that was divided: the contact lines made whole again, the
     /// section at the edge's own vertex as the seam.
     pub(super) fn whole_circle(&mut self, run: &[Seg], surfs: &[(Surface, bool, P2)], lines: &[[usize; 2]], joints: &[usize]) -> R<Option<usize>> {
-        if run.len() != 3 || run.iter().any(|s| s.sweep.is_some() || s.rim.is_some() || s.mitre[0]) || !self.opened.iter().any(|o| run.iter().all(|s| o.contains(&s.e))) {
+        if run.len() != 3 || run.iter().any(|s| s.sweep.as_ref().is_some_and(|w| matches!(w.surf, Surface::Nurbs(_)) || w.t[0] != 0.0) || s.rim.is_some() || s.mitre[0]) || !self.opened.iter().any(|o| run.iter().all(|s| o.contains(&s.e))) {
             return Ok(None);
         }
         // The arc that starts at the edge's own vertex: the first one made from the edge keeps it.
@@ -50,13 +50,17 @@ impl Ctx {
         let own = run.iter().position(|s| s.e == arcs[0]).unwrap();
         let k = if run[own].fwd { own } else { (own + 1) % 3 };
         let s = &run[k];
-        let Path::Arc { ax, .. } = &s.path else { return Ok(None) };
         let seam = joints[(k + 2) % 3];
         let (surf, rev, mid) = &surfs[k];
-        let turned = |a: &Ax| Ax { o: a.o, z: ax.z, x: ax.x, y: ax.y };
+        let turned = |a: &Ax| match &s.path {
+            Path::Arc { ax, .. } => Ax { o: a.o, z: ax.z, x: ax.x, y: ax.y },
+            // Made round the axis from the start (`about`).
+            _ => *a,
+        };
         let surf = match surf {
             Surface::Torus(a, big, small) if *big > small * (1.0 + 1e-6) => Surface::Torus(turned(a), *big, *small),
             Surface::Cone(a, r, al) => Surface::Cone(turned(a), *r, *al),
+            Surface::Cyl(a, r) if s.sweep.is_some() => Surface::Cyl(*a, *r),
             _ => return Ok(None),
         };
         let nf = self.g.faces.len();
@@ -98,6 +102,87 @@ impl Ctx {
         ed.pcs = vec![pcs];
         self.g.faces.push(GFace { surf, rev: *rev, wires: vec![wire], tol: self.tol, tag: 0 });
         let sh = self.g.shells.iter().position(|x| x.contains(&s.f[0])).ok_or("blend: a face without a shell")?;
+        self.g.shells[sh].push(nf);
+        Ok(Some(nf))
+    }
+
+    /// One blend face round a circle that was already in several arcs (the seams of the faces beside it
+    /// end there): the contact lines keep their corners, the section at the first arc's start is the seam.
+    pub(super) fn whole_ring(&mut self, run: &[Seg], surfs: &[(Surface, bool, P2)], lines: &[[usize; 2]], joints: &[usize]) -> R<Option<usize>> {
+        let n = run.len();
+        let plain = |s: &Seg| s.rim.is_none() && !s.part && !s.mitre[0] && !s.mitre[1] && match &s.sweep {
+            Some(w) => !matches!(w.surf, Surface::Nurbs(_)) && w.cut.iter().all(|c| c.is_none()) && s.tip.is_none(),
+            None => matches!(s.path, Path::Arc { .. }),
+        };
+        if crate::budget::env_on!("BZK_NO_BLEND_RING") || n < 2 || !run.iter().all(plain) || surfs.iter().any(|x| x.1 != surfs[0].1) {
+            return Ok(None);
+        }
+        let turn: f64 = lines.iter().map(|l| self.g.edges[l[0]].t1 - self.g.edges[l[0]].t0).sum();
+        let round = |l: usize| matches!(self.g.edges[l].curve, Some(Curve::Circle { .. }));
+        if (turn - TAU).abs() > 1e-7 || !lines.iter().flatten().all(|&l| round(l)) {
+            return Ok(None);
+        }
+        let ed = &self.g.edges[lines[0][0]];
+        let c = ed.curve.as_ref().unwrap();
+        for (k, s) in surfs.iter().enumerate().skip(1) {
+            let l = &self.g.edges[lines[k][0]];
+            if !crate::gunify::same(&surfs[0].0, &s.0, l.curve.as_ref().unwrap().at(l.t0), self.scale) {
+                return Ok(None);
+            }
+        }
+        // Counted along the run from its first joint.
+        let (p, along) = c.d1(ed.t0);
+        let turned = |a: &Ax| {
+            let w = sub(p, a.o);
+            let x = unit(sub(w, mul(a.z, dot(w, a.z))));
+            let z = if dot(cross(a.z, x), along) < 0.0 { mul(a.z, -1.0) } else { a.z };
+            (Ax { o: a.o, z, x, y: cross(z, x) }, dot(z, a.z))
+        };
+        let surf = match &surfs[0].0 {
+            Surface::Torus(a, big, small) if *big > small * (1.0 + 1e-6) => Surface::Torus(turned(a).0, *big, *small),
+            Surface::Cone(a, r, al) => { let (a, s) = turned(a); Surface::Cone(a, *r, al * s) }
+            Surface::Cyl(a, r) => Surface::Cyl(turned(a).0, *r),
+            _ => return Ok(None),
+        };
+        let mid = |p: P3, near: f64| { let w = surf.invert(p, None); near_period(&surf, w, [w[0], near])[1] };
+        let seam = joints[n - 1];
+        let sc = self.g.edges[seam].curve.clone().ok_or("blend: a section without a curve")?;
+        let (t0, t1) = (self.g.edges[seam].t0, self.g.edges[seam].t1);
+        let m = mid(sc.at(0.5 * (t0 + t1)), 0.0);
+        let (a, b) = (mid(sc.at(t0), m), mid(sc.at(t1), m));
+        let nf = self.g.faces.len();
+        for i in 0..2 {
+            let mut u = 0.0;
+            let v = if i == 0 { a } else { b };
+            for l in lines {
+                let ed = &mut self.g.edges[l[i]];
+                ed.pcs.push((nf, PCurve::Line { o: [u - ed.t0, v], d: [1.0, 0.0] }, None));
+                u += ed.t1 - ed.t0;
+            }
+        }
+        // The turn of the surface may be the other way than the first piece's: then its normal is too.
+        let rev = {
+            let (old, q) = (&surfs[0].0, sc.at(0.5 * (t0 + t1)));
+            let n = |s: &Surface| { let w = s.invert(q, None); s.normal(w[0], w[1]) };
+            surfs[0].1 ^ (dot(n(old), n(&surf)) < 0.0)
+        };
+        let k0 = (b - a) / (t1 - t0);
+        let at = |u: f64| PCurve::Line { o: [u, a - k0 * t0], d: [0.0, k0] };
+        let (fore, back) = (lines.iter().map(|l| (l[0], true)).collect::<Vec<_>>(), lines.iter().rev().map(|l| (l[1], false)).collect::<Vec<_>>());
+        // As the blend faces of single pieces: the first face is to the left of the run.
+        let mut wire = fore;
+        wire.push((seam, true));
+        wire.extend(back);
+        wire.push((seam, false));
+        let pcs = if rev {
+            (nf, at(TAU), Some(at(0.0)))
+        } else {
+            wire = wire.into_iter().rev().map(|(e, fw)| (e, !fw)).collect();
+            (nf, at(0.0), Some(at(TAU)))
+        };
+        self.g.edges[seam].pcs = vec![pcs];
+        self.g.faces.push(GFace { surf, rev, wires: vec![wire], tol: self.tol, tag: 0 });
+        let sh = self.g.shells.iter().position(|x| x.contains(&run[0].f[0])).ok_or("blend: a face without a shell")?;
         self.g.shells[sh].push(nf);
         Ok(Some(nf))
     }

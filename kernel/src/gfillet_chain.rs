@@ -22,6 +22,7 @@ use crate::geom::*;
 use std::f64::consts::{PI, TAU};
 use tight::{Crease, Fit};
 
+mod about;
 mod body;
 mod free;
 mod meet;
@@ -278,7 +279,13 @@ impl Seg {
     /// (away from the surface's seams).
     fn surface(&self) -> R<(Surface, bool, P2)> {
         if let Some(w) = &self.sweep {
-            return Ok((w.surf.clone(), w.rev, [0.5 * (w.t[0] + w.t[1]), 0.5]));
+            let tm = 0.5 * (w.t[0] + w.t[1]);
+            let mid = match (&w.surf, self.tip) {
+                (Surface::Nurbs(_), _) | (_, Some(_)) => [tm, 0.5],
+                // Of closed forms by the point between the contacts.
+                (s, None) => s.invert(mul(add(w.lines[0].at(tm), w.lines[1].at(tm)), 0.5), None),
+            };
+            return Ok((w.surf.clone(), w.rev, mid));
         }
         let mid = self.on_blend(0.5);
         match (&self.path, self.fillet) {
@@ -1979,7 +1986,9 @@ impl Ctx {
         self.clear_corner(run, &old, &live)?;
         if closed && overs.is_empty() && fits.iter().all(|f| *f == Fit::Free) {
             let joints: Vec<usize> = caps.iter().map(|c| c[1].as_ref().unwrap().cuts[0].0).collect();
-            if let Some(f) = self.whole_circle(run, &surfs, &lines, &joints)? {
+            let one = self.whole_circle(run, &surfs, &lines, &joints)?;
+            let one = if one.is_none() { self.whole_ring(run, &surfs, &lines, &joints)? } else { one };
+            if let Some(f) = one {
                 self.made.push(f);
                 return Ok(());
             }
@@ -2022,7 +2031,7 @@ impl Ctx {
                 let pc = match surf {
                     Surface::Plane(_) => PCurve::Line { o: [0.0; 2], d: [0.0; 2] },
                     // Contact lines and surface share their parameter.
-                    _ if s.sweep.is_some() && s.tip.is_none() && l.contains(&e) => {
+                    Surface::Nurbs(_) if s.sweep.is_some() && s.tip.is_none() && l.contains(&e) => {
                         let i = usize::from(e != l[0]);
                         PCurve::Line { o: [0.0, i as f64], d: [if dir[i] { 1.0 } else { -1.0 }, 0.0] }
                     }

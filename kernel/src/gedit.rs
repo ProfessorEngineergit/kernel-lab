@@ -1661,6 +1661,93 @@ fn close(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<
     })
 }
 
+/// The half plane of the seam that ends at a closed run, and the corner there.
+fn seam_at(g: &GBrep, ef: &[Vec<(usize, bool)>], r: &Run) -> Option<((P3, P3), P3)> {
+    let v = r.from;
+    let on = g.edges.iter().enumerate().any(|(e, ed)| (ed.v0 == v || ed.v1 == v) && ef[e].len() == 2 && ef[e][0].0 == ef[e][1].0 && ef[e][0].0 == r.face);
+    on.then(|| meridian(&g.faces[r.face].surf, g.verts[v].p)).flatten().map(|m| (m, g.verts[v].p))
+}
+
+/// Closes a gap between two closed runs whose faces have their seams at different places: the new
+/// closed edge is divided where each of them ends. None where one corner does for both.
+fn join_twice(g: &GBrep, patch: &[usize], [ra, rb]: [&Run; 2], seams: [((P3, P3), P3); 2], sz: &Size) -> R<Option<(GBrep, Vec<usize>)>> {
+    if crate::budget::env_on!("BZK_NO_JOIN_TWICE") {
+        return Ok(None);
+    }
+    let [a, b] = seams.map(|(m, p)| common(g, &[ra.face, rb.face], p, Some(m), sz));
+    let (qa, qb) = (a?, b?);
+    if dist(qa, qb) < 1e-4 * sz.scale {
+        return Ok(None);
+    }
+    let (e, fw) = ra.edges[0];
+    let old = &g.edges[e];
+    let Some(c) = old.curve.as_ref() else { return Ok(None) };
+    // The first face's run lies on one circle, and so does its image on the face.
+    let line = old.pcs.iter().find(|x| x.0 == ra.face).is_none_or(|x| matches!(x.1, PCurve::Line { .. }));
+    let Some(turn) = c.period().filter(|_| line) else { return Ok(None) };
+    let start = if fw { old.t0 } else { old.t1 };
+    let ahead = if fw { 1.0 } else { -1.0 } * (old.t1 - old.t0).signum();
+    let on = ((c.project(qb, None) - start) * ahead).rem_euclid(turn);
+    let mid = start + ahead * on;
+    let end = start + ahead * turn;
+    let mut h = g.clone();
+    let mut set: Vec<(usize, P3)> = Vec::new();
+    let v = [(qa, ra.from), (qb, rb.from)].map(|(q, was)| {
+        let v = h.verts.len();
+        h.verts.push(GVert { p: q, tol: sz.tol });
+        pull(&mut h, &[was], v);
+        set.push((v, q));
+        v
+    });
+    // Parameters on the second face: at the ends of its run, and near any other point of it.
+    let of = |&(e, _): &(usize, bool), t: f64| g.edges[e].pcs.iter().find(|x| x.0 == rb.face).map(|x| x.1.at(t));
+    let ends = |u: &(usize, bool)| { let d = &g.edges[u.0]; if u.1 { (d.t0, d.t1) } else { (d.t1, d.t0) } };
+    let (first, last) = (rb.edges[0], *rb.edges.last().unwrap());
+    let at_b = [of(&first, ends(&first).0), of(&last, ends(&last).1)];
+    let near = |q: P3| {
+        let mut best = (f64::INFINITY, None);
+        for u in &rb.edges {
+            let d = &g.edges[u.0];
+            let Some(c) = &d.curve else { continue };
+            for k in 0..=32 {
+                let t = d.t0 + (d.t1 - d.t0) * k as f64 / 32.0;
+                let l = dist(c.at(t), q);
+                if l < best.0 {
+                    best = (l, of(u, t));
+                }
+            }
+        }
+        best.1
+    };
+    let fwb = !(fw ^ g.faces[ra.face].rev) ^ g.faces[rb.face].rev;
+    // From the first seam to the second, and on to the first again, as the first face's wire goes.
+    let id = h.edges.len();
+    for (k, (from, to)) in [(start, mid), (mid, end)].into_iter().enumerate() {
+        let mut ed = old.clone();
+        let (vs, ve) = (v[k], v[1 - k]);
+        (ed.v0, ed.v1, ed.t0, ed.t1) = if fw { (vs, ve, from, to) } else { (ve, vs, to, from) };
+        ed.pcs.retain(|x| x.0 == ra.face);
+        // The second face's wire begins at the second seam: with the second piece where it goes the same way.
+        let begins = if fwb == fw { k == 1 } else { k == 0 };
+        let guess = if ed.v0 == v[1] { at_b[usize::from(!begins)] } else { near(qa) };
+        if let Some(uv) = guess {
+            let ub = g.faces[rb.face].surf.invert(h.verts[ed.v0].p, Some(uv));
+            ed.pcs.push((rb.face, PCurve::Line { o: ub, d: [0.0; 2] }, None));
+        }
+        h.edges.push(ed);
+    }
+    let order = if fwb == fw { [id + 1, id] } else { [id, id + 1] };
+    for (r, new) in [(ra, [(id, fw), (id + 1, fw)]), (rb, order.map(|e| (e, fwb)))] {
+        let w = &mut h.faces[r.face].wires[r.wire];
+        let k = w.iter().position(|u| *u == r.edges[0]).unwrap();
+        // The run may go over the wire's end.
+        w.rotate_left(k);
+        w.retain(|u| !r.edges.contains(u));
+        w.splice(0..0, new);
+    }
+    finish(g, h, patch, &set, &[id, id + 1], sz).map(Some)
+}
+
 /// Closes a gap between two flat faces that meet in the line between its two corners (a slot open
 /// at one end, between the top and the front).
 fn corner_to_corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<usize>)> {
@@ -2027,12 +2114,13 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
     let mut beside: Vec<&Run> = Vec::new();
     let (from, to) = if rs.len() == 2 {
         // A closed edge starts where a seam runs into it.
-        let seam = [ra, rb].into_iter().find_map(|r| {
-            let s = &g.faces[r.face];
-            let v = r.from;
-            let on = g.edges.iter().enumerate().any(|(e, ed)| (ed.v0 == v || ed.v1 == v) && ef[e].len() == 2 && ef[e][0].0 == ef[e][1].0 && ef[e][0].0 == r.face);
-            on.then(|| meridian(&s.surf, g.verts[v].p)).flatten().map(|m| (m, g.verts[v].p))
-        });
+        let seams = [ra, rb].map(|r| seam_at(g, ef, r));
+        if let [Some(a), Some(b)] = seams {
+            if let Some(two) = join_twice(g, patch, [ra, rb], [a, b], sz)? {
+                return Ok(two);
+            }
+        }
+        let seam = seams.into_iter().flatten().next();
         let ((o, n), p) = match seam {
             Some(x) => x,
             None => {
@@ -2058,6 +2146,11 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
             let ends = if k == 0 { [ra.from, rb.from, rb.to] } else { [ra.to, rb.from, rb.to] };
             match common(g, &[ra.face, rb.face, r.face], middle(g, r), None, sz) {
                 Ok(q) => {
+                    if let Some((over, stays)) = one_stays(g, ef, patch, [ra, rb], r, q, sz) {
+                        at[k] = new_corner(&mut h, q, &[over]);
+                        mitres.push((k, stays));
+                        continue;
+                    }
                     at[k] = new_corner(&mut h, q, &[r.from, r.to]);
                     h.faces[r.face].wires[r.wire].retain(|u| !r.edges.contains(u));
                 }
@@ -2349,6 +2442,28 @@ fn mitre(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], pair: [&Run; 2],
         found = Some((q, over, on));
     }
     found
+}
+
+/// Which of a run's two corners stays because an edge that ends there does not lead to the new corner q:
+/// the run's face then has an edge with the face it lies on (two grooves that met in a mitre, one of
+/// them filled: the other goes on through its wall). Returns the corner that moves and that face.
+fn one_stays(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], pair: [&Run; 2], r: &Run, q: P3, sz: &Size) -> Option<(usize, usize)> {
+    if r.edges.len() != 1 || crate::budget::env_on!("BZK_NO_ONE_STAYS") {
+        return None;
+    }
+    let stuck = |v: usize| {
+        g.edges.iter().enumerate().any(|(e, ed)| {
+            (ed.v0 == v || ed.v1 == v) && !ef[e].is_empty() && ef[e].iter().all(|u| !patch.contains(&u.0))
+                && ef[e].iter().any(|u| sdist(&g.faces[u.0].surf, q).is_none_or(|d| d.abs() > 1e-6 * sz.scale))
+        })
+    };
+    let (v, over) = match (stuck(r.from), stuck(r.to)) {
+        (true, false) => (r.from, r.to),
+        (false, true) => (r.to, r.from),
+        _ => return None,
+    };
+    let on = (0..2).find(|&k| [pair[k].from, pair[k].to].contains(&v))?;
+    Some((over, on))
 }
 
 /// Drops the patch, solves the edges at the new corners and checks the result.
