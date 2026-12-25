@@ -26,6 +26,8 @@ pub(crate) struct Sweep {
     pub lt: [[f64; 2]; 2],
     /// Where the blend ends at a wall: the curve there, from the first contact to the second.
     pub cut: [Option<(Curve, f64, f64)>; 2],
+    /// The end's further curves, where it leads over several walls.
+    pub also: [Vec<(Curve, f64, f64)>; 2],
     pub surf: Surface,
     pub rev: bool,
     /// Contacts at the start and the end; the ball's centre there.
@@ -276,7 +278,7 @@ impl Host {
         let rev = dot(surf.normal(tm, 0.5), sub(surf.at(tm, 0.5), c(tm))) < 0.0;
         let lines = if self.plane == 0 { on } else { let [x, y] = on; [y, x] };
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
-        Ok(Sweep { ends, lines, t, lt, cut, surf, rev, mid: own.map(|t| Some(c(t))), off: 0.0 })
+        Ok(Sweep { ends, lines, t, lt, cut, also: Default::default(), surf, rev, mid: own.map(|t| Some(c(t))), off: 0.0 })
     }
 
     /// The two chamfer points at a point p of the guide with tangent d (unit): the plane's, then the
@@ -346,7 +348,7 @@ impl Host {
         let tm = 0.5 * (t[0] + t[1]);
         let rev = dot(surf.normal(tm, 0.5), sub(guide(tm).0, surf.at(tm, 0.5))) < 0.0;
         let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
-        Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], surf, rev, mid: [None; 2], off: 0.0 })
+        Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], also: Default::default(), surf, rev, mid: [None; 2], off: 0.0 })
     }
 
     /// The edge from pa to pb as an ellipse by the angle: point and derivative; the angles.
@@ -437,7 +439,7 @@ pub(crate) fn roll(at: &dyn Fn(f64) -> [P3; 3], rim: Curve, side: usize, t: [f64
     let other = Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)));
     let lines = if side == 0 { [rim, other] } else { [other, rim] };
     let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
-    Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], surf, rev, mid: t.map(|t| Some(at(t)[1])), off: 0.0 })
+    Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], also: Default::default(), surf, rev, mid: t.map(|t| Some(at(t)[1])), off: 0.0 })
 }
 
 /// A curve through the points f(x), x in [0, 1].

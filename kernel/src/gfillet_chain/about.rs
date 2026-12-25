@@ -81,5 +81,5 @@ pub(super) fn sweep(hosts: &[Surface; 2], ax: &Ax, t: [f64; 2], lt: [[f64; 2]; 2
     let lt = lt.map(|l| l.map(|x| x - t[0]));
     let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
     let mid = [at(t[0])?, at(t[1])?].map(|a| a.ball.map(|b| b.0));
-    Some(Sweep { lines, t: [0.0, t[1] - t[0]], lt, cut: [None, None], surf, rev, ends, mid, off: 0.0 })
+    Some(Sweep { lines, t: [0.0, t[1] - t[0]], lt, cut: [None, None], also: Default::default(), surf, rev, ends, mid, off: 0.0 })
 }
