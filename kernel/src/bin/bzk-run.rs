@@ -984,6 +984,14 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
                 r => r,
             }
         }
+        "thicken" => {
+            // From one distance to another along the outward normals of the picked faces.
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("thicken".into()))?;
+            let (from, to) = (t.num()?, t.num()?);
+            let picks: Vec<P3> = (0..t.int()?).map(|_| t.p3()).collect::<Result<_, _>>()?;
+            let faces = bzk::gshell::pick_faces(&g, &picks).map_err(Fail::Unsupported)?;
+            bzk::gsheet::thicken(&g, &faces, from, to).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "sphere" => {
             let (c, r) = (t.p3()?, t.num()?);
             Ok(Shape::Lathe(Lathe::sphere(c, r, [0.0, 0.0, 1.0])))
