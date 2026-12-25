@@ -73,7 +73,7 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
                 least = least.min(len(cross(n[0], n[1])));
             }
             if least <= 0.02 {
-                say(|| format!("edge {e} off {:e}: its faces {fa} {fb} meet at {least:e}: {:?} {:?}", ed.tol, g.faces[*fa].surf, g.faces[*fb].surf));
+                say(|| format!("edge {e} off {:e}: its faces {fa} {fb} meet at {least:e}: {:?} {:?}", ed.tol, std::mem::discriminant(&g.faces[*fa].surf), std::mem::discriminant(&g.faces[*fb].surf)));
             }
             least > 0.02
         })
@@ -104,6 +104,7 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
         }
     }
     let mut moved = vec![false; g.verts.len()];
+    let mut rest = vec![0.0f64; g.verts.len()];
     for v in 0..g.verts.len() {
         if by[v] == 0.0 {
             continue;
@@ -128,8 +129,9 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
         let left = sites.iter().map(|(s, h)| dist(p, s.at(h[0], h[1]))).fold(0.0, f64::max);
         let far = dist(p, g.verts[v].p);
         say(|| format!("corner {v} moves {far:e} of {:e}, faces left {left:e}", by[v]));
-        if far <= 3.0 * by[v] + CLEAN && left <= CLOSE {
-            r.verts[v] = GVert { p, tol: CLOSE.max(left) };
+        if far <= 3.0 * by[v] + CLEAN && left <= CLEAN {
+            r.verts[v] = GVert { p, tol: CLOSE.max(1.01 * left) };
+            rest[v] = left;
             moved[v] = true;
         }
     }
@@ -171,11 +173,11 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
         let h = [start(e, of[e][0]), start(e, of[e][1])];
         let reach = 3.0 * ed.tol.max(by[ed.v0]).max(by[ed.v1]) + CLEAN;
         let new = crate::gxsect::closed_form(s[0], s[1], c, [ed.t0, ed.t1], [p0, p1], reach)
-            .map_or_else(|| common_curve(c, ed.t0, ed.t1, s, [&h[0], &h[1]], p0, p1, [0.0; 2], reach, ed.tol), Ok);
+            .map_or_else(|| common_curve(c, ed.t0, ed.t1, s, [&h[0], &h[1]], p0, p1, [rest[ed.v0], rest[ed.v1]], reach, ed.tol), Ok);
         match new {
             Ok((c, t0, t1)) => {
                 let x = &mut r.edges[e];
-                (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, CLOSE);
+                (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, CLOSE.max(1.01 * rest[ed.v0].max(rest[ed.v1])));
                 better += 1;
             }
             Err(w) => {

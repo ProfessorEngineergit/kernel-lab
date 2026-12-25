@@ -3775,6 +3775,17 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         let crosses = crosses && {
             let fine: Vec<Vec<P2>> = grp.iter().map(|&wi| wires[wi].iter().flat_map(|&u| (0..256).map(move |k| (u, k as f64 / 256.0))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect()).collect();
             let xs = poly_crossings(&fine.iter().collect::<Vec<_>>(), false);
+            // Where boundaries touch in a vertex at next to no angle they part beyond its tolerance: it has to cover that.
+            for x in xs.iter().filter(|_| !crate::budget::env_on!("BZK_NO_PINCH_GROW")) {
+                let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
+                let v = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| uses[u].v1).filter(|&v| out.verts[v].tol >= PINCH_TOL).min_by(|&a, &b| dist(p, out.verts[a].p).total_cmp(&dist(p, out.verts[b].p)));
+                if let Some(v) = v {
+                    let d = dist(p, out.verts[v].p);
+                    if d <= 10.0 * PINCH_TOL {
+                        out.verts[v].tol = out.verts[v].tol.max(1.5 * d);
+                    }
+                }
+            }
             xs.is_empty() || xs.into_iter().any(|x| {
                 let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
                 !grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol)
