@@ -1125,6 +1125,8 @@ struct FDom<'a> {
     fine: std::cell::OnceCell<Option<Box<FDom<'a>>>>,
     /// A still finer domain with its margin, for points the fine one leaves undecided.
     tight: std::cell::OnceCell<Option<(Box<FDom<'a>>, f64)>>,
+    /// As tight, a tenth as far from the boundary.
+    tightest: std::cell::OnceCell<Option<(Box<FDom<'a>>, f64)>>,
     /// Measured deviation of the parameter polygon from the 3D boundary (0 if not measured).
     dev: f64,
     polys: Vec<Vec<P2>>,
@@ -1293,7 +1295,7 @@ fn face_dom_m<'a>(g: &'a GBrep, f: usize, defl: f64, fine: Option<f64>, measure:
             k = e;
         }
     }
-    Some(FDom { cover: Default::default(), src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), tight: std::cell::OnceCell::new(), dev, polys, pts, period, pbox, ubox })
+    Some(FDom { cover: Default::default(), src: fine.map(|x| (g, f, x)), band: 4.0 * defl, fine: std::cell::OnceCell::new(), tight: std::cell::OnceCell::new(), tightest: std::cell::OnceCell::new(), dev, polys, pts, period, pbox, ubox })
 }
 
 impl<'a> FDom<'a> {
@@ -1333,8 +1335,21 @@ impl<'a> FDom<'a> {
     /// times the measured deviation of its parameter curves; on a boundary sampled to a tenth
     /// of that margin. None where that cannot be built or the point is within the margin.
     fn classify_tight(&self, s: &Surface, p: P3, scale: f64) -> Option<(bool, P2)> {
-        let (g, f, _) = self.src?;
-        let t = self.tight.get_or_init(|| {
+        let (d, m) = self.tight_at(&self.tight, 1e-6 * scale).as_ref()?;
+        let cv = self.cover(s);
+        d.classify_here(s, p, *m, cv).or_else(|| if edge_side_on() { self.classify_edge(s, p, scale).map(|i| (i, d.classify_here(s, p, 0.0, cv).map_or_else(|| s.invert(p, None), |x| x.1))) } else { None })
+    }
+
+    /// As classify_tight, closer still.
+    fn classify_tightest(&self, s: &Surface, p: P3, scale: f64) -> Option<(bool, P2)> {
+        let (d, m) = self.tight_at(&self.tightest, 1e-7 * scale).as_ref()?;
+        d.classify_here(s, p, *m, self.cover(s))
+    }
+
+    /// The boundary sampled for a margin of at least `least`, and that margin.
+    fn tight_at<'c>(&self, cell: &'c std::cell::OnceCell<Option<(Box<FDom<'a>>, f64)>>, least: f64) -> &'c Option<(Box<FDom<'a>>, f64)> {
+        cell.get_or_init(|| {
+            let (g, f, _) = self.src?;
             let face = &g.faces[f];
             let mut mt: f64 = 0.0;
             for w in &face.wires {
@@ -1343,14 +1358,11 @@ impl<'a> FDom<'a> {
                     mt = mt.max(ed.tol).max(g.verts[ed.v0].tol).max(g.verts[ed.v1].tol);
                 }
             }
-            let m0 = (1e-6 * scale).max(2.0 * mt);
+            let m0 = least.max(2.0 * mt);
             let d = face_dom_m(g, f, 0.1 * m0, None, true)?;
             let m = m0.max(3.0 * d.dev);
             Some((Box::new(d), m))
-        });
-        let (d, m) = t.as_ref()?;
-        let cv = self.cover(s);
-        d.classify_here(s, p, *m, cv).or_else(|| if edge_side_on() { self.classify_edge(s, p, scale).map(|i| (i, d.classify_here(s, p, 0.0, cv).map_or_else(|| s.invert(p, None), |x| x.1))) } else { None })
+        })
     }
 
     /// Whether a point p of the surface next to the face's boundary lies in the face: by the side
@@ -7027,7 +7039,8 @@ impl<'a> FaceDomain<'a> {
     /// Whether p, on the face's surface, lies in the face, and its parameters in the range of the
     /// boundary's. None too close to the boundary to tell.
     pub(crate) fn holds(&self, p: P3) -> Option<(bool, P2)> {
-        self.d.classify(self.s, p, 1e-5 * self.scale).or_else(|| self.d.classify_tight(self.s, p, self.scale))
+        let near = || if crate::budget::env_on!("BZK_NO_TIGHTEST") { None } else { self.d.classify_tightest(self.s, p, self.scale) };
+        self.d.classify(self.s, p, 1e-5 * self.scale).or_else(|| self.d.classify_tight(self.s, p, self.scale)).or_else(near)
     }
 }
 

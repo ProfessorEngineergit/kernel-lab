@@ -12,13 +12,21 @@
 //!    face of it: next to the other solid's boundary by the angles there, elsewhere by a ray. The
 //!    operation keeps or drops the side, and the kept sides chain into faces.
 //!
-//! Places are the same within `eps`. Between that and `GREY` times it nothing is decided: refused.
+//! Places are the same within `eps`. Between that and `grey()` times it nothing is decided: refused.
 
 use super::*;
 use crate::gxsect::{box_of_edge, box_of_face, surfaces_meet, FaceDomain, Meet, RayClass};
 use std::f64::consts::TAU;
 
-const GREY: f64 = 30.0;
+const WIDE: f64 = 30.0;
+
+thread_local! {
+    static GREY: std::cell::Cell<f64> = const { std::cell::Cell::new(WIDE) };
+}
+
+fn grey() -> f64 {
+    GREY.with(|x| x.get())
+}
 
 /// Places along a part, the middle first.
 const PLACES: [f64; 6] = [0.5, 0.37, 0.71, 0.19, 0.86, 0.6];
@@ -206,7 +214,7 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     }
     let w = t1 - t0;
     // The distance changes no faster than the way along the curve.
-    if stays_off(&f, t0, t1, speed_of(c), GREY * eps, 4) {
+    if stays_off(&f, t0, t1, speed_of(c), grey() * eps, 4) {
         return Ok(Hits::At(Vec::new()));
     }
     const ODD: [f64; 9] = [0.0, 0.11, 0.23, 0.37, 0.5, 0.61, 0.78, 0.89, 1.0];
@@ -217,7 +225,8 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     if m <= eps {
         return Ok(Hits::All);
     }
-    if m <= GREY * eps {
+    if m <= grey() * eps {
+        note(|| format!("an edge {m:e} from {s:?} from {:?} to {:?} (eps {eps:e})", c.at(t0), c.at(t1)));
         return Err("overlay: an edge nearly on a surface".into());
     }
     let n = match c {
@@ -402,7 +411,7 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
         }
         return Ok(vec![(t, s)]);
     }
-    if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), GREY * eps, 4) {
+    if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), grey() * eps, 4) {
         return Ok(Vec::new());
     }
     if let Some(ps) = flat_crossings(a, b, eps) {
@@ -454,7 +463,7 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
             if !out.iter().any(|o| dist(a.at(o.0), a.at(t)) <= 2.0 * eps) {
                 out.push((t, s));
             }
-        } else if g <= GREY * eps {
+        } else if g <= grey() * eps {
             return Err("overlay: two edges nearly meet".into());
         }
     }
@@ -490,7 +499,7 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
     if d <= 4.0 * eps {
         return Ok(true);
     }
-    if d <= GREY * eps {
+    if d <= grey() * eps {
         return Err("overlay: two faces nearly on one surface".into());
     }
     Ok(false)
@@ -569,7 +578,7 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, eps: f64) -> bool {
                 continue;
             }
             let d = off(sf.at(u0 + (u1 - u0) * i as f64 / m as f64, v0 + (v1 - v0) * j as f64 / mv as f64));
-            if d.abs() < GREY * eps || d * way < 0.0 {
+            if d.abs() < grey() * eps || d * way < 0.0 {
                 note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
                 return false;
             }
@@ -677,7 +686,7 @@ impl<'a> Overlay<'a> {
     }
 
     fn cell(&self, p: P3) -> [i64; 3] {
-        p.map(|x| (x / (4.0 * GREY * self.eps)).floor() as i64)
+        p.map(|x| (x / (4.0 * grey() * self.eps)).floor() as i64)
     }
 
     fn put(&mut self, p: P3, tol: f64) -> usize {
@@ -713,7 +722,7 @@ impl<'a> Overlay<'a> {
         if best.0 <= 3.0 * self.eps {
             return Ok(Some(best.1));
         }
-        if best.0 <= GREY * self.eps {
+        if best.0 <= grey() * self.eps {
             note(|| format!("near miss {:e} (eps {:e}) at {p:?}", best.0, self.eps));
             return Err("overlay: two corners nearly in one place".into());
         }
@@ -806,7 +815,7 @@ impl<'a> Overlay<'a> {
 
     /// Corners of each solid on the edges and faces of the other.
     fn corners(&mut self) -> R<()> {
-        let reach = GREY * self.eps;
+        let reach = grey() * self.eps;
         for s in 0..2 {
             let o = 1 - s;
             for v in 0..self.g[s].verts.len() {
@@ -846,6 +855,7 @@ impl<'a> Overlay<'a> {
                     }
                     if self.holds(o, f, p)?.is_some() {
                         if d > self.eps {
+                            note(|| format!("corner {v} of solid {s} {d:e} from face {f} at {p:?} (eps {:e}, reach {reach:e})", self.eps));
                             return Err("overlay: a corner nearly on a face".into());
                         }
                         self.inner[o][f].push(id);
@@ -972,7 +982,7 @@ impl<'a> Overlay<'a> {
                 let ed = &self.g[s].edges[e];
                 let (Some(be), Some(c)) = (self.ebox[s][e], &ed.curve) else { continue };
                 for f in 0..self.g[o].faces.len() {
-                    if !meets(&be, &self.fbox[o][f], GREY * eps) {
+                    if !meets(&be, &self.fbox[o][f], grey() * eps) {
                         continue;
                     }
                     let surf = &self.shape(o, f).clone();
@@ -995,7 +1005,7 @@ impl<'a> Overlay<'a> {
                             let bend = [t - h, t + h].iter().filter(|x| **x >= ed.t0 && **x <= ed.t1).map(|&x| off_surface(surf, c.at(x)).unwrap().abs()).fold(0.0, f64::max) / dist(c.at(t), c.at(t + h)).powi(2);
                             (3.0 * (eps / bend.max(1e-300)).sqrt()).min(1e-2 * self.scale)
                         } else {
-                            GREY * eps
+                            grey() * eps
                         };
                         if let Some(&(_, v)) = self.cuts[s][e].iter().find(|x| dist(self.v[x.1].p, p) <= reach && self.v[x.1].both && off_surface(surf, self.v[x.1].p).unwrap().abs() <= 3.0 * eps && (touch || dist(self.v[x.1].p, p) <= 3.0 * eps)) {
                             // Known from another face; on this one too where the solid touches itself.
@@ -1009,7 +1019,7 @@ impl<'a> Overlay<'a> {
                             if self.edges_meet(s, e, e2)? {
                                 continue;
                             }
-                            if d <= GREY * eps {
+                            if d <= grey() * eps {
                                 return Err("overlay: an edge passes close to another".into());
                             }
                         }
@@ -1033,7 +1043,7 @@ impl<'a> Overlay<'a> {
         let (x, y) = (&self.g[s].edges[e], &self.g[o].edges[e2]);
         let (Some(a), Some(b)) = (&x.curve, &y.curve) else { return Ok(false) };
         let (Some(ba), Some(bb)) = (&self.ebox[s][e], &self.ebox[o][e2]) else { return Ok(false) };
-        if !meets(ba, bb, GREY * self.eps) {
+        if !meets(ba, bb, grey() * self.eps) {
             return Ok(false);
         }
         let hits = curves_meet(a, (x.t0, x.t1), b, (y.t0, y.t1), self.eps)?;
@@ -1074,12 +1084,12 @@ impl<'a> Overlay<'a> {
         let Some(d) = &self.g[s].edges[pc.e].curve else { return Ok(false) };
         let gap = |x: f64| near_curve(d, pc.t0, pc.t1, c.at(t0 + (t1 - t0) * x)).0;
         let m = gap(0.5);
-        if m > GREY * self.eps {
+        if m > grey() * self.eps {
             return Ok(false);
         }
         let w = gap(0.2).max(gap(0.83));
         // Only touching halfway.
-        if w > GREY * self.eps && !crate::budget::env_on!("BZK_NO_HALFWAY") {
+        if w > grey() * self.eps && !crate::budget::env_on!("BZK_NO_HALFWAY") {
             return Ok(false);
         }
         if m.max(w) > 2.0 * self.eps {
@@ -1746,8 +1756,23 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bo
     match r {
         Err(e) if COARSER.iter().any(|x| e.contains(x)) && !crate::budget::env_on!("BZK_NO_COARSER") => {
             note(|| format!("{e}: once more, coarser"));
-            attempt(a, b, ops, scale, free, GREY).map_err(|x| {
-                note(|| format!("coarser: {x}"));
+            let x = match attempt(a, b, ops, scale, free, WIDE) {
+                Err(x) => x,
+                r => return r,
+            };
+            note(|| format!("coarser: {x}"));
+            if x.contains("time budget") {
+                return Err(x);
+            }
+            // Not in one place that way either: apart then, if by some times what the solids are known to.
+            if crate::budget::env_on!("BZK_NO_NARROW_GREY") {
+                return Err(e);
+            }
+            GREY.with(|g| g.set(NARROW));
+            let r = attempt(a, b, ops, scale, free, 1.0);
+            GREY.with(|g| g.set(WIDE));
+            r.map_err(|x| {
+                note(|| format!("narrower: {x}"));
                 if x.contains("time budget") { x } else { e }
             })
         }
@@ -1755,6 +1780,7 @@ pub(super) fn boolean(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bo
     }
 }
 
+const NARROW: f64 = 4.0;
 const COARSER: [&str; 6] = ["nearly along each other", "passes close", "nearly on", "nearly in one place", "nearly meet", "not precise enough"];
 
 fn attempt(a: &GBrep, b: &GBrep, ops: &[BoolOp], scale: f64, free: bool, coarser: f64) -> R<Vec<BooleanResult>> {
@@ -2060,7 +2086,8 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
         if let Some(c) = c {
             for (v, t) in [(v[0], t0), (v[1], t1)] {
                 let d = dist(out.verts[v].p, c.at(t));
-                if d > GREY * o.eps {
+                if d > grey() * o.eps {
+                    note(|| format!("edge {} of {na} + {nb} + {} misses {:?} by {d:e}, eps {:e}, by {:?}", k.id, secs.len(), out.verts[v].p, o.eps, kept.iter().filter(|x| x.id == k.id).map(|x| (x.s, x.f)).collect::<Vec<_>>()));
                     return Err("overlay: an edge misses its vertex".into());
                 }
                 out.verts[v].tol = out.verts[v].tol.max(1.01 * d).max(tol);
