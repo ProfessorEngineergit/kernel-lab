@@ -104,8 +104,8 @@ fn on_through(g: &GBrep, ef: &[Vec<(usize, bool)>], f: usize, n: P3, others: &[(
     if inner.is_empty() || others.iter().any(|x| beside(x.0) && x.1.iter().any(|m| dot(m.1, n).abs() > 1e-9)) {
         return Err("face edit: walls that do not go on straight".into());
     }
-    let (lo, hi) = crate::gprim::bbox(g);
-    let long = 1.1 * dist(lo, hi);
+    let all = crate::gextent::bounds(g);
+    let long = 1.1 * dist(all.lo, all.hi);
     let tool = crate::gcreate::extrude_face(g, f, -long)?;
     // It leaves the solid once and for all.
     let core = boolean(g, &tool, BoolOp::Common)?;

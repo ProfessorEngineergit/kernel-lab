@@ -29,13 +29,12 @@ fn op(a: &Traced, b: &Traced, kind: BoolOp) -> R<Traced> {
     Ok(Traced { g, from })
 }
 
-/// A solid less several tools: at once if they allow it, else one by one.
-fn cut(a: &Traced, tools: &[&Traced]) -> R<Traced> {
+/// A solid less several tools: at once if they lie apart and allow it, else one by one.
+fn cut(a: &Traced, tools: &[&Traced], boxes: &[&Extent]) -> R<Traced> {
     if let [t] = tools {
         return op(a, t, BoolOp::Cut);
     }
-    let all = Traced { g: bzk::gprim::merge_all(tools.iter().map(|t| &t.g)), from: tools.iter().flat_map(|t| t.from.iter().cloned()).collect() };
-    op(a, &all, BoolOp::Cut).or_else(|_| {
+    let one_by_one = || {
         let mut r = Traced { g: a.g.clone(), from: a.from.clone() };
         for t in tools {
             if r.g.faces.is_empty() {
@@ -44,7 +43,13 @@ fn cut(a: &Traced, tools: &[&Traced]) -> R<Traced> {
             r = op(&r, t, BoolOp::Cut)?;
         }
         Ok(r)
-    })
+    };
+    // Tools that overlap are no one solid.
+    if (0..boxes.len()).any(|i| boxes[..i].iter().any(|b| !(b.gap(boxes[i]) > 0.0))) {
+        return one_by_one();
+    }
+    let all = Traced { g: bzk::gprim::merge_all(tools.iter().map(|t| &t.g)), from: tools.iter().flat_map(|t| t.from.iter().cloned()).collect() };
+    op(a, &all, BoolOp::Cut).or_else(|_| one_by_one())
 }
 
 /// The result may be empty: whether that is right is for the caller to say.
@@ -80,8 +85,9 @@ pub fn combine(a: &GBrep, b: &GBrep, kind: BoolOp, merge: bool) -> R<Traced> {
         BoolOp::Cut => {
             let mut out = Vec::new();
             for x in xs {
-                let near: Vec<&Traced> = ys.iter().filter(|y| y.b.gap(&x.b) <= NEAR).map(|y| &y.t).collect();
-                out.push(if near.is_empty() { x.t } else { cut(&x.t, &near)? });
+                let near: Vec<&Part> = ys.iter().filter(|y| y.b.gap(&x.b) <= NEAR).collect();
+                let (tools, boxes): (Vec<_>, Vec<_>) = near.iter().map(|y| (&y.t, &y.b)).unzip();
+                out.push(if near.is_empty() { x.t } else { cut(&x.t, &tools, &boxes)? });
             }
             Traced::join(out)
         }

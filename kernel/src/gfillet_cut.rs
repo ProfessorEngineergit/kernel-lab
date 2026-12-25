@@ -534,7 +534,7 @@ impl Stop {
     }
     /// The part of the body in front of it.
     fn trim(&self, b: &GBrep) -> R<GBrep> {
-        let (lo, hi) = crate::gprim::bbox(b);
+        let crate::gextent::Extent { lo, hi } = crate::gextent::bounds(b);
         let m = mul(add(lo, hi), 0.5);
         let l = 1.5 * dist(lo, hi);
         let (tool, op) = match self {

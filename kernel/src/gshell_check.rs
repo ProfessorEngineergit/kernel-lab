@@ -17,6 +17,12 @@ fn root(p: &mut [usize], mut x: usize) -> usize {
 
 /// Checks the shell `out` made of the solid `g`.
 pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
+    // The hole of an opened face goes on as a tube inside, held by nothing: two solids.
+    if parts(out, g)?.len() > 1 { Err("shell: the walls fall into separate solids".into()) } else { Ok(()) }
+}
+
+/// The same, of walls that need not hang together: the faces of each part.
+pub(crate) fn parts(out: &GBrep, g: &GBrep) -> R<Vec<Vec<usize>>> {
     // Uses of each edge: (face, forward as seen from outside).
     let mut uses: Vec<Vec<(usize, bool)>> = vec![Vec::new(); out.edges.len()];
     for (fi, f) in out.faces.iter().enumerate() {
@@ -102,11 +108,11 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
             _ => return Err("shell: an edge of the result does not join two faces".into()),
         }
     }
-    let first = root(&mut parent, 0);
-    if (1..parent.len()).any(|f| root(&mut parent, f) != first) {
-        // The hole of an opened face goes on as a tube inside, held by nothing: two solids.
-        return Err("shell: the walls fall into separate solids".into());
+    let mut pieces: Vec<Vec<usize>> = vec![Vec::new(); parent.len()];
+    for f in 0..parent.len() {
+        pieces[root(&mut parent, f)].push(f);
     }
+    pieces.retain(|p| !p.is_empty());
     // Round a vertex the faces' corners join over the edges into one fan. A corner is a use and the
     // next one in its wire; each edge end at the vertex joins the two corners it bounds.
     let mut corner: Vec<usize> = Vec::new();
@@ -154,7 +160,7 @@ pub(crate) fn sound(out: &GBrep, g: &GBrep) -> R<()> {
             return Err("shell: the volume of the result is out of range".into());
         }
     }
-    Ok(())
+    Ok(pieces)
 }
 
 /// No new edge of a face touches another edge of that face but in a common corner: there two walls

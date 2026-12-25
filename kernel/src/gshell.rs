@@ -688,6 +688,9 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let plain = if free_on { crate::gshell_free::plain_revolved(g) } else { None };
     let g = plain.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
+    if let Some(Ok(s)) = crate::gshell_level::shell_by_levels(g, open, t, scale) {
+        return Ok(s);
+    }
     // Where the hollow does not keep the solid's arrangement of edges it is built from its walls
     // (gshell_hollow.rs).
     let anew = |e: String| {

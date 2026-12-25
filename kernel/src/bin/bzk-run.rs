@@ -459,8 +459,8 @@ fn cut_many_g(g: &bzk::gbrep::GBrep, tools: &[&Shape]) -> Result<Shape, Fail> {
             _ => return Err(Fail::Unsupported("cut of a general B-rep by this tool".into())),
         }
     }
-    let boxes: Vec<(P3, P3)> = gs.iter().map(bzk::gprim::bbox).collect();
-    let apart = |i: usize, j: usize| (0..3).any(|k| boxes[i].1[k] < boxes[j].0[k] || boxes[j].1[k] < boxes[i].0[k]);
+    let boxes: Vec<_> = gs.iter().map(bzk::gextent::bounds).collect();
+    let apart = |i: usize, j: usize| boxes[i].gap(&boxes[j]) > 0.0;
     let disjoint = (0..gs.len()).all(|i| (i + 1..gs.len()).all(|j| apart(i, j)));
     if disjoint && !gs.is_empty() {
         let mut tool = gs[0].clone();

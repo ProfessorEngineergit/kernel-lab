@@ -40,6 +40,7 @@ mod gshell_free;
 mod gshell_halves;
 mod gshell_hollow;
 mod gshell_joins;
+mod gshell_level;
 mod gshell_meet;
 mod gshell_profile;
 mod gshell_ribbon;

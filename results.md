@@ -6495,16 +6495,35 @@ patch at the corner is no exact envelope of the ball there. Which of the two is 
 
 ### 2026-12-26: volumes in random histories that differ from OCCT's, judged
 
-26 steps where both kernels give a valid solid with different volumes. None was found to be ours to blame:
+About 26 steps where both kernels give a valid solid with different volumes, looked at one by one:
 - Shells (4): random points against the distance to the walls (`tools/shelljudge`): ours clean but for 3 of 8000
-  points at an edge in one; OCCT's wrong in three, the same as ours in the fourth.
+  points at an edge in one. In 96.23.2 the points find nothing wrong in either, OCCT's volume was right and ours
+  not what one expects: see the next entry.
 - Moved faces (6): OCCT loses parts of the solid; where one ends exactly at nothing it agrees with ours up to
-  just before. Removals (6): OCCT returns the solid with all its faces unless it can do it.
+  just before. Removals (6): OCCT returns the solid with all its faces.
 - Blends (10; `tools/bodydiff`, new, shows where two solids differ): OCCT leaves bumps or adds material outside the
-  solid in three. In four the blend is larger than the round it goes over at a corner, where no ball fits: both are
-  smooth and valid, about 1 cubic millimetre apart at each corner. The other three are 0.0006 to 0.2 % apart; one of
-  them agrees with the solid blended first and bored then, two are left unjudged (94.3.1, 95.22.8).
+  solid in some. In four the blend is larger than the round it goes over at a corner, where no ball fits: both are
+  smooth and valid, about 1 cubic millimetre apart at each corner. Not settled: 202.36.5 (0.2 %; two holes and a
+  blend in the other order give a third volume in both kernels), 97.11.9 (0.1 %), 94.3.1, 95.22.8.
 
-Bezier's suite with this kernel: 1912 of 1912. The adapter's own tests: 129 of 130, the last one passes when run
-alone (it ran out of time beside a build).
+Bezier's suite with this kernel: 1912 of 1912. The adapter's own tests: 129 of 130; the last one took 6.4 s beside
+a build, more than its limit, and passes when run alone.
 
+### 2026-12-26: shells opened at the foot of a wall; overlapping tools
+
+- **Opened floor of a pocket, a blind bore, a step.** Such a shell was refused, or the wall went on round its foot
+  in a quarter circle below the opened face where OCCT ends it straight, in the plane of that face (3938.61
+  against 3820.18 in history 96.23.2). `gshell_level.rs`: the solid is parted in that plane, each part hollowed
+  for itself, open all over the plane, and joined again; walls that hang on the other part only may be loose until
+  then. 62 shells of this kind: 54 solved and valid (OCCT: 24 valid, 8 invalid), OCCT's volumes wherever its solid
+  is valid. Refused though OCCT solves them: 4 (a second, kept floor in the very same plane; two pockets of
+  different depth both opened). Refused by both: 4 (a boss that would float). The four sets' shells: nine volumes
+  changed to the straight end (OCCT solves none of those nine), nothing lost by it.
+  BZK_NO_SHELL_LEVEL turns it off.
+- **A wrong result, found by it:** several overlapping tools cut at once gave an invalid solid (a counterbore from
+  two cylinders). The runner told tools apart by the box round their vertices, and a cylinder's two vertices lie on
+  a line. It takes the true extent now. The app's bridge did so already; it now cuts one by one where the boxes
+  meet. Two other lengths taken from the vertex box (`gcavity.rs`, `gfillet_cut.rs`) now come from the true one.
+- Full comparison of the build before (k130, 7293 cases) with k120: 12 changed, one lost (dev2/3487, a shell). Two
+  parts of a wall's edge were not joined because the end of the first had been summed up and then compared
+  exactly. Fixed, solved again.

@@ -42,6 +42,12 @@ fn flush_bores_and_hollowed_pockets_keep_their_volumes() {
     keep(include_str!("histories/flush.txt"), 14);
 }
 
+/// Shells opened at the foot of a wall, and overlapping tools cut at once.
+#[test]
+fn shells_opened_at_the_foot_of_a_wall_keep_their_volumes() {
+    keep(include_str!("histories/levels.txt"), 27);
+}
+
 fn keep(text: &str, least: usize) {
     let cases: Vec<&str> = text.split("\n= ").skip(1).collect();
     assert!(cases.len() >= least);

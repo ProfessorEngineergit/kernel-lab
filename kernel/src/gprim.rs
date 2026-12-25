@@ -162,7 +162,8 @@ pub(crate) fn append(g: &mut GBrep, b: &GBrep, motion: Option<&Motion>) {
     g.solids.extend(b.solids.iter().map(|s| s.iter().map(|x| x + ns).collect()));
 }
 
-/// Corners of a B-rep's vertex box.
+/// Corners of a B-rep's vertex box. Round faces reach out of it (a cylinder's two vertices lie on a line):
+/// good for the size of things, not for telling solids apart. That is `gextent::bounds`.
 pub fn bbox(g: &GBrep) -> (P3, P3) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];

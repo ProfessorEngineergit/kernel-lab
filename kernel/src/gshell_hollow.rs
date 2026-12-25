@@ -1381,9 +1381,9 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
         if let Some(q) = (0..i).filter(|&k| held(k)).map(|k| places[k]).find(|q| dist(*p, *q) < 2.0 * merge) {
             if debug() {
                 eprintln!("nearly meet: {p:?} {q:?}, {:e} apart, near {:e}", dist(*p, q), h.near);
-                for x in out.iter().filter(|x| x.v.is_some_and(|v| v.contains(&i))) {
+                for x in out.iter().filter(|x| x.v.is_some_and(|v| v.contains(&i) || v.iter().any(|&k| dist(places[k], q) < 2.0 * merge))) {
                     let c = &cs[x.c];
-                    eprintln!("  {:?} {:?} {:?} {:?} .. {:?}", ws[c.w[0]].of, ws[c.w[1]].of, c.join, c.c.at(x.s.0), c.c.at(x.s.1));
+                    eprintln!("  {:?} {:?} {:?} {:?} .. {:?} curve {} {:?} places {:?} gap {:e}", ws[c.w[0]].of, ws[c.w[1]].of, c.join, c.c.at(x.s.0), c.c.at(x.s.1), x.c, x.s, x.v, x.gap);
                 }
             }
             return Err("shell: corners of the walls nearly meet".into());
@@ -1483,8 +1483,8 @@ fn join_up(cs: &[Cand], out: &mut Vec<Part>) {
         match (j, out[i].v) {
             (Some(j), Some(a)) => {
                 let b = out[j].v.unwrap();
-                let l = out[j].s.1 - out[j].s.0;
-                out[i].s.1 += l;
+                // (Round a closed curve it may start a turn on; else its end as it is: a third part is told by it.)
+                out[i].s.1 = if out[j].s.0 == out[i].s.1 { out[j].s.1 } else { out[i].s.1 + (out[j].s.1 - out[j].s.0) };
                 out[i].v = Some([a[0], b[1]]);
                 out.remove(j);
                 i -= (j < i) as usize;
@@ -1651,6 +1651,12 @@ fn elementary(ed: &GEdge, near: f64) -> Option<(Curve, f64, f64)> {
 
 /// Hollows the solid by its walls' own section (see above).
 pub(crate) fn hollow(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
+    let r = in_parts(g, open, t, scale)?;
+    if r.solids.len() > 1 { Err("shell: the walls fall into separate solids".into()) } else { Ok(r) }
+}
+
+/// The same where the walls may fall into separate solids.
+pub(crate) fn in_parts(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
     let near = (1e-7 * scale).max(1e-7);
     let src = g;
     let mut plain = g.clone();
@@ -2097,6 +2103,7 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
     }
     crate::gfillet::compact(&mut out);
     out.fix_tolerances();
-    crate::gshell_check::sound(&out, src)?;
+    out.shells = crate::gshell_check::parts(&out, src)?;
+    out.solids = (0..out.shells.len()).map(|s| vec![s]).collect();
     Ok(out)
 }
