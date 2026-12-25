@@ -17,6 +17,7 @@ pub mod gmirror;
 pub mod gunify;
 pub mod gfree;
 pub mod gedit;
+pub mod gfits;
 mod gextend;
 mod gcavity;
 mod gfill;

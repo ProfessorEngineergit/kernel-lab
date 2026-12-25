@@ -185,7 +185,13 @@ ENDSEC;\nEND-ISO`,
       const file = scale === 1 ? styled : styled.replace('.MILLI.', '.CENTI.');
       const key = keyOf(file);
       const body = value(await kernel.importStep(file, { reuse: true, key }));
-      const invalid = file.replace(/(ORIENTED_CLOSED_SHELL\('[^']*',\*,#\d+,)\.F\./, '$1.T.');
+      // A cavity marked the wrong way round is one all the same.
+      const marked = file.replace(/(ORIENTED_CLOSED_SHELL\('[^']*',\*,#\d+,)\.F\./, '$1.T.');
+      expect(marked).not.toBe(file);
+      const turned = value(await kernel.importStep(marked));
+      expect(value(await kernel.massProperties(turned)).volume / scale ** 3).toBeCloseTo(26.25, 7);
+      await kernel.dispose(turned);
+      const invalid = file.replace(/(ORIENTED_CLOSED_SHELL\('[^']*',\*,)#\d+/, '$1#999999');
       expect(invalid).not.toBe(file);
       expect((await kernel.importStep(invalid, { reuse: true })).ok).toBe(false);
       expect(value(await kernel.importKept(keyOf(invalid)))).toBeNull();

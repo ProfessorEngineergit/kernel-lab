@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { KernelResult } from '../errors.js';
 import type { GeometryKernel, Profile } from '../kernel.js';
+import type { ShapeId } from '../types.js';
 import { createOcctKernel } from '../occt-kernel.js';
 import { createBzkKernel } from './bzk-kernel.js';
 
@@ -530,6 +531,37 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
         await occt.dispose(read);
       }
     }
+  });
+  it('says what would have fitted', async () => {
+    const said = (r: { ok: boolean; error?: { message: string } }) =>
+      r.ok ? 'made' : (r.error?.message ?? '');
+    // Two edges of a 4 mm wall: rounds meet at 2 mm.
+    const corners = [
+      { x: 0, y: 0 },
+      { x: 20, y: 0 },
+      { x: 20, y: 4 },
+      { x: 0, y: 4 },
+    ];
+    const sides = corners.map((start, k) => ({
+      kind: 'line' as const,
+      start,
+      end: corners[(k + 1) % 4] ?? start,
+    }));
+    const wall = value(await kernel.extrude({ ...ring, loops: [sides] }, 10));
+    const top: ShapeId[] = [];
+    for (const id of value(await kernel.subShapes(wall, 'edge'))) {
+      const box = value(await kernel.bounds(id));
+      if (box.min.z > 9.999 && box.max.x - box.min.x > 19) top.push(id);
+    }
+    expect(top).toHaveLength(2);
+    expect(said(await kernel.fillet(wall, top, 3))).toMatch(
+      /3 mm round.* Up to (2|1\.9) mm does\./,
+    );
+    expect(said(await kernel.chamfer(wall, top, 3))).toMatch(
+      /3 mm bevel.* Up to (2|1\.9) mm does\./,
+    );
+    const lid = value(await kernel.subShapes(wall, 'face')).slice(-1);
+    expect(said(await kernel.shell(wall, lid, 6))).toMatch(/6 mm walls.* Up to [\d.]+ mm works\./);
   });
   it('fuses a cylinder on a corner with the seam on a wall', async () => {
     const k = kernel;

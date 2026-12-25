@@ -5782,4 +5782,10 @@ under load (each to be run again alone).
   whole body is not in a thin slice of it. The splits stay refused.
 - **Unseen models** (aggregates only, build e0f699d with walls, under load): 1421 of OCCT's 1457 cases (97.5 %, was
   1401), 174 of its 243 failures, 39 of 1700 counted wrong, 66 refused, 17.3 times as fast (geometric mean).
+- **A refusal says what fits** (`kernel/src/gfits.rs`, bridge operation 64): for a round, a bevel or a wall that was
+  refused, sizes below are tried (halving, then bisection, at most 0.4 s) and the largest that worked is shown with two
+  digits: "A 3 mm round does not fit on this edge. Up to 2 mm does." Nothing is shown that was not made.
+- **Bezier's suite with this kernel:** 1912 of 1912; the adapter's own tests 124 of 124. One of them wanted a cavity
+  whose STEP file marks it the wrong way round refused; such files are read by the cavity's volume now, and the test
+  wants that volume (26.25), and a file with the cavity's shell missing refused.
 

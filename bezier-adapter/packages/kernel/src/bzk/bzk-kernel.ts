@@ -70,6 +70,7 @@ const OPS = {
   dispose: 13,
   blend: 14,
   bevel: 52,
+  fits: 64,
   shell: 15,
   sharedEdge: 16,
   importStep: 17,
@@ -118,9 +119,11 @@ const OPS = {
   wrap: 48,
 } as const;
 
-const unfit = (what: 'round' | 'bevel', size: number) =>
+const unfit = (what: 'round' | 'bevel', size: number, fits = 0) =>
   `A ${String(size)} mm ${what} does not fit on this edge. ` +
-  `Try a smaller ${what === 'round' ? 'radius' : 'distance'}.`;
+  (fits > 0
+    ? `Up to ${String(fits)} mm does.`
+    : `Try a smaller ${what === 'round' ? 'radius' : 'distance'}.`);
 
 const xyz = (v: Vec3) => [v.x, v.y, v.z];
 const vec = (a: Float64Array, i: number): Vec3 => ({
@@ -675,9 +678,31 @@ class Bzk {
   }
 
   #blend(solid: ShapeId, fillet: boolean, size: number, edges: readonly ShapeId[]) {
-    return this.#try('radius-too-large', unfit(fillet ? 'round' : 'bevel', size), () =>
+    const what = fillet ? 'round' : 'bevel';
+    const made = this.#try('radius-too-large', unfit(what, size), () =>
       history(this.#call(OPS.blend, [solid, fillet ? 1 : 0, size, edges.length, ...edges])),
     );
+    return this.#saying(made, fillet ? 1 : 0, solid, size, edges, (fits) =>
+      unfit(what, size, fits),
+    );
+  }
+
+  /** A refusal of a size with the largest that works, if one is found in a moment. */
+  async #saying(
+    made: Promise<KernelResult<ShapeWithHistory>>,
+    what: 0 | 1 | 2,
+    solid: ShapeId,
+    size: number,
+    picks: readonly ShapeId[],
+    words: (fits: number) => string,
+  ): Promise<KernelResult<ShapeWithHistory>> {
+    const result = await made;
+    if (result.ok || SHOWN.has(result.error.detail ?? '')) return result;
+    const found = await this.#try('unknown', '', () =>
+      this.#call(OPS.fits, [what, solid, size, picks.length, ...picks]),
+    );
+    const fits = found.ok ? (found.value[0] ?? 0) : 0;
+    return fits > 0 ? err(result.error.code, words(fits), result.error.detail) : result;
   }
   fillet(solid: ShapeId, edges: readonly ShapeId[], radius: number) {
     return this.#blend(solid, true, radius, edges);
@@ -692,11 +717,14 @@ class Bzk {
   }
 
   shell(solid: ShapeId, facesToRemove: readonly ShapeId[], thickness: number) {
-    const message =
+    const message = (hint: string) =>
       `Hollowing this shape to ${String(thickness)} mm walls failed — the walls would ` +
-      'run into each other. Try a thinner wall.';
-    return this.#try('self-intersection', message, () =>
+      `run into each other. ${hint}`;
+    const made = this.#try('self-intersection', message('Try a thinner wall.'), () =>
       history(this.#call(OPS.shell, [solid, thickness, facesToRemove.length, ...facesToRemove])),
+    );
+    return this.#saying(made, 2, solid, thickness, facesToRemove, (fits) =>
+      message(`Up to ${String(fits)} mm works.`),
     );
   }
 

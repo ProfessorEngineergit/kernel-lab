@@ -142,6 +142,19 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
                 general::edit(target, &edges, out, |g, e| bzk::gfillet::blend(g, e, size, false))?;
             }
         }
+        64 => {
+            // What would have fitted: 0 if nothing was found.
+            let (what, target, size) = (i.count()?, body(i.num()?)?, i.num()?);
+            let ids = i.list()?;
+            let works = |x: f64| {
+                general::edited(&target, &ids, |g, on| match what {
+                    2 => bzk::gshell::shell(g, on, x.copysign(size)),
+                    _ => bzk::gfillet::blend(g, on, x, what == 1),
+                })
+                .is_ok()
+            };
+            out.push(bzk::gfits::largest(size.abs(), 400, works).unwrap_or(0.0));
+        }
         52 => {
             let target = i.num()?;
             let (first, second) = (i.num()?, i.num()?);

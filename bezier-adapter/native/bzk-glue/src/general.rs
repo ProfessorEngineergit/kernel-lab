@@ -75,14 +75,21 @@ pub(super) fn finish(out: &mut Vec<f64>, was: &GBrep, r: GBrep) {
 /// result with its history. The picks are edges or faces.
 pub(super) fn edit(target: f64, ids: &[f64], out: &mut Vec<f64>, run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<(), String> {
     let g = body(target)?;
-    let p = picks(&g, ids)?;
+    let r = edited(&g, ids, run)?;
+    finish(out, &g, r);
+    Ok(())
+}
+
+/// The solids of `edit`, not kept.
+pub(super) fn edited(g: &std::rc::Rc<GBrep>, ids: &[f64], run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<GBrep, String> {
+    let p = picks(g, ids)?;
     if p.faces.is_empty() == p.edges.is_empty() || !p.verts.is_empty() {
         return Err("expected faces or edges".into());
     }
-    let marked = numbered(&g);
+    let marked = numbered(g);
     let on_edges = p.faces.is_empty();
     let wanted = if on_edges { &p.edges } else { &p.faces };
-    let r = if g.solids.len() == 1 {
+    Ok(if g.solids.len() == 1 {
         run(&marked, wanted)?
     } else {
         let mut parts = Vec::new();
@@ -93,9 +100,7 @@ pub(super) fn edit(target: f64, ids: &[f64], out: &mut Vec<f64>, run: impl Fn(&G
             parts.push(if here.is_empty() { part } else { run(&part, &here)? });
         }
         bzk::gprim::merge_all(&parts)
-    };
-    finish(out, &g, r);
-    Ok(())
+    })
 }
 
 /// Every solid the plane goes through as the pieces on its two sides.
