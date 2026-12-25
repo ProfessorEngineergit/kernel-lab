@@ -6570,3 +6570,16 @@ New random histories (seeds 98 and 203, 80 of them): no invalid solid. 12 steps 
 leaves the face to be removed where it is, a shell of OCCT's lacks walls, one push moves the flat side only where OCCT
 moves the whole slot, and the others end a blend differently or have a round larger than the corner's.
 
+### 2026-12-25: full comparison of 918d283 with 4c166b9
+
+7293 cases, 193 with another result: 190 right before and after, one more solved, two refused by both. Two that the
+quick listing showed as lost (dev4 1269, fillet and chamfer) were: a probe beside a wall lay so near the wall's corner
+that it was under the next wall. Probes keep ten times their own distance from corners now, and both are solved again.
+
+User-like edits on 60 fresh public files, 302 of them: bzk makes 238, OCCT 203, 22 only OCCT, no invalid solid of ours.
+Two more seeds of random histories (99, 100, 204; 180 histories): no invalid solid. Every difference in volume above
+0.1 % was looked at: OCCT's solid was invalid before the step (204.49, 204.20), it left the face where it was, filled a
+bore that the chamfer had nothing to do with (100.2.7), or both close a gap in a way of their own.
+
+Left on purpose: a round whose edge is 0.5 beside a round hole (3559), so that it would run over the hole's rim four times.
+

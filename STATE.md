@@ -13,10 +13,13 @@ our kernel and stay good. Cases and checks are not changed until then. Wait with
 file says here: **ready to measure: not yet**; fetch and run `setup` again first. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
-### 2026-12-26: final checks
-- 409 unit tests pass. Flush bores and hollowed pockets with rounded floors are solved. No more search for new special
-  cases; what is left are checks: full comparison of 7293 cases against f0c1a9b, Bezier's suite and browser suite,
-  WebAssembly, unseen models, then "ready to measure".
+### Final checks (newest first)
+- 414 unit tests pass. Full comparison (7293 cases) against 4c166b9: nothing lost, one more solved.
+- Every kept modelling history also runs turned, far from the origin, small and large (`bench/tools/fuzz/motions.py`):
+  no wrong solid, about 25 of 1900 programs are refused in one position and solved in another (results.md).
+- New since: blends and edits whose boundaries touch share the point (`gtouch.rs`), shells whose walls end level
+  (`gshell_level.rs`), and a check that no blend changes anything out of its reach (`gfillet.rs::settled`).
+- **Next:** Bezier's suite and browser suite with this kernel, WebAssembly, unseen models, then "ready to measure".
 
 ### 2026-12-25, evening
 Blade roots and ribs done: see the end of results.md (531 + 674 + 788 cases and 397 unit tests clean). Next: full
