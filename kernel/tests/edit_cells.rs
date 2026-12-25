@@ -59,3 +59,33 @@ fn a_face_that_would_vanish_is_refused() {
     let g = stump(10.0);
     assert!(edit(&g, &[top(&g, 10.0)], Edit::Offset(6.0)).is_err());
 }
+
+/// A plate with a ring-shaped recess round a boss as high as the plate, and a bore through the boss.
+fn recess(boss: f64) -> GBrep {
+    use bzk::gbool::{BoolOp, boolean};
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let rod = |r: f64, lo: f64, hi: f64| bzk::gprim::cylinder_brep([0.0, 0.0, lo], z, x, r, hi - lo);
+    let ring = boolean(&rod(7.0, 8.0, 10.0), &rod(4.0, 7.0, 11.0), BoolOp::Cut).unwrap();
+    let plate = boolean(&rod(12.0, 0.0, 10.0), &ring, BoolOp::Cut).unwrap();
+    let plate = if boss < 10.0 { boolean(&plate, &rod(4.0, boss, 11.0), BoolOp::Cut).unwrap() } else { plate };
+    boolean(&plate, &rod(2.0, -1.0, 11.0), BoolOp::Cut).unwrap()
+}
+
+#[test]
+fn a_recess_round_a_boss_is_filled_once() {
+    let full = 10.0 * std::f64::consts::PI * (144.0 - 4.0);
+    for boss in [10.0, 9.0] {
+        let g = recess(boss);
+        let wall = (0..g.faces.len()).find(|&f| matches!(g.faces[f].surf, Surface::Cyl(_, r) if (r - 7.0).abs() < 1e-9)).unwrap();
+        match bzk::gedit::remove(&g, &[wall]) {
+            // Without the wall only the filled recess is left; the bore goes on up through it or ends
+            // where the boss did.
+            Ok(h) => {
+                let above = std::f64::consts::PI * 4.0 * (10.0 - boss);
+                let v = volume(&h);
+                assert!((v - full).abs() < 1e-7 * full || (v - full - above).abs() < 1e-7 * full, "{boss}: {v} for {full}");
+            }
+            Err(e) => assert!(boss < 10.0, "{e}"),
+        }
+    }
+}

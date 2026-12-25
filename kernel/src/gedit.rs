@@ -2037,6 +2037,11 @@ fn plug(g: &GBrep, patch: &[usize], rs: &[Run], ways: &[Option<bool>], sz: &Size
         if rest.is_empty() {
             return no("nothing would be left of a face beside the gap");
         }
+        // What stands on the floor instead of going on below it would then be there twice, once in
+        // the filled space.
+        if rest.iter().flatten().any(|u| crate::gfillet::inner_edge(g, u.0) == Some(true)) && !crate::budget::env_on!("BZK_NO_STANDING") {
+            return no("something stands on the floor of the gap");
+        }
         for (k, w) in rest.into_iter().enumerate() {
             let wire: Vec<(usize, bool)> = w.iter().rev().map(|&(e, fw)| (e, !fw)).collect();
             let old = &g.faces[fi];
