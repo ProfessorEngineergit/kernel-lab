@@ -46,7 +46,61 @@ pub fn thicken(g: &GBrep, faces: &[usize], from: f64, to: f64) -> R<GBrep> {
     for set in together(g, &faces)? {
         parts.push(any(g, &set, from, to)?);
     }
-    joined(parts)
+    let many = parts.len();
+    let mut r = joined(parts)?;
+    if r.solids.len() < many {
+        settle(&mut r, from.abs().max(to.abs()))?;
+        holds(g, &faces, from, to, &r)?;
+    }
+    Ok(r)
+}
+
+/// The tolerances of a fused solid as measured on it.
+fn settle(g: &mut GBrep, t: f64) -> R<()> {
+    tolerances(g, 6e-5 * t)?;
+    g.fix_tolerances();
+    Ok(())
+}
+
+/// The edges' tolerances as measured, `most` at most; also from flat faces, and all along the edges
+/// of a fitted face, which wavers between places where a straight parameter curve is checked.
+fn tolerances(g: &mut GBrep, most: f64) -> R<()> {
+    measure(g, 0, |_| most).map_err(own)?;
+    let mut used = vec![false; g.edges.len()];
+    g.faces.iter().flat_map(|f| f.wires.iter().flatten()).for_each(|u| used[u.0] = true);
+    for ed in g.edges.iter_mut().zip(&used).filter(|x| *x.1).map(|x| x.0) {
+        let Some(c) = &ed.curve else { continue };
+        let mut far: f64 = 0.0;
+        for (f, pc, pc2) in &ed.pcs {
+            let s @ Surface::Nurbs(n) = &g.faces[*f].surf else { continue };
+            let k = (8 * n.ku.k.len().max(n.kv.k.len())).clamp(32, 400);
+            for pc in std::iter::once(pc).chain(pc2.iter()).filter(|p| !matches!(p, PCurve::Spline { .. })) {
+                for x in 0..=k {
+                    let t = ed.t0 + (ed.t1 - ed.t0) * x as f64 / k as f64;
+                    let q = pc.at(t);
+                    far = far.max(dist(c.at(t), s.at(q[0], q[1])));
+                }
+            }
+        }
+        if far > most {
+            return Err("thicken: an edge is off its face".into());
+        }
+        ed.tol = ed.tol.max(1.05 * far);
+    }
+    for f in &g.faces {
+        // Flat faces have no parameter curves to measure.
+        let Surface::Plane(_) = f.surf else { continue };
+        for &(e, _) in f.wires.iter().flatten() {
+            let ed = &mut g.edges[e];
+            let Some(c) = &ed.curve else { continue };
+            let d = (0..=16).map(|k| off(&f.surf, c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0)).abs()).fold(0.0, f64::max);
+            if d > most {
+                return Err("thicken: an edge is off its face".into());
+            }
+            ed.tol = ed.tol.max(1.01 * d);
+        }
+    }
+    Ok(())
 }
 
 /// The faces in sets that hang together by edges.
@@ -107,15 +161,88 @@ fn joined(parts: Vec<GBrep>) -> R<GBrep> {
 /// Faces that hang together, in one go, in pieces or as a shell.
 fn any(g: &GBrep, set: &[usize], from: f64, to: f64) -> R<GBrep> {
     let e = match one(g, set, from, to) {
-        Err(e) if !crate::budget::env_on!("BZK_NO_THICK_PIECES") => e,
-        r => return r,
+        Ok(r) => return holds(g, set, from, to, &r).map(|_| r),
+        Err(e) if crate::budget::env_on!("BZK_NO_THICK_PIECES") => return Err(e),
+        Err(e) => e,
     };
     let said = |way: &str, x: &String| if debug() { eprintln!("{way}: {x}") };
     in_pieces(g, set, from, to)
         .inspect_err(|x| said("in pieces", x))
         .or_else(|_| if to == 0.0 { as_shell(g, set, -from) } else { Err(e.clone()) })
         .inspect_err(|x| said("as a shell", x))
+        .and_then(|mut r| {
+            settle(&mut r, from.abs().max(to.abs()))?;
+            holds(g, set, from, to, &r).map(|_| r)
+        })
+        .inspect_err(|x| said("not kept", x))
         .map_err(|_| e)
+}
+
+/// Whether a solid made in another way is the one asked for, judged at points on the normals of the
+/// faces: all up to the distances are inside, those beyond them that no other face reaches outside.
+fn holds(g: &GBrep, set: &[usize], from: f64, to: f64, r: &GBrep) -> R<()> {
+    let (t, b) = (to - from, crate::gextent::bounds(g));
+    let rays = crate::gxsect::RayClass::new(r, dist(b.lo, b.hi)).ok_or("thicken: no way to tell inside from outside")?;
+    let fine = (1e-3 * dist(b.lo, b.hi)).min(0.1 * t);
+    let mut tris: Vec<(usize, [P3; 3])> = Vec::new();
+    // The rims of the faces' meshes: a triangle beside one may reach over the edge.
+    let mut rims: Vec<(usize, P3, P3)> = Vec::new();
+    for &f in set {
+        let m = crate::tess::tessellate(&super::sheet(g, &[f]), fine, 0.3).map_err(|e| format!("thicken: {e}"))?;
+        tris.extend(m.idx.chunks_exact(3).map(|c| (f, [0, 1, 2].map(|k| m.pos[c[k] as usize]))));
+        let mut sides: FxMap<(u32, u32), u32> = FxMap::default();
+        for c in m.idx.chunks_exact(3) {
+            for k in 0..3 {
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                *sides.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        rims.extend(sides.iter().filter(|x| *x.1 == 1).map(|x| (f, m.pos[x.0.0 as usize], m.pos[x.0.1 as usize])));
+    }
+    // A second opinion, by the winding of a fine mesh, before a solid is turned down.
+    let mesh = std::cell::OnceCell::new();
+    let wound = |p: P3| -> bool {
+        let m = mesh.get_or_init(|| crate::tess::tessellate(r, 0.01 * t, 0.2).ok());
+        let Some(m) = m.as_ref() else { return false };
+        let w: f64 = m.idx.chunks_exact(3).map(|c| {
+            let [a, b, c] = [0, 1, 2].map(|k| sub(m.pos[c[k] as usize], p));
+            let (la, lb, lc) = (len(a), len(b), len(c));
+            2.0 * dot(a, cross(b, c)).atan2(la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb)
+        }).sum();
+        w > 2.0 * std::f64::consts::PI
+    };
+    for &f in set {
+        let own: Vec<&[P3; 3]> = tris.iter().filter(|x| x.0 == f).map(|x| &x.1).collect();
+        let step = own.len().div_ceil(24).max(1);
+        for v in own.iter().step_by(step) {
+            // Three places in the triangle, brought onto the surface.
+            for w in [[0.6, 0.2, 0.2], [0.15, 0.7, 0.15], [0.1, 0.1, 0.8]] {
+                let p = madd(madd(mul(v[0], w[0]), v[1], w[1]), v[2], w[2]);
+                let n = n_out(&g.faces[f], p, None);
+                let s = off(&g.faces[f].surf, p);
+                let p = [madd(p, n, s), madd(p, n, -s)].into_iter().min_by(|a, b| off(&g.faces[f].surf, *a).abs().total_cmp(&off(&g.faces[f].surf, *b).abs())).unwrap();
+                if rims.iter().any(|(k, a, b)| *k == f && crate::gbool::point_tri_dist(p, &[*a, *b, *b]) < 3.0 * fine) {
+                    continue;
+                }
+                for x in [from + 0.07 * t, from + 0.52 * t, from + 0.93 * t] {
+                    if x.abs() > 1e-3 * t && rays.inside(madd(p, n, x)) == Some(false) && !wound(madd(p, n, x)) {
+                        if debug() { eprintln!("left out: {:?}, face {f}, {x} from {p:?}", madd(p, n, x)); }
+                        return Err("thicken: a point near the faces is left out".into());
+                    }
+                }
+                for x in [from - 0.07 * t, to + 0.07 * t] {
+                    let q = madd(p, n, x);
+                    let reach = 1.02 * from.abs().max(to.abs()) + 2.0 * fine;
+                    let near = tris.iter().any(|y| (y.0 != f || x.abs() > reach) && crate::gbool::point_tri_dist(q, &y.1) < reach);
+                    if !near && rays.inside(q) == Some(true) && wound(q) {
+                        if debug() { eprintln!("inside: {q:?}, face {f}, {x} from {p:?}"); }
+                        return Err("thicken: a point far from the faces is inside".into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Inwards, the shell of the solid with all its other faces opened: what is left where a face shrinks to
@@ -132,10 +259,19 @@ fn as_shell(g: &GBrep, set: &[usize], t: f64) -> R<GBrep> {
     let ef = crate::gshell::edge_faces(g);
     let b = crate::gextent::bounds(g);
     let tol = 1e-9 * dist(b.lo, b.hi).max(1.0);
+    let ends: Vec<Option<[P3; 3]>> = r.edges.iter().map(|e| e.curve.as_ref().map(|c| [0.0, 0.37, 1.0].map(|x| c.at(e.t0 + (e.t1 - e.t0) * x)))).collect();
     for f in &mut r.faces {
         let k = (f.tag as usize).wrapping_sub(1);
         f.tag = if set.contains(&k) { g.faces[k].tag } else { 0 };
-        if k >= g.faces.len() || set.contains(&k) {
+        if set.contains(&k) {
+            continue;
+        }
+        if k >= g.faces.len() {
+            // A moved face, not one rounded about an edge: all of it as far from its own.
+            let at: Vec<P3> = f.wires.iter().flatten().filter_map(|&(e, _)| ends.get(e).copied().flatten()).flatten().collect();
+            if !set.iter().any(|&p| at.iter().all(|&q| (off(&g.faces[p].surf, q).abs() - t).abs() < 1e-6 * t + tol)) {
+                return Err("thicken: a face that is none of the moved ones".into());
+            }
             continue;
         }
         let mut beside = false;
@@ -1047,7 +1183,12 @@ fn arc(qs: &[P3], z: P3, tol: f64) -> Option<(Curve, f64)> {
     if !qs.iter().all(|q| (dist(*q, o) - r).abs() < tol) {
         return None;
     }
-    let z = mul(z, dot(z, k).signum());
+    // The plane of the three points themselves: a frame must be square whatever they are off by.
+    let k = unit(k);
+    if len(cross(k, z)) * r > 10.0 * tol {
+        return None;
+    }
+    let z = k;
     let x = unit(sub(a, o));
     let c = Curve::Circle { ax: Ax { o, z, x, y: cross(z, x) }, r };
     let t1 = c.project(b, None);
@@ -1064,7 +1205,7 @@ fn finish(m: Made, layers: usize, t: f64, d: [f64; 2]) -> R<GBrep> {
     let mut g = m.g;
     pin_poles(&mut g);
     let most = 20.0 * tol + 6e-5 * d[0].abs().max(d[1].abs());
-    measure(&mut g, 0, |_| most).map_err(own)?;
+    tolerances(&mut g, most)?;
     // Every edge joins two faces that run along it in opposite directions.
     let mut runs = vec![[0u32; 2]; g.edges.len()];
     for f in &g.faces {
@@ -1115,11 +1256,12 @@ fn finish(m: Made, layers: usize, t: f64, d: [f64; 2]) -> R<GBrep> {
     Ok(g)
 }
 
-/// Whether a hole of a flat face has left it.
+/// Whether a hole of a flat face has left it, or has outgrown the outer boundary: that runs against
+/// the clock about the normal, holes the other way.
 fn strays(polys: &[Vec<P2>]) -> bool {
-    let size = |p: &Vec<P2>| (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); 0.5 * (a[0] * b[1] - a[1] * b[0]) }).sum::<f64>().abs();
-    let k = (0..polys.len()).max_by(|&a, &b| size(&polys[a]).total_cmp(&size(&polys[b]))).unwrap();
-    polys.iter().enumerate().any(|(i, p)| i != k && !p.is_empty() && !poly_in(&polys[k], p[0]))
+    let size: Vec<f64> = polys.iter().map(|p| (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); 0.5 * (a[0] * b[1] - a[1] * b[0]) }).sum()).collect();
+    let k = (0..polys.len()).max_by(|&a, &b| size[a].abs().total_cmp(&size[b].abs())).unwrap();
+    polys.iter().enumerate().any(|(i, p)| (size[i] > 0.0) != (i == k) || i != k && !p.is_empty() && !poly_in(&polys[k], p[0]))
 }
 
 /// The shells of the solid, the outer one first. Closed faces make two.

@@ -201,3 +201,13 @@ fn walls_that_cross_inside_a_corner() {
     // The floor's band is 20 x 10 less the foot of the block; one wall of the block stands on it.
     check(&g, &picks, 0.0, 1.0, (200.0 - 32.0) + 8.0 * 7.0 - 8.0);
 }
+
+#[test]
+fn a_hole_that_outgrows_its_face() {
+    // A pipe's bore and the ring at its end: into the solid the ring's inner circle moves out by
+    // the distance, at last past its outer one. Then the ring's part lies wholly in the bore's.
+    let g = boolean(&cylinder_brep([0.0; 3], Z, X, 10.0, 20.0), &cylinder_brep([0.0, 0.0, -1.0], Z, X, 6.0, 30.0), BoolOp::Cut).unwrap();
+    let picks = [[0.0, 8.0, 20.0], [0.0, 6.0, 9.0]];
+    check(&g, &picks, -2.0, 0.0, PI * ((64.0 - 36.0) * 18.0 + (100.0 - 36.0) * 2.0));
+    check(&g, &picks, -4.5, 0.0, PI * (10.5 * 10.5 - 36.0) * 20.0);
+}
