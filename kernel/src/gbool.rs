@@ -3877,7 +3877,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         // than the two are apart: there ever shorter ones towards the ends.
         let graded = || {
             let mut xs = even.clone();
-            xs.extend((8..160).flat_map(|k| { let x = 0.5f64.powf(k as f64 / 8.0); [x, 1.0 - x] }));
+            xs.extend((8..256).flat_map(|k| { let x = 0.5f64.powf(k as f64 / 8.0); [x, 1.0 - x] }));
             xs.sort_by(f64::total_cmp);
             xs.dedup();
             xs
@@ -3889,10 +3889,22 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             // Where boundaries touch in a vertex at next to no angle they part beyond its tolerance: it has to cover that.
             for x in xs.iter().filter(|_| !crate::budget::env_on!("BZK_NO_PINCH_GROW")) {
                 let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
-                let v = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| uses[u].v1).filter(|&v| out.verts[v].tol >= PINCH_TOL).min_by(|&a, &b| dist(p, out.verts[a].p).total_cmp(&dist(p, out.verts[b].p)));
+                let v = grp.iter().flat_map(|&wi| wires[wi].iter()).map(|&u| uses[u].v1).filter(|&v| closer || out.verts[v].tol >= PINCH_TOL).min_by(|&a, &b| dist(p, out.verts[a].p).total_cmp(&dist(p, out.verts[b].p)));
                 if let Some(v) = v {
                     let d = dist(p, out.verts[v].p);
-                    if d <= 10.0 * PINCH_TOL {
+                    // Farther off too, where all that far the two are the same within what edges are known by.
+                    let same = || {
+                        let us = grp.iter().flat_map(|&wi| wires[wi].iter().copied()).filter(|&u| uses[u].v0 == v || uses[u].v1 == v);
+                        let on = |q: P2| match plane { Some(ax) => add(add(ax.o, mul(ax.x, q[0])), mul(ax.y, q[1])), None => surf.at(q[0], q[1]) };
+                        // Each from the vertex on, the points as far as the crossing.
+                        let near: Vec<Vec<P3>> = us.map(|u| {
+                            let turned = uses[u].v0 != v;
+                            at.iter().map(|&x| on(use_at(out, &uses[u], plane, if turned { 1.0 - x } else { x }))).take_while(|q| dist(*q, out.verts[v].p) <= 1.5 * d).collect::<Vec<_>>()
+                        }).filter(|c| c.len() > 1 && c.windows(2).any(|s| crate::tess::seg_point_dist(s[0], s[1], p) <= 1e-7)).collect();
+                        let off = |a: &[P3], b: &[P3]| a.iter().filter(|q| dist(**q, out.verts[v].p) <= d).map(|&q| b.windows(2).map(|s| crate::tess::seg_point_dist(s[0], s[1], q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+                        near.len() == 2 && off(&near[0], &near[1]).max(off(&near[1], &near[0])) <= 1e-7
+                    };
+                    if out.verts[v].tol >= PINCH_TOL && d <= 10.0 * PINCH_TOL || closer && d <= 1e-4 && same() {
                         out.verts[v].tol = out.verts[v].tol.max(1.5 * d);
                     }
                 }
