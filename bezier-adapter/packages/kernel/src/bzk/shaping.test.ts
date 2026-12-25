@@ -68,6 +68,25 @@ describe.skipIf(!existsSync(binary))('bzk lofts and sweeps with options', () => 
     const tapered = value(await kernel.sweepWith(rect(0, 4, 2), line, { scale: 0.5 }));
     expect(await volume(tapered)).toBeCloseTo((640 * 7) / 12, 6);
   });
+  it('rounds an edge by a radius that grows along it', async () => {
+    const block = value(await kernel.extrude(rect(0, 20, 10), 10));
+    const ends = [at(-20, 10, 10), at(20, 10, 10)] as const;
+    const picked: ShapeId[] = [];
+    for (const id of value(await kernel.subShapes(block, 'edge'))) {
+      const m = value(await kernel.measureShape(id));
+      if (m.kind !== 'edge') continue;
+      if ([m.start, m.end].every((p) => p.y > 9.9 && p.z > 9.9)) picked.push(id);
+    }
+    expect(picked).toHaveLength(1);
+    const sizes = { at: ends.map((point, i) => ({ point, size: 1 + 3 * i })) };
+    const made = value(await kernel.blendWith(block, picked, sizes)).shape;
+    // The mean of r² from 1 to 4 is 7.
+    expect(await volume(made)).toBeCloseTo(8000 - (1 - Math.PI / 4) * 7 * 40, 3);
+    const parabola = value(await kernel.blendWith(block, picked, 3, { rho: 0.5 })).shape;
+    expect(await volume(parabola)).toBeCloseTo(8000 - (9 / 6) * 40, 5);
+    const none = await kernel.blendWith(block, picked, 50, 'curvature');
+    expect(none.ok).toBe(false);
+  });
   it('says why a shape cannot be made', async () => {
     const one = await kernel.loftWith([{ profile: circle(0, 3) }]);
     expect(one.ok).toBe(false);

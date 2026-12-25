@@ -39,6 +39,10 @@ import { faceMoves } from './move.js';
 import { AdoptedPackets, encodePacket, packetsOf } from './packets.js';
 import { placedParts } from './parts.js';
 import {
+  type BlendSection,
+  type BlendSize,
+  encodeBlend,
+  encodeFaceBlend,
   encodeLoft,
   encodeSweep,
   type LoftOptions,
@@ -121,6 +125,8 @@ const OPS = {
   loft: 41,
   loftWith: 65,
   sweepWith: 66,
+  blendWith: 67,
+  blendFaces: 68,
   sweep: 42,
   flat: 43,
   section: 44,
@@ -280,15 +286,39 @@ class Bzk {
       encodeSweep(profile, path, options, (p) => encodeProfile(p, 0)),
     );
   }
-  /** The kernel's reasons for these are sentences for the user. */
-  async #shaped(op: number, args: () => number[]): Promise<KernelResult<ShapeId>> {
-    const made = await this.#try('open-profile', '', () =>
-      shape(this.#call(op, args())[0] as number),
+  blendWith(
+    solid: ShapeId,
+    edges: readonly ShapeId[],
+    size: BlendSize,
+    section: BlendSection = 'round',
+  ) {
+    return this.#said('radius-too-large', () =>
+      history(this.#call(OPS.blendWith, encodeBlend(solid, edges, size, section))),
     );
+  }
+  blendFaces(
+    solid: ShapeId,
+    faces: readonly [ShapeId, ShapeId],
+    size: number,
+    section: BlendSection = 'round',
+  ) {
+    return this.#said('radius-too-large', () =>
+      history(this.#call(OPS.blendFaces, encodeFaceBlend(solid, faces, size, section))),
+    );
+  }
+  #shaped(op: number, args: () => number[]) {
+    return this.#said('open-profile', () => shape(this.#call(op, args())[0] as number));
+  }
+  /** The kernel's reasons for these are sentences for the user. */
+  async #said<T>(
+    code: 'open-profile' | 'radius-too-large',
+    make: () => T,
+  ): Promise<KernelResult<T>> {
+    const made = await this.#try(code, '', make);
     if (made.ok || made.error.message) return made;
     const said = made.error.detail ?? 'This shape could not be made';
     const text = said.replace(/^\w+: /, '');
-    return err('open-profile', `${text.charAt(0).toUpperCase()}${text.slice(1)}.`, said);
+    return err(code, `${text.charAt(0).toUpperCase()}${text.slice(1)}.`, said);
   }
   sweep(profile: Profile, path: Profile) {
     return this.#try('open-profile', 'The profile could not be swept along this path.', () =>

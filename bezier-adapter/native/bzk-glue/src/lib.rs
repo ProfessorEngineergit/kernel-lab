@@ -66,6 +66,19 @@ impl In<'_> {
 }
 
 /// Fits a motion to a body, refusing one that leaves the range of numbers.
+/// The section of a blend: its kind and rho, which only a conic has.
+fn section(i: &mut In) -> R<bzk::gfillet::Section> {
+    use bzk::gfillet::Section;
+    let (kind, rho) = (i.count()?, i.num()?);
+    Ok(match kind {
+        0 => Section::Round,
+        1 => Section::Curvature,
+        2 => Section::Conic(rho),
+        3 => Section::Chamfer,
+        _ => return Err("unknown section".into()),
+    })
+}
+
 fn rigid(g: &GBrep, m: Motion) -> R<GBrep> {
     let r = g.moved(&m);
     if r.verts.iter().flat_map(|v| v.p).all(|x| x.is_finite()) { Ok(r) } else { Err("coordinate overflow".into()) }
@@ -167,6 +180,30 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
                 let around = sides(g);
                 let on: Vec<(usize, usize)> = e.iter().map(|&e| (e, around[e][0])).collect();
                 bzk::gfillet::chamfer(g, &on, first, bzk::gfillet::Other::Leg(second))
+            })?;
+        }
+        // Blends with a section, a rho and either a size (0), or sizes at places, even (1) or smooth (2) between.
+        67 => {
+            use bzk::gfillet::{RunBlend, Size};
+            let target = i.num()?;
+            let section = section(i)?;
+            let size = match i.count()? {
+                0 => Size::Constant(i.num()?),
+                kind => {
+                    let at = (0..i.count()?).map(|_| Ok((i.p3()?, i.num()?))).collect::<Result<Vec<_>, String>>()?;
+                    if kind == 1 { Size::Linear(at) } else { Size::Smooth(at) }
+                }
+            };
+            let edges = i.list()?;
+            facts::cornered(&edges)?;
+            general::edit(target, &edges, out, |g, e| bzk::gfillet::blend_with(g, &[RunBlend { edges: e.to_vec(), size: size.clone(), section }]))?;
+        }
+        68 => {
+            let target = i.num()?;
+            let (section, size) = (section(i)?, i.num()?);
+            general::edit(target, &i.list()?, out, |g, f| match *f {
+                [a, b] => bzk::gfillet::blend_faces(g, a, b, size, section),
+                _ => Err("two faces of one solid are needed".into()),
             })?;
         }
         15 => {

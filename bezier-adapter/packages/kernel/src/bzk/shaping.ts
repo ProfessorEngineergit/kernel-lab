@@ -1,6 +1,6 @@
 import type { KernelResult } from '../errors.js';
 import type { Profile } from '../kernel.js';
-import type { ShapeId, Vec3 } from '../types.js';
+import type { ShapeId, ShapeWithHistory, Vec3 } from '../types.js';
 
 /** A piece of a path, a guide or a centre line, in space. `edge` stands for an edge of a solid. */
 export type PathSegment =
@@ -49,12 +49,35 @@ export interface SweepOptions {
   guideScales?: boolean;
 }
 
+/**
+ * The shape across a blend: a ball's arc, one that takes on the curvature of the faces, a conic (`rho` between
+ * 0 and 1: 0.5 is a parabola, more goes further into the corner), or flat.
+ */
+export type BlendSection = 'round' | 'curvature' | 'chamfer' | { rho: number };
+
+/** One size, or sizes at places on the run of edges, evenly or smoothly from one to the next. */
+export type BlendSize = number | { at: readonly { point: Vec3; size: number }[]; smooth?: boolean };
+
 /** What bzk offers beyond Bezier's interface. */
 export interface Shaping {
   /** Directions at the ends, points, guides, a centre line, closed. */
   loftWith(sections: readonly LoftSection[], options?: LoftOptions): Promise<KernelResult<ShapeId>>;
   /** Paths in space, twist, scale and a guide. */
   sweepWith(profile: Profile, path: Path, options?: SweepOptions): Promise<KernelResult<ShapeId>>;
+  /** Rounds and bevels with sizes that change along the edges, and with other sections. */
+  blendWith(
+    solid: ShapeId,
+    edges: readonly ShapeId[],
+    size: BlendSize,
+    section?: BlendSection,
+  ): Promise<KernelResult<ShapeWithHistory>>;
+  /** A blend between two faces that share no edge, over what lies between them. */
+  blendFaces(
+    solid: ShapeId,
+    faces: readonly [ShapeId, ShapeId],
+    size: number,
+    section?: BlendSection,
+  ): Promise<KernelResult<ShapeWithHistory>>;
 }
 
 type Encode = (profile: Profile) => number[];
@@ -127,4 +150,29 @@ export function encodeSweep(profile: Profile, path: Path, o: SweepOptions, sketc
     ...encodePath(path),
     ...sketch(profile),
   ];
+}
+
+const encodeSection = (s: BlendSection): number[] =>
+  typeof s === 'object' ? [2, s.rho] : [{ round: 0, curvature: 1, chamfer: 3 }[s], 0];
+
+export function encodeBlend(
+  solid: ShapeId,
+  edges: readonly ShapeId[],
+  size: BlendSize,
+  section: BlendSection,
+) {
+  const sizes =
+    typeof size === 'number'
+      ? [0, size]
+      : [size.smooth ? 2 : 1, size.at.length, ...size.at.flatMap((x) => [...xyz(x.point), x.size])];
+  return [solid, ...encodeSection(section), ...sizes, edges.length, ...edges];
+}
+
+export function encodeFaceBlend(
+  solid: ShapeId,
+  faces: readonly ShapeId[],
+  size: number,
+  section: BlendSection,
+) {
+  return [solid, ...encodeSection(section), size, faces.length, ...faces];
 }
