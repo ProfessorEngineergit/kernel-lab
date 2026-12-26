@@ -67,3 +67,24 @@ fn tilted_cylinders_keep_nonintersecting_components_and_rims() {
         }
     }
 }
+
+#[test]
+fn a_boss_flush_on_a_wall_and_over_its_corner_with_the_floor() {
+    // A tower on a slab; the boss stands on the tower's front, reaches past its side and into the slab,
+    // whose top goes on behind that front.
+    let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let slab = box_brep([0.; 3], x, y, z, [10., 10., 5.]);
+    let tower = box_brep([3., 4., 5.], x, y, z, [4., 4., 5.]);
+    let part = boolean(&slab, &tower, BoolOp::Fuse).unwrap();
+    let boss = cylinder_brep([4., 4., 6.], [0., -1., 0.], z, 1.5, 3.);
+    // What lies in the slab: a segment of the circle, one below its middle.
+    let (r, d): (f64, f64) = (1.5, 1.);
+    let inside = 3. * (r * r * (d / r).acos() - d * (r * r - d * d).sqrt());
+    let (vp, vb) = (580., 3. * PI * r * r);
+    for (a, b) in [(&part, &boss), (&boss, &part)] {
+        let v = |op| volume(&boolean(a, b, op).unwrap()).unwrap();
+        assert!((v(BoolOp::Fuse) - (vp + vb - inside)).abs() < 1e-8);
+        assert!((v(BoolOp::Common) - inside).abs() < 1e-8);
+        assert!((v(BoolOp::Cut) - (volume(a).unwrap() - inside)).abs() < 1e-8);
+    }
+}

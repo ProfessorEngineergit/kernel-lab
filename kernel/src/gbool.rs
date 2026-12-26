@@ -2671,6 +2671,10 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             continue;
         }
         let s = ev.side as usize;
+        if copl.as_ref().is_some_and(|cp| cp.contact[s][ev.edge]) {
+            // An edge in contact comes in pieces, cut at its crossings already.
+            continue;
+        }
         let own = solids[s];
         let other = solids[1 - s];
         let (_, d) = own.edges[ev.edge].curve.as_ref().unwrap().d1(ev.t);

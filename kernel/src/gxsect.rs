@@ -1604,6 +1604,37 @@ pub(crate) struct CVert {
     pub ev: Option<usize>,
 }
 
+/// The section's event at the corner v of solid o that lies in contact plane k, inside the other solid's contact face:
+/// made once. None where boundaries in the plane pass there.
+fn corner_event(cp: &mut Copl, xev: &mut Vec<Option<usize>>, evs: &mut Vec<XEv>, g: &GBrep, o: usize, v: usize, k: usize, fb: usize, sb: &Surface) -> Option<usize> {
+    let p = g.verts[v].p;
+    let xi = match cp.cv.iter().position(|x| x.v[o] == Some(v)) {
+        Some(i) => {
+            if cp.cv[i].on.iter().any(|x| x.0 != o) || cp.cv[i].v[1 - o].is_some() {
+                return dbg("a notch ends on a boundary in a contact plane");
+            }
+            i
+        }
+        None => {
+            let mut vv = [None, None];
+            vv[o] = Some(v);
+            let on = (0..g.edges.len())
+                .filter(|&e| cp.edge_pl[o][e].contains(&k))
+                .flat_map(|e| [(g.edges[e].v0, e, g.edges[e].t0), (g.edges[e].v1, e, g.edges[e].t1)])
+                .filter(|x| x.0 == v)
+                .map(|x| (o, x.1, x.2))
+                .collect();
+            cp.cv.push(CVert { p, v: vv, on, ev: None });
+            xev.push(None);
+            cp.cv.len() - 1
+        }
+    };
+    Some(*xev[xi].get_or_insert_with(|| {
+        evs.push(XEv { p, side: 3, edge: usize::MAX, t: 0.0, face: fb, uv: sb.invert(p, None) });
+        evs.len() - 1
+    }))
+}
+
 impl CVert {
     /// Whether an edge of solid s ends here or, in a contact plane, passes here.
     fn at(&self, s: usize, e: usize, g: &GBrep) -> bool {
@@ -3029,40 +3060,16 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
             let cp = copl.as_mut().unwrap();
             for &v in &nt.verts {
                 let p = solids[o].verts[v].p;
-                let xi = match cp.cv.iter().position(|x| x.v[o] == Some(v)) {
-                    // Already made for another face, or on a boundary of the contact face.
-                    Some(i) => {
-                        if cp.cv[i].on.iter().any(|x| x.0 != o) || cp.cv[i].v[1 - o].is_some() {
-                            return dbg("a notch ends on a boundary in a contact plane");
-                        }
-                        i
+                if !cp.cv.iter().any(|x| x.v[o] == Some(v)) {
+                    if doms[1 - o][f].is_none() {
+                        doms[1 - o][f] = Some(face_dom(solids[1 - o], f, cdefl, Some(ddefl))?);
                     }
-                    None => {
-                        if doms[1 - o][f].is_none() {
-                            doms[1 - o][f] = Some(face_dom(solids[1 - o], f, cdefl, Some(ddefl))?);
-                        }
-                        let (inside, _) = doms[1 - o][f].as_ref().unwrap().classify(&solids[1 - o].faces[f].surf, p, margin).or_else(|| dbg("a notch ends near a boundary in a contact plane"))?;
-                        if !inside {
-                            continue;
-                        }
-                        let mut vv = [None, None];
-                        vv[o] = Some(v);
-                        let gs = solids[o];
-                        let on = (0..gs.edges.len())
-                            .filter(|&e| cp.edge_pl[o][e].contains(&nt.k))
-                            .flat_map(|e| [(gs.edges[e].v0, e, gs.edges[e].t0), (gs.edges[e].v1, e, gs.edges[e].t1)])
-                            .filter(|x| x.0 == v)
-                            .map(|x| (o, x.1, x.2))
-                            .collect();
-                        cp.cv.push(CVert { p, v: vv, on, ev: None });
-                        xev.push(None);
-                        cp.cv.len() - 1
+                    let (inside, _) = doms[1 - o][f].as_ref().unwrap().classify(&solids[1 - o].faces[f].surf, p, margin).or_else(|| dbg("a notch ends near a boundary in a contact plane"))?;
+                    if !inside {
+                        continue;
                     }
-                };
-                let k = *xev[xi].get_or_insert_with(|| {
-                    evs.push(XEv { p, side: 3, edge: usize::MAX, t: 0.0, face: fb, uv: b.faces[fb].surf.invert(p, None) });
-                    evs.len() - 1
-                });
+                }
+                let k = corner_event(cp, &mut xev, &mut evs, solids[o], o, v, nt.k, fb, &b.faces[fb].surf)?;
                 tips.push(k);
             }
         }
@@ -3695,6 +3702,7 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                         };
                         let mut roots = roots;
                         let mut grazes: Vec<f64> = Vec::new();
+                        let mut corners: Vec<P3> = Vec::new();
                         // Touches: refused unless clearly outside the other face.
                         for t in TOUCH_T.with(|x| x.borrow().clone()) {
                             let p = c.at(t);
@@ -3739,6 +3747,17 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                                 eprintln!("touch side {s} edge {e} face {of} at {p:?}: {:?} g {:?} edge planes {:?} face plane {:?} one-sided {:?} surf {:?} edge {:?}", cls.map(|r| r.0), implicit(osurf, p), copl.as_ref().map(|c| c.edge_pl[s as usize][e].clone()), copl.as_ref().map(|c| c.face_pl[1 - s as usize][of]), copl.as_ref().map(|cp| cp.edge_pl[s as usize][e].iter().map(|&k| copl_one_sided(cp, og, 1 - s as usize, of, k, tau, cdefl, None)).collect::<Vec<_>>()), osurf, c);
                             }
                             if cls.map(|r| r.0) != Some(false) {
+                                // An end of the edge that is a corner of the solid's own part of the contact plane, inside the
+                                // other's contact face: a section may start there (a side wall that goes on past the plane).
+                                if let (Some(true), Some(cp), false) = (cls.map(|r| r.0), &mut copl, crate::budget::env_on!("BZK_NO_CORNER_EVENT")) {
+                                    let v = if (t - ed.t0).abs() <= (t - ed.t1).abs() { ed.v0 } else { ed.v1 };
+                                    let k = cp.face_pl[1 - s as usize][of].filter(|k| (0..g.edges.len()).any(|x| cp.edge_pl[s as usize][x].contains(k) && (g.edges[x].v0 == v || g.edges[x].v1 == v)));
+                                    if let Some(k) = k.filter(|_| dist(g.verts[v].p, p) < 1e4 * tau) {
+                                        list.push(corner_event(cp, &mut xev, &mut evs, g, s as usize, v, k, fb, &b.faces[fb].surf)?);
+                                        corners.push(p);
+                                        continue;
+                                    }
+                                }
                                 // Inside the face it is a point of both edge and section.
                                 if cls.map(|r| r.0) == Some(true) && crate::budget::env_on!("BZK_TOUCH_EVENT") {
                                     roots.push(t);
@@ -3750,6 +3769,9 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                         }
                         for t in roots {
                             let p = c.at(t);
+                            if corners.iter().any(|&q| dist(p, q) < 1e4 * tau) {
+                                continue;
+                            }
                             // A crossing of two boundaries in a contact plane, this edge's and one
                             // of the other face's: one event for both.
                             if let Some(cp) = &copl {
@@ -4421,9 +4443,36 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
         }
     }
     if let Some(cp) = copl.as_mut() {
-        // An edge in contact is crossed by no face of the other solid (its pieces are decided
-        // in the plane).
-        if let Some(x) = evs.iter().find(|x| x.side < 2 && cp.contact[x.side as usize][x.edge]) {
+        // An edge in contact is crossed by a face of the other solid only where it runs clear of the
+        // other's part of the plane: that piece is cut there.
+        let mut cut = vec![false; evs.len()];
+        if !crate::budget::env_on!("BZK_NO_CUT_CONTACT") {
+            for k in 0..evs.len() {
+                let (s, e, t, p) = (evs[k].side as usize, evs[k].edge, evs[k].t, evs[k].p);
+                if s >= 2 || !cp.contact[s][e] {
+                    continue;
+                }
+                let Some(c) = &solids[s].edges[e].curve else { continue };
+                let room = 1e4 * tau;
+                let Some(j) = cp.pieces[s][e].iter().position(|q| q.inface.is_none() && q.along.is_none() && t > q.t0 && t < q.t1 && dist(c.at(q.t0), p) > room && dist(c.at(q.t1), p) > room) else { continue };
+                cp.cv.push(CVert { p, v: [None, None], on: vec![(s, e, t)], ev: None });
+                xev.push(Some(k));
+                let mut rest = cp.pieces[s][e][j].clone();
+                (rest.t0, rest.x0) = (t, Some(cp.cv.len() - 1));
+                let q = &mut cp.pieces[s][e][j];
+                (q.t1, q.x1) = (t, Some(cp.cv.len() - 1));
+                cp.pieces[s][e].insert(j + 1, rest);
+                for q in cp.pieces[1 - s].iter_mut().flatten() {
+                    if let Some((oe, oj)) = &mut q.along {
+                        if *oe == e && *oj > j {
+                            *oj += 1;
+                        }
+                    }
+                }
+                cut[k] = true;
+            }
+        }
+        if let Some((_, x)) = evs.iter().enumerate().find(|(k, x)| x.side < 2 && !cut[*k] && cp.contact[x.side as usize][x.edge]) {
             if crate::budget::debug_on() {
                 eprintln!("crossed in contact: side {} edge {} by face {} at {:?}, planes {:?}, pieces {:?}", x.side, x.edge, x.face, x.p, cp.edge_pl[x.side as usize][x.edge].iter().map(|&k| (k, cp.planes[k])).collect::<Vec<_>>(), cp.pieces[x.side as usize][x.edge]);
             }

@@ -6714,3 +6714,24 @@ for later pairs of walls. 8181 (229 faces, OCCT fails) was refused after 20 s; a
 60 s, for a search over all pairs of points without a look at the time budget: now by cubes, with that look, and it is solved (17 s,
 1240 faces, valid). **Check:** 324 kept shells of foreign files: none lost, 42 differ in bytes, volumes equal to 3e-11 (3278: 6e-8);
 shell cases of the development sets: none lost, two new (2710, 3948); 419 unit tests.
+
+### Pockets, bosses, splits and rows of edits on 60 fresh files (801 to 860)
+
+A second kind of user-like test: a pocket and a boss, a boss flush with a face, splits, and rows of two or three edits.
+Solved by ours / OCCT / only OCCT: boss 26 / 25 / 0, flush boss 25 / 25 / 1, pocket 26 / 25 / 0, split 26 / 24 / 0, split along a face
+26 / 24 / 0, rows of two 41 / 25 / 2 of 57, rows of three 28 / 18 / 1 of 47. None of ours invalid. Where the volumes differ
+(7745, 9459, 6185, 4184; pushes in 9818, 5232, 5383) inclusion and exclusion, or area times distance, agree with ours.
+
+The four that only OCCT solved: in 6947 and in the push of 6286 OCCT's "valid" solid is empty. Left are a fillet round the
+end of a knurled bar wider than its grooves (3043) and a chamfer in a hollow beside a free edge (6286).
+
+**The flush boss (9856), kept.** A round boss stands on a small flat and reaches past its side, down into the ledge below, which goes
+on behind the flat's plane. Two things were refused:
+- the ledge's outer edges end at the flat's corner, on the contact plane and inside the boss's base: "touches the other surface".
+  That corner is now an event of the section, once for all curves that start there (off: BZK_NO_CORNER_EVENT);
+- the rim of the boss, in contact over part of its length, is crossed by the ledge where it runs clear: that piece is now
+  cut at the crossing (off: BZK_NO_CUT_CONTACT).
+
+Solved in 26 ms (refused after 350 before), all three operations add up to 1e-7. About one in 250 of the kept programs now takes the exact
+way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
+
