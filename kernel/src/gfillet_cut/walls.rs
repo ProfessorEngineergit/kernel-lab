@@ -31,7 +31,9 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
     let (c, reach) = (mul(add(lo, hi), 0.5), dist(lo, hi));
     // Points a little into the body at both sides of the foot edges: whether the wall is above.
     let eps = 1e-3 * size;
-    let mut probes: Vec<(P3, bool)> = Vec::new();
+    // (With the place each belongs to, and whether it is the nearer one of two there.)
+    let mut probes: Vec<(P3, bool, usize, bool)> = Vec::new();
+    let mut place = 0;
     let mut sides: Vec<Side> = Vec::new();
     for &(e, f, w) in walls {
         let ed = &g.edges[e];
@@ -53,14 +55,15 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
                 return Err("a wall that hardly stands up".into());
             }
             // (The blend begins with no depth.)
-            for eps in [eps, 0.1 * eps] {
+            place += 1;
+            for (eps, nearer) in [(eps, false), (0.1 * eps, true)] {
                 // (Beside a corner the next wall is as near.)
                 if ends.iter().any(|&o| dist(o, p) < 10.0 * eps) {
                     continue;
                 }
                 let q = madd(p, nf, -eps);
-                probes.push((madd(q, unit(m), eps), false));
-                probes.push((madd(q, unit(m), -eps), true));
+                probes.push((madd(q, unit(m), eps), false, place, nearer));
+                probes.push((madd(q, unit(m), -eps), true, place, nearer));
             }
         }
         let p = cu.at(0.5 * (ed.t0 + ed.t1));
@@ -92,14 +95,41 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
         }
         parts = next;
     }
+    // Only what is in the body at all can be in a piece of it: thousands of points along long walls, asked once.
+    if parts.len() > 1 && !crate::budget::env_on!("BZK_NO_PROBES_ONCE") {
+        let cls = crate::gxsect::RayClass::new(&body, reach).ok_or("a piece beside a wall")?;
+        let (lo, hi) = whole(&body);
+        let n = probes.len();
+        // (The nearer one of two only where the other is outside.)
+        let mut found = [0; 2];
+        probes.retain(|x| {
+            if x.3 && found[x.1 as usize] == x.2 {
+                return false;
+            }
+            let hit = (0..3).all(|k| x.0[k] >= lo[k] - eps && x.0[k] <= hi[k] + eps);
+            let at = if hit { cls.inside(x.0) } else { Some(false) };
+            if at == Some(true) {
+                found[x.1 as usize] = x.2;
+            }
+            at != Some(false)
+        });
+        note(|| format!("points beside the walls: {} of {n} in the blend, {} pieces", probes.len(), parts.len()));
+    }
     let mut out = body;
     let mut any = false;
     for mut p in parts {
         let cls = crate::gxsect::RayClass::new(&p, reach).ok_or("a piece beside a wall")?;
         let (lo, hi) = whole(&p);
         let near = |q: P3| (0..3).all(|k| q[k] >= lo[k] - eps && q[k] <= hi[k] + eps);
-        let at: Vec<bool> = probes.iter().filter(|x| near(x.0) && cls.inside(x.0) == Some(true)).map(|x| x.1).collect();
-        let (under, free) = (at.iter().any(|x| *x), at.iter().any(|x| !x));
+        // (A point is in one piece only, and one of a kind is enough.)
+        let (mut under, mut free) = (false, false);
+        probes.retain(|x| {
+            if (if x.1 { under } else { free }) || !near(x.0) || cls.inside(x.0) != Some(true) {
+                return true;
+            }
+            if x.1 { under = true } else { free = true }
+            false
+        });
         // On the far side of what the walls belong to: the run ends before it.
         let beyond = run.is_some_and(|r| r.off(&p) && !r.points(eps).iter().any(|q| near(*q) && cls.inside(*q) == Some(true)));
         note(|| format!("a piece between walls: under {under}, free {free}, beyond {beyond}, of {:?} from {lo:?} to {hi:?}", measure(&p)));

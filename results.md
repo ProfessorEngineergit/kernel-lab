@@ -6757,3 +6757,11 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 - **Full check of ce2b4df, 70f4275 and dc7fe9f together:** of 7293 cases 54 have another result, all of them shells; all 54
   pass (one newly, dev4/1126, 53 as before) and take 1/1.6 of the time. 421 unit tests, Bezier's suite 1912 of 1912, the
   adapter's own tests 131 of 131.
+- **Points beside walls asked once** (`gfillet_cut/walls.rs`): a blend that runs under walls asked 72576 points against
+  each of 16 pieces. Now against the whole blend first, the nearer of two only where the other is outside, and one hit
+  of a kind is enough. 7952's fillet 3.0 -> 1.4 s with the same solid; before, it hit its limit of 3 s and was refused
+  whenever the machine was busy. 2757 kept programs with blends: all the same. Off: `BZK_NO_PROBES_ONCE` (first part).
+- **40 fresh files (801 to 840), single edits, 145 programs:** none of ours invalid, ours 124, OCCT 99. Seven solved by
+  OCCT only by its own word: in two its solid is unchanged, in three it is empty; left are 6286 (three fillets that
+  meet) and 4931 (a removal at an arc between planes). 6286's removal of one wall closes the whole opening, as meant:
+  its walls go over into each other smoothly.
