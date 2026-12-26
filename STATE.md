@@ -1,6 +1,8 @@
 # State
 
 
+**Going on in a new session or account: read `HANDOVER.md` first.**
+
 **Last full check: 5d169a6** (walls of one sketch in each other, rings about an axis): 7293 cases with none worse than
 at 31e2579 and one more solved, 434 unit tests, Bezier's suite 1912 of 1912 and the adapter's 131 of 131 with that
 kernel. Unseen models were last measured just before 07afdc8: 1424 of OCCT's 1457, 181 of its 243 failures, 41 of 1700

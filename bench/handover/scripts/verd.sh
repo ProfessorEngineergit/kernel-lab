@@ -1,0 +1,4 @@
+#!/bin/bash
+# verd.sh <tag>: what the changed cases of a build are judged as, against the build before
+S=/tmp/kl
+cat $S/ch-$1-*.jsonl | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const fs=require("fs");const old={};for(const f of process.argv.slice(1)){try{for(const l of fs.readFileSync(f,"utf8").trim().split("\n")){const x=JSON.parse(l);old[x.id]=x.pass?"ok":x.unsupported?"R":"W"}}catch(e){}}const c={};for(const l of s.trim().split("\n")){if(!l)continue;const x=JSON.parse(l);const n=x.pass?"ok":x.unsupported?"R":"W";const k=(old[x.id]||"?")+" -> "+n;c[k]=(c[k]||0)+1;if(old[x.id]!==n&&!(n==="ok"&&!old[x.id])||(n!=="ok"&&!old[x.id]))console.log(x.id,k,(x.reasons||[]).join(";").slice(0,120),x.ms)}console.log(c)})' $S/n6-corpus.jsonl $S/n6-dev2.jsonl $S/n6-dev3.jsonl $S/n8-dev3.jsonl $S/n8-dev4.jsonl $(ls -tr $S/ch-n1[6-9]-*.jsonl $S/ch-n20-*.jsonl $S/ch-t55-*.jsonl)

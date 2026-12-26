@@ -159,6 +159,17 @@ def fetch_abc(entries: list, count: int, offset: int = 0, prefix: str = "abc") -
         })
 
 
+def present(manifest: str, no_abc: bool) -> bool:
+    """Whether every file of the manifest is there already, with its sha256: then nothing is fetched."""
+    for m in json.load(open(manifest))["models"]:
+        if no_abc and not m["id"].startswith("nist/"):
+            continue
+        path = os.path.join(HERE, m["file"])
+        if not os.path.exists(path) or sha256(open(path, "rb").read()) != m["sha256"]:
+            return False
+    return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--abc-count", type=int, default=100)
@@ -170,7 +181,11 @@ def main() -> None:
     ap.add_argument("--dev4", action="store_true", help="fetch the fourth development ABC set instead")
     args = ap.parse_args()
     entries: list = []
-    manifest = MANIFEST
+    manifest = (HOLDOUT_MANIFEST if args.holdout else DEV2_MANIFEST if args.dev2 else DEV3_MANIFEST if args.dev3
+                else DEV4_MANIFEST if args.dev4 else MANIFEST)
+    if not args.write_manifest and present(manifest, args.no_abc):
+        print("corpus is there and matches manifest", file=sys.stderr)
+        return
     if args.holdout:
         manifest = HOLDOUT_MANIFEST
         fetch_abc(entries, args.abc_count, offset=12, prefix="holdout")
