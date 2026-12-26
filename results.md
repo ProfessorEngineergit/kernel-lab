@@ -6984,3 +6984,8 @@ BRepCheck's classifier says a void lies outside though all its sampled points li
 3226, 3955, ftc_10: valid, volumes 1e-8, 7e-8 and 1.5e-6 from OCCT's; the check mesh folds on slivers. 2, 785, 152, 682: slivers as well,
 noted before (785: OCCT leaves 1.4 of the 298.6 volume). 2834: edges off their faces. 1589: the case's own pick is
 ambiguous, no kernel is asked. They stay counted as wrong.
+
+**What OCCT solves and we refuse** (development sets): 17 of 7293 cases, of which 1584 shell is none (OCCT returns the body as it was).
+Six are blends along rims whose faces go over into each other not quite smoothly (gaps at the joint: 4e-5 in 88, 1e-4 in 4146, 6e-4 in
+2238, 4e-3 in 2692, 2e-2 in 2444). Tried on 88: a joint may miss by 1e-4 of the blend's size, or by the edge's own tolerance.
+Not kept: the latter is 1e-7 there, and with the former the changed face's boundary crosses itself. It needs a real mitre there.
