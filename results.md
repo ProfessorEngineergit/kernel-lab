@@ -6696,3 +6696,21 @@ First built into `Edit::Offset` itself: three plates with round corners that agr
 
 **Regression**: 419 unit tests pass; 7293 cases: one differs, 307 with 12 holes, refused for time under load and solved by both kernels
 alone (2.4 s); 1843 user-like edits: none lost, 8 removals give another solid, all valid; 4723 kept programs: none lost.
+
+### Slow shells of foreign files
+
+The slowest everyday operation: 3227 3.0 s, 7816 2.0, 5886 1.5, 3278 1.3 (OCCT 0.7 and 0.6 for the first two). All time went into
+`gshell_hollow.rs`: every curve two walls may have in common was searched for crossings with every wall whose box
+touches the curve's. (A profile under valgrind ran into the time budget of 20 s and showed only the start; use BZK_BUDGET_MS=0.)
+
+| kept | 3227 | 7816 |
+|---|---|---|
+| zeros by chords instead of 100 halvings, first look at the whole curve, dips given up when they cannot reach zero (off: BZK_NO_QUICK_ZEROS) | 3.0 -> 2.3 | 2.0 -> 1.4 |
+| only the pieces of a curve beside a wall's box are searched, ends of walls out of reach left out (off: BZK_NO_SHELL_REACH) | 1.9 | 1.4 |
+| nearest kept face asked before anything else, and a bound by the whole line, circle or samples before the foot on an edge | 1.7 | 0.9 |
+
+5886 is 0.63 s now, 4871 0.83 -> 0.54, many others about half. *Tried, no gain:* remembering points too near to a kept face
+for later pairs of walls. 8181 (229 faces, OCCT fails) was refused after 20 s; after the first steps it ran on for more than
+60 s, for a search over all pairs of points without a look at the time budget: now by cubes, with that look, and it is solved (17 s,
+1240 faces, valid). **Check:** 324 kept shells of foreign files: none lost, 42 differ in bytes, volumes equal to 3e-11 (3278: 6e-8);
+shell cases of the development sets: none lost, two new (2710, 3948); 419 unit tests.

@@ -50,6 +50,8 @@ struct Wall {
     bx: Bx,
     /// Surfaces across the wall where it may end without another wall crossing it.
     ends: Vec<End>,
+    /// The part of space where each of the first ends can matter, where that is known.
+    reach: Vec<Option<Bx>>,
     /// Where its parameters start over: at a seam of its own (true) or somewhere it does not reach.
     cut: [Option<(f64, bool)>; 2],
 }
@@ -232,6 +234,9 @@ impl Hollow<'_> {
     /// The foot of p lies beyond an edge at which the face counts as going on: that to an opened
     /// face, on the inner side of which p lies.
     fn beyond(&self, f: usize, p: P3) -> bool {
+        if !self.at_open[f] {
+            return false;
+        }
         let (_, at) = self.border(f, p, f64::INFINITY);
         let s = &self.g.faces[f].surf;
         let uv = self.fs[f].invert(p);
@@ -280,7 +285,8 @@ impl Hollow<'_> {
     /// The wall is really there at a point p of its surface: its foot lies in its face or edge.
     fn owns(&self, w: &Wall, p: P3) -> bool {
         match w.of {
-            Of::Face(_) => w.fs.iter().any(|&f| self.foot_in(f, p)) || w.fs.iter().any(|&f| self.beyond(f, p)),
+            // (On the wall p is as far from the face as the wall is.)
+            Of::Face(_) => w.fs.iter().any(|&f| away(&self.sides[f].bx, p) <= 1.01 * self.t + 20.0 * self.near && self.foot_in(f, p)) || w.fs.iter().any(|&f| self.beyond(f, p)),
             Of::Open(f) => self.foot_in(f, p),
             Of::Pipe(e) => self.on_edge(e, p).1,
             Of::Ball(_) => true,
@@ -408,7 +414,10 @@ impl Hollow<'_> {
     /// The gap, or any value below `stop` where it is less.
     fn gap_from(&self, p: P3, stop: f64) -> f64 {
         // (Only what is less than `stop` counts, where that is asked: a little more for rounding.)
-        let mut least = if stop.is_finite() { (self.t * (1.0 + 1e-9) + stop).min(self.t) } else { self.t };
+        self.gap_within(p, stop, if stop.is_finite() { (self.t * (1.0 + 1e-9) + stop).min(self.t) } else { self.t })
+    }
+    /// The gap, as far as it is less than `least` - t, or any value below `stop` where it is less than that.
+    fn gap_within(&self, p: P3, stop: f64, mut least: f64) -> f64 {
         // Points come in rows: what was too near to the last one is asked first.
         let last = self.last.get();
         let by = self.by(p);
@@ -441,6 +450,28 @@ impl Hollow<'_> {
         }
         for (e, bx) in by.1.iter().map(|&k| &self.concave[k]) {
             if bx.is_some_and(|b| away(&b, p) >= least) {
+                continue;
+            }
+            // (As far as from the whole line or circle at least.)
+            let far = match self.edge(*e).1 {
+                Curve::Line { p: o, d } => {
+                    let q = sub(p, *o);
+                    (dot(q, q) - dot(q, *d) * dot(q, *d) / dot(*d, *d)).max(0.0).sqrt()
+                }
+                Curve::Circle { ax, r } => {
+                    let q = sub(p, ax.o);
+                    let z = dot(q, ax.z);
+                    ((dot(q, q) - z * z).max(0.0).sqrt() - r).hypot(z)
+                }
+                // (Of a spline that ends at its ends: from its samples, less the way to the next one.)
+                c if bx.is_some() => {
+                    let ed = &self.g.edges[*e];
+                    let at = self.feet[*e].get_or_init(|| feet(c, ed.t0.min(ed.t1), ed.t0.max(ed.t1)));
+                    at.windows(2).map(|w| dist(w[0], p).min(dist(w[1], p)) - 0.75 * dist(w[0], w[1])).fold(f64::INFINITY, f64::min)
+                }
+                _ => 0.0,
+            };
+            if far > least + 1e-9 * self.scale {
                 continue;
             }
             let (q, there) = self.on_edge(*e, p);
@@ -578,7 +609,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
         if !matches!(surf, Surface::Plane(_)) {
             return Err("shell: walls meet beside a curved opening".into());
         }
-        out.push(Wall { of: Of::Open(f), fs: vec![f], sh: Sheet::plain(surf.clone()), out: h.sg[f], bx: grown(&h.sides[f].bx, 1.01 * t), ends: vec![], cut: [None; 2] });
+        out.push(Wall { of: Of::Open(f), reach: vec![], fs: vec![f], sh: Sheet::plain(surf.clone()), out: h.sg[f], bx: grown(&h.sides[f].bx, 1.01 * t), ends: vec![], cut: [None; 2] });
     }
     for fs in groups(h) {
         let f = fs[0];
@@ -609,13 +640,19 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
             _ => sh,
         };
         let edges = || fs.iter().flat_map(|&f| g.faces[f].wires.iter().flatten().map(move |u| (u.0, f)));
-        for (e, f) in edges() {
+        let boxes = fs.iter().flat_map(|&f| &h.sides[f].ebx);
+        let mut reach: Vec<Option<Bx>> = Vec::new();
+        for ((e, f), b) in edges().zip(boxes) {
             if matches!(h.kinds[e], Kind::Convex | Kind::Seam) || g.edges[e].curve.is_none() || h.ef[e].iter().all(|u| fs.contains(&u.0)) {
                 continue;
             }
             let (ed, c) = h.edge(e);
             let (p, tan) = c.d1(0.5 * (ed.t0 + ed.t1));
             ends.push(across(c, p, unit(tan), h.n_out(f, p)).map_or(End::Edge { e, f }, End::On));
+            // Where the wall's foot leaves the face, the wall is no farther from the edge than from the face. (An edge
+            // goes on beyond an opened face. Off: BZK_NO_SHELL_REACH.)
+            let on = [ed.v0, ed.v1].iter().any(|&v| h.vf[v].iter().any(|&f| h.is_open(f)));
+            reach.push((!on && !h.ribbed && b[0][0] <= b[1][0] && !crate::budget::env_on!("BZK_NO_SHELL_REACH")).then(|| grown(b, 2.0 * h.t)));
         }
         for (k, per) in [sh.surf.uperiod(), sh.surf.vperiod()].into_iter().enumerate() {
             if per.is_none() || cut[k].is_some() || !elementary {
@@ -633,7 +670,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
         }
         ends.extend(h.tips.iter().filter(|x| fs.contains(&x.1)).map(|x| End::On(Surface::Plane(x.2))));
         let sg = if dot(sh.grad(madd(p, n, -t), 1e-7 * h.scale), n) > 0.0 { 1.0 } else { -1.0 };
-        out.push(Wall { of: Of::Face(f), fs, sh, out: sg, bx, ends, cut });
+        out.push(Wall { of: Of::Face(f), reach, fs, sh, out: sg, bx, ends, cut });
     }
     for (e, rib) in h.ribs.iter().enumerate() {
         let Some((surf, out_of)) = rib else { continue };
@@ -659,7 +696,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
             let (p, d) = c.d1(t);
             End::On(Surface::Plane(Ax::new(p, unit(d), None)))
         }).collect();
-        out.push(Wall { of: Of::Rib(e), fs: vec![], sh: Sheet::plain(surf.clone()), out: *out_of, bx: grown(&bx, 1.01 * t + bend), ends, cut });
+        out.push(Wall { of: Of::Rib(e), reach: vec![], fs: vec![], sh: Sheet::plain(surf.clone()), out: *out_of, bx: grown(&bx, 1.01 * t + bend), ends, cut });
     }
     let mut corner = vec![false; g.verts.len()];
     for e in (0..g.edges.len()).filter(|&e| h.kinds[e] == Kind::Concave) {
@@ -717,7 +754,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
                 corner[v] = corner[v] || !h.goes_on(e, v);
             }
         }
-        out.push(Wall { of: Of::Pipe(e), fs: vec![], sh, out: -1.0, bx, ends, cut });
+        out.push(Wall { of: Of::Pipe(e), reach: vec![], fs: vec![], sh, out: -1.0, bx, ends, cut });
     }
     for (e, ed) in g.edges.iter().enumerate().filter(|x| h.kinds[x.0] == Kind::Concave && x.1.v0 != x.1.v1) {
         for v in [ed.v0, ed.v1] {
@@ -745,13 +782,13 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
         }
         let x = unit(mid);
         let z = Ax::new(p, x, None).x;
-        out.push(Wall { of: Of::Ball(v), fs: vec![], sh: Sheet::plain(Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t)), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends, cut: [Some((PI, false)), None] });
+        out.push(Wall { of: Of::Ball(v), reach: vec![], fs: vec![], sh: Sheet::plain(Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t)), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends, cut: [Some((PI, false)), None] });
     }
     for &(v, _, ax, _) in h.tips.iter().filter(|x| !corner[x.0]) {
         let p = g.verts[v].p;
         let x = unit(sub(ax.o, p));
         let z = Ax::new(p, x, None).x;
-        out.push(Wall { of: Of::Ball(v), fs: vec![], sh: Sheet::plain(Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t)), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends: vec![End::On(Surface::Plane(ax))], cut: [Some((PI, false)), None] });
+        out.push(Wall { of: Of::Ball(v), reach: vec![], fs: vec![], sh: Sheet::plain(Surface::Sphere(Ax { o: p, z, x, y: cross(z, x) }, t)), out: -1.0, bx: grown(&[p, p], 1.01 * t), ends: vec![End::On(Surface::Plane(ax))], cut: [Some((PI, false)), None] });
     }
     Ok(out)
 }
@@ -1033,6 +1070,11 @@ struct Part {
 impl Hollow<'_> {
     /// Whether the part of the curve round p is an edge of the hollow: then its gap there.
     fn kept(&self, ws: &[Wall], x: &Cand, p: P3, slack: f64) -> Option<f64> {
+        // (Most are too near to a kept face, and that is told soonest.)
+        let gap = self.gap_within(p, -slack, self.t);
+        if gap < -slack {
+            return None;
+        }
         let there = |w: &Wall| self.owns(w, p) && self.inside(self.foot(w, p), p);
         let ok = match x.join {
             Join::Cross => there(&ws[x.w[0]]) && there(&ws[x.w[1]]),
@@ -1048,8 +1090,7 @@ impl Hollow<'_> {
         if !ok || x.w.iter().any(|&w| ws[w].sh.dist(p).abs() > 10.0 * self.near) {
             return None;
         }
-        let gap = self.gap(p);
-        (gap >= -slack).then_some(gap)
+        Some(gap)
     }
     /// Both walls go on from the point p of their crossing into the hollow's faces: where a third
     /// wall runs along the same curve, only two of them do. (l: the length of the part.)
@@ -1198,17 +1239,43 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
             }
         }
         let pad = if x.closed { 0.01 * dist(bx[0], bx[1]) } else { 0.0 } + h.near;
+        // The same piece by piece.
+        let bits: Vec<Bx> = (0..8).map(|i| {
+            let mut b: Bx = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            for k in 4 * i..=4 * i + 4 {
+                let p = x.c.at(to.0 + (to.1 - to.0) * k as f64 / 32.0);
+                for i in 0..3 {
+                    b[0][i] = b[0][i].min(p[i]);
+                    b[1][i] = b[1][i].max(p[i]);
+                }
+            }
+            b
+        }).collect();
+        let bend = if matches!(x.c, Curve::Line { .. }) { 0.0 } else { 0.01 * dist(bx[0], bx[1]) } + h.near;
         for (k, w) in ws.iter().enumerate() {
             if x.w.contains(&k) || apart(&w.bx, &bx, pad) {
                 continue;
             }
-            grazed.extend(zero(&|p| w.sh.dist(p)).into_iter().map(|t| (k, t)));
+            // Only the pieces beside the wall's box, and those between, are looked at.
+            let near = |i: &usize| crate::budget::env_on!("BZK_NO_SHELL_REACH") || !apart(&w.bx, &bits[*i], bend);
+            let Some(i) = (0..8).find(near) else { continue };
+            let j = (i..8).rev().find(near).unwrap();
+            if x.closed || i == 0 && j == 7 {
+                grazed.extend(zero(&|p| w.sh.dist(p)).into_iter().map(|t| (k, t)));
+            } else {
+                let at = |i: usize| to.0 + (to.1 - to.0) * i as f64 / 8.0;
+                let most = zeros(&|t| w.sh.dist(x.c.at(t)), at(i), if j == 7 { to.1 } else { at(j + 1) }, n / 8 * (j + 1 - i), h.near, fast);
+                grazed.extend(most.into_iter().map(|t| (k, t)));
+            }
             if asked(ws, x.w) {
                 grazed.iter().filter(|g| g.0 == k).for_each(|g| eprintln!("{:?} cuts at {} off {:e}", w.of, g.1, w.sh.dist(x.c.at(g.1))));
             }
         }
         for &k in &x.w {
-            for s in &ws[k].ends {
+            for (i, s) in ws[k].ends.iter().enumerate() {
+                if ws[k].reach.get(i).is_some_and(|b| b.is_some_and(|b| bits.iter().all(|x| apart(&b, x, bend)))) {
+                    continue;
+                }
                 if asked(ws, x.w) {
                     let r = match s { End::On(s) => zero(&|p| sdist(s, p).unwrap()), _ => vec![] };
                     eprintln!("end of {:?} {} at {r:?}", ws[k].of, match s { End::On(s) => format!("{s:?}"), End::Edge { e, f } => format!("e{e} f{f}") });
@@ -1219,8 +1286,9 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                         // Seen along the edge, in the face across it.
                         let (ed, c) = h.edge(*e);
                         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
+                        let begin = h.feet[*e].get_or_init(|| feet(c, lo, hi));
                         let beyond = |p: P3| {
-                            let t = foot(c, lo, hi, p);
+                            let t = foot_from(begin, c, lo, hi, p);
                             dot(sub(p, c.at(t)), h.into(*f, *e, t))
                         };
                         // An edge that goes on smoothly from the curve's own is left at a slant: the
@@ -1274,14 +1342,22 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
         })
     };
     let mut maybe: Vec<(usize, f64, f64)> = Vec::new();
+    // The points known well, by cubes.
+    let cube = |p: P3| p.map(|x| (x / (0.05 * h.t)).floor() as i64);
+    let mut known: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+    clean.iter().enumerate().for_each(|(i, &p)| known.entry(cube(p)).or_default().push(i));
     for (ci, mut at) in all {
+        crate::budget::check("shell")?;
         let x = &cs[ci];
         let speed = pace(x);
         // A slanting cut is not known well. One through the same point known better takes its place.
         for (r, k) in at.iter_mut() {
             let Some(k) = *k else { continue };
             let p = x.c.at(*r);
-            let better = clean.iter().filter(|q| dist(p, **q) < 0.05 * h.t).filter_map(|&q| {
+            let c = cube(p);
+            let mut close: Vec<usize> = (0..27).filter_map(|i| known.get(&[c[0] + i % 3 - 1, c[1] + i / 3 % 3 - 1, c[2] + i / 9 - 1])).flatten().copied().collect();
+            close.sort_unstable();
+            let better = close.iter().map(|&i| &clean[i]).filter(|q| dist(p, **q) < 0.05 * h.t).filter_map(|&q| {
                 let t = x.c.project(q, Some(*r));
                 let along = (0..=4).all(|i| ws[k].sh.dist(x.c.at(*r + (t - *r) * i as f64 / 4.0)).abs() <= 2.0 * h.near);
                 (along && dist(x.c.at(t), q) <= h.near).then_some((dist(p, q), t))

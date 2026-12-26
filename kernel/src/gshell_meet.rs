@@ -214,11 +214,16 @@ pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64, 
     let reach = 1.001 * speed * (b - a) / n as f64;
     // Where a sample is farther from zero than its neighbours are from it, they need no look.
     let mut v = vec![0.0; n + 1];
-    for k in (0..=n).step_by(9) {
-        let (lo, hi) = (k, (k + 8).min(n));
+    let quick = !crate::budget::env_on!("BZK_NO_QUICK_ZEROS");
+    let mut todo: Vec<(usize, usize)> = if quick { vec![(0, n)] } else { (0..=n).step_by(9).map(|k| (k, (k + 8).min(n))).collect() };
+    while let Some((lo, hi)) = todo.pop() {
         let m = (lo + hi) / 2;
         let x = f(at(m));
         let far = x.abs() > reach * (hi - m).max(m - lo) as f64 + tau;
+        if !far && hi - lo > 8 {
+            todo.extend([(lo, m), (m + 1, hi)]);
+            continue;
+        }
         for i in lo..=hi {
             v[i] = if far || i == m { x } else { f(at(i)) };
         }
@@ -228,13 +233,52 @@ pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64, 
     if v.iter().all(|x| x.abs() < tau) {
         return out;
     }
+    // The last halving there is; the way there is by chords.
     let between = |mut x: f64, mut y: f64, fx: f64| {
+        let up = fx > 0.0;
+        if quick {
+            let (mut fx, mut fy, mut side) = (fx, f(y), 0);
+            let mut best = 0.5 * (x + y);
+            for i in 0..16 {
+                let m = if i % 5 == 4 { 0.5 * (x + y) } else { x + (y - x) * fx / (fx - fy) };
+                if !(m > x && m < y) {
+                    break;
+                }
+                let g = f(m);
+                let near = (m - best).abs() <= 4.0 * f64::EPSILON * (x.abs() + y.abs());
+                best = m;
+                if (g > 0.0) == up {
+                    (x, fx) = (m, g);
+                    if side == 1 { fy *= 0.5 }
+                    side = 1;
+                } else {
+                    (y, fy) = (m, g);
+                    if side == 2 { fx *= 0.5 }
+                    side = 2;
+                }
+                if g == 0.0 || near {
+                    break;
+                }
+            }
+            // Both sides of it as near as they go.
+            let mut d = 4.0 * f64::EPSILON * (x.abs() + y.abs());
+            for _ in 0..8 {
+                let (p, q) = (best - d, best + d);
+                let (l, h) = (p <= x || (f(p) > 0.0) == up, q >= y || (f(q) > 0.0) != up);
+                if l { x = x.max(p) } else { y = p }
+                if h { y = y.min(q) } else if l { x = q }
+                if l && h {
+                    break;
+                }
+                d *= 8.0;
+            }
+        }
         for _ in 0..100 {
             let m = 0.5 * (x + y);
             if m == x || m == y {
                 break;
             }
-            if (f(m) > 0.0) == (fx > 0.0) { x = m } else { y = m }
+            if (f(m) > 0.0) == up { x = m } else { y = m }
         }
         0.5 * (x + y)
     };
@@ -267,9 +311,18 @@ pub(crate) fn zeros(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize, tau: f64, 
             (x, y) = (x.max(a), y.min(b));
         }
         let g = |t: f64| f(t) * s;
-        for _ in 0..80 {
+        // (No nearer to zero than its fall over what is left of the stretch lets it.)
+        let clear = (0..80).any(|_| {
             let (m0, m1) = (x + (y - x) * 0.382, x + (y - x) * 0.618);
-            if g(m0) < g(m1) { y = m1 } else { x = m0 }
+            let (g0, g1) = (g(m0), g(m1));
+            if quick && g0.min(g1) > 0.7 * speed * (y - x) + 2.0 * tau {
+                return true;
+            }
+            if g0 < g1 { y = m1 } else { x = m0 }
+            false
+        });
+        if clear {
+            continue;
         }
         let m = 0.5 * (x + y);
         let gm = g(m);
