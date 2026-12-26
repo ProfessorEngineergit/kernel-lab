@@ -1569,12 +1569,17 @@ fn cut_fast(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), 
 #[allow(clippy::too_many_arguments)]
 fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), gs: &Surface, q0: P3, q1: P3, h0: P2, scale: f64) -> R<crate::gbool::XEdge> {
     use crate::gbool::XS;
+    const BAD: &str = "blend: the blend surface does not cross the end face cleanly";
     let n = 16;
     let h = 1e-7 * scale.max(1e-3);
+    // Two blends that meet at a slight turn cross each other at a slight angle, down to none at the side they
+    // share, and still in one place (off: BZK_NO_BLEND_FLAT_CROSSING).
+    let mut least = 1e-3;
     let level = crate::gfillet_chain::Level::new(gs, dist(q0, q1));
     let mut pts: Vec<P3> = vec![q0];
     let mut w = w0;
-    for k in 1..n {
+    let mut k = 1;
+    while k < n {
         let l = k as f64 / n as f64;
         let mut x = if k == 1 { w0 + (w1 - w0) * l } else { w + (w1 - w0) / n as f64 };
         let f = |x: f64| level.at(pt(l, x));
@@ -1589,7 +1594,7 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
                 break;
             }
             let df = (f(x + h) - f(x - h)) / (2.0 * h);
-            if !(df.abs() > 1e-3) {
+            if !(df.abs() > least) {
                 break;
             }
             x -= fx / df;
@@ -1599,10 +1604,21 @@ fn cut_general(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64
                 let on = |s: &Surface| format!("{s:?}").chars().take(150).collect::<String>();
                 eprintln!("end cut at {l} of {q0:?} to {q1:?}, along {w0} to {w1}: x {x} off {:e} rate {:e}, {} with {}", f(x), (f(x + h) - f(x - h)) / (2.0 * h), on(blend), on(gs));
             }
-            return along_wall(blend, pt, (w0, w1), gs, h0, scale).ok_or_else(|| "blend: the blend surface does not cross the end face cleanly".into());
+            if least < 1e-3 {
+                return Err(BAD.into());
+            }
+            if let Some(e) = along_wall(blend, pt, (w0, w1), gs, h0, scale) {
+                return Ok(e);
+            }
+            if crate::budget::env_on!("BZK_NO_BLEND_FLAT_CROSSING") {
+                return Err(BAD.into());
+            }
+            least = 1e-6;
+            continue;
         }
         w = x;
         pts.push(pt(l, x));
+        k += 1;
     }
     pts.push(q1);
     let mut xs: Vec<XS> = Vec::new();

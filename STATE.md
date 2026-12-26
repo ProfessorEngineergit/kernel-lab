@@ -14,6 +14,9 @@ our kernel and stay good. Cases and checks are not changed until then. `measure`
 install, write down the versions, and which OCCT FreeCAD brings.
 
 ### Final checks (newest first)
+- 2026-12-26, after the kernel to measure: removing faces by all cells of the gap, rounds that run out, slight turns, planes shared by
+  fine arcs. 415 unit tests; 7293 cases: none worse; user-like edits on foreign models that only OCCT did: 27 removals and
+  20 blends of them solved (end of results.md). Next: the same on fresh files (741 and up), then slow steps.
 - The kernel to measure: 414 unit tests pass; 0 of 7293 cases differ from the state before the last speed-up (cec4a72),
   and that one lost nothing against 4c166b9; 4723 kept modelling programs give the same solids byte for byte.
 - Bezier's suite 1912 of 1912 with bzk, its browser suite without a test that only bzk fails (both just before cec4a72).

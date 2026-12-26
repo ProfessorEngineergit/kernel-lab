@@ -66,7 +66,7 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
         let p = cu.at(0.5 * (ed.t0 + ed.t1));
         let n = crate::gfillet_chain::out_n(g, w, p).ok_or("a wall without a normal")?;
         if !sides.iter().any(|s| crate::gunify::same(s.surf, &g.faces[w].surf, p, reach)) {
-            sides.push(Side { surf: &g.faces[w].surf, p, n, convex: None });
+            sides.push(Side { face: usize::MAX, surf: &g.faces[w].surf, p, n, convex: None });
         }
     }
     if sides.len() > 8 {

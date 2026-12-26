@@ -50,14 +50,31 @@ pub(crate) fn remove(g: &GBrep, f: usize) -> R<GBrep> {
         }
         k += 1;
     }
+    if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+        eprintln!("round of radius {r}: pieces {chain:?}");
+        for &(e, _) in g.faces[f].wires.iter().flatten() {
+            let ed = &g.edges[e];
+            let kind = ed.curve.as_ref().map(|c| format!("{c:?}").chars().take(110).collect::<String>());
+            eprintln!("  edge {e} beside {:?}: across {:?}, {kind:?}", ef[e].iter().map(|u| (u.0, radius(g, u.0), across(g, u.0, e), g.faces[u.0].rev)).collect::<Vec<_>>(), across(g, f, e));
+        }
+    }
     if chain.len() < 2 {
         return Err(NOT.into());
     }
     // The ball's centre halfway along each piece, and the two faces it goes over into.
     let mut pieces = Vec::new();
     for &c in &chain {
-        let sides: Vec<usize> = g.faces[c].wires[0].iter().map(|u| u.0).filter(|&e| !same(c, e)).collect();
-        let &[a, b] = &sides[..] else { return Err(NOT.into()) };
+        let mut sides: Vec<usize> = g.faces[c].wires[0].iter().map(|u| u.0).filter(|&e| !same(c, e)).collect();
+        // Where the round ends its last piece has an edge there too, but does not go over into what is behind it.
+        if sides.len() > 2 {
+            sides.retain(|&e| matches!(ef[e][..], [(a, _), (b, _)] if smooth(g, e, a, b)));
+        }
+        let &[a, b] = &sides[..] else {
+            if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+                eprintln!("  piece {c} lies between {sides:?}");
+            }
+            return Err(NOT.into());
+        };
         let beside = |e: usize| ef[e].iter().map(|u| u.0).find(|x| !chain.contains(x));
         let (Some(fa), Some(fb)) = (beside(a), beside(b)) else { return Err(NOT.into()) };
         let mid = crate::gfillet::mark(g, a).ok_or(NOT)?.0;
@@ -85,7 +102,7 @@ pub(crate) fn remove(g: &GBrep, f: usize) -> R<GBrep> {
     let inner = crate::gfillet::inner_edge(&h, gone).ok_or(NOT)?;
     let x = crate::gfillet_chain::ending_before(vec![middle], || crate::gfillet_cut::bodies(&h, &stay, r, inner))?;
     // Between the solid as it was and the one without any of the round.
-    let v = |g: &GBrep| crate::gmass::volume(g).ok_or("face edit: a volume that is not known");
+    let v = |g: &GBrep| crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume)).ok_or("face edit: a volume that is not known");
     let (was, now, all) = (v(g)?, v(&x)?, v(&h)?);
     if (now - was) * (all - now) <= 0.0 || x.solids.len() != g.solids.len() || x.faces.len() + 1 != g.faces.len() {
         return Err("face edit: a piece of a round does not come off".into());

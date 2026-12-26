@@ -95,3 +95,16 @@ fn blends_round_a_step_of_a_turned_shaft() {
     is("bevel", &[&shaft[..], &["chamfer 3 1 1 5 0 6"]].concat(), whole + PI * (5.0 + 1.0 / 3.0));
     is("back", &[&shaft[..], &["fillet 3 1 1 5 0 6", "removeFaces 4 1 5.2928932188 0 5.7071067812"]].concat(), whole);
 }
+
+const ROUND: [&str; 2] = ["box 0 0 0 20 20 20", "fillet 0 4 1 20 20 10"];
+
+/// A round with a rib on it, with a notch in it, with a groove that only just reaches it: the sharp corner
+/// comes back round what is there.
+#[test]
+fn a_round_with_something_on_it() {
+    let go = |name: &str, more: &[&str], want: f64| is(name, &[&ROUND[..], more].concat(), want);
+    go("rib", &["box 17 14 5 26 18 10", "fuse 1 2", "removeFaces 3 1 18.8284 18.8284 15"], 8120.0);
+    go("notch", &["box 17 -1 8 26 26 12", "cut 1 2", "removeFaces 3 1 18.8284 18.8284 15"], 7760.0);
+    go("groove", &["box 18.9 -1 8 26 26 12", "cut 1 2", "removeFaces 3 1 18.8284 18.8284 15"], 7912.0);
+    go("ribs", &["box 14 18 5 18 26 10", "fuse 1 2", "box 18 14 11 26 18 16", "fuse 3 4", "removeFaces 5 1 18.8284 18.8284 18"], 8240.0);
+}

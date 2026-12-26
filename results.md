@@ -6619,3 +6619,44 @@ Checked before the timing: 414 unit tests; 0 of 7293 cases with another result t
 modelling programs give the same solid byte for byte; a trial with all four drivers; the first 27 of 40 unseen cases in
 WebAssembly pass and fail as natively. `machine.sh` waits for a quiet machine now instead of stopping.
 
+
+### 2026-12-26: edits on foreign models that only OCCT could do
+
+Of the 1686 kept user-like edits 261 went through with OCCT only. In 95 of them OCCT changed nothing, 47 of its results are
+empty solids; 119 are left. Volumes below are compared with OCCT's; where they part, faces and edges of each solid were
+integrated apart: what is right agrees with itself.
+
+- **Removing faces by all cells. Kept** (`gfill.rs`; before, one cell behind or in front of all neighbours was tried): the neighbours'
+  surfaces cut space into up to 16 cells at the gap, those that the solid lies beside on the right side are put on or cut off.
+  27 of 206 kept removals are new, all valid. *Tried without limits: every gap closed, some absurdly* (a solid that grew
+  92 times, one that lost 74 %, all "valid"). *Tried with "touch no other face": too strict*, ten right ones and eight
+  solved before were lost. Kept is a limit by reach, by share of the solid and by the gap's size; of two ways the one
+  that changes three times less, else refused. Four removals solved before are refused now (they changed 15 to 79 % of the
+  solid; OCCT refuses all four). Nine of OCCT's are nonsense (the outer wall of a tube taken away) and stay refused.
+- History 71.25.3 moved from "has to be refused" to the agreed ones: the bore closes now, volume as OCCT's to 7e-9.
+- **A round that runs out** (`free.rs`, off: BZK_NO_FADE_END): the exact end was 1e-8 beside the polynomial that leads to it, so
+  no fit next to it settled. The end is a node of the polynomial now. Three solved (7791, 7949, 9026), equal to 1e-7.
+- **"Another part of the solid is near"** (off: BZK_NO_BLEND_PAST_END): points beyond an open end of the edge counted as perhaps
+  inside the corner. All eight of this group solved, 1e-8 to 8e-6 from OCCT; the largest (807) is the import: both take away 12.91.
+- **Slight turns** (`gfillet.rs::cut_general`, off: BZK_NO_BLEND_FLAT_CROSSING): two blends that meet at a turn of 0.1 to 6 degrees cross at an
+  angle that goes to nothing at the side they share; the search for the crossing gave up below 1e-3. Four solved (5827 three times, 1906). They are 5e-5
+  to 2e-4 from OCCT: ours agrees by faces and edges to 1e-9, OCCT's is 4 mm³ apart from itself in 5827. By formula, a straight edge and
+  an arc at 0.29 degrees: ours 4e-11 off, OCCT 3e-6 (history `slight-turn`).
+- **Rule unchanged:** a round ends where the edge turns by more than 0.08 degrees if it can end there. OCCT goes on up to about 5 degrees.
+- Rounds whose last piece has more than two side edges are recognised (`gunround.rs`); no kept case needs it yet.
+- *Tried and reverted:* 1e-3 instead of 1e-2 in `advances_from` for the chamfer of dev4 1636: then neighbouring blends do not meet.
+- **OCCT's volume by faces** (BRepGProp, tight) is 0.06 off for our round of 7779, though it reports 1e-14; by the edges, by the
+  parameter curves and by our own integration it is OCCT's volume to 1e-7. The bench asks the edges in such a case already.
+
+Models whose own volume is not clear (`tools/unclear.py`, by OCCT alone, `results/unclear.json`): 42 of 506. On the unseen models
+23 of the 33 cases that OCCT solves and bzk does not are such volumes, from 10 files; 4 the mesh check, 6 refusals.
+
+Left of the 119, by reason: removals beside freeform faces and single pieces of tangent chains; blends in ones and twos
+(a round larger than the cylinder it would end at, 3053).
+- **A tilt of 25 s that OCCT does in 27 ms** (4541): where two solids share a plane, finely parted arcs were compared point by
+  point, n² for arcs of 16 000 pieces. **Kept** (`gxsect.rs::lines_near`, halves whose boxes are apart are left out; shared pieces of one curve
+  are told by the middles between both edges' ends): 1.06 s, and it is solved now, where before it ran out of time and was refused
+  under load. Valid, faces and edges agree to 1e-7; OCCT's solid has a face with negative area.
+
+**Regression** (against the kernel to measure): 7293 cases, 7 changed, none for the worse. 1480 kept user-like edits apart from the
+removals: 20 new, all valid, three of them where OCCT fails too; none lost. 415 unit tests.

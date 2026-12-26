@@ -1109,6 +1109,29 @@ fn seg_seg(a0: P3, a1: P3, b0: P3, b1: P3) -> f64 {
     dist(add(a0, mul(d1, s)), add(b0, mul(d2, t)))
 }
 
+/// Whether two polylines come as near to each other as d somewhere. Halves whose boxes are further apart are
+/// left out, so fine ones cost little.
+fn lines_near(a: &[P3], b: &[P3], d: f64) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    let span = |l: &[P3]| l.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|i| p[i].min(lo[i])), [0, 1, 2].map(|i| p[i].max(hi[i]))));
+    let (x, y) = (span(a), span(b));
+    if (0..3).any(|i| x.0[i] - y.1[i] > d || y.0[i] - x.1[i] > d) {
+        return false;
+    }
+    if a.len() < 6 && b.len() < 6 {
+        return !a.windows(2).all(|u| b.windows(2).all(|v| seg_seg(v[0], v[1], u[0], u[1]) > d));
+    }
+    if a.len() >= b.len() {
+        let m = a.len() / 2;
+        lines_near(&a[..=m], b, d) || lines_near(&a[m..], b, d)
+    } else {
+        let m = b.len() / 2;
+        lines_near(a, &b[..=m], d) || lines_near(a, &b[m..], d)
+    }
+}
+
 fn circle_dom() -> bool {
     static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *G.get_or_init(|| std::env::var_os("BZK_NO_CIRCLE_DOM").is_none())
@@ -1835,7 +1858,7 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
                 // Apart: the edge meets none of their outlines and starts outside them.
                 let apart = there.as_ref().is_some_and(|x| x.iter().all(|(f, ps, dom)| {
                     dom.classify(&other.faces[*f].surf, pl[0], margin).map(|r| r.0) == Some(false)
-                        && ps.iter().all(|q| q.windows(2).all(|y| pl.windows(2).all(|x| seg_seg(x[0], x[1], y[0], y[1]) > clr)))
+                        && ps.iter().all(|q| !lines_near(q, &pl, clr))
                 }));
                 if apart {
                     cp.beside[s].push((e, k));
@@ -2015,24 +2038,17 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
             let (ca, cb) = (eda.curve.as_ref()?, edb.curve.as_ref()?);
             if colinear(ca, cb) {
                 // Along one curve: they share a piece if one's interior point lies on the other.
-                // (The polyline's middles lie off a curved edge: the points of the edge there.)
-                let on = |ed: &crate::gbrep::GEdge, pl: &[P3]| -> Vec<P3> {
-                    pl.windows(2)
-                        .map(|w| {
-                            let m = mul(add(w[0], w[1]), 0.5);
-                            match &ed.curve {
-                                Some(c) if !matches!(c, Curve::Line { .. }) => foot(ed, pl, m).map_or(m, |r| c.at(r.0)),
-                                _ => m,
-                            }
-                        })
-                        .collect()
+                // (A few points of either are for safety; the middles between the ends of both tell.)
+                let on = |ed: &crate::gbrep::GEdge, n: usize| -> Vec<P3> {
+                    let n = n.min(16);
+                    ed.curve.iter().flat_map(|c| (0..n).map(move |k| c.at(ed.t0 + (ed.t1 - ed.t0) * (k as f64 + 0.5) / n as f64))).collect()
                 };
                 // And the middles between the ends of both.
                 let mut ts = vec![eda.t0, eda.t1];
                 ts.extend([edb.t0, edb.t1].iter().filter_map(|&t| foot(eda, &x.pl, cb.at(t)).map(|r| r.0)));
                 ts.sort_by(|a, b| a.total_cmp(b));
                 let mids: Vec<P3> = ts.windows(2).filter(|w| w[1] > w[0]).map(|w| ca.at(0.5 * (w[0] + w[1]))).collect();
-                let shares = on(eda, &x.pl).into_iter().chain(on(edb, &y.pl)).chain(mids).any(|q| {
+                let shares = mids.into_iter().chain(on(eda, x.pl.len() - 1)).chain(on(edb, y.pl.len() - 1)).any(|q| {
                     let (_, da) = foot(eda, &x.pl, q).unwrap_or((0.0, f64::INFINITY));
                     let (_, db) = foot(edb, &y.pl, q).unwrap_or((0.0, f64::INFINITY));
                     da < ctol && db < ctol
@@ -2075,6 +2091,9 @@ fn copl_setup<'a>(solids: [&'a GBrep; 2], pairs: &[(usize, usize)], tau: f64, ma
             let v = cross(n, u);
             let (na, nb) = (x.pl.len() - 1, y.pl.len() - 1);
             for i in 0..na {
+                if !lines_near(&x.pl[i..i + 2], &y.pl, clr) {
+                    continue;
+                }
                 for j in 0..nb {
                     if seg_seg(x.pl[i], x.pl[i + 1], y.pl[j], y.pl[j + 1]) >= clr {
                         continue;

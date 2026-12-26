@@ -11,12 +11,14 @@ use crate::{gbrep::*, geom::*};
 type R<T> = Result<T, String>;
 
 const NOT: &str = "face edit: the faces around the gap close nothing";
+const FAR: &str = "face edit: without these faces far more than the gap would change";
 /// Marks the faces of the box.
 const WALL: u32 = u32::MAX;
 
 /// A neighbour's surface: a point on it, the normal out of the solid there, whether the edge to the gap is
 /// convex, concave or (None) smooth.
 pub(crate) struct Side<'a> {
+    pub(crate) face: usize,
     pub(crate) surf: &'a Surface,
     pub(crate) p: P3,
     pub(crate) n: P3,
@@ -36,7 +38,7 @@ fn sides<'a>(g: &'a GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize]) -> R<Vec<
                 match out.iter().find(|x| x.0 == h) {
                     Some(x) if x.1.convex != convex => return Err("face edit: a face that goes round the gap both ways".into()),
                     Some(_) => {}
-                    None => out.push((h, Side { surf: &g.faces[h].surf, p, n, convex })),
+                    None => out.push((h, Side { face: h, surf: &g.faces[h].surf, p, n, convex })),
                 }
             }
         }
@@ -88,6 +90,12 @@ pub(crate) fn cut_to(cell: &GBrep, s: &Side, behind: bool, c: P3, reach: f64) ->
             (crate::gcreate::revolve(&p, ax.o, ax.z, std::f64::consts::TAU, 0.0)?, away(ax))
         }
         Surface::Sphere(ax, r) => (crate::gprim::sphere_brep(ax.o, ax.z, ax.x, *r), dot(s.n, sub(s.p, ax.o)) > 0.0),
+        Surface::Torus(ax, a, b) if a > b => {
+            let d = sub(s.p, ax.o);
+            let flat = sub(d, mul(ax.z, dot(d, ax.z)));
+            let mid = madd(ax.o, unit(flat), *a);
+            (crate::gprim::torus_brep(*ax, *a, *b), dot(s.n, sub(s.p, mid)) > 0.0)
+        }
         _ => return Err("face edit: a gap beside a face of this kind".into()),
     };
     boolean_in_contact(cell, &tool, if within == behind { BoolOp::Common } else { BoolOp::Cut })
@@ -119,8 +127,58 @@ fn alone(g: &GBrep, s: usize) -> GBrep {
     h
 }
 
-/// The solid with the gap closed by putting on (`grow`) or taking off.
-fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, before: f64) -> R<GBrep> {
+fn volume(g: &GBrep) -> Option<f64> { crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume)) }
+
+fn debug(what: impl Fn() -> String) {
+    if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
+        eprintln!("{}", what());
+    }
+}
+
+/// One cell: behind the neighbours beside a convex edge, in front of them beside a concave one. All its
+/// parts off the solid (`grow`), or in it.
+fn one_cell(mut cell: GBrep, marked: &GBrep, around: &[Side], grow: bool, c: P3, reach: f64) -> R<Vec<GBrep>> {
+    for s in around {
+        cell = cut_to(&cell, s, s.convex.unwrap_or(grow), c, reach)?;
+    }
+    Ok(pieces(&boolean_in_contact(&cell, marked, if grow { BoolOp::Cut } else { BoolOp::Common })?))
+}
+
+/// All the cells that the neighbours' surfaces cut space into and that lie at the gap: where the faces that
+/// go reach round a corner of what will be there, one is not enough.
+fn all_cells(cell: GBrep, marked: &GBrep, around: &[Side], grow: bool, c: P3, reach: f64, at_gap: &dyn Fn(&GBrep) -> bool) -> R<Vec<GBrep>> {
+    let near = |g: GBrep| pieces(&g).into_iter().filter(|p| at_gap(p)).collect::<Vec<_>>();
+    let mut now = near(boolean_in_contact(&cell, marked, if grow { BoolOp::Cut } else { BoolOp::Common })?);
+    for s in around {
+        let mut next = Vec::new();
+        for p in &now {
+            for behind in [true, false] {
+                match cut_to(p, s, behind, c, reach) {
+                    Ok(x) => next.extend(near(x)),
+                    Err(e) if e == crate::gbool::EMPTY => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if next.len() > 16 {
+            return Err(NOT.into());
+        }
+        now = next;
+    }
+    Ok(now)
+}
+
+/// A solid with its gap closed, how much that changed, and whether that is little enough: next to another way
+/// of closing it, and alone.
+struct Filled {
+    solid: GBrep,
+    by: f64,
+    near: bool,
+    far: bool,
+}
+
+/// The solid with the gap closed by putting on (`grow`) or taking off, and how much that is.
+fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, all: bool) -> R<Filled> {
     let mut marked = g.clone();
     marked.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
     let patched = |f: &GFace| patch.iter().any(|&k| f.tag == k as u32 + 1);
@@ -144,11 +202,10 @@ fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, before: f64) 
         let corner = [x, y, z].iter().fold(c, |p, d| madd(p, *d, -reach));
         let mut cell = crate::gprim::box_brep(corner, x, y, z, [2.0 * reach; 3]);
         cell.faces.iter_mut().for_each(|f| f.tag = WALL);
-        for s in around {
-            cell = cut_to(&cell, s, s.convex.unwrap_or(grow), c, reach)?;
-        }
-        let parts = boolean_in_contact(&cell, &marked, if grow { BoolOp::Cut } else { BoolOp::Common })?;
-        let at_gap: Vec<GBrep> = (0..parts.solids.len()).map(|s| alone(&parts, s)).filter(|p| p.faces.iter().any(patched)).collect();
+        let there = |p: &GBrep| p.faces.iter().any(patched);
+        let mut at_gap = if all { all_cells(cell, &marked, around, grow, c, reach, &there)? } else { one_cell(cell, &marked, around, grow, c, reach)? };
+        at_gap.retain(there);
+        debug(|| format!("  {} cells at the gap: {:?}", at_gap.len(), at_gap.iter().map(|p| (volume(p), p.faces.iter().any(|f| f.tag == WALL))).collect::<Vec<_>>()));
         if at_gap.is_empty() {
             return Err(NOT.into());
         }
@@ -156,22 +213,37 @@ fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, before: f64) 
             why = "face edit: the faces around the gap do not close it".into();
             continue;
         }
+        // It fills the gap, or clears it out: what comes to other faces of the solid as well may be half of
+        // the solid, or all that lies beside it.
+        let other = |f: &GFace| f.tag != 0 && !patched(f) && !around.iter().any(|s| f.tag == s.face as u32 + 1);
+        let mut beyond = at_gap.iter().flat_map(|p| &p.faces).any(other);
+        let mut by = 0.0;
         let mut r = marked.clone();
         for mut p in at_gap {
+            by += volume(&p).ok_or(NOT)?;
             p.faces.iter_mut().for_each(|f| f.tag = 0);
             r = boolean_in_contact(&r, &p, if grow { BoolOp::Fuse } else { BoolOp::Cut })?;
         }
         if r.faces.iter().any(patched) || r.solids.len() != g.solids.len() {
+            debug(|| format!("  closed: {} of the gap's faces left, {} solids", r.faces.iter().filter(|f| patched(f)).count(), r.solids.len()));
             return Err(NOT.into());
         }
+        beyond |= around.iter().any(|s| r.faces.iter().all(|f| f.tag != s.face as u32 + 1));
         // The neighbours and what they went on by are one face each.
         let (mut r, _) = crate::gunify::unify_where(&r, &|a, b| r.faces[a].tag == 0 || r.faces[b].tag == 0);
         r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| g.faces[k].tag));
-        let dv = crate::gmass::volume(&r).ok_or(NOT)? - before;
-        if !(dv.abs() > 1e-12 * before) || (dv > 0.0) != grow {
+        let (Some(was), Some(is)) = (volume(g), volume(&r)) else { return Err(NOT.into()) };
+        let should = if grow { was + by } else { was - by };
+        if !(by > 1e-12 * was) || !((is - should).abs() < 1e-6 * was.max(by).min(1e3 * by)) {
+            debug(|| format!("  closed: volume {is} for {should}"));
             return Err(NOT.into());
         }
-        return Ok(r);
+        // What the gap itself measures, as a volume.
+        let size = patch.iter().filter_map(|&f| crate::gmass::face_props(g, f)).map(|p| p.area).sum::<f64>().powf(1.5);
+        debug(|| format!("  closed by {:.3} of the solid, beyond the gap: {beyond}, {:.2} of the gap's size", by / was, by / size));
+        let wide = beyond && by > 2.0 * size;
+        // Further where there is only one way to do it.
+        return Ok(Filled { solid: r, by, near: !wide && by <= if beyond { 0.12 } else { 0.5 } * was, far: !wide && by <= if beyond && all { 0.12 } else if beyond { 0.35 } else { 0.5 } * was });
     }
     Err(why)
 }
@@ -183,7 +255,6 @@ pub(crate) fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     if around.is_empty() || around.len() > 24 {
         return Err(NOT.into());
     }
-    let before = crate::gmass::volume(g).ok_or(NOT)?;
     let (up, down) = (around.iter().filter(|s| s.convex == Some(true)).count(), around.iter().filter(|s| s.convex == Some(false)).count());
     let ways: &[bool] = match (up, down) {
         (0, 0) => &[true, false],
@@ -191,22 +262,31 @@ pub(crate) fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         (0, _) => &[false],
         _ => &[true, false],
     };
-    let mut found: Vec<GBrep> = Vec::new();
+    let mut found: Vec<Filled> = Vec::new();
     let mut why = NOT.to_string();
-    for &grow in ways {
-        match closed(g, faces, &around, grow, before) {
-            Ok(x) => found.push(x),
-            Err(e) => {
-                if std::env::var_os("BZK_DEBUG_EDIT").is_some() {
-                    eprintln!("cell, {}: {e}", if grow { "put on" } else { "taken off" });
+    for all in [false, true] {
+        for &grow in ways {
+            match closed(g, faces, &around, grow, all) {
+                Ok(x) => found.push(x),
+                Err(e) => {
+                    debug(|| format!("cell{}, {}: {e}", if all { "s" } else { "" }, if grow { "put on" } else { "taken off" }));
+                    why = e;
                 }
-                why = e;
             }
         }
+        if !found.is_empty() {
+            break;
+        }
     }
-    // Where the gap closes both ways nothing says which one is meant.
-    if found.len() > 1 {
+    // Where the gap closes both ways the one that changes far less is meant; if both are alike nothing says which.
+    found.sort_by(|a, b| a.by.total_cmp(&b.by));
+    if found.len() > 1 && !(found[1].by > 3.0 * found[0].by) {
         return Err("face edit: the faces around the gap close it in two ways".into());
     }
-    found.pop().ok_or(why)
+    let one = found.len() == 1;
+    match found.into_iter().next() {
+        Some(x) if x.near || one && x.far => Ok(x.solid),
+        Some(_) => Err(FAR.into()),
+        None => Err(why),
+    }
 }

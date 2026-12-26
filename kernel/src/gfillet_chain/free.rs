@@ -171,7 +171,7 @@ pub(super) struct Free {
 #[derive(Clone, Debug)]
 struct Fade {
     x: f64,
-    /// Three on either side, `d` apart, in order.
+    /// Three on either side, `d` apart, in order, and the end between them.
     nodes: Vec<(f64, Ball)>,
     d: f64,
     /// Others on the way there.
@@ -376,6 +376,12 @@ impl Free {
         }
         if !(dist(near.c, c).max(dist(near.p[0], p)).max(dist(near.p[1], p)) < 1e-9 * self.scale) {
             return Err(bad());
+        }
+        // The end is on the path as well: next to it a step to it, however small, would keep every fit from
+        // settling.
+        let mut f = f;
+        if !crate::budget::env_on!("BZK_NO_FADE_END") {
+            f.nodes.insert(3, (x, end));
         }
         self.fade = Some(f);
         Ok(end)
@@ -1288,6 +1294,14 @@ impl Free {
                 *x = y;
             }
             if f(*x) * if end == 0 { 1.0 } else { -1.0 } <= 0.0 {
+                return false;
+            }
+        }
+        // Beyond an open end of the edge, where the blend does not come to (off: BZK_NO_BLEND_PAST_END).
+        if dist(on(0), on(n - 1)) > 1e-3 * self.size && !crate::budget::env_on!("BZK_NO_BLEND_PAST_END") {
+            lo = if k == 0 && self.joint[0].is_none() { lo.min(self.t[0] - h) } else { lo };
+            hi = if k == n - 1 && self.joint[1].is_none() { hi.max(self.t[1] + h) } else { hi };
+            if k == 0 && f(lo) <= 0.0 || k == n - 1 && f(hi) >= 0.0 {
                 return false;
             }
         }

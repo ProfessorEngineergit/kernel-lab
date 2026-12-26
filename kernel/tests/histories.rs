@@ -101,7 +101,7 @@ fn walls_that_touch_are_refused() {
 
 #[test]
 fn wrong_results_are_refused() {
-    refused(include_str!("histories/refused.txt"), 2, "unsupported");
+    refused(include_str!("histories/refused.txt"), 1, "unsupported");
 }
 
 fn refused(text: &str, count: usize, how: &str) {
