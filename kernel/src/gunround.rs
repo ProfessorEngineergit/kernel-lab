@@ -110,12 +110,14 @@ pub(crate) fn remove(g: &GBrep, f: usize) -> R<GBrep> {
     Ok(x)
 }
 
-/// A round that was taken away: its face, its radius, the middle of a side edge, and the faces it lay between.
+/// A round that was taken away: its face, its radius, the middle of a side edge, the faces it lay between, and how
+/// far from that side edge its new edge is looked for.
 struct Taken {
     face: usize,
     r: f64,
     mid: P3,
     between: [usize; 2],
+    reach: f64,
 }
 
 /// Faces that go over into each other as well as files have it.
@@ -127,7 +129,10 @@ fn smooth(g: &GBrep, e: usize, a: usize, b: usize) -> bool {
 
 /// The rounds the given faces go over into, and all that these go over into in turn, as far as each lies between
 /// two faces; and the corners between rounds. None where one of the faces goes over smoothly into anything else.
-fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> {
+fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> { runs(g, faces, false) }
+
+/// The same, or the rounds that the given faces are themselves (`own`), with all they go over into.
+fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>)> {
     let ef = crate::gshell::edge_faces(g);
     let next: Vec<Vec<(usize, usize)>> = {
         let mut next = vec![Vec::new(); g.faces.len()];
@@ -160,9 +165,9 @@ fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> {
     let ball = |f: usize| matches!(g.faces[f].surf, Surface::Sphere(..)) && g.faces[f].wires.len() == 1;
     let mut all: Vec<usize> = Vec::new();
     let mut taken = Vec::new();
-    let mut todo: Vec<usize> = faces.iter().flat_map(|&f| next[f].iter().map(|x| x.1)).filter(|q| !faces.contains(q)).collect();
+    let mut todo: Vec<usize> = if own { faces.to_vec() } else { faces.iter().flat_map(|&f| next[f].iter().map(|x| x.1)).filter(|q| !faces.contains(q)).collect() };
     while let Some(f) = todo.pop() {
-        if all.contains(&f) || faces.contains(&f) {
+        if all.contains(&f) || !own && faces.contains(&f) {
             continue;
         }
         if ball(f) {
@@ -176,7 +181,7 @@ fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> {
         between.dedup();
         let &[a, b] = &between[..] else { return None };
         let mid = crate::gfillet::mark(g, on[0].0)?.0;
-        taken.push(Taken { face: f, r, mid, between: [a, b] });
+        taken.push(Taken { face: f, r, mid, between: [a, b], reach: f64::INFINITY });
         all.push(f);
         // On along the run, and to the rounds of the same size that end in its corners.
         todo.extend(next[f].iter().map(|x| x.1).filter(|q| !between.contains(q)));
@@ -191,7 +196,63 @@ pub(crate) fn with_rounds(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[us
     if crate::budget::env_on!("BZK_NO_ROUNDS_AGAIN") {
         return None;
     }
-    let (all, mut taken) = beside(g, faces)?;
+    let (all, taken) = beside(g, faces)?;
+    Some(put_again(g, faces, all, taken, edit))
+}
+
+/// Rounds pulled outwards by d (inwards below zero): what they are is their radius, so that is what changes, until
+/// the middle of each has gone that far; all that hang together and have one size go along. None where the
+/// faces are no rounds of one size.
+pub(crate) fn resized(g: &GBrep, faces: &[usize], d: f64) -> Option<R<GBrep>> {
+    if crate::budget::env_on!("BZK_NO_ROUND_RESIZE") {
+        return None;
+    }
+    let (all, mut taken) = runs(g, faces, true)?;
+    let own: Vec<usize> = faces.iter().map(|f| taken.iter().position(|t| t.face == *f)).collect::<Option<_>>()?;
+    let r = taken[*own.first()?].r;
+    let alike = |x: f64| (x - r).abs() < 1e-6 * r.max(1.0);
+    if !own.iter().all(|&k| alike(taken[k].r)) {
+        return None;
+    }
+    // Half of how far a round turns, and whether outwards: by its normals at the two sides.
+    let ef = crate::gshell::edge_faces(g);
+    let turn = |t: &Taken| {
+        let side = |b: usize| {
+            let e = g.faces[t.face].wires.iter().flatten().map(|u| u.0).find(|&e| ef[e].iter().any(|x| x.0 == b) && smooth(g, e, t.face, b))?;
+            let p = crate::gfillet::mark(g, e)?.0;
+            Some((p, crate::gfillet_chain::out_n(g, t.face, p)?))
+        };
+        let ((p, m), (q, n)) = (side(t.between[0])?, side(t.between[1])?);
+        Some((0.5 * dot(m, n).clamp(-1.0, 1.0).acos(), dot(sub(p, q), sub(m, n)) > 0.0))
+    };
+    let (half, convex) = turn(&taken[own[0]])?;
+    // Half a turn and more has no corner under it: the end of a slot.
+    if !(half > 1e-3 && half < 1.4) {
+        return None;
+    }
+    // Its edge is this far from its sides. (On curved walls not quite.)
+    for t in &mut taken {
+        t.reach = 2.0 * t.r * turn(t)?.0.min(1.4).tan();
+    }
+    // The middle of the round is this many radii off the corner.
+    let k = 1.0 / half.cos() - 1.0;
+    let new = if convex { r - d / k } else { r + d / k };
+    if !(new > 1e-6 * r) {
+        return Some(Err(format!("face edit: this round is gone when it is pulled by more than {:.4}", r * k)));
+    }
+    taken.iter_mut().filter(|t| alike(t.r)).for_each(|t| t.r = new);
+    Some(put_again(g, &[], all, taken, &|h, _| Ok(h.clone())).and_then(|x| {
+        // Outwards is more, inwards is less.
+        let v = |g: &GBrep| crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume));
+        match (v(g), v(&x)) {
+            (Some(a), Some(b)) if (b - a) * d > 0.0 => Ok(x),
+            _ => Err("face edit: the round does not take this radius".into()),
+        }
+    }))
+}
+
+/// The rounds taken away, the faces moved, and the rounds put on the edges there are then.
+fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>, edit: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
     let say = |s: String| if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds again: {s}") };
     say(format!("{} faces taken away, {} rounds", all.len(), taken.len()));
     let mut run = || -> R<GBrep> {
@@ -212,11 +273,15 @@ pub(crate) fn with_rounds(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[us
                 .filter(|&e| matches!(ef[e][..], [(a, _), (b, _)] if is(a, 0) && is(b, 1) || is(a, 1) && is(b, 0)))
                 .filter_map(|e| { let ed = &m.edges[e]; Some((crate::gbool::near_curve(ed.curve.as_ref()?, ed.t0, ed.t1, t.mid).0, e)) })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|x| x.0 <= t.reach)
                 .map(|x| x.1)
         };
         let mut edges: Vec<(f64, usize)> = Vec::new();
         // A round goes with a wall that the move uses up.
         let there = |f: usize| m.faces.iter().any(|x| x.tag as usize == f + 1);
+        if faces.is_empty() && !taken.iter().all(|t| t.between.iter().all(|&f| there(f))) {
+            return Err("face edit: without its round a wall is gone".into());
+        }
         for t in taken.iter().filter(|t| t.between.iter().all(|&f| there(f))) {
             let e = edge_of(&m, &ef, t).ok_or("face edit: a round without its edge")?;
             if !edges.iter().any(|x| x.1 == e) {
@@ -275,5 +340,5 @@ pub(crate) fn with_rounds(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[us
     if let Err(e) = &r {
         say(e.clone());
     }
-    Some(r)
+    r
 }

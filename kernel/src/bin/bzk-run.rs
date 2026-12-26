@@ -964,7 +964,7 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
                 .map(Shape::G)
                 .map_err(Fail::Unsupported)
         }
-        "shell" | "offsetFaces" | "removeFaces" => {
+        "shell" | "offsetFaces" | "pullFaces" | "removeFaces" => {
             let a = s(t.int()?)?;
             let amount = if op == "removeFaces" { 0.0 } else { t.num()? };
             let n = t.int()?;
@@ -975,6 +975,7 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
                     let faces = bzk::gshell::pick_faces(&g, &picks).map_err(|e| if e.contains("ambiguous") { Fail::Error("ambiguous pick".into()) } else { Fail::Unsupported(e) })?;
                     match op {
                         "shell" => bzk::gshell::shell(&g, &faces, amount),
+                        "pullFaces" => bzk::gedit::pull(&g, &faces, amount),
                         "offsetFaces" => bzk::gedit::edit(&g, &faces, bzk::gedit::Edit::Offset(amount)),
                         _ => bzk::gedit::remove(&g, &faces),
                     }

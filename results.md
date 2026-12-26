@@ -6660,3 +6660,39 @@ Left of the 119, by reason: removals beside freeform faces and single pieces of 
 
 **Regression** (against the kernel to measure): 7293 cases, 7 changed, none for the worse. 1480 kept user-like edits apart from the
 removals: 20 new, all valid, three of them where OCCT fails too; none lost. 415 unit tests.
+
+### The same edits on 60 fresh files (741 to 800)
+
+353 steps: ours solves 281, native OCCT 245, none of ours invalid. By kind (ours / OCCT / only OCCT): one edge
+rounded 76 / 72 / 0, several 28 / 23 / 0, chamfer 32 / 30 / 1, draft 32 / 25 / 0, push 37 / 24 / 1, bore 27 / 24 / 3,
+shell 25 / 14 / 2, remove 24 / 33 / 11.
+
+- **Removals only OCCT does: 3 of the 11 are real** (9311, 1191, 1904: freeform neighbours, or a file too unclean).
+  In the other 8 OCCT says "ok" and hands the solid back as it was. Of the three bores two are of that kind.
+- **Slow: 6963, a face pushed in, 12.9 s** (1.1 s before the removals by all cells). Two causes. (1) The
+  overlay looked for the lowest places of the distance between a circle and a surface about the same axis: that
+  distance is the same all round but for rounding, and each wave of the rounding was searched with 80 steps. Now
+  a circle about (nearly) the axis is told clear at once by how much its distance can vary at most
+  (`steady`, off: BZK_NO_STEADY_CIRCLE). Every boolean of turned parts gains by this. (2) Up to 14 cells were put
+  on the whole solid one by one; now they are joined in pairs first, and a second way to close the gap is not
+  tried on the solid when it changes more than three times as much as one that is good. 12.9 -> 1.9 s.
+- Kept out: a bound of a spline's speed by its poles, so that far edges are told clear sooner: no gain here
+  (it stays in, off: BZK_NO_SPLINE_SPEED; same results).
+- First try of (2) counted a way that was only too large, untested, as found: two removals of the kept histories
+  were lost (54.9.8, 98.22.7). Found by the comparison of all kept programs, put right.
+
+**A round that is pulled** (5550: a round of 1.27 pulled by 0.21 made the whole block grow by 899 mm3 instead of about 1).
+`Edit::Offset` takes along all faces that go over smoothly, as native OCCT's offset does; in the app that is not what
+someone means who pulls a round. Bezier with OCCT refuses it mostly, or leaves a step. New `gedit::pull`, used by the adapter: a
+round changes its radius until its middle has gone as far as it was pulled, with all that hang together and have the same
+size, and the walls stay; pulled beyond its edge it is refused with the most it takes. The bench's `offsetFaces` is
+unchanged. Tests: `round_pull.rs`, volumes by hand.
+
+Tried on the last pull of all 523 kept edits that move faces, the new way against the old: 41 differ, 23 of them were refused
+before; all solids valid and larger or smaller as they should be. Three faults of the first try showed there, all
+refused now: a wall between two rounds that is used up (threads: 787, 2766, 6784, 7036, 8567) took the round with it
+unnoticed; a round was put on another edge of the same two walls (7533); a change of volume with the wrong sign.
+First built into `Edit::Offset` itself: three plates with round corners that agreed with OCCT were lost, so it is a function of its own.
+
+**Regression**: 419 unit tests pass; 7293 cases: one differs, 307 with 12 holes, refused for time under load and solved by both kernels
+alone (2.4 s); 1843 user-like edits: none lost, 8 removals give another solid, all valid; 4723 kept programs: none lost.

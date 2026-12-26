@@ -155,6 +155,11 @@ fn all_cells(cell: GBrep, marked: &GBrep, around: &[Side], grow: bool, c: P3, re
             for behind in [true, false] {
                 match cut_to(p, s, behind, c, reach) {
                     Ok(x) => next.extend(near(x)),
+                    // Nothing of it is behind: all of it is in front.
+                    Err(e) if e == crate::gbool::EMPTY && behind => {
+                        next.push(p.clone());
+                        break;
+                    }
                     Err(e) if e == crate::gbool::EMPTY => {}
                     Err(e) => return Err(e),
                 }
@@ -168,6 +173,20 @@ fn all_cells(cell: GBrep, marked: &GBrep, around: &[Side], grow: bool, c: P3, re
     Ok(now)
 }
 
+/// Cells as one, two and two, their common faces merged as they come. None where two only just touch.
+fn joined(mut cells: Vec<GBrep>) -> Option<GBrep> {
+    while cells.len() > 1 {
+        cells = cells
+            .chunks(2)
+            .map(|c| match c {
+                [a, b] => boolean_in_contact(a, b, BoolOp::Fuse).ok().map(|x| crate::gunify::unify_where(&x, &|_, _| true).0),
+                _ => Some(c[0].clone()),
+            })
+            .collect::<Option<_>>()?;
+    }
+    cells.pop()
+}
+
 /// A solid with its gap closed, how much that changed, and whether that is little enough: next to another way
 /// of closing it, and alone.
 struct Filled {
@@ -178,7 +197,8 @@ struct Filled {
 }
 
 /// The solid with the gap closed by putting on (`grow`) or taking off, and how much that is.
-fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, all: bool) -> R<Filled> {
+/// None where it changes far more than `least`, another way that is good.
+fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, all: bool, least: Option<f64>) -> R<Option<Filled>> {
     let mut marked = g.clone();
     marked.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
     let patched = |f: &GFace| patch.iter().any(|&k| f.tag == k as u32 + 1);
@@ -218,11 +238,32 @@ fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, all: bool) ->
         let other = |f: &GFace| f.tag != 0 && !patched(f) && !around.iter().any(|s| f.tag == s.face as u32 + 1);
         let mut beyond = at_gap.iter().flat_map(|p| &p.faces).any(other);
         let mut by = 0.0;
-        let mut r = marked.clone();
-        for mut p in at_gap {
-            by += volume(&p).ok_or(NOT)?;
+        for p in &mut at_gap {
+            by += volume(p).ok_or(NOT)?;
             p.faces.iter_mut().for_each(|f| f.tag = 0);
-            r = boolean_in_contact(&r, &p, if grow { BoolOp::Fuse } else { BoolOp::Cut })?;
+        }
+        // What the gap itself measures, as a volume.
+        let size = patch.iter().filter_map(|&f| crate::gmass::face_props(g, f)).map(|p| p.area).sum::<f64>().powf(1.5);
+        let was = volume(g).ok_or(NOT)?;
+        // Few enough for the only way to do it, and for one of two.
+        let far = |beyond: bool| !(beyond && by > 2.0 * size) && by <= if beyond && all { 0.12 } else if beyond { 0.35 } else { 0.5 } * was;
+        let near = |beyond: bool| !(beyond && by > 2.0 * size) && by <= if beyond { 0.12 } else { 0.5 } * was;
+        if least.is_some_and(|x| by > 3.0 * x) {
+            debug(|| format!("  would close by {:.3} of the solid", by / was));
+            return Ok(None);
+        }
+        let op = if grow { BoolOp::Fuse } else { BoolOp::Cut };
+        // Many are joined to one first: the solid is the large one.
+        let mut r = marked.clone();
+        let one = if at_gap.len() > 2 { joined(at_gap.clone()) } else { None };
+        let whole = one.and_then(|x| boolean_in_contact(&r, &x, op).ok());
+        match whole {
+            Some(x) => r = x,
+            None => {
+                for p in &at_gap {
+                    r = boolean_in_contact(&r, p, op)?;
+                }
+            }
         }
         if r.faces.iter().any(patched) || r.solids.len() != g.solids.len() {
             debug(|| format!("  closed: {} of the gap's faces left, {} solids", r.faces.iter().filter(|f| patched(f)).count(), r.solids.len()));
@@ -232,18 +273,14 @@ fn closed(g: &GBrep, patch: &[usize], around: &[Side], grow: bool, all: bool) ->
         // The neighbours and what they went on by are one face each.
         let (mut r, _) = crate::gunify::unify_where(&r, &|a, b| r.faces[a].tag == 0 || r.faces[b].tag == 0);
         r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| g.faces[k].tag));
-        let (Some(was), Some(is)) = (volume(g), volume(&r)) else { return Err(NOT.into()) };
+        let is = volume(&r).ok_or(NOT)?;
         let should = if grow { was + by } else { was - by };
         if !(by > 1e-12 * was) || !((is - should).abs() < 1e-6 * was.max(by).min(1e3 * by)) {
             debug(|| format!("  closed: volume {is} for {should}"));
             return Err(NOT.into());
         }
-        // What the gap itself measures, as a volume.
-        let size = patch.iter().filter_map(|&f| crate::gmass::face_props(g, f)).map(|p| p.area).sum::<f64>().powf(1.5);
         debug(|| format!("  closed by {:.3} of the solid, beyond the gap: {beyond}, {:.2} of the gap's size", by / was, by / size));
-        let wide = beyond && by > 2.0 * size;
-        // Further where there is only one way to do it.
-        return Ok(Filled { solid: r, by, near: !wide && by <= if beyond { 0.12 } else { 0.5 } * was, far: !wide && by <= if beyond && all { 0.12 } else if beyond { 0.35 } else { 0.5 } * was });
+        return Ok(Some(Filled { solid: r, by, near: near(beyond), far: far(beyond) }));
     }
     Err(why)
 }
@@ -266,8 +303,9 @@ pub(crate) fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let mut why = NOT.to_string();
     for all in [false, true] {
         for &grow in ways {
-            match closed(g, faces, &around, grow, all) {
-                Ok(x) => found.push(x),
+            let least = found.iter().filter(|x| x.near).map(|x| x.by).min_by(f64::total_cmp);
+            match closed(g, faces, &around, grow, all, least) {
+                Ok(x) => found.extend(x),
                 Err(e) => {
                     debug(|| format!("cell{}, {}: {e}", if all { "s" } else { "" }, if grow { "put on" } else { "taken off" }));
                     why = e;

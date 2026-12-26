@@ -304,7 +304,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         33 => {
             let target = i.num()?;
             let (faces, d) = (i.list()?, i.num()?);
-            general::edit(target, &faces, out, |g, f| bzk::gedit::edit(g, f, bzk::gedit::Edit::Offset(d)))?;
+            general::edit(target, &faces, out, |g, f| bzk::gedit::pull(g, f, d))?;
         }
         35 => {
             let target = i.num()?;

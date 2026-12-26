@@ -709,6 +709,30 @@ describe.skipIf(!existsSync(binary))('bzk operations', () => {
       }
     }
   });
+  it('gives a round that is pulled another radius and leaves the walls beside it', async () => {
+    const block = value(await kernel.extrude(boxProfile(), 10));
+    const full = value(await kernel.massProperties(block)).volume;
+    const upright: ShapeId[] = [];
+    for (const edge of value(await kernel.subShapes(block, 'edge'))) {
+      const { min, max } = value(await kernel.bounds(edge));
+      if (max.z - min.z > 9) upright.push(edge);
+    }
+    const rounded = value(await kernel.fillet(block, upright.slice(0, 1), 2)).shape;
+    const round = value(await kernel.describeFaces(rounded)).find((f) => f.surfaceType === 'cylinder');
+    if (!round) throw new Error('no round');
+    // Its middle is this many radii off the edge that was there.
+    const off = Math.SQRT2 - 1;
+    const left = (radius: number) => full - (1 - Math.PI / 4) * radius * radius * 10;
+    for (const [distance, radius] of [
+      [-off, 3],
+      [off / 2, 1.5],
+    ] as const) {
+      const pulled = value(await kernel.offsetFaces(rounded, [round.id], distance));
+      expect(value(await kernel.massProperties(pulled.shape)).volume).toBeCloseTo(left(radius), 6);
+      expect(pulled.evolution.modified.map((m) => m.from)).toContain(round.hash);
+    }
+    expect((await kernel.offsetFaces(rounded, [round.id], 3 * off)).ok).toBe(false);
+  });
   it('moves, offsets and drafts box walls without letting them cross', async () => {
     const profile = boxProfile();
     const block = value(await kernel.extrude(profile, 10));

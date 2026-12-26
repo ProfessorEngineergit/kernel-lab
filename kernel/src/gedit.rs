@@ -174,6 +174,16 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
     edit_ways(g, faces, edit).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
 }
 
+/// The faces pulled outwards by d (pushed in below zero), as someone does it by hand: a round changes its radius
+/// and the walls beside it stay, where `Edit::Offset` takes these along. Everything else is offset.
+pub fn pull(g: &GBrep, faces: &[usize], d: f64) -> R<GBrep> {
+    let _budget = crate::budget::guard();
+    match crate::gunround::resized(g, faces, d) {
+        Some(x) => x.and_then(|r| crate::gtouch::welded(g, r)),
+        None => edit(g, faces, Edit::Offset(d)),
+    }
+}
+
 /// Names the edges that went though they are neither at the faces, nor at one beside them, nor at one
 /// beside those (to look for faults with).
 fn far(g: &GBrep, r: &GBrep, faces: &[usize]) {
@@ -1897,7 +1907,7 @@ fn join_twice(g: &GBrep, patch: &[usize], [ra, rb]: [&Run; 2], seams: [((P3, P3)
     let v = [(qa, ra.from), (qb, rb.from)].map(|(q, was)| {
         let v = h.verts.len();
         h.verts.push(GVert { p: q, tol: sz.tol });
-        pull(&mut h, &[was], v);
+        corners_to(&mut h, &[was], v);
         set.push((v, q));
         v
     });
@@ -2127,7 +2137,7 @@ fn collapse(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) ->
         };
         let v = h.verts.len();
         h.verts.push(GVert { p: q, tol: sz.tol });
-        pull(&mut h, &of, v);
+        corners_to(&mut h, &of, v);
         set.push((v, q));
         // Pulled ends are new corners now; so are those of the gap.
         for x in to.iter_mut().filter(|x| **x == k) {
@@ -2273,7 +2283,7 @@ fn middle(g: &GBrep, r: &Run) -> P3 {
 }
 
 /// Lets every kept edge that ended at one of the corners end at `to` instead.
-fn pull(h: &mut GBrep, corners: &[usize], to: usize) {
+fn corners_to(h: &mut GBrep, corners: &[usize], to: usize) {
     for e in &mut h.edges {
         for v in [&mut e.v0, &mut e.v1] {
             if corners.contains(v) {
@@ -2313,7 +2323,7 @@ fn corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<us
         h.edges.push(GEdge { curve: Some(Curve::Line { p, d: mul(sub(q, p), 1.0 / long) }), t0: 0.0, t1: long, v0: w, v1: v, tol: sz.tol, pcs: Vec::new() });
     }
     ends.retain(|w| !fresh.iter().any(|x| x.0 == *w));
-    pull(&mut h, &ends, v);
+    corners_to(&mut h, &ends, v);
     let new = |w: usize| fresh.iter().find(|x| x.0 == w).map(|x| x.1);
     for r in rs {
         let way: Vec<(usize, bool)> = new(r.from).map(|e| (e, true)).into_iter().chain(new(r.to).map(|e| (e, false))).collect();
@@ -2335,7 +2345,7 @@ fn join(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], pair:
     let mut new_corner = |h: &mut GBrep, q: P3, ends: &[usize]| {
         let v = h.verts.len();
         h.verts.push(GVert { p: q, tol: sz.tol });
-        pull(h, ends, v);
+        corners_to(h, ends, v);
         set.push((v, q));
         v
     };
@@ -2560,7 +2570,7 @@ fn joined_at(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], 
             now[over.len()] = at[over.len()];
         }
         for k in 0..at.len() {
-            pull(&mut h, &[at[k]], now[k]);
+            corners_to(&mut h, &[at[k]], now[k]);
         }
         for (k, &o) in over.iter().enumerate() {
             let r = &rs[o];
@@ -2734,7 +2744,7 @@ fn finish(g: &GBrep, h: GBrep, patch: &[usize], set: &[(usize, P3)], fresh: &[us
             for x in h.faces.iter_mut().flat_map(|f| &mut f.wires) {
                 x.retain(|u| u.0 != e);
             }
-            pull(&mut h, &[w], v);
+            corners_to(&mut h, &[w], v);
         }
     }
     // Numbers after the unused corners and edges are gone: the new ones are the last.

@@ -200,8 +200,32 @@ fn speed_of(c: &Curve) -> f64 {
         Curve::Line { d, .. } => len(*d),
         Curve::Circle { r, .. } => *r,
         Curve::Ellipse { a, b, .. } => a.max(*b),
-        Curve::Nurbs(_) => f64::INFINITY,
+        Curve::Nurbs(b) => spline_speed(b),
     }
+}
+
+/// The same for a spline, from its poles: with A = w (P - o) and w both splines of their own, |C'| is at most
+/// (|A'| + |w'| |C - o|) / w.
+fn spline_speed(b: &Nurbs) -> f64 {
+    let (p, k) = (b.kn.deg, &b.kn.k);
+    if crate::budget::env_on!("BZK_NO_SPLINE_SPEED") || p == 0 || b.pw.iter().any(|q| !(q[3] > 0.0)) {
+        return f64::INFINITY;
+    }
+    let at = |q: &[f64; 4]| [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+    let o = at(&b.pw[b.pw.len() / 2]);
+    let (mut a, mut w, mut far, mut least) = (0.0f64, 0.0f64, 0.0f64, f64::INFINITY);
+    let own = |q: &[f64; 4]| sub([q[0], q[1], q[2]], mul(o, q[3]));
+    for (i, q) in b.pw.iter().enumerate() {
+        far = far.max(dist(at(q), o));
+        least = least.min(q[3]);
+        if let (Some(n), Some(u), Some(v)) = (b.pw.get(i + 1), k.get(i + 1), k.get(i + p + 1)) {
+            if v > u {
+                a = a.max(p as f64 * dist(own(n), own(q)) / (v - u));
+                w = w.max(p as f64 * (n[3] - q[3]).abs() / (v - u));
+            }
+        }
+    }
+    (a + w * far) / least * (1.0 + 1e-9)
 }
 
 /// Whether a distance that changes no faster than `speed` stays above `tol` from a to b, as far as
@@ -210,6 +234,26 @@ fn stays_off(f: &dyn Fn(f64) -> f64, a: f64, b: f64, speed: f64, tol: f64, depth
     let m = 0.5 * (a + b);
     // (Nothing said of a distance that is no number.)
     f(m).abs() > 0.5 * speed * (b - a) + tol || depth > 0 && speed.is_finite() && stays_off(f, a, m, speed, tol, depth - 1) && stays_off(f, m, b, speed, tol, depth - 1)
+}
+
+/// How much the distance of a circle's points from what is turned about the axis (o, z) can vary, at most: not at all
+/// if that is the circle's own axis. None: far from it.
+fn wavers(ax: &Ax, r: f64, o: P3, z: P3) -> Option<f64> {
+    let turned = len(cross(ax.z, z));
+    (turned < 1e-3).then(|| 2.0 * (1.1 * r * turned + len(cross(sub(ax.o, o), z))))
+}
+
+/// Whether a circle keeps clear of a surface about the same axis. Its distance is the same all round but for
+/// rounding, and every wave of that would have to be looked at (off: BZK_NO_STEADY_CIRCLE).
+fn steady(c: &Curve, t: f64, s: &Surface, least: f64) -> bool {
+    let Curve::Circle { ax, r } = c else { return false };
+    let waver = match s {
+        Surface::Plane(p) => wavers(ax, *r, ax.o, p.z),
+        Surface::Cyl(p, _) | Surface::Cone(p, ..) | Surface::Torus(p, ..) => wavers(ax, *r, p.o, p.z),
+        Surface::Sphere(p, _) => wavers(ax, *r, p.o, ax.z),
+        _ => None,
+    };
+    waver.is_some_and(|w| off_surface(s, c.at(t)).is_some_and(|d| d.abs() > w + least)) && !crate::budget::env_on!("BZK_NO_STEADY_CIRCLE")
 }
 
 fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
@@ -226,7 +270,7 @@ fn curve_hits(c: &Curve, t0: f64, t1: f64, s: &Surface, eps: f64) -> R<Hits> {
     }
     let w = t1 - t0;
     // The distance changes no faster than the way along the curve.
-    if stays_off(&f, t0, t1, speed_of(c), grey() * eps, 4) {
+    if steady(c, t0, s, grey() * eps) || stays_off(&f, t0, t1, speed_of(c), grey() * eps, 7) {
         return Ok(Hits::At(Vec::new()));
     }
     const ODD: [f64; 9] = [0.0, 0.11, 0.23, 0.37, 0.5, 0.61, 0.78, 0.89, 1.0];
@@ -423,7 +467,16 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
         }
         return Ok(vec![(t, s)]);
     }
-    if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), grey() * eps, 4) {
+    if let (Curve::Circle { ax, r }, Curve::Circle { ax: bx, r: br }, false) = (a, b, crate::budget::env_on!("BZK_NO_STEADY_CIRCLE")) {
+        // From the whole of the other circle.
+        let v = sub(a.at(ta.0), bx.o);
+        let h = dot(v, bx.z);
+        let d = h.hypot(len(sub(v, mul(bx.z, h))) - br);
+        if wavers(ax, *r, bx.o, bx.z).is_some_and(|w| d > w + grey() * eps) {
+            return Ok(Vec::new());
+        }
+    }
+    if ta.1 > ta.0 && stays_off(&|t| d(t).0, ta.0, ta.1, speed_of(a), grey() * eps, 7) {
         return Ok(Vec::new());
     }
     if let Some(ps) = flat_crossings(a, b, eps) {

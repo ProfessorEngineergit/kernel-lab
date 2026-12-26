@@ -14,6 +14,10 @@ our kernel and stay good. Cases and checks are not changed until then. `measure`
 install, write down the versions, and which OCCT FreeCAD brings.
 
 ### Final checks (newest first)
+- 2026-12-26, later: 60 fresh foreign files (741 to 800, 353 edits): ours 281, OCCT 245, none of ours invalid. A pulled round changes
+  its radius (`gedit::pull`, used by the adapter). The slowest push 12.9 -> 1.9 s. 419 unit tests, 7293 cases: none worse;
+  Bezier's suite 1912 of 1912, the adapter's own 131 of 131.
+  Next: slow shells (`gshell_hollow.rs::parts`, `gshell_meet.rs::zeros`), then fresh files from 801 on.
 - 2026-12-26, after the kernel to measure: removing faces by all cells of the gap, rounds that run out, slight turns, planes shared by
   fine arcs. 415 unit tests; 7293 cases: none worse; user-like edits on foreign models that only OCCT did: 27 removals and
   20 blends of them solved (end of results.md). Next: the same on fresh files (741 and up), then slow steps.
