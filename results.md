@@ -6966,3 +6966,14 @@ opened at the round end, the flat end or both; 15 small projects around a block,
   none lost, two more solved (u00004134-4shell, u00006819-4shell). The full check is still to come.
 - 1390333, the full check: 454 unit tests; 7293 cases, the one above lost, dev3/00003886 and dev2/00002928 shells won;
   Bezier's suite 1911 of 1912 (one time limit under load, passes alone), adapter 131 of 131.
+
+### 2026-12-26: what is behind the results counted wrong
+
+Development sets, 7293 cases, 135 counted wrong. **122 of them are on 31 models whose STEP files have edges up to 0.004
+off their faces** (splits, meshes, round trips and booleans of the same model all count). For these the reference, OCCT's
+import, is not one number: integrated over its faces and along its edges the same body gives volumes 1e-7 to 3e-3 apart,
+and 5 to 33 of its edge uses lie beyond their tolerance. Our import lays the edges on the faces (no use beyond its tolerance
+in the five looked at) and both ways agree to 1e-8 or better on 24 of the 31. Exceptions: 1190 and 2934, where the two ways are 8e-4 and
+2e-4 apart for both kernels (not looked into). Nothing in the check was changed; the cases still count as wrong.
+Left are 13 cases: abc 2, 163, 785, 2920, ftc_10, dev2 2834, 3052, 3955, dev3 152, 682, dev4 1269, 1589, 3226; with OCCT right
+in three (3052, 3226, ftc_10).
