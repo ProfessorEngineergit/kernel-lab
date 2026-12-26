@@ -6780,3 +6780,13 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 - Slow with many faces: 1 to 3 s in four of the 27, as all other ways are tried first.
 - **Open:** a draft of one wall takes the smooth chain along (as OCCT does), but only that wall where the rounds have to be
   made again. Both are valid; it should be one rule.
+
+### 2026-12-26: 30 further fresh files (921 to 950, 180 edits), and pulls after the removal change
+
+- All 422 unit tests pass with the removal change. 916 kept pushes as the app pulls: one more solved, all others the same.
+- Bosses, pockets, rows of features and splits on files not used before: 162 of 180 ours, 161 OCCT; only OCCT: 5.
+- One result of ours counts as invalid (3638, split at the level of a face). Its section has the arcs, corners and area of
+  OCCT's; at a corner where two arcs cross at a small angle the corner lies about 5e-7 off their crossing and the
+  written tolerance is 2.3e-7. With a tolerance of 9e-7 the solid is valid. Left as it is: counted as invalid.
+- 7626 and 3638, boss flush with a face, and two splits of 7626: refused, as edges lie up to 7.5e-3 and 2.3e-4 off their
+  faces there. That needs a tolerance for each corner in the overlay, not one for all.
