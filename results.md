@@ -6999,3 +6999,5 @@ models. Of OCCT's cases 17 are refused (19 before). Five cases refused before no
   the volume by 1.3e-6, 1.7e-6 and 5.3e-6 of the body's. Seen on 1589 and 4211: even faces the cut never touches change their area. The
   halves fit their surfaces better than the body did; the check compares with the body as read. Its limit stays as it is.
 - fillet and chamfer of 1486: 5e-7 and 5e-7 of the volume outside the range; the case's display mesh misses OCCT's import by as much (1e-6).
+- Unseen models (totals only): 1424 of OCCT's 1457 (as before 07afdc8), 184 of its 243 failures (181), 41 of 1700 counted wrong (41), 51 refused (54).
+  Behind OCCT there: split 168 of 180, mesh 84 of 95, step 87 of 93. Bezier's suite 1912 of 1912, the adapter's 131 of 131.

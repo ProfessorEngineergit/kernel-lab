@@ -4,9 +4,9 @@
 **Going on in a new session or account: read `HANDOVER.md` first.**
 
 **Last full check: c53cea0** (letters hollowed): 455 unit tests; 7293 cases, none lost and 34 won since 24.12., 140 counted wrong
-(124 on 31 unclean files, results.md at the end), 17 refused that OCCT solves. Unseen models were last measured just before 07afdc8:
-1424 of OCCT's 1457, 181 of its 243 failures, 41 of 1700 counted wrong, 54 refused.
-Running with it: the unseen models, then Bezier's suite. Not yet: the browser suite, WebAssembly. The kernel to measure stays 4e011ed.
+(124 on 31 unclean files, results.md at the end), 17 refused that OCCT solves. Unseen models:
+1424 of OCCT's 1457, 184 of its 243 failures, 41 of 1700 counted wrong, 51 refused. Bezier's suite 1912 of 1912, the adapter's 131 of
+131. Running with it: the browser suite, then WebAssembly. The kernel to measure stays 4e011ed.
 
 ## Web work — B1c, branch claude/busy-johnson-gca21j
 
