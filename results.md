@@ -6735,3 +6735,21 @@ on behind the flat's plane. Two things were refused:
 Solved in 26 ms (refused after 350 before), all three operations add up to 1e-7. About one in 250 of the kept programs now takes the exact
 way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 
+### 2026-12-26: a pulled face takes its rounds along
+
+- **Found:** a flat face pulled beside a rounded hole offset everything that hangs together smoothly, so a plate
+  2 mm thicker had a hole 2 mm narrower. The same with a side of a plate with round corners. `gedit::pull` (the app's
+  way) now takes the rounds beside the face away, moves the face and puts the rounds on again; what lies behind them
+  stays. `Edit::Offset`, which the bench measures against OCCT's offset, is unchanged. Off: `BZK_NO_ROUNDS_ALONG`.
+- Rounds that lie on other rounds (the rim of a plate over its round corners) come back too; taken away in two turns,
+  which made that case 4 ms instead of 115. Off: `BZK_NO_ROUNDS_OVER`.
+- **523 pushes and bores on foreign files as pulls:** 54 differ from the offset. In 41 the pull gives a valid solid
+  whose volume changes by about the pulled face alone, 7 of them refused as an offset; 13 refuse where the offset
+  gives a solid (four: the faces around the gap do not close it; three: a blend is refused; three: the round would vanish;
+  three others).
+- **60 fresh files (861 to 920), boss, flush boss, pocket, two splits and rows of edits, 306 programs:** none of our
+  results invalid. Only OCCT solves 4: 6757 (a blend past a side edge), 4512 (an edge turns round), both splits of 4253.
+  Not judged yet: the chamfer in 3943-8row2, where ours takes 0.29 off and OCCT 0.47.
+- **Tried and taken back:** letting a split pass when the solid was open by as much before it (4253, edges of the file
+  off their faces). It solved both splits, but `split_balance` refuses exactly such a gap in a thin wall on purpose, so
+  the check stays as it is and the two splits stay refused.

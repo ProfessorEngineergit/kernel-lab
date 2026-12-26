@@ -1,5 +1,10 @@
 # State
 
+
+**Since the last full check (2895ae1):** ce2b4df, 70f4275 (flush bosses over corners) and pulls that take rounds along.
+Still to run for these three together: the 7293-case comparison, all unit tests at once, Bezier's suite. The kernel
+to measure stays 4e011ed.
+
 ## Web work — B1c, branch claude/busy-johnson-gca21j
 
 WASM is measured warm with `node --expose-gc src/run.ts --driver lab-wasm-warm` (bench/). Numbers and

@@ -175,13 +175,22 @@ pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> {
 }
 
 /// The faces pulled outwards by d (pushed in below zero), as someone does it by hand: a round changes its radius
-/// and the walls beside it stay, where `Edit::Offset` takes these along. Everything else is offset.
+/// and the walls beside it stay, and rounds beside a pulled face go along with it as they are (a plate with a
+/// rounded hole gets thicker, the hole stays as wide), where `Edit::Offset` offsets all that hangs together smoothly.
 pub fn pull(g: &GBrep, faces: &[usize], d: f64) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    match crate::gunround::resized(g, faces, d) {
-        Some(x) => x.and_then(|r| crate::gtouch::welded(g, r)),
-        None => edit(g, faces, Edit::Offset(d)),
+    if let Some(x) = crate::gunround::resized(g, faces, d) {
+        return x.and_then(|r| crate::gtouch::welded(g, r));
     }
+    let volume = |g: &GBrep| crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume));
+    let along = if crate::budget::env_on!("BZK_NO_ROUNDS_ALONG") { None } else { crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, &Edit::Offset(d))) };
+    if let Some(Ok(r)) = along.map(|r| r.and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r))) {
+        // Outwards is more, inwards is less.
+        if matches!((volume(g), volume(&r)), (Some(a), Some(b)) if (b - a) * d > 0.0) {
+            return Ok(r);
+        }
+    }
+    edit(g, faces, Edit::Offset(d))
 }
 
 /// Names the edges that went though they are neither at the faces, nor at one beside them, nor at one

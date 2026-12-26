@@ -118,6 +118,8 @@ struct Taken {
     mid: P3,
     between: [usize; 2],
     reach: f64,
+    /// Whether it lies on another round that is taken away too.
+    over: bool,
 }
 
 /// Faces that go over into each other as well as files have it.
@@ -181,13 +183,18 @@ fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>
         between.dedup();
         let &[a, b] = &between[..] else { return None };
         let mid = crate::gfillet::mark(g, on[0].0)?.0;
-        taken.push(Taken { face: f, r, mid, between: [a, b], reach: f64::INFINITY });
+        taken.push(Taken { face: f, r, mid, between: [a, b], reach: f64::INFINITY, over: false });
         all.push(f);
         // On along the run, and to the rounds of the same size that end in its corners.
         todo.extend(next[f].iter().map(|x| x.1).filter(|q| !between.contains(q)));
     }
-    // What a round lies on is no round itself that goes too.
-    (!taken.is_empty() && taken.iter().all(|t| t.between.iter().all(|f| !all.contains(f)))).then_some((all, taken))
+    // A round that lies on another one (the rim of a plate at its round corners) comes back with the
+    // run it belongs to, once that other one is there.
+    for t in &mut taken {
+        t.over = t.between.iter().any(|f| all.contains(f));
+    }
+    let over = !crate::budget::env_on!("BZK_NO_ROUNDS_OVER") || taken.iter().all(|t| !t.over);
+    (taken.iter().any(|t| !t.over) && over).then_some((all, taken))
 }
 
 /// Faces moved as `edit` does it, the rounds beside them made again: taken away first, and put with their
@@ -258,7 +265,13 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
     let mut run = || -> R<GBrep> {
         let mut h = g.clone();
         h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
-        let h = crate::gedit::remove(&h, &all)?;
+        // Those that lie on others first, which leaves plain edges for both.
+        let below: Vec<usize> = taken.iter().filter(|t| t.over).flat_map(|t| t.between).filter(|f| all.contains(f)).collect();
+        let by_turns = || -> R<GBrep> {
+            let x = crate::gedit::remove(&h, &all.iter().copied().filter(|f| !below.contains(f)).collect::<Vec<_>>())?;
+            crate::gedit::remove(&x, &(0..x.faces.len()).filter(|&k| below.iter().any(|&f| x.faces[k].tag as usize == f + 1)).collect::<Vec<_>>())
+        };
+        let h = if below.is_empty() { crate::gedit::remove(&h, &all)? } else { by_turns().or_else(|_| crate::gedit::remove(&h, &all))? };
         let on: Vec<usize> = faces
             .iter()
             .map(|&f| (0..h.faces.len()).find(|&k| h.faces[k].tag as usize == f + 1))
@@ -279,10 +292,10 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
         let mut edges: Vec<(f64, usize)> = Vec::new();
         // A round goes with a wall that the move uses up.
         let there = |f: usize| m.faces.iter().any(|x| x.tag as usize == f + 1);
-        if faces.is_empty() && !taken.iter().all(|t| t.between.iter().all(|&f| there(f))) {
+        if faces.is_empty() && !taken.iter().filter(|t| !t.over).all(|t| t.between.iter().all(|&f| there(f))) {
             return Err("face edit: without its round a wall is gone".into());
         }
-        for t in taken.iter().filter(|t| t.between.iter().all(|&f| there(f))) {
+        for t in taken.iter().filter(|t| !t.over).filter(|t| t.between.iter().all(|&f| there(f))) {
             let e = edge_of(&m, &ef, t).ok_or("face edit: a round without its edge")?;
             if !edges.iter().any(|x| x.1 == e) {
                 edges.push((t.r, e));
@@ -318,19 +331,28 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
         if x.solids.len() != g.solids.len() {
             return Err("face edit: the rounds do not come back".into());
         }
+        if taken.iter().any(|t| t.over) && x.faces.len() != g.faces.len() {
+            return Err("face edit: not all rounds come back".into());
+        }
         // The new rounds carry the marks of those they stand for.
         let ef = crate::gshell::edge_faces(&x);
         taken.sort_by_key(|t| t.face);
-        let new: Vec<Option<usize>> = (0..x.faces.len())
+        let mut new: Vec<Option<usize>> = (0..x.faces.len())
             .map(|f| {
                 if x.faces[f].tag > 0 && x.faces[f].tag as usize <= g.faces.len() {
                     return Some(x.faces[f].tag as usize - 1);
                 }
                 let by: Vec<u32> = x.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|q| x.faces[q.0].tag)).collect();
                 let p = x.faces[f].wires.iter().flatten().find_map(|u| crate::gfillet::mark(&x, u.0))?.0;
-                taken.iter().filter(|t| t.between.iter().all(|b| by.contains(&(*b as u32 + 1)))).min_by(|a, b| dist(a.mid, p).total_cmp(&dist(b.mid, p))).map(|t| t.face)
+                taken.iter().filter(|t| !t.over).filter(|t| t.between.iter().all(|b| by.contains(&(*b as u32 + 1)))).min_by(|a, b| dist(a.mid, p).total_cmp(&dist(b.mid, p))).map(|t| t.face)
             })
             .collect();
+        // Those on other rounds, now that these are known.
+        for f in (0..x.faces.len()).filter(|&f| new[f].is_none()).collect::<Vec<_>>() {
+            let by: Vec<Option<usize>> = x.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|q| new[q.0])).collect();
+            let Some((p, _)) = x.faces[f].wires.iter().flatten().find_map(|u| crate::gfillet::mark(&x, u.0)) else { continue };
+            new[f] = taken.iter().filter(|t| t.over && t.between.iter().all(|&b| by.contains(&Some(b)))).min_by(|a, b| dist(a.mid, p).total_cmp(&dist(b.mid, p))).map(|t| t.face);
+        }
         for (f, k) in new.into_iter().enumerate() {
             x.faces[f].tag = k.map_or(0, |k| g.faces[k].tag);
         }

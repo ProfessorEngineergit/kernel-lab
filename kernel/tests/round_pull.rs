@@ -76,3 +76,31 @@ fn pulled_beyond_its_edge() {
     let got = run("beyond", &["box 0 0 0 20 20 10", "fillet 0 2 1 0 0 5", &pull(1.0, m, m, 5.0)]);
     assert!(got.as_ref().is_err_and(|e| e.contains("more than 0.8284")), "{got:?}");
 }
+
+/// Rounds beside a pulled face go along as they are; what lies behind them stays.
+#[test]
+fn rounds_go_along_with_a_face() {
+    let v = |name: &str, x: &[String]| run(name, &x.iter().map(|x| &x[..]).collect::<Vec<_>>());
+    let same = |name: &str, steps: Vec<String>, want: Vec<String>| {
+        let (got, want) = (v(name, &steps), v("along_want", &want).unwrap());
+        assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
+    };
+    // A plate with a rounded hole: thicker or thinner, and its hole wider.
+    let plate = |h: f64, r: f64| vec![format!("box 0 0 0 40 40 {h}"), format!("cylinder 20 20 -1 0 0 1 {r} 20"), "cut 0 1".into(), format!("fillet 2 1 1 20 {} {h}", 20.0 + r)];
+    let with = |mut s: Vec<String>, d: f64, at: &str| { s.push(format!("pullFaces {} {d} 1 {at}", s.len() - 1)); s };
+    for d in [2.0, -0.5, -2.0] {
+        same("along_plate", with(plate(10.0, 5.0), d, "35 3 10"), plate(10.0 + d, 5.0));
+    }
+    same("along_hole", with(plate(10.0, 5.0), -1.0, "25 20 5"), plate(10.0, 6.0));
+    // Round corners, and a round rim that runs over them.
+    let rounded = |y: f64, z: f64, rim: bool| {
+        let mut s = vec![format!("box 0 {y} 0 40 30 {z}"), format!("fillet 0 5 4 0 {y} 5 40 {y} 5 0 30 5 40 30 5")];
+        if rim { s.push(format!("fillet 1 2 1 20 {y} {z}")); }
+        s
+    };
+    for d in [1.5, -1.5] {
+        same("along_side", with(rounded(0.0, 10.0, false), d, "20 0 5"), rounded(-d, 10.0, false));
+        same("along_side_rim", with(rounded(0.0, 10.0, true), d, "20 0 5"), rounded(-d, 10.0, true));
+        same("along_top_rim", with(rounded(0.0, 10.0, true), d, "20 15 10"), rounded(0.0, 10.0 + d, true));
+    }
+}
