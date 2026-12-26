@@ -103,4 +103,22 @@ fn rounds_go_along_with_a_face() {
         same("along_side_rim", with(rounded(0.0, 10.0, true), d, "20 0 5"), rounded(-d, 10.0, true));
         same("along_top_rim", with(rounded(0.0, 10.0, true), d, "20 15 10"), rounded(0.0, 10.0 + d, true));
     }
+    // A pocket with round corners and a round foot: a wall and the floor.
+    let pocket = |x: f64, z: f64| {
+        vec![
+            "box 0 0 0 60 40 20".to_string(),
+            format!("box {x} 10 {z} 50 30 35"),
+            format!("fillet 1 4 4 {x} 10 15 {x} 30 15 50 10 15 50 30 15"),
+            "cut 0 2".into(),
+            format!("fillet 3 2 1 30 10 {z}"),
+        ]
+    };
+    for d in [3.0, -2.0] {
+        same("along_wall", with(pocket(10.0, 5.0), d, "10 20 12"), pocket(10.0 + d, 5.0));
+        same("along_floor", with(pocket(10.0, 5.0), d, "30 20 5"), pocket(10.0, 5.0 + d));
+    }
+    // A boss with a round foot: wider, and the floor round it up.
+    let boss = |z: f64, r: f64| vec![format!("box 0 0 0 40 40 {z}"), format!("cylinder 20 20 {} 0 0 1 {r} {}", z - 1.0, 23.0 - z), "fuse 0 1".into(), format!("fillet 2 2 1 {} 20 {z}", 20.0 + r)];
+    same("along_boss", with(boss(10.0, 6.0), 1.0, "14 20 17"), boss(10.0, 7.0));
+    same("along_ground", with(boss(10.0, 6.0), 2.0, "5 5 10"), boss(12.0, 6.0));
 }
