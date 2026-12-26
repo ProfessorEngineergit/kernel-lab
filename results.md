@@ -6754,3 +6754,6 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 - **Tried and taken back:** letting a split pass when the solid was open by as much before it (4253, edges of the file
   off their faces). It solved both splits, but `split_balance` refuses exactly such a gap in a thin wall on purpose, so
   the check stays as it is and the two splits stay refused.
+- **Full check of ce2b4df, 70f4275 and dc7fe9f together:** of 7293 cases 54 have another result, all of them shells; all 54
+  pass (one newly, dev4/1126, 53 as before) and take 1/1.6 of the time. 421 unit tests, Bezier's suite 1912 of 1912, the
+  adapter's own tests 131 of 131.

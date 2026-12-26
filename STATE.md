@@ -1,9 +1,9 @@
 # State
 
 
-**Since the last full check (2895ae1):** ce2b4df, 70f4275 (flush bosses over corners) and pulls that take rounds along.
-Still to run for these three together: the 7293-case comparison, all unit tests at once, Bezier's suite. The kernel
-to measure stays 4e011ed.
+**Last full check: fd9a55e** (flush bosses over corners, pulls that take rounds along): 7293 cases with none worse
+and one more solved, 421 unit tests, Bezier's suite 1912/1912, adapter 131/131. Not yet with it: the browser suite,
+WebAssembly, the unseen models. The kernel to measure stays 4e011ed.
 
 ## Web work — B1c, branch claude/busy-johnson-gca21j
 
