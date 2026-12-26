@@ -6962,7 +6962,7 @@ opened at the round end, the flat end or both; 15 small projects around a block,
   before hollowing is refused for nearly all words. OCCT solves some of those but leaves 0.2 of wall where 1 is asked.
 - **dev4/00001500, fillet:** refused since 858468d: the whole round rim was taken along and then failed the test for
   changes far away. That way is now taken only where it passes the test. Same volume as before (8684.0450).
-- Checks: 48 tests of the parts touched. Old against new over the kept shell, edit and draft programs: 2704 of 2772 compared
-  so far, none lost, two more solved (u00004134-4shell, u00006819-4shell). The full check is still to come.
+- Checks: 48 tests of the parts touched. Old against new over the kept shell, edit and draft programs: all 2772 compared,
+  none lost, two more solved (u00004134-4shell, u00006819-4shell). The full check is still to come.
 - 1390333, the full check: 454 unit tests; 7293 cases, the one above lost, dev3/00003886 and dev2/00002928 shells won;
   Bezier's suite 1911 of 1912 (one time limit under load, passes alone), adapter 131 of 131.
