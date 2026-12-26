@@ -6749,7 +6749,8 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
   three others).
 - **60 fresh files (861 to 920), boss, flush boss, pocket, two splits and rows of edits, 306 programs:** none of our
   results invalid. Only OCCT solves 4: 6757 (a blend past a side edge), 4512 (an edge turns round), both splits of 4253.
-  Not judged yet: the chamfer in 3943-8row2, where ours takes 0.29 off and OCCT 0.47.
+  The chamfer in 3943-8row2 (ours takes 0.29 off, OCCT 0.47) is no error: two arcs of the rim meet at a kink of 3.6
+  degrees, OCCT goes on over it, ours ends there. Both solids are valid.
 - **Tried and taken back:** letting a split pass when the solid was open by as much before it (4253, edges of the file
   off their faces). It solved both splits, but `split_balance` refuses exactly such a gap in a thin wall on purpose, so
   the check stays as it is and the two splits stay refused.
