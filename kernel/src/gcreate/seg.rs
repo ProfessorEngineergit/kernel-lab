@@ -185,10 +185,16 @@ impl Piece {
     pub fn integral(&self, f: &dyn Fn(P3, P3) -> f64) -> f64 {
         let n = if conic_parts(&self.c).is_some() { ((self.t1 - self.t0) / (PI / 8.0)).ceil().max(1.0) as usize } else { 1 };
         let h = (self.t1 - self.t0) / n as f64;
+        let mut ts: Vec<f64> = (0..=n).map(|k| self.t0 + h * k as f64).collect();
+        // A spline of several spans, span by span.
+        if let Curve::Nurbs(n) = &self.c {
+            ts.splice(1..1, n.kn.distinct().0.into_iter().filter(|&t| t > self.t0 && t < self.t1));
+        }
         let mut s = 0.0;
-        for k in 0..n {
+        for r in ts.windows(2) {
+            let h = r[1] - r[0];
             for (x, w) in GAUSS {
-                let (p, d) = self.c.d1(self.t0 + h * (k as f64 + x));
+                let (p, d) = self.c.d1(r[0] + h * x);
                 s += w * h * f(p, d);
             }
         }

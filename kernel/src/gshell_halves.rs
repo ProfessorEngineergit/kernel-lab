@@ -14,8 +14,9 @@ pub(crate) fn halved(g: &GBrep) -> Option<GBrep> {
         let s = &g.faces[f].surf;
         for dir in 0..2 {
             let per = if dir == 0 { s.uperiod() } else { s.vperiod() };
-            if let (Surface::Nurbs(n), Some(per)) = (s, per) {
-                any |= halve(&mut out, f, n, dir, per)?;
+            let Some(per) = per else { continue };
+            if let Surface::Nurbs(_) | Surface::Extrusion(..) = s {
+                any |= halve(&mut out, f, s, dir, per)?;
             }
         }
     }
@@ -23,7 +24,7 @@ pub(crate) fn halved(g: &GBrep) -> Option<GBrep> {
 }
 
 /// Whether the face went round, and is in two now; None where it cannot be divided.
-fn halve(g: &mut GBrep, f: usize, n: &NurbsS, dir: usize, per: f64) -> Option<bool> {
+fn halve(g: &mut GBrep, f: usize, s: &Surface, dir: usize, per: f64) -> Option<bool> {
     let wires = g.faces[f].wires.clone();
     let on = |g: &GBrep, (e, fw): (usize, bool), t: f64| -> Option<P2> {
         let (_, p, q) = g.edges[e].pcs.iter().find(|x| x.0 == f)?;
@@ -93,7 +94,11 @@ fn halve(g: &mut GBrep, f: usize, n: &NurbsS, dir: usize, per: f64) -> Option<bo
     let (qi, qj) = (on(g, w[i], ti)?, on(g, w[j], tj)?);
     let (vi, vj) = (divide(g, ei, ti)?, divide(g, ej, tj)?);
     // The line between the two places, along the surface's other parameter.
-    let c = crate::stepin::nurbs_line(n, dir, mid)?;
+    let c = match s {
+        Surface::Nurbs(n) => crate::stepin::nurbs_line(n, dir, mid)?,
+        Surface::Extrusion(c, d) if dir == 0 => Curve::Line { p: c.at(mid), d: *d },
+        _ => return None,
+    };
     let k = 1 - dir;
     let up = qi[k] < qj[k];
     let (a, b, va, vb) = if up { (qi[k], qj[k], vi, vj) } else { (qj[k], qi[k], vj, vi) };

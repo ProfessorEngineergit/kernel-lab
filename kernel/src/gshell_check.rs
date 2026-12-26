@@ -66,6 +66,7 @@ pub(crate) fn parts(out: &GBrep, g: &GBrep) -> R<Vec<Vec<usize>>> {
                 if (0..2).any(|i| most(i).is_some_and(|t| (a[1][i] - b[0][i]).abs() > t)) {
                     if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
                         eprintln!("open in f{fi} {:?}: {:?}", f.surf, w.iter().zip(&ends).collect::<Vec<_>>());
+                        eprintln!("  {k}: {:e} apart in space, edges {:?} {:?}", dist(f.surf.at(a[1][0], a[1][1]), f.surf.at(b[0][0], b[0][1])), w[k], w[(k + 1) % w.len()]);
                     }
                     return Err("shell: a wire of the result is open in its face".into());
                 }

@@ -268,7 +268,7 @@ fn grid(s: &Surface, b: [f64; 4]) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// Three times the volume between the face and the point o, signed by the face's outside.
-fn flux(g: &GBrep, fi: usize, o: P3) -> f64 {
+pub(crate) fn flux(g: &GBrep, fi: usize, o: P3) -> f64 {
     let f = &g.faces[fi];
     let sign = if f.rev { -1.0 } else { 1.0 };
     if let Surface::Plane(ax) = &f.surf {

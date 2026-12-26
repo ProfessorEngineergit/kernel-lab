@@ -20,6 +20,7 @@ fn goes_round(s: &Surface, ax: &Ax, tol: f64) -> bool {
         Surface::Plane(a) => along(a.z),
         Surface::Cyl(a, _) | Surface::Cone(a, ..) | Surface::Torus(a, ..) => along(a.z) && off(a.o),
         Surface::Sphere(a, _) => off(a.o),
+        Surface::Revolution(_, p, d) => along(unit(*d)) && off(*p),
         _ => false,
     }
 }

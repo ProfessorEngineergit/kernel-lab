@@ -36,7 +36,7 @@ pub(crate) fn sdist(s: &Surface, p: P3) -> Option<f64> {
             let q = a.local(p);
             (q[0].hypot(q[1]) - rr).hypot(q[2]) - r
         }
-        Surface::Extrusion(c, d) if matches!(**c, Curve::Nurbs(_)) => crate::gshell_profile::distance(c, *d, p),
+        Surface::Extrusion(c, d) if matches!(**c, Curve::Nurbs(_) | Curve::Ellipse { .. }) => crate::gshell_profile::distance(c, *d, p),
         _ if free(s) => distance(s, p, None).0,
         _ => return None,
     })
@@ -145,6 +145,13 @@ impl Con<'_> {
             }
         }
     }
+}
+
+/// The point as far off the planes through p with normals n as d says: where flat faces would meet.
+fn off_both(p: P3, n: [P3; 2], d: [f64; 2]) -> P3 {
+    let c = dot(n[0], n[1]);
+    let k = 1.0 / (1.0 - c * c).max(1e-3);
+    madd(madd(p, n[0], k * (d[0] - c * d[1])), n[1], k * (d[1] - c * d[0]))
 }
 
 /// Damped Gauss-Newton on the constraints from p0. Returns the point and the smallest
@@ -560,8 +567,8 @@ fn moved_apex(g: &GBrep, faces: &[usize], edges: &[usize], surfs: &[Surface], p:
 }
 
 /// The moved edge between an extruded wall and a plane across it: the moved profile itself, over
-/// the wall's own first parameter. None where it is another edge or runs against that parameter.
-fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol: f64) -> Option<(Curve, f64, f64, [PCurve; 2])> {
+/// the wall's own first parameter, up to `tol` from its ends. None where it is another edge or runs against that parameter.
+fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol: [f64; 2]) -> Option<(Curve, f64, f64, [PCurve; 2])> {
     let i = s.iter().position(|s| matches!(s, Surface::Extrusion(..)))?;
     let (Surface::Extrusion(c, dir), Surface::Plane(a)) = (s[i], s[1 - i]) else { return None };
     let old = &ed.pcs.iter().find(|x| x.0 == f[i])?.1;
@@ -572,7 +579,7 @@ fn moved_profile(ed: &GEdge, f: [usize; 2], s: [&Surface; 2], ends: [P3; 2], tol
     let (p, q) = (s[i].invert(ends[0], Some(o0)), s[i].invert(ends[1], Some(o1)));
     let lift = mul(*dir, p[1]);
     let cv = c.mapped(&|x| add(x, lift), &|x| x);
-    if !(q[0] > p[0]) || dist(cv.at(p[0]), ends[0]) > tol || dist(cv.at(q[0]), ends[1]) > tol {
+    if !(q[0] > p[0]) || dist(cv.at(p[0]), ends[0]) > tol[0] || dist(cv.at(q[0]), ends[1]) > tol[1] {
         return None;
     }
     let flat = crate::gshell_profile::in_plane(&cv, p[0], q[0], a)?;
@@ -600,7 +607,9 @@ pub(crate) fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2]
         } else {
             let [na, nb] = f.map(|f| n_out(&g.faces[f], p, None));
             let guess = madd(madd(p, na, 0.5 * d[0]), nb, 0.5 * d[1]);
-            solve_point(&[Con::Surf(s[0]), Con::Surf(s[1]), Con::Plane(p, tan)], guess, scale).ok_or("shell: an edge of the offset does not solve")?.0
+            let cons = [Con::Surf(s[0]), Con::Surf(s[1]), Con::Plane(p, tan)];
+            let r = solve_point(&cons, guess, scale).or_else(|| solve_point(&cons, off_both(p, [na, nb], d), scale));
+            r.ok_or("shell: an edge of the offset does not solve")?.0
         };
         qs.push((q, tan));
     }
@@ -654,8 +663,8 @@ pub(crate) fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2]
 /// Hollows the solid g: opens the faces `open` and leaves walls of thickness t > 0 inward.
 pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    if !(t > 0.0) || open.is_empty() {
-        return Err("shell: needs a positive thickness and a face to open".into());
+    if !(t > 0.0) {
+        return Err("shell: needs a positive thickness".into());
     }
     // Of several solids those are hollowed that own the faces; the others stay as they are.
     if g.solids.len() > 1 {
@@ -688,6 +697,17 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     let plain = if free_on { crate::gshell_free::plain_revolved(g) } else { None };
     let g = plain.as_ref().unwrap_or(g);
     let scale = bbox_diag(g);
+    // A turned body with walls of free form is hollowed in its half-plane; others where their walls do not
+    // simply move.
+    let turned = || crate::gshell_turned::shell(g, open, t, scale);
+    if open.is_empty() || g.faces.iter().any(|f| matches!(f.surf, Surface::Revolution(..))) {
+        if let Some(s) = turned() {
+            return Ok(s);
+        }
+        if open.is_empty() {
+            return Err("shell: needs a face to open".into());
+        }
+    }
     if let Some(Ok(s)) = crate::gshell_level::shell_by_levels(g, open, t, scale) {
         return Ok(s);
     }
@@ -718,7 +738,7 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         Some(Ok(s)) => Ok(s),
         _ => Err(e),
     };
-    moved(g, open, t, scale).or_else(again).or_else(anew).or_else(|e| {
+    moved(g, open, t, scale).or_else(|e| turned().ok_or(e)).or_else(again).or_else(anew).or_else(|e| {
         if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
             return Err(e);
         }
@@ -972,7 +992,15 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
     let slack = |e: usize| g.edges[e].tol + 5e-5 * t + tol;
     // Smooth edges whose moved ones are no lines or circles are treated the same way.
     let odd = |e: usize| free_on && matches!(kinds[e], Kind::Tangent | Kind::Seam) && matches!(g.edges[e].curve, Some(Curve::Ellipse { .. } | Curve::Nurbs(_)));
-    let mut loose: Vec<Option<f64>> = (0..g.verts.len()).map(|v| (vfaces[v].iter().any(|&f| free(&g.faces[f].surf)) || vedges[v].iter().any(|&e| odd(e))).then(|| vedges[v].iter().map(|&e| slack(e)).fold(0.0, f64::max))).collect();
+    // So with splines of a sketch that go over into their neighbours up to rounding only.
+    let parts = |e: usize, v: usize| {
+        let (ed, fs) = (&g.edges[e], &ef[e]);
+        free_on && kinds[e] == Kind::Tangent && ed.curve.is_some() && fs.iter().any(|x| matches!(g.faces[x.0].surf, Surface::Extrusion(..))) && {
+            let [a, b] = [0, 1].map(|k| n_out(&g.faces[fs[k].0], g.verts[v].p, None));
+            t * dist(a, b) > 0.1 * tol
+        }
+    };
+    let mut loose: Vec<Option<f64>> = (0..g.verts.len()).map(|v| (vfaces[v].iter().any(|&f| free(&g.faces[f].surf)) || vedges[v].iter().any(|&e| odd(e) || parts(e, v))).then(|| vedges[v].iter().map(|&e| slack(e)).fold(0.0, f64::max))).collect();
     let smooth = |e: usize| matches!(kinds[e], Kind::Tangent | Kind::Seam) && g.edges[e].curve.is_some() && !tangent_open.contains(&e);
     // The moved vertex v where the faces there meet within `lim` only: across from the old one
     // where all is smooth, else where a moved smooth edge ends at another moved face. None where no
@@ -1292,6 +1320,9 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             let m = Moved::new(g, e, [fa, fb], d_of(fa))?;
             let l = ed.t1 - ed.t0;
             let (a, b) = if ed.v0 == ed.v1 { (ed.t0, ed.t1) } else { (m.nearest(ed.t0, l, vpos(endv[e][0])), m.nearest(ed.t1, l, vpos(endv[e][1]))) };
+            if crate::budget::env_on!("BZK_DEBUG_SMOOTH") {
+                eprintln!("smooth e{e} f{fa} f{fb}: {} {} -> {a} {b}, ends off {:e} {:e}, straight across {:e} {:e} tol {tol:e} {:?}", ed.t0, ed.t1, dist(m.at(a), vpos(endv[e][0])), dist(m.at(b), vpos(endv[e][1])), dist(m.at(ed.t0), vpos(endv[e][0])), dist(m.at(ed.t1), vpos(endv[e][1])), kinds[e]);
+            }
             if !(b - a > 1e-3 * l) {
                 return Err("shell: an edge of the offset turns".into());
             }
@@ -1324,7 +1355,8 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             } else {
                 let cons = [Con::Surf(&surfs[fa]), Con::Surf(&surfs[fb]), Con::Plane(p, unit(tan))];
                 let guess = madd(madd(p, n_out(&g.faces[fa], p, None), 0.5 * d_of(fa)), n_out(&g.faces[fb], p, None), 0.5 * d_of(fb));
-                solve_point(&cons, guess, scale).ok_or("shell: an edge of the offset does not solve")?.0
+                let r = solve_point(&cons, guess, scale).or_else(|| solve_point(&cons, off_both(p, [n_out(&g.faces[fa], p, None), n_out(&g.faces[fb], p, None)], [d_of(fa), d_of(fb)]), scale));
+                r.ok_or("shell: an edge of the offset does not solve")?.0
             };
             if sdist(&surfs[fa], q).unwrap().abs() > 1e-8 * scale || sdist(&surfs[fb], q).unwrap().abs() > 1e-8 * scale {
                 return Err("shell: an edge of the offset leaves its faces".into());
@@ -1338,7 +1370,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
             if matches!(kinds[e], Kind::Tangent | Kind::Seam) {
                 return Err("shell: a tangent edge of this kind".into());
             }
-            if let Some((cv, u0, u1, pcs)) = moved_profile(ed, [fa, fb], [&surfs[fa], &surfs[fb]], [qs[0], qs[ns]], tol) {
+            if let Some((cv, u0, u1, pcs)) = moved_profile(ed, [fa, fb], [&surfs[fa], &surfs[fb]], [qs[0], qs[ns]], [ed.v0, ed.v1].map(|v| loose[v].unwrap_or(tol))) {
                 fitted[e] = Some(pcs);
                 return Ok((cv, u0, u1));
             }
@@ -1456,7 +1488,13 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
                 if len(cross(*d, *dir)) < 1e-12 {
                     let uv = surfs[*fi].invert(c.at(t0), Some(start));
                     let k = dot(*d, *dir) / dot(*dir, *dir);
-                    pcs.push((*fi, PCurve::Line { o: [uv[0], uv[1] - k * t0], d: [0.0, k] }, None));
+                    let np = PCurve::Line { o: [uv[0], uv[1] - k * t0], d: [0.0, k] };
+                    // Along a seam the other side is as far away as before.
+                    let np2 = pc2.as_ref().map(|p2| {
+                        let a = p2.at(old.t0);
+                        np.shifted(a[0] - start[0], a[1] - start[1])
+                    });
+                    pcs.push((*fi, np, np2));
                     continue;
                 }
             }

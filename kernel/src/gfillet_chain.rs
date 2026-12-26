@@ -616,6 +616,33 @@ pub(crate) fn onward(g: &GBrep, edges: &[usize]) -> Vec<usize> {
     r
 }
 
+/// The edges with those they go on in without a turn where the faces on one side are one and those on the other
+/// go over smoothly at the vertex, though they part below it: the rim of a loft from a square to a circle.
+pub(crate) fn round_rim(g: &GBrep, edges: &[usize]) -> Vec<usize> {
+    let live = live_edges(g);
+    let mut r = edges.to_vec();
+    let mut k = 0;
+    while k < r.len() {
+        let e = r[k];
+        k += 1;
+        for v in [g.edges[e].v0, g.edges[e].v1] {
+            let (at, Some(d)) = (at_vertex(g, &live, v), away(g, e, v)) else { continue };
+            let faces = |x: usize| uses_of(g, x).iter().map(|u| u.0).collect::<Vec<_>>();
+            let own = faces(e);
+            let on = |x: usize| x != e && away(g, x, v).is_some_and(|a| dot(a, d) < 0.0 && len(cross(a, d)) < 1e-5) && faces(x).iter().filter(|f| own.contains(f)).count() == 1;
+            let next: Vec<usize> = at.iter().copied().filter(|&x| on(x)).collect();
+            let &[x] = &next[..] else { continue };
+            let &[a, b] = &at.iter().find(|&&y| y != e && y != x).map_or(Vec::new(), |&y| faces(y))[..] else { continue };
+            let p = g.verts[v].p;
+            let level = out_n(g, a, p).zip(out_n(g, b, p)).is_some_and(|(m, n)| dot(m, n) > 0.0 && len(cross(m, n)) < 1e-4);
+            if at.len() == 3 && a != b && level && !r.contains(&x) {
+                r.push(x);
+            }
+        }
+    }
+    r
+}
+
 thread_local! {
     /// The middles of edges that a run does not go on to.
     static BOUND: std::cell::RefCell<Vec<P3>> = const { std::cell::RefCell::new(Vec::new()) };

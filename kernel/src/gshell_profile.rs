@@ -14,7 +14,8 @@ fn side(tan: P3, dir: P3) -> P3 {
 /// Signed distance from p to the extrusion of c along the unit direction dir, positive on the
 /// side of its normal; past the ends of the profile, to its end tangents.
 pub(crate) fn distance(c: &Curve, dir: P3, p: P3) -> f64 {
-    let (a, b) = c.domain();
+    let round = c.period();
+    let (a, b) = round.map_or_else(|| c.domain(), |t| (0.0, t));
     let q = madd(p, dir, dot(sub(c.at(0.5 * (a + b)), p), dir));
     let mut best = (f64::INFINITY, a);
     for k in 0..=24 {
@@ -28,16 +29,25 @@ pub(crate) fn distance(c: &Curve, dir: P3, p: P3) -> f64 {
     let (o, tan) = c.d1(t);
     let w = sub(q, o);
     let n = dot(w, side(tan, dir));
-    if t > a && t < b { len(w).copysign(n) } else { n }
+    if round.is_some() || t > a && t < b { len(w).copysign(n) } else { n }
 }
 
 /// The profile c moved by d along the normals of its extrusion along dir, over [t0, t1].
 pub(crate) fn moved(c: &Curve, dir: P3, d: f64, t0: f64, t1: f64, tol: f64) -> R<Curve> {
-    let Curve::Nurbs(nb) = c else { return Err("shell: a face of this kind cannot be offset yet".into()) };
-    if nb.periodic || !(t1 > t0) {
+    // Where the profile may change its law, and its ends or the whole way round.
+    let (own, (a, b)) = match c {
+        Curve::Nurbs(nb) if !nb.periodic => (nb.kn.distinct().0, nb.kn.domain()),
+        Curve::Ellipse { .. } if !crate::budget::env_on!("BZK_NO_SHELL_ELLIPSE") => {
+            let q = 0.25 * std::f64::consts::PI;
+            (((t0 / q).floor() as i64..=(t1 / q).ceil() as i64).map(|k| k as f64 * q).collect(), (t0, t1))
+        }
+        Curve::Nurbs(_) => return Err("shell: a closed profile cannot be offset yet".into()),
+        _ => return Err("shell: a face of this kind cannot be offset yet".into()),
+    };
+    if !(t1 > t0) {
         return Err("shell: a closed profile cannot be offset yet".into());
     }
-    let (a, b) = nb.kn.domain();
+    let all_round = c.period().is_some_and(|p| t1 - t0 > p * (1.0 - 1e-9));
     let (t0, t1) = (t0.max(a), t1.min(b));
     let h = 1e-5 * (t1 - t0);
     // Point and derivative at t, the derivative from inside the knot span [lo, hi].
@@ -64,7 +74,7 @@ pub(crate) fn moved(c: &Curve, dir: P3, d: f64, t0: f64, t1: f64, tol: f64) -> R
         Ok((madd(p, n, d), v))
     };
     let mut ts: Vec<f64> = vec![t0];
-    ts.extend(nb.kn.distinct().0.into_iter().filter(|&t| t > t0 + 10.0 * h && t < t1 - 10.0 * h));
+    ts.extend(own.into_iter().filter(|&t| t > t0 + 10.0 * h && t < t1 - 10.0 * h));
     ts.push(t1);
     // Pieces (start, end, their knot span), halved until each follows the offset.
     let mut todo: Vec<[f64; 4]> = ts.windows(2).rev().map(|w| [w[0], w[1], w[0], w[1]]).collect();
@@ -100,7 +110,9 @@ pub(crate) fn moved(c: &Curve, dir: P3, d: f64, t0: f64, t1: f64, tol: f64) -> R
     poles.push(done.last().unwrap().2[1].0);
     let n = knots.len() - 1;
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
-    Ok(Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))))
+    let mut out = Nurbs::new(3, &poles, None, &knots, &mults);
+    out.periodic = all_round;
+    Ok(Curve::Nurbs(Box::new(out)))
 }
 
 /// The parameter curve on the plane `a` of a moved profile lying in it, over [t0, t1]: piece by

@@ -46,6 +46,7 @@ mod gshell_profile;
 mod gshell_ribbon;
 mod gshell_sheet;
 mod gshell_split;
+mod gshell_turned;
 mod gseam;
 mod gsmooth;
 mod gtouch;

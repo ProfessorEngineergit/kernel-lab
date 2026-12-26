@@ -80,7 +80,14 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    let r = blend_any(g, edges, size, fillet).and_then(|r| settled(g, r))?;
+    let made = |es: &[usize]| blend_any(g, es, size, fillet).and_then(|r| settled(g, r));
+    // Part of a rim that goes on without a turn: all of it (off: BZK_NO_BLEND_ROUND_RIM).
+    let rim = if crate::budget::env_on!("BZK_NO_BLEND_ROUND_RIM") { Vec::new() } else { crate::gfillet_chain::round_rim(g, edges) };
+    let (r, edges) = match if rim.len() > edges.len() { made(&rim).ok() } else { None } {
+        Some(r) => (Ok(r), &rim[..]),
+        None => (made(edges), edges),
+    };
+    let r = r?;
     if let Some(&e) = changed_far(g, &r, edges, size).first() {
         if debug() {
             let ed = &g.edges[e];
@@ -152,12 +159,20 @@ fn blend_ways(g: &GBrep, edges: &[usize], size: f64, fillet: bool, end: bool) ->
     edges.sort_unstable();
     edges.dedup();
     let whole = |g: &GBrep, edges: &[usize]| {
-        let r = blend_kinds(g, edges, size, fillet);
-        if r.is_ok() || !edges.iter().any(|&e| g.edges[e].v0 == g.edges[e].v1) || crate::budget::env_on!("BZK_NO_BLEND_THIRDS") {
-            return r;
+        let closed = |e: usize| g.edges[e].v0 == g.edges[e].v1;
+        if !edges.iter().any(|&e| closed(e)) || crate::budget::env_on!("BZK_NO_BLEND_THIRDS") {
+            return blend_kinds(g, edges, size, fillet);
         }
-        let (h, es) = thirds(g, edges);
-        blend_kinds(&h, &es, size, fillet)
+        let divided = || {
+            let (h, es) = thirds(g, edges);
+            blend_kinds(&h, &es, size, fillet)
+        };
+        // No run goes round a closed edge that is whole; circles have a way of their own
+        // (off: BZK_NO_BLEND_THIRDS_FIRST).
+        if edges.iter().any(|&e| closed(e) && !matches!(g.edges[e].curve, Some(Curve::Circle { .. }))) && !crate::budget::env_on!("BZK_NO_BLEND_THIRDS_FIRST") {
+            return divided().or_else(|e| blend_kinds(g, edges, size, fillet).map_err(|_| e));
+        }
+        blend_kinds(g, edges, size, fillet).or_else(|_| divided())
     };
     // Walls over an outline of short spline pieces have a face for each. A blend wider than they are would
     // run into every border between them: there the walls are made one first, elsewhere where nothing else

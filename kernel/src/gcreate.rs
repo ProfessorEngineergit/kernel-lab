@@ -11,20 +11,20 @@
 mod blend;
 mod build;
 mod carry;
-mod check;
+pub(crate) mod check;
 mod face;
 mod fit;
 mod join;
 mod loft;
 mod lofted;
 mod path;
-mod seg;
+pub(crate) mod seg;
 pub(crate) use seg::{conic, conic_parts};
 mod skin;
 mod sweep;
 mod taper;
 mod track;
-mod turn;
+pub(crate) mod turn;
 mod vanish;
 
 use crate::gbrep::GBrep;

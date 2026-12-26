@@ -240,9 +240,14 @@ pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface
 /// The surface S + d n over the range `rg` of its parameters, whether it folds there or not.
 pub(crate) fn offset_any(s: &Surface, rg: [[f64; 2]; 2], d: f64, tol: f64) -> R<Surface> {
     let br = if let Surface::Extrusion(c, _) = s {
-        let Curve::Nurbs(n) = &**c else { return Err("shell: a face of this kind cannot be offset yet".into()) };
-        let (x, m) = n.kn.distinct();
-        [x.into_iter().zip(m).map(|(x, m)| (x, n.kn.deg.saturating_sub(m))).collect(), Vec::new()]
+        match &**c {
+            Curve::Nurbs(n) => {
+                let (x, m) = n.kn.distinct();
+                [x.into_iter().zip(m).map(|(x, m)| (x, n.kn.deg.saturating_sub(m))).collect(), Vec::new()]
+            }
+            Curve::Ellipse { .. } => [Vec::new(), Vec::new()],
+            _ => return Err("shell: a face of this kind cannot be offset yet".into()),
+        }
     } else {
         breaks(s)?
     };
@@ -419,8 +424,12 @@ impl<'a> Moved<'a> {
         let h = 2e-3 * l;
         let mut t = t0;
         for _ in 0..30 {
-            let h = if t + 4.0 * h > self.lim.1 { -h } else { h };
+            // Seen from inside the old edge: past its ends the faces may be at theirs.
+            let h = if t + 4.0 * h > self.lim.1 || t <= self.own.1 && t + 4.0 * h > self.own.1 { -h } else { h };
             let (p, d) = self.d1(t, h);
+            if dist(p, q) <= 1e-13 * len(p).max(len(d) * l) {
+                break;
+            }
             let x = dot(sub(q, p), d) / dot(d, d);
             let n = (t + x).clamp(self.lim.0, self.lim.1);
             let done = (n - t).abs() < 1e-13 * l;
@@ -475,7 +484,8 @@ impl<'a> Moved<'a> {
                 off = off.max(dist(q, self.at(x + (y - x) * s)));
             }
             if off <= tol {
-                if dot(sub(e[1].0, e[0].0), e[0].1) <= 0.0 {
+                // (The piece may go round half a circle: its chord tells nothing.)
+                if [(x, &e[0]), (y, &e[1])].iter().any(|(t, m)| dot(m.1, self.c.d1(*t).1) <= 0.0) {
                     return Err("shell: a smooth edge turns when moved".into());
                 }
                 done.push((x, y, e));

@@ -6879,3 +6879,49 @@ made deeper, a plug put back in its hole, a body cut in two and fused again.
 - Looked at and left: tapers whose walls run together into a ridge or a point, and turns of an outline that touches
   the axis in one point; OCCT refuses the first as well, the second is no manifold.
 
+### 2026-12-26: hollowing what comes from sketches with ellipses and splines
+
+Idea: the sketch outlines of the last entry once more, now hollowed, opened at the top, the bottom or with a pocket
+inside. Volumes by hand from the outline's area A and length L (at the distance r inside: A - L r + pi r^2).
+
+- **Found:** an ellipse opened at the top, blocks hollowed round an elliptic, an oval or a smoothly bent pocket, and an
+  outline whose tightest bend is hardly wider than the wall were all refused. OCCT gives a solid for them, but for walls
+  over an ellipse with a wrong volume by its own integration (688.54 for 721.0965, 7004.2 for 7013.056).
+- **Causes, each its own:** a moved edge was held against its chord instead of the old edge's direction; the second
+  parameter curve of a seam got lost; the search for the nearest point ran past the end of an edge; the pipe round half
+  an ellipse also spoke for the other half; outlines with six digits are smooth only up to 7e-6 at their joints.
+- **Result:** ellipse 721.0965412, oval 802.4930, pockets 7013.0563, 7021.6467 and 7081.9388, the tight bend 948.57615
+  (948.57618 by hand), an ellipse with a rounded rim from below 372.4956: all as worked out. 15 to 170 ms.
+- A first version ended every pipe where its edge ends. That lost a shell of a foreign model (4539) whose curve has to go
+  on past an opened face; now only where another edge of the same closed curve takes over.
+- **The rim of a pocket that is no circle** took 3.2 s to round: no run goes round a whole closed edge, and everything
+  else was tried first until its time ran out. Such edges are now divided first: 25 to 45 ms (OCCT 30 ms).
+- Fillets, chamfers, bosses, pockets and shells on five such outlines, 35 steps: all solved and as OCCT where it
+  has a result. Tapering a wall over a spline or an ellipse stays refused, as in OCCT.
+
+### 2026-12-26: bottles, vases, bowls: shells made in the half-plane
+
+Idea: a body whose faces all go all the way round one axis is an outline turned. Its shell is that outline moved
+inwards, cut at its crossings, closed with what stays outside and turned again (gshell_turned.rs): two dimensions
+instead of three, and nothing to trim in space.
+
+- **Found:** every shell of a bottle, most of a vase, all closed hollows and every one opened beside a rounded rim were
+  refused; OCCT solves the first two.
+- **Now:** 33 of 37 such shells (vase, bottle, bowl, cone, funnel, ring, groove, torus, rounded cups and feet) are solved,
+  0.5 to 20 ms against OCCT's 1 to 215 ms. The other four: two openings that leave two loose walls (OCCT fails too),
+  one outline that was not closed, and a wall that is given back to the older way, which solves it.
+- **Volumes:** cones, rings, torus, rounded cup and a dish on a narrow foot are as worked out by hand. The vase opened
+  below is 2128.1003471 by integrating the moved outline on its own; ours 2128.1003638, OCCT's 2128.0998405. OCCT leaves
+  closed hollows with the hollow added, not taken away, and opened a stack with a rounded rim (60.4.3) in its top disc
+  only; ours goes all the way down.
+- **Mistakes on the way, both found by the checks:** the expected volume took a spline of many spans for one, so right
+  vases were thrown away; a face turned into a torus had its normal turned but not its boundary, which gave an invalid
+  solid. The volume and the closure are now checked after that step too.
+- The rim between a flat face and a wall of free form turned about the same axis is now one torus or one cone; it was
+  three fitted pieces.
+- **Square to circle:** the round rim of such a loft was refused. Its walls go over smoothly at the rim's corners and part
+  below, so the two balls beside a corner are not the same: the blends now meet in a crease there. One picked arc stands for
+  the whole rim. 4693.6271 for OCCT's 4693.6277 (radius 0.6), 85 ms against 112; chamfer 9 ms against 540.
+- Still refused, by OCCT too: that loft opened at its round end. The moved walls have one normal where the crease between them
+  passes the rim's height and part again above it. A way on: take the crease's points from the bisector of the two
+  walls along the old edge, which stays defined there, and leave out the places next to it when it is fitted.

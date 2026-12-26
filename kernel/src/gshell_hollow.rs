@@ -21,7 +21,7 @@ use crate::gshell_clear::{Bx, Meet, Side, apart, has, keeps_distance, nearest, r
 use crate::gshell_free::normal;
 use crate::gshell_meet::{Meets, meet, trace, zeros};
 use crate::gshell_free::{Moved, offset_any};
-use crate::gshell_sheet::{Base, Core, Sheet, feet, foot, foot_from, tube};
+use crate::gshell_sheet::{Base, Core, Sheet, feet, foot, foot_from, foot_of, tube};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
@@ -486,6 +486,13 @@ impl Hollow<'_> {
     fn goes_on(&self, e: usize, v: usize) -> bool {
         *self.on[e][(self.g.edges[e].v0 != v) as usize].get_or_init(|| self.goes_on_there(e, v))
     }
+    /// Of a closed curve in several edges: whether another one goes on at the lower end of this one's range, and
+    /// at the upper. What lies beyond is that one's.
+    fn stops(&self, e: usize) -> [bool; 2] {
+        let (ed, c) = self.edge(e);
+        let (a, b) = if ed.t0 <= ed.t1 { (ed.v0, ed.v1) } else { (ed.v1, ed.v0) };
+        if c.period().is_some() && ed.v0 != ed.v1 { [self.goes_on(e, a), self.goes_on(e, b)] } else { [false; 2] }
+    }
     fn goes_on_there(&self, e: usize, v: usize) -> bool {
         let away = |e: usize| {
             let (ed, c) = self.edge(e);
@@ -743,7 +750,7 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
                 let (x, y) = (on(if ed.t0 < ed.t1 { ed.v0 } else { ed.v1 }, lo), on(if ed.t0 < ed.t1 { ed.v1 } else { ed.v0 }, hi));
                 let (a, b) = ((lo - x.min(hi - lo)).max(dl), (hi + y.min(hi - lo)).min(dh));
                 let sides = |s: f64| [0, 1].map(|k| mul(h.n_out(h.ef[e][k].0, c.at(s.clamp(lo, hi))), -1.0));
-                (tube(c, a, b, t, &sides, 1e-9 * h.scale)?, [None; 2])
+                (tube(c, a, b, t, &sides, h.stops(e), 1e-9 * h.scale)?, [None; 2])
             }
         };
         if !closed {
@@ -1287,8 +1294,9 @@ fn parts(h: &Hollow, ws: &mut [Wall], cs: &mut Vec<Cand>) -> R<(Vec<Part>, Vec<P
                         let (ed, c) = h.edge(*e);
                         let (lo, hi) = (ed.t0.min(ed.t1), ed.t0.max(ed.t1));
                         let begin = h.feet[*e].get_or_init(|| feet(c, lo, hi));
+                        let stop = h.stops(*e);
                         let beyond = |p: P3| {
-                            let t = foot_from(begin, c, lo, hi, p);
+                            let t = foot_of(begin, c, lo, hi, stop, p);
                             dot(sub(p, c.at(t)), h.into(*f, *e, t))
                         };
                         // An edge that goes on smoothly from the curve's own is left at a slant: the
@@ -1772,7 +1780,7 @@ pub(crate) fn in_parts(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep
         if std::env::var_os("BZK_NO_SHELL_FREE_WALL").is_some() {
             return Err("shell: walls that meet beside a free-form one".into());
         }
-        if g.faces.iter().any(|f| matches!(&f.surf, Surface::Extrusion(c, _) if !matches!(**c, Curve::Nurbs(_)))) {
+        if g.faces.iter().any(|f| matches!(&f.surf, Surface::Extrusion(c, _) if !matches!(**c, Curve::Nurbs(_) | Curve::Ellipse { .. }))) {
             return Err("shell: walls that meet beside an extruded curve".into());
         }
     }

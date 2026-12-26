@@ -1573,6 +1573,7 @@ impl Ctx {
             return Ok(());
         }
         let bad = "blend: a joint does not lie on the edge between its faces";
+        let was = [&run[k], &run[j]].map(|s| s.free.as_ref().map(|b| b.t));
         for (q, end) in [(k, 1), (j, 0)] {
             let s = &run[q];
             if let Some(b) = &s.free {
@@ -1591,6 +1592,22 @@ impl Ctx {
                     x = y;
                 }
                 run[q].free.as_mut().unwrap().t[end] = x;
+            }
+        }
+        // Side faces that go over smoothly at the vertex but part below it, as those of a loft from a square to a
+        // circle: the two balls that touch the edge between them are not the same, and the blends meet in a
+        // crease (off: BZK_NO_BLEND_OPENING).
+        let other: Vec<usize> = (0..2).filter(|&i| run[k].f[i] != run[j].f[i]).collect();
+        if let (Some(a), Some(b), &[i], [Some(ta), Some(tb)]) = (&run[k].free, &run[j].free, &other[..], was) {
+            let plain = |s: &Seg| s.law.is_none() && !s.styled() && s.rim.is_none() && !s.part;
+            if crease::on() && self.fillet && plain(&run[k]) && plain(&run[j]) && !crate::budget::env_on!("BZK_NO_BLEND_OPENING") {
+                let apart = a.contact(a.t[1], 1 - i).zip(b.contact(b.t[0], 1 - i)).map_or(0.0, |(p, q)| dist(p, q));
+                if apart > 100.0 * self.tol && at_vertex(g, &live, v).len() == 3 {
+                    run[k].free.as_mut().unwrap().t = ta;
+                    run[j].free.as_mut().unwrap().t = tb;
+                    (run[k].mitre[1], run[j].mitre[0]) = (true, true);
+                    return Ok(());
+                }
             }
         }
         // Constant sections up to the same ball.

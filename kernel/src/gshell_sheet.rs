@@ -150,8 +150,9 @@ pub(crate) enum Core {
     /// The face it was moved from, by how much along its surface's normal.
     Moved(Rc<Base>, f64),
     /// Round the curve over a range, with radius r: its angle is counted from the direction w seen
-    /// along the curve, and lies within half a turn of `mid`.
-    Tube { c: Curve, pts: Vec<P3>, lo: f64, hi: f64, r: f64, w: P3, mid: f64 },
+    /// along the curve, and lies within half a turn of `mid`. Where the same closed curve goes on in another
+    /// edge (`stop`) it ends there: the rest has a pipe of its own.
+    Tube { c: Curve, pts: Vec<P3>, lo: f64, hi: f64, r: f64, w: P3, mid: f64, stop: [bool; 2] },
 }
 
 pub(crate) struct Sheet {
@@ -216,6 +217,12 @@ pub(crate) fn foot_from(pts: &[P3], c: &Curve, lo: f64, hi: f64, p: P3) -> f64 {
     t
 }
 
+/// That of a pipe, which ends where another one goes on.
+pub(crate) fn foot_of(pts: &[P3], c: &Curve, lo: f64, hi: f64, stop: [bool; 2], p: P3) -> f64 {
+    let t = foot_from(pts, c, lo, hi, p);
+    if stop[0] && t < lo { lo } else if stop[1] && t > hi { hi } else { t }
+}
+
 fn dist2(a: P3, b: P3) -> f64 {
     let d = sub(a, b);
     dot(d, d)
@@ -240,7 +247,7 @@ impl Sheet {
         match &self.core {
             Core::Own => sdist(&self.surf, p).unwrap(),
             Core::Moved(s, d) => s.dist(p) - d,
-            Core::Tube { c, pts, lo, hi, r, .. } => dist(p, c.at(foot_from(pts, c, *lo, *hi, p))) - r,
+            Core::Tube { c, pts, lo, hi, r, stop, .. } => dist(p, c.at(foot_of(pts, c, *lo, *hi, *stop, p))) - r,
         }
     }
     /// The distance, and the foot on the face it was moved from; searched from there on where one near by is known.
@@ -266,7 +273,7 @@ impl Sheet {
         match &self.core {
             Core::Own => crate::gshell::grad(&self.surf, p, h),
             Core::Moved(s, _) => s.normal(p),
-            Core::Tube { c, pts, lo, hi, .. } => unit(sub(p, c.at(foot_from(pts, c, *lo, *hi, p)))),
+            Core::Tube { c, pts, lo, hi, stop, .. } => unit(sub(p, c.at(foot_of(pts, c, *lo, *hi, *stop, p)))),
         }
     }
     pub(crate) fn invert(&self, p: P3, hint: Option<P2>) -> P2 {
@@ -278,8 +285,8 @@ impl Sheet {
                 let into = |x: f64, d: [f64; 2], per: Option<f64>| per.map_or(x, |t| x + t * ((0.5 * (d[0] + d[1]) - x) / t).round());
                 if hint.is_some() { q } else { [into(q[0], du, s.s.uperiod()), into(q[1], dv, s.s.vperiod())] }
             }
-            Core::Tube { c, pts, lo, hi, w, mid, .. } => {
-                let t = foot_from(pts, c, *lo, *hi, p);
+            Core::Tube { c, pts, lo, hi, w, mid, stop, .. } => {
+                let t = foot_of(pts, c, *lo, *hi, *stop, p);
                 let (q, d) = c.d1(t);
                 let (x, y) = frame(d, *w);
                 let v = sub(p, q);
@@ -292,7 +299,7 @@ impl Sheet {
 
 /// The part of the pipe of radius r round the curve c over [lo, hi] that `sides` (two directions
 /// across the curve at a parameter) take in between them the short way round.
-pub(crate) fn tube(c: &Curve, lo: f64, hi: f64, r: f64, sides: &dyn Fn(f64) -> [P3; 2], tol: f64) -> R<Sheet> {
+pub(crate) fn tube(c: &Curve, lo: f64, hi: f64, r: f64, sides: &dyn Fn(f64) -> [P3; 2], stop: [bool; 2], tol: f64) -> R<Sheet> {
     let at = |k: usize| lo + (hi - lo) * (k as f64 + 0.5) / 64.0;
     // The direction the curve keeps farthest from: that of least spread of its tangents.
     let tans: Vec<P3> = (0..64).map(|k| unit(c.d1(at(k)).1)).collect();
@@ -350,5 +357,5 @@ pub(crate) fn tube(c: &Curve, lo: f64, hi: f64, r: f64, sides: &dyn Fn(f64) -> [
         _ => Vec::new(),
     };
     let s = fit(&point, [breaks, Vec::new()], [[lo, hi], [from, to]], tol, &|_, _, _| Ok(()))?;
-    Ok(Sheet { surf: Surface::Nurbs(Box::new(s)), core: Core::Tube { c: c.clone(), pts: feet(c, lo, hi), lo, hi, r, w, mid: 0.5 * (from + to) } })
+    Ok(Sheet { surf: Surface::Nurbs(Box::new(s)), core: Core::Tube { c: c.clone(), pts: feet(c, lo, hi), lo, hi, r, w, mid: 0.5 * (from + to), stop } })
 }
