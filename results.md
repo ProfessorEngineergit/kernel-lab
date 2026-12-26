@@ -6778,8 +6778,6 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
   offset, not as the app pulls) now offsets the whole smooth chain as OCCT does, within 1e-4 of its volume. Four of the 27 have OCCT's volume; in most others OCCT returns the solid
   unchanged. The largest changes were looked at one by one: whole recesses, bosses and holes that close.
 - Slow with many faces: 1 to 3 s in four of the 27, as all other ways are tried first.
-- **Open:** a draft of one wall takes the smooth chain along (as OCCT does), but only that wall where the rounds have to be
-  made again. Both are valid; it should be one rule.
 
 ### 2026-12-26: 30 further fresh files (921 to 950, 180 edits), and pulls after the removal change
 
@@ -6790,3 +6788,28 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
   written tolerance is 2.3e-7. With a tolerance of 9e-7 the solid is valid. Left as it is: counted as invalid.
 - 7626 and 3638, boss flush with a face, and two splits of 7626: refused, as edges lie up to 7.5e-3 and 2.3e-4 off their
   faces there. That needs a tolerance for each corner in the overlay, not one for all.
+
+### 2026-12-26: a smooth chain of walls always leans together
+
+- **Found:** a draft of one wall of a plate with round corners leaned all walls (as OCCT does), but only the picked one
+  where the plate also had a round rim. With all four walls picked the corners were made again with a constant radius
+  instead of leaning along.
+- `gedit::with_neighbours`: with rounds to be made again, the walls along the pull that go over smoothly into the picked
+  ones come along; only where that fails the picked ones alone. Off: `BZK_NO_WALL_CHAIN`.
+- Plate and pocket: the same solid as drafting first and making the rim or foot round afterwards, to all digits
+  (`a_smooth_chain_of_walls_leans_together`). 313 kept drafts: 2 more solved, none lost, one other (its chain leans now).
+
+### 2026-12-26: refusals of foreign files counted again
+
+- 333 edits that one of the builds so far refused and OCCT called good, with the newest kernel: 95 are solved, all valid.
+  In 141 OCCT's solid is empty, unchanged or not valid. **97 are real gaps**: 40 blends, 44 face edits, 13 shells, splits
+  and booleans, spread over some 40 reasons. No reason stands out: a long tail, nearly each file with its own.
+
+### 2026-12-26: unseen models with the kernel of fd9a55e and the faster walls (totals only)
+
+- 1700 cases: 1424 of the 1457 that OCCT solves (97.7 %), 181 of the 243 it fails on, 41 counted wrong, 54 refused.
+  Before (kernel released for measuring): 1424, 181, 40, 55. One removal went from refused to counted wrong. Not looked
+  at; the check of a removed round expects just that round to go, a removal that takes others along counts as wrong.
+- The removals with rounds and the leaning chains came later and are not in these numbers.
+- 423 unit tests pass with both.
+

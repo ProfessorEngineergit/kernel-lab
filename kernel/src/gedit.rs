@@ -250,9 +250,19 @@ fn with_neighbours(g: &GBrep, faces: &[usize], edit: &Edit) -> R<GBrep> {
     };
     // Last of all with the rounds beside them made again; a face put elsewhere does so at once, since
     // whoever moves it names the faces that come along.
-    let again = |e: String| match crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, edit)) {
-        Some(Ok(h)) => Ok(h),
-        _ => Err(e),
+    let on = |faces: &[usize]| match crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, edit)) {
+        Some(Ok(h)) => Some(h),
+        _ => None,
+    };
+    let again = |e: String| {
+        // Walls that go over smoothly into each other lean together, as they do without the rounds.
+        let walls = if let &Edit::Draft(pull, ..) = edit { wall_chain(g, faces, pull) } else { Vec::new() };
+        if walls.len() > faces.len() && !crate::budget::env_on!("BZK_NO_WALL_CHAIN") {
+            if let Some(h) = on(&walls) {
+                return Ok(h);
+            }
+        }
+        on(faces).ok_or(e)
     };
     if matches!(edit, Edit::Onto(_)) || crate::budget::env_on!("BZK_NO_CHAIN_MOVE") {
         return again(e);
@@ -490,8 +500,22 @@ fn without_rounds(g: &GBrep, faces: &[usize], d: f64) -> Option<R<GBrep>> {
     }))
 }
 
+/// The faces, all of them walls along this direction, with the walls that go over smoothly into them.
+/// None where one is no such wall.
+fn wall_chain(g: &GBrep, faces: &[usize], along: P3) -> Vec<usize> {
+    let wall = |f: usize| match &g.faces[f].surf {
+        Surface::Plane(f) => dot(f.z, along).abs() < 1e-9,
+        Surface::Cyl(f, _) => (dot(f.z, along).abs() - 1.0).abs() < 1e-12,
+        Surface::Extrusion(_, d) => (dot(*d, along).abs() - dot(*d, *d).sqrt()).abs() < 1e-12 * dot(*d, *d).sqrt(),
+        _ => false,
+    };
+    if faces.iter().any(|&f| !wall(f)) { Vec::new() } else { chain_of(g, faces, &wall) }
+}
+
 /// The faces and all that go over smoothly into them, one after another.
-fn smooth_chain(g: &GBrep, faces: &[usize]) -> Vec<usize> {
+fn smooth_chain(g: &GBrep, faces: &[usize]) -> Vec<usize> { chain_of(g, faces, &|_| true) }
+
+fn chain_of(g: &GBrep, faces: &[usize], of: &dyn Fn(usize) -> bool) -> Vec<usize> {
     let ef = edge_faces(g);
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); g.faces.len()];
     for (ed, fs) in g.edges.iter().zip(&ef) {
@@ -506,7 +530,7 @@ fn smooth_chain(g: &GBrep, faces: &[usize]) -> Vec<usize> {
     let mut k = 0;
     while k < all.len() {
         for &f in &next[all[k]] {
-            if !all.contains(&f) {
+            if !all.contains(&f) && of(f) {
                 all.push(f);
             }
         }

@@ -150,3 +150,22 @@ fn walls_with_rounds_are_removed() {
     let plate = ["box 0 0 0 40 30 10", "fillet 0 5 4 0 0 5 40 0 5 0 30 5 40 30 5", "fillet 1 2 1 20 0 10"];
     is("rem_rim", &with(&plate, &["removeFaces 2 1 20 0.585786437626905 9.414213562373095"]), 10.0 * (1200.0 - (4.0 - pi) * 25.0));
 }
+
+/// Walls that go over smoothly into each other lean together, with a round rim or foot as without: the same solid
+/// as when the rim is made round afterwards, whether one wall is picked or all.
+#[test]
+fn a_smooth_chain_of_walls_leans_together() {
+    let with = |a: &[&'static str], b: &[&'static str]| [a, b].concat();
+    let plate = ["box 0 0 0 40 30 10", "fillet 0 5 4 0 0 5 40 0 5 0 30 5 40 30 5"];
+    let want = run("lean_after", &with(&plate, &["draft 1 0.05 0 0 1 0 0 0 1 20 0 5", "fillet 2 2 1 20 0.5 10"])).unwrap();
+    let pocket = ["box 0 0 0 60 40 20", "box 10 10 5 50 30 35", "fillet 1 4 4 10 10 15 10 30 15 50 10 15 50 30 15", "cut 0 2"];
+    let hollow = run("lean_foot", &with(&pocket, &["draft 3 0.05 0 0 1 0 0 20 1 10 20 12", "fillet 4 2 1 30 10.75 5"])).unwrap();
+    for (name, steps, want) in [
+        ("lean_one", with(&plate, &["fillet 1 2 1 20 0 10", "draft 2 0.05 0 0 1 0 0 0 1 20 0 5"]), want),
+        ("lean_four", with(&plate, &["fillet 1 2 1 20 0 10", "draft 2 0.05 0 0 1 0 0 0 4 20 0 4 40 15 4 20 30 4 0 15 4"]), want),
+        ("lean_pocket", with(&pocket, &["fillet 3 2 1 30 10 5", "draft 4 0.05 0 0 1 0 0 20 1 10 20 12"]), hollow),
+    ] {
+        let got = run(name, &steps);
+        assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
+    }
+}
