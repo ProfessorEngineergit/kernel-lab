@@ -122,3 +122,31 @@ fn rounds_go_along_with_a_face() {
     same("along_boss", with(boss(10.0, 6.0), 1.0, "14 20 17"), boss(10.0, 7.0));
     same("along_ground", with(boss(10.0, 6.0), 2.0, "5 5 10"), boss(12.0, 6.0));
 }
+
+/// A wall of a hole, a pocket or a boss taken away: its rounds go too, and what it belonged to closes. A round
+/// that others run over goes alone, a piece of a run without ends takes the whole run along.
+#[test]
+fn walls_with_rounds_are_removed() {
+    let is = |name: &str, steps: &[&str], want: f64| {
+        let got = run(name, steps);
+        assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
+    };
+    let with = |a: &[&'static str], b: &[&'static str]| [a, b].concat();
+    let hole = ["box 0 0 0 40 40 10", "cylinder 20 20 -1 0 0 1 5 20", "cut 0 1", "fillet 2 1 1 20 25 10"];
+    is("rem_hole", &with(&hole, &["removeFaces 3 1 25 20 4"]), 16000.0);
+    let blind = ["box 0 0 0 40 40 10", "cylinder 20 20 4 0 0 1 5 20", "cut 0 1", "fillet 2 1 1 20 25 10", "fillet 3 1 1 20 25 4"];
+    is("rem_blind", &with(&blind, &["removeFaces 4 1 25 20 7"]), 16000.0);
+    let boss = ["box 0 0 0 40 40 10", "cylinder 20 20 9 0 0 1 6 13", "fuse 0 1", "fillet 2 2 1 26 20 10", "fillet 3 1 1 26 20 22"];
+    is("rem_boss", &with(&boss, &["removeFaces 4 1 14 20 15"]), 16000.0);
+    let rib = ["box 0 0 0 40 30 10", "box 15 0 9 20 30 25", "fuse 0 1", "fillet 2 2 2 15 15 10 20 15 10"];
+    is("rem_rib", &with(&rib, &["removeFaces 3 1 15 15 18"]), 12000.0);
+    let pocket = ["box 0 0 0 60 40 20", "box 10 10 5 50 30 35", "fillet 1 4 4 10 10 15 10 30 15 50 10 15 50 30 15", "cut 0 2", "fillet 3 2 1 30 10 5"];
+    is("rem_pocket", &with(&pocket, &["removeFaces 4 1 10 20 12"]), 48000.0);
+    // Its foot alone; then one of its corners, under the round foot.
+    let pi = std::f64::consts::PI;
+    is("rem_foot", &with(&pocket, &["removeFaces 4 1 30 10.585786 5.585786"]), 48000.0 - 15.0 * (800.0 - (4.0 - pi) * 16.0));
+    let three = ["box 0 0 0 60 40 20", "box 10 10 5 50 30 35", "fillet 1 4 3 10 30 15 50 10 15 50 30 15", "cut 0 2", "fillet 3 2 4 30 10 5 10 20 5 30 30 5 50 20 5"];
+    is("rem_corner", &with(&pocket, &["removeFaces 4 1 11.171573 11.171573 12"]), run("rem_three", &three).unwrap());
+    let plate = ["box 0 0 0 40 30 10", "fillet 0 5 4 0 0 5 40 0 5 0 30 5 40 30 5", "fillet 1 2 1 20 0 10"];
+    is("rem_rim", &with(&plate, &["removeFaces 2 1 20 0.585786437626905 9.414213562373095"]), 10.0 * (1200.0 - (4.0 - pi) * 25.0));
+}

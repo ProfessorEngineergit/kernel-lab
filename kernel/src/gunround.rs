@@ -167,7 +167,9 @@ fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>
     let ball = |f: usize| matches!(g.faces[f].surf, Surface::Sphere(..)) && g.faces[f].wires.len() == 1;
     let mut all: Vec<usize> = Vec::new();
     let mut taken = Vec::new();
-    let mut todo: Vec<usize> = if own { faces.to_vec() } else { faces.iter().flat_map(|&f| next[f].iter().map(|x| x.1)).filter(|q| !faces.contains(q)).collect() };
+    // (What a round lies on is none: beside a round only those that run over it.)
+    let begins = |f: usize, q: usize| radius(g, f).is_none() || radius(g, q).is_some() && sides(q).is_some_and(|x| x.1.iter().any(|y| y.1 == f));
+    let mut todo: Vec<usize> = if own { faces.to_vec() } else { faces.iter().flat_map(|&f| next[f].iter().map(move |x| (f, x.1))).filter(|&(f, q)| !faces.contains(&q) && begins(f, q)).map(|x| x.1).collect() };
     while let Some(f) = todo.pop() {
         if all.contains(&f) || !own && faces.contains(&f) {
             continue;
@@ -258,20 +260,37 @@ pub(crate) fn resized(g: &GBrep, faces: &[usize], d: f64) -> Option<R<GBrep>> {
     }))
 }
 
+/// The solid without these rounds; its faces carry the number they had, from one, as their mark.
+fn without(g: &GBrep, all: &[usize], taken: &[Taken]) -> R<GBrep> {
+    let mut h = g.clone();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    // Those that lie on others first, which leaves plain edges for both.
+    let below: Vec<usize> = taken.iter().filter(|t| t.over).flat_map(|t| t.between).filter(|f| all.contains(f)).collect();
+    let by_turns = || -> R<GBrep> {
+        let x = crate::gedit::remove_alone(&h, &all.iter().copied().filter(|f| !below.contains(f)).collect::<Vec<_>>())?;
+        crate::gedit::remove_alone(&x, &(0..x.faces.len()).filter(|&k| below.iter().any(|&f| x.faces[k].tag as usize == f + 1)).collect::<Vec<_>>())
+    };
+    if below.is_empty() { crate::gedit::remove_alone(&h, all) } else { by_turns().or_else(|_| crate::gedit::remove_alone(&h, all)) }
+}
+
+/// The solid without the runs of rounds that these faces are pieces of. None where one is no round, or where
+/// they are whole runs already.
+pub(crate) fn whole_runs(g: &GBrep, faces: &[usize]) -> Option<GBrep> {
+    let (all, taken) = runs(g, faces, true)?;
+    if all.len() <= faces.len() {
+        return None;
+    }
+    let mut r = without(g, &all, &taken).ok()?;
+    r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).and_then(|k| g.faces.get(k)).map_or(0, |x| x.tag));
+    Some(r)
+}
+
 /// The rounds taken away, the faces moved, and the rounds put on the edges there are then.
 fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>, edit: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
     let say = |s: String| if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds again: {s}") };
     say(format!("{} faces taken away, {} rounds", all.len(), taken.len()));
     let mut run = || -> R<GBrep> {
-        let mut h = g.clone();
-        h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
-        // Those that lie on others first, which leaves plain edges for both.
-        let below: Vec<usize> = taken.iter().filter(|t| t.over).flat_map(|t| t.between).filter(|f| all.contains(f)).collect();
-        let by_turns = || -> R<GBrep> {
-            let x = crate::gedit::remove(&h, &all.iter().copied().filter(|f| !below.contains(f)).collect::<Vec<_>>())?;
-            crate::gedit::remove(&x, &(0..x.faces.len()).filter(|&k| below.iter().any(|&f| x.faces[k].tag as usize == f + 1)).collect::<Vec<_>>())
-        };
-        let h = if below.is_empty() { crate::gedit::remove(&h, &all)? } else { by_turns().or_else(|_| crate::gedit::remove(&h, &all))? };
+        let h = without(g, &all, &taken)?;
         let on: Vec<usize> = faces
             .iter()
             .map(|&f| (0..h.faces.len()).find(|&k| h.faces[k].tag as usize == f + 1))
@@ -331,7 +350,8 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
         if x.solids.len() != g.solids.len() {
             return Err("face edit: the rounds do not come back".into());
         }
-        if taken.iter().any(|t| t.over) && x.faces.len() != g.faces.len() {
+        // (Where none is to come back, what they lay on is gone.)
+        if !edges.is_empty() && taken.iter().any(|t| t.over) && x.faces.len() != g.faces.len() {
             return Err("face edit: not all rounds come back".into());
         }
         // The new rounds carry the marks of those they stand for.

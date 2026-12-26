@@ -6765,3 +6765,18 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
   OCCT only by its own word: in two its solid is unchanged, in three it is empty; left are 6286 (three fillets that
   meet) and 4931 (a removal at an arc between planes). 6286's removal of one wall closes the whole opening, as meant:
   its walls go over into each other smoothly.
+
+### 2026-12-26: walls with rounds are removed
+
+- **Found:** the wall of a hole with a round rim could not be removed ("the faces around the gap do not meet"), nor that of
+  a boss with a round foot or of a pocket with a round foot. OCCT leaves a dimple where the rim's torus runs to a point.
+- `gedit::remove`: where nothing else closes the gap, the rounds beside the faces are taken off first and those come back
+  whose walls are both left. A round that others run over (a corner of a pocket under its round foot) goes alone, the
+  others are made again; a piece of a run without ends takes the whole run along. Off: `BZK_NO_REMOVE_WITH_ROUNDS`.
+- Eight parts against the same part built without the feature: equal to 1e-9 or better (`tests/round_pull.rs`).
+- **1695 kept edits, before and after:** 27 refused ones give a valid solid now, none lost. One push (485, as an
+  offset, not as the app pulls) now offsets the whole smooth chain as OCCT does, within 1e-4 of its volume. Four of the 27 have OCCT's volume; in most others OCCT returns the solid
+  unchanged. The largest changes were looked at one by one: whole recesses, bosses and holes that close.
+- Slow with many faces: 1 to 3 s in four of the 27, as all other ways are tried first.
+- **Open:** a draft of one wall takes the smooth chain along (as OCCT does), but only that wall where the rounds have to be
+  made again. Both are valid; it should be one rule.

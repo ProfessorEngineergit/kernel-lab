@@ -1570,7 +1570,14 @@ fn hollows(h: &GBrep, sz: &Size) -> R<Vec<usize>> {
 /// Takes the faces away and closes the gap with the faces around it.
 pub fn remove(g: &GBrep, faces: &[usize]) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    remove_ways(g, faces).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+    remove_done(g, faces, |g, faces| remove_ways(g, faces).or_else(|e| remove_with_rounds(g, faces).ok_or(e)))
+}
+
+/// The same without taking rounds beside the faces along: what these are taken away with themselves.
+pub(crate) fn remove_alone(g: &GBrep, faces: &[usize]) -> R<GBrep> { remove_done(g, faces, remove_ways) }
+
+fn remove_done(g: &GBrep, faces: &[usize], by: impl Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+    by(g, faces).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
 }
 
 fn remove_ways(g: &GBrep, faces: &[usize]) -> R<GBrep> {
@@ -1611,6 +1618,17 @@ fn remove_ways(g: &GBrep, faces: &[usize]) -> R<GBrep> {
         }
     }
     Err(e)
+}
+
+/// The solid without these faces, their rounds taken off first: the wall of a hole with a round rim, or of a
+/// pocket that is round everywhere, stands between others only then. Those whose walls are both left come back.
+fn remove_with_rounds(g: &GBrep, faces: &[usize]) -> Option<GBrep> {
+    if crate::budget::env_on!("BZK_NO_REMOVE_WITH_ROUNDS") {
+        return None;
+    }
+    let alone = crate::gunround::with_rounds(g, faces, &|h, on| remove_ways(h, on));
+    // A piece of a run of rounds that has no end of its own: the whole run.
+    if let Some(Ok(r)) = alone { Some(r) } else { crate::gunround::whole_runs(g, faces) }
 }
 
 pub(crate) fn remove_plain(g: &GBrep, faces: &[usize]) -> R<GBrep> {
