@@ -6813,3 +6813,24 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 - The removals with rounds and the leaning chains came later and are not in these numbers.
 - 423 unit tests pass with both.
 
+### 2026-12-26: full check of 07afdc8 (removals with rounds, leaning chains)
+
+0 of 7293 cases differ, 423 unit tests, Bezier's suite 1912/1912, adapter 131/131.
+
+### 2026-12-26: a pulled wall took the face behind its round rim along (a wrong solid)
+
+- **Found** with everyday parts against direct builds: a slot with a round rim, one wall pulled 2 wider: the whole plate
+  got 2 thinner (10116 for 13462). Valid, so no check saw it. `pull` fell back to moving all that hangs together
+  smoothly, and over a round rim that is the top face as well. In kept histories: a pull by 1 made 13874 of 7413 (7753
+  now). Pulls only; the bench's offsets are not touched by this.
+- `gedit::pull` now: the walls all round a slot (`ring`: each goes over smoothly into one at either side, some turn by
+  half) move together with their rim rounds made again; else what hangs together smoothly comes along only where it is one
+  row of walls with one direction. Off: `BZK_NO_RING`. Removing one wall of such a slot closes it.
+- Faces that a push goes past are taken off first (a hole made wider than its chamfer): `swallowed`, off
+  `BZK_NO_SWALLOWED`.
+- Slots with one or two round rims, chamfered slots and holes: equal to the parts built that way to 1e-9
+  (`a_slot_with_a_round_rim_gets_wider`).
+- Some pulls of a small round that cannot take the new radius are refused now, where the whole body moved before.
+- **Open:** an L of two boxes with its inner corner round, opened at one half of its top (two faces in one plane): shell
+  refused. OCCT refuses it too; the other half and both halves work.
+

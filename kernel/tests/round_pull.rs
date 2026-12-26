@@ -169,3 +169,30 @@ fn a_smooth_chain_of_walls_leans_together() {
         assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
     }
 }
+
+/// One wall of a slot pulled or removed: all walls round it move together, the rounds at its rim go along, the face
+/// the rim ends on stays where it is. Against the slot cut wider from the start.
+#[test]
+fn a_slot_with_a_round_rim_gets_wider() {
+    let with = |a: &[&'static str], b: &[&'static str]| [a, b].concat();
+    let slot = ["box 0 0 0 80 30 8", "box 20 10 -1 60 20 9", "cylinder 20 15 -1 0 0 1 5 10", "cylinder 60 15 -1 0 0 1 5 10", "cutMany 0 3 1 2 3"];
+    let wide = ["box 0 0 0 80 30 8", "box 20 8 -1 60 22 9", "cylinder 20 15 -1 0 0 1 7 10", "cylinder 60 15 -1 0 0 1 7 10", "cutMany 0 3 1 2 3"];
+    let one = run("slot_one", &with(&wide, &["fillet 4 1 1 40 8 8"])).unwrap();
+    let two = run("slot_two", &with(&wide, &["fillet 4 1 2 40 8 8 40 8 0"])).unwrap();
+    let bare = run("slot_bare", &wide).unwrap();
+    let pi = std::f64::consts::PI;
+    let hole = ["box 0 0 0 40 40 10", "cylinder 20 20 -1 0 0 1 5 20", "cut 0 1"];
+    for (name, steps, want) in [
+        ("slot_a", with(&slot, &["fillet 4 1 1 40 10 8", "pullFaces 5 -2 1 40 10 4"]), one),
+        ("slot_b", with(&slot, &["fillet 4 1 1 40 10 8", "pullFaces 5 -2 1 15 15 4"]), one),
+        ("slot_c", with(&slot, &["fillet 4 1 2 40 10 8 40 10 0", "pullFaces 5 -2 1 40 10 4"]), two),
+        ("slot_d", with(&slot, &["fillet 4 1 1 40 10 8", "removeFaces 5 1 40 10 4"]), 19200.0),
+        // A chamfer that the push goes past is gone.
+        ("slot_e", with(&slot, &["chamfer 4 1 1 40 10 8", "pullFaces 5 -2 1 40 10 4"]), bare),
+        ("past_a", with(&hole, &["chamfer 2 1 1 25 20 10", "pullFaces 3 -2 1 25 20 4"]), 16000.0 - 490.0 * pi),
+        ("past_b", with(&hole, &["fillet 2 1 1 25 20 10", "chamfer 3 1 1 25 20 0", "pullFaces 4 -2 1 25 20 5"]), run("past_w", &["box 0 0 0 40 40 10", "cylinder 20 20 -1 0 0 1 7 20", "cut 0 1", "fillet 2 1 1 27 20 10"]).unwrap()),
+    ] {
+        let got = run(name, &steps);
+        assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
+    }
+}
