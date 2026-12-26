@@ -72,3 +72,20 @@ check tools 30 s. `occt-native/runner` is checked in as a binary: the one built 
 
 Fails include 17 crashes (native) and 2 cases over the time limit (WebAssembly). No ".done" files: with all ABC models here, the
 same command runs the remaining 4497 native cases (and the WebAssembly ones of corpus and holdout).
+
+## Bezier beta with this kernel (2026-12-26)
+
+Bezier's `beta` (f720167, 1.6.6) with `bench/bezier/use-bzk.patch` and the adapter and kernel of fbd370d, built with `VITE_KERNEL=bzk` as
+1.6.7-beta.1: `~/tools/beta/Bezier_1.6.7-beta.1_amd64.deb`, sha256 d2658800d26f2772ea306a6be05d75357ed199527e8eab23df503d6d5fe841cb. Not published, not
+signed for the updater. Built on Ubuntu 24.04, not in Bezier's 22.04 container: it may not start on older systems.
+
+- Bezier's suite 1912 of 1912, the adapter's 131 of 131.
+- The built app loads bzk.wasm and not OCCT's. 80 of 83 browser tests pass on it (shell, rounds, holes, threads, files ...): `import-leave` fails as
+  known; `backup-all:39` and `import-grounding:12` fail with OCCT in the same way (the second needs the development server).
+- The installed form started and stayed up for 40 s; no modelling by hand in that window.
+
+## The rest of the measurement
+
+Waits for `kernel-lab-modelle.tar.xz` (HANDOVER.md), which is not on this machine. The results so far are kept as `machine/2026-12-26-4e011ed`
+(same kernel sources), so `measure` goes on from there. `setup` keeps the checked-in cases: generating those of abc/00000065 anew changed its
+fillet and its chamfer.
