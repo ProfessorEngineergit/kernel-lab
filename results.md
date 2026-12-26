@@ -7002,3 +7002,12 @@ models. Of OCCT's cases 17 are refused (19 before). Five cases refused before no
 - Unseen models (totals only): 1424 of OCCT's 1457 (as before 07afdc8), 184 of its 243 failures (181), 41 of 1700 counted wrong (41), 51 refused (54).
   Behind OCCT there: split 168 of 180, mesh 84 of 95, step 87 of 93. Bezier's suite 1912 of 1912, the adapter's 131 of 131.
 - WebAssembly (warm, SIMD, LTO), all 7293 development cases: the same verdict as native in every one.
+- Browser suite with bzk alone (554 tests, two at a time): 541 passed, 2 skipped, 11 failed. The 11 again, one at a time, on both kernels:
+  - rectangle length and Tab, datum line, closed spline: pass alone with bzk.
+  - backup with a hole, Shift-click in Items, four artboards: fail with OCCT too.
+  - OBJ mesh, Escape in a dimension: failed once more with bzk alone, then passed three of three; OCCT passed its one run
+    (the OBJ one failed with OCCT in an earlier session).
+  - renaming a body and undoing it: unsteady with both, 8 of 10 with bzk and 8 of 10 with OCCT.
+  - **leaving a project while a model loads (two tests, `import-leave.spec.ts`): fail with bzk every time, pass with OCCT.** The test's
+    file, 700 boxes, is read in 0.12 s natively, so nothing is loading any more when the question is answered. With 2700 boxes both pass,
+    two of two. The spec already takes 2800 for WebKit for the same reason; Bezier's copy needs the larger file with bzk.

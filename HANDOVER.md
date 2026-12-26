@@ -40,7 +40,7 @@ top of `STATE.md`. Older history: `results.md`. Everything needed is in the repo
 2. Hollowed letters (`gshell_halves::unfolded`, `gshell_hollow::upright`, `level`): cut right through 71 of 78, all with
    the right volume. Open: sans J R s &, serif & j t. J: where the moved wall is within `near` of its neighbour over a
    stretch, `zeros` finds only one of two crossings. Engraved or raised letters: 39 of 78 (pipes round tight curves).
-3. Final checks with the last kernel: browser suite, WebAssembly, unseen models (totals).
+3. (Done with c53cea0, see STATE.md.) Final checks: again after any further change to the kernel.
 4. When the measurement is complete: `BENCHMARKS.md`, per category, for the announcement; models without a clear
    volume (`bench/results/unclear.json`) on a line of their own.
 5. Only then: functions OCCT has and bzk has not (FreeCAD). Last: name, licence (the owner decides), tidy repository.
