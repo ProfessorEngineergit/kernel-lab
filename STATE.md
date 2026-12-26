@@ -1,7 +1,7 @@
 # State
 
 
-**Going on in a new session or account: read `HANDOVER.md` first.**
+**Going on in a new session or account: read `handover/README.md` first.**
 
 **Last full check: c53cea0** (letters hollowed): 455 unit tests; 7293 cases, none lost and 34 won since 24.12., 140 counted wrong
 (124 on 31 unclean files, results.md at the end), 17 refused that OCCT solves. Unseen models:

@@ -1,0 +1,17 @@
+split dev2/00000543/split-oblique | split: volume depends on the reference point
+shell dev2/00001584/shell | shell: nothing is left to hollow out
+fillet-in dev2/00003614/fillet-in | blend: a hole reaches the blended edge
+chamfer-in dev2/00003614/chamfer-in | blend: a hole reaches past the end of a blend
+chamfer dev2/00004146/chamfer | blend: neighbouring blends do not meet
+remove dev3/00001824/remove-round | face edit: the faces around the gap do not meet
+chamfer dev3/00002444/chamfer | blend: neighbouring blends do not meet
+split dev3/00002667/split-oblique | split: shell closure exceeds tolerance
+split dev3/00003040/split-mid-z | boolean: degenerate mesh contact (touching or coincident geometry)
+boolean dev3/00004277/cut-shifted-copy | boolean: a rebuilt face's boundary crosses itself
+fillet dev4/00000088/fillet | blend: a joint does not lie on the edge between its faces
+chamfer dev4/00000088/chamfer | blend: a joint does not lie on the edge between its faces
+chamfer dev4/00001636/chamfer | blend: the ball does not fit along a curved edge
+chamfer-in dev4/00001934/chamfer-in | blend: the edge is not convex
+chamfer dev4/00002238/chamfer | blend: a joint does not lie on the edge between its faces
+chamfer dev4/00002692/chamfer | blend: neighbouring blends do not meet
+shell dev4/00002753/shell | shell: a vertex of the offset is not isolated
