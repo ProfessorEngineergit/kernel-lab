@@ -6615,3 +6615,7 @@ Ratio to 4c166b9, geometric mean, the same cases in turn, least of three:
 | push a face | 1.72 | 1.08 |
 | remove, shell, boolean | 0.87 to 1.04 | 0.91 to 0.98 |
 
+Checked before the timing: 414 unit tests; 0 of 7293 cases with another result than before the speed-up; 4723 kept
+modelling programs give the same solid byte for byte; a trial with all four drivers; the first 27 of 40 unseen cases in
+WebAssembly pass and fail as natively. `machine.sh` waits for a quiet machine now instead of stopping.
+

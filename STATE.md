@@ -9,17 +9,21 @@ development set (99 fresh ABC models).
 ### The Linux machine for measuring (a session of its own)
 It measures, the kernel is worked on in `claude/busy-johnson-gca21j` only. In `bench/`: `bash machine.sh setup`, then
 `bash machine.sh try`, then `bash machine.sh occt` (hours, with nothing else running): OCCT's times do not depend on
-our kernel and stay good. Cases and checks are not changed until then. Wait with `measure`, the kernel's half, until this
-file says here: **ready to measure: not yet**; fetch and run `setup` again first. FreeCAD and Bezier:
+our kernel and stay good. Cases and checks are not changed until then. `measure`, the kernel's half: **ready to measure: yes**
+(2026-12-26); fetch and run `setup` again first, then `measure`, then `report`. `measure` waits until the machine is quiet. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
 ### Final checks (newest first)
-- 414 unit tests pass. Full comparison (7293 cases) against 4c166b9: nothing lost, one more solved.
+- The kernel to measure: 414 unit tests pass; 0 of 7293 cases differ from the state before the last speed-up (cec4a72),
+  and that one lost nothing against 4c166b9; 4723 kept modelling programs give the same solids byte for byte.
+- Bezier's suite 1912 of 1912 with bzk, its browser suite without a test that only bzk fails (both just before cec4a72).
+- Unseen models: 1424 of OCCT's 1457 (97.7 %), 181 of the 243 it fails, 40 of 1700 counted wrong, 55 refused.
 - Every kept modelling history also runs turned, far from the origin, small and large (`bench/tools/fuzz/motions.py`):
   no wrong solid, about 25 of 1900 programs are refused in one position and solved in another (results.md).
 - New since: blends and edits whose boundaries touch share the point (`gtouch.rs`), shells whose walls end level
   (`gshell_level.rs`), and a check that no blend changes anything out of its reach (`gfillet.rs::settled`).
-- **Next:** Bezier's suite and browser suite with this kernel, WebAssembly, unseen models, then "ready to measure".
+- **Next:** the times of the Linux machine into BENCHMARKS.md (`machine.sh report`); then the gaps on foreign models:
+  splits, meshes and STEP of unclean files, shells, pushes; then the breadth of PLAN.md.
 
 ### 2026-12-25, evening
 Blade roots and ribs done: see the end of results.md (531 + 674 + 788 cases and 397 unit tests clean). Next: full

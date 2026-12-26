@@ -22,10 +22,14 @@ about() { # directory
   } > "$1/machine.txt"
 }
 
-idle() {
+idle() { # wait up to a quarter of an hour for a quiet machine
   local load
-  load=$(cut -d' ' -f1 /proc/loadavg)
-  if awk "BEGIN{exit !($load > 0.5)}"; then echo "load is $load: close other programs, wait a minute, start again"; exit 1; fi
+  for _ in $(seq 90); do
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    if awk "BEGIN{exit !($load <= ${1:-0.5})}"; then return; fi
+    sleep 10
+  done
+  echo "load is still $load: close other programs, start again"; exit 1
 }
 
 run() { # set driver
