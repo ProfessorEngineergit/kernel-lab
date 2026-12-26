@@ -6,8 +6,8 @@ top of `STATE.md`. Older history: `results.md`. Everything needed is in the repo
 ## Set up a new machine or container
 1. Branch `claude/busy-johnson-gca21j` holds all work. Work on it, or start your own branch from it.
 2. **Models**: they may not be redistributed, so they are not in the repository, and the ABC archive at NYU has been
-   offline. The owner has `corpus.tar.xz` (11 MB, all 511 files). Unpack it in the repository's root:
-   `tar xJf corpus.tar.xz`. `python3 corpus/fetch.py [--dev2|--dev3|--dev4|--holdout]` then checks the sha256 of every
+   offline. The owner has `kernel-lab-modelle.tar.xz` (11 MB, all 511 files). Unpack it in the repository's root:
+   `tar xJf kernel-lab-modelle.tar.xz`. `python3 corpus/fetch.py [--dev2|--dev3|--dev4|--holdout]` then checks the sha256 of every
    file and fetches nothing.
 3. In `bench/`: `bash machine.sh setup` (needs Rust, the target `wasm32-wasip1`, Node, OCCT's development packages).
 4. `bench/handover/` (written for a scratch folder `/tmp/kl`, a checkout at `/opt/kernel-lab` and one of Bezier at
