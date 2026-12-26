@@ -8,7 +8,9 @@
 # Results go to machine/<date of the commit>-<commit>/, OCCT's to machine/occt/, and are not under version control.
 set -u
 cd "$(dirname "$0")"
-commit=$(git log -1 --format=%cs-%h)
+# The kernel to measure, whatever has been committed since.
+kernel=4e011ed
+commit=$(git log -1 --format=%cs-%h $kernel) || { echo "fetch the branch first"; exit 1; }
 out=machine/$commit
 occt=machine/occt
 mkdir -p "$out" $occt
@@ -46,7 +48,10 @@ case "${1:-}" in
     set -e
     python3 ../corpus/fetch.py; for s in dev2 dev3 dev4 holdout; do python3 ../corpus/fetch.py --$s; done
     npm install; sh tools/build.sh; sh occt-native/build.sh
-    (cd ../kernel; cargo build --release; cargo build --release --target wasm32-wasip1 --bin bzk-run)
+    rm -rf machine/source; mkdir -p machine/source
+    git -C .. archive $kernel:kernel | tar -x -C machine/source
+    (export CARGO_TARGET_DIR="$(cd ../kernel; pwd)/target"; cd machine/source
+     cargo build --release; cargo build --release --target wasm32-wasip1 --bin bzk-run)
     for s in $sets; do BENCH_SET=$s sh gen-corpus.sh; done ;;
   try)
     about "$out"; cat "$out/machine.txt"

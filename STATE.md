@@ -10,7 +10,7 @@ development set (99 fresh ABC models).
 It measures, the kernel is worked on in `claude/busy-johnson-gca21j` only. In `bench/`: `bash machine.sh setup`, then
 `bash machine.sh try`, then `bash machine.sh occt` (hours, with nothing else running): OCCT's times do not depend on
 our kernel and stay good. Cases and checks are not changed until then. `measure`, the kernel's half: **ready to measure: yes**
-(2026-12-26); fetch and run `setup` again first, then `measure`, then `report`. `measure` waits until the machine is quiet. FreeCAD and Bezier:
+(2026-12-26, the kernel of 4e011ed, which `setup` builds whatever has been committed since); fetch and run `setup` again first, then `measure`, then `report`. `measure` waits until the machine is quiet. FreeCAD and Bezier:
 install, write down the versions, and which OCCT FreeCAD brings.
 
 ### Final checks (newest first)
