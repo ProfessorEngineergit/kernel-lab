@@ -6834,3 +6834,29 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 - **Open:** an L of two boxes with its inner corner round, opened at one half of its top (two faces in one plane): shell
   refused. OCCT refuses it too; the other half and both halves work.
 
+### 2026-12-26: steps that end exactly at something, and rounds in layers
+
+Idea: people snap to what is there, so a step often ends exactly at a face, an edge or the next pocket. A list of
+such steps with volumes worked out by hand, or of the same part built directly, shows what is refused or wrong.
+
+- **Blends exactly as large as what is beside them** (a step rounded by its full height, a boss as high as its round,
+  a pocket as deep): all 14 cases solved and right; OCCT solves 2 of them. A block's piece that lies nowhere under a
+  wall is no reason to refuse when at most one of its pieces is in the solid at all.
+- **Pulled until flush**: a boss side to the plate's side, a rib to the next rib, a pocket to the next pocket or past
+  its wall, two sides at once. Where welding finds a face touching itself all along, the moved flat faces are done by
+  blocks put on or cut off, checked by volume. A round at the foot of a wall that then lies flush goes with the foot.
+- **A wall between round corners** moves alone; before, all walls round the outline came along because they hang
+  together smoothly. Picked rounds (the end of a slot) still take the whole row along.
+- **Rounds in layers**: rounds beside a pulled face used to be taken away together and put back by size. Now the run on
+  which no other lies goes first and comes back last, and rounds of the same size that meet at a corner go together.
+  Pulled sides of 240 random blocks with one or two sets of rounds, against the same block built that way: exactly equal
+  166 -> 199, refused 48 -> 13, clearly another volume 14 -> 0 (16 differ by under 1 % of the change: a corner of three
+  rounds of two sizes looks a little different depending on which was made first, and the shape does not say). On 240
+  fresh ones: 201 equal, 11 nearly, 9 refused, none wrong, 19 not built in the first place.
+- Not kept: refusing to leave a step where a flat face goes over smoothly into one that stays. It avoided a groove in one
+  case, which the layers now avoid as well, but lost 40 of 916 kept pulls.
+- Checked the same way without finding anything wrong: 35 booleans, drafts, shells and splits that touch or end exactly
+  somewhere; volumes equal to OCCT's wherever that has a valid result.
+- Open: blocks with eight or more round edges in two layers whose corners have three sizes of pieces; pocket walls whose
+  round corners end on a chamfered floor (model 1323).
+

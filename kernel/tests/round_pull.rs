@@ -196,3 +196,80 @@ fn a_slot_with_a_round_rim_gets_wider() {
         assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
     }
 }
+
+/// A wall between round corners pulled: its corners come along, the walls behind them stay where they are.
+#[test]
+fn a_wall_between_round_corners_moves_alone() {
+    let with = |a: &[&'static str], b: &[&'static str]| [a, b].concat();
+    let plate = ["box 0 0 0 40 30 20", "fillet 0 5 4 0 0 10 40 0 10 40 30 10 0 30 10"];
+    let cut = ["box 1 0 0 40 30 20", "fillet 0 5 4 1 0 10 40 0 10 40 30 10 1 30 10"];
+    // A box on it that stands exactly where a round begins.
+    let foot = ["box -5 5 -3 20 10 0", "fuse 1 2"];
+    for (name, steps, want) in [
+        ("corner_a", with(&plate, &["pullFaces 1 -1 1 0 15 10"]), run("corner_aw", &cut).unwrap()),
+        ("corner_b", with(&with(&plate, &foot), &["pullFaces 3 -1 1 0 15 10"]), run("corner_bw", &with(&cut, &foot)).unwrap()),
+    ] {
+        let got = run(name, &steps);
+        assert!(got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-9 * want), "{name}: {got:?} for {want}");
+    }
+}
+
+/// A side of a block on a plate, or of a pocket in it, with rounds at its foot or its rim, is what the block of
+/// the new width has with the same rounds.
+#[test]
+fn a_side_with_rounds_at_its_corners() {
+    let plate = "box 0 0 0 40 30 20";
+    for (kind, z, n) in [("boss", 20, 2), ("boss", 20, 4), ("boss", 25, 2), ("boss", 25, 3), ("pocket", 20, 3), ("pocket", 20, 4)] {
+        for d in [3, -3] {
+            let block = |x: i32| {
+                let m = f64::from(10 + x) / 2.0;
+                let edges = [format!("{x} 15 {z}"), format!("{m} 8 {z}"), format!("{m} 22 {z}"), format!("10 15 {z}")];
+                let (from, to, how) = if kind == "boss" { (20, 25, "fuse") } else { (15, 26, "cut") };
+                vec![plate.to_string(), format!("box 10 8 {from} {x} 22 {to}"), format!("{how} 0 1"), format!("fillet 2 1 {n} {}", edges[..n].join(" "))]
+            };
+            let (h, way) = if kind == "boss" { (22.5, d) } else { (18.0, -d) };
+            let mut steps = block(30);
+            steps.push(format!("pullFaces 3 {way} 1 30 15 {h}"));
+            let list = |s: &[String]| run(&format!("side-{kind}-{z}-{n}-{d}"), &s.iter().map(|x| x.as_str()).collect::<Vec<_>>());
+            let (got, want) = (list(&steps), list(&block(30 + d)));
+            assert!(matches!((&got, &want), (Ok(a), Ok(b)) if (a - b).abs() < 1e-9 * b), "{kind} at {z}, {n} rounds, by {d}: {got:?} for {want:?}");
+        }
+    }
+}
+
+/// Rounds that lie on others are taken off before them and come back after them.
+#[test]
+fn a_side_with_rounds_in_layers() {
+    let block = |x: i32| vec![
+        format!("box 9 14 8 {x} 33 33"),
+        format!("fillet 0 3 2 {x} 14 20 {x} 33 20"),
+        format!("fillet 1 1 1 {x} 23 33"),
+    ];
+    let mut steps = block(39);
+    steps.push("pullFaces 2 3 1 39 23 20".into());
+    let list = |s: &[String]| run("layers", &s.iter().map(|x| x.as_str()).collect::<Vec<_>>());
+    let (got, want) = (list(&steps), list(&block(42)));
+    assert!(matches!((&got, &want), (Ok(a), Ok(b)) if (a - b).abs() < 1e-9 * b), "{got:?} for {want:?}");
+}
+
+/// A face pulled until it lies flush with the next one, where nothing is left between them.
+#[test]
+fn flush_with_what_is_there() {
+    let plate = "box 0 0 0 40 30 20";
+    let on = [plate, "box 10 8 20 30 22 25", "fuse 0 1"];
+    let with = |more: &[&'static str]| on.iter().copied().chain(more.iter().copied()).collect::<Vec<_>>();
+    is("side", &with(&["pullFaces 2 10 1 30 15 22"]), 24000.0 + 30.0 * 14.0 * 5.0);
+    is("two sides", &with(&["pullFaces 2 10 2 30 15 22 10 15 22"]), 24000.0 + 40.0 * 14.0 * 5.0);
+    let direct = |edges: &str| run("direct", &[plate, "box 10 8 20 40 22 25", "fuse 0 1", edges]).unwrap();
+    // The round goes with the foot it lay on; the others run on to the plate's end.
+    let foot = direct("fillet 2 1 3 25 8 20 25 22 20 10 15 20");
+    is("foot", &with(&["fillet 2 1 4 20 8 20 20 22 20 10 15 20 30 15 20", "pullFaces 3 10 1 30 15 23"]), foot);
+    let top = direct("fillet 2 2 4 25 8 25 25 22 25 10 15 25 40 15 25");
+    is("top", &with(&["fillet 2 2 4 20 8 25 20 22 25 10 15 25 30 15 25", "pullFaces 3 10 1 30 15 21"]), top);
+    let two = ["box 5 8 15 15 22 21", "box 20 8 15 30 22 21", "cutMany 0 2 1 2"];
+    for d in ["-5", "-7"] {
+        let last = format!("pullFaces 3 {d} 1 15 15 18");
+        is("pockets", &[plate, two[0], two[1], two[2], &last], 24000.0 - 25.0 * 14.0 * 5.0);
+    }
+    is("ribs", &[plate, "box 5 8 20 15 22 25", "box 20 8 20 30 22 25", "fuse 0 1", "fuse 3 2", "pullFaces 4 5 1 15 15 22"], 24000.0 + 25.0 * 14.0 * 5.0);
+}

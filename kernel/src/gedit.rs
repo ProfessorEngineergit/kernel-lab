@@ -169,12 +169,45 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
 ///
 /// A face pushed or tilted that goes over smoothly into others takes these along where it cannot
 /// move by itself (the wall of a plate with round corners, a face in two pieces).
-pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> { edit_with(g, faces, edit, true) }
+pub fn edit(g: &GBrep, faces: &[usize], edit: Edit) -> R<GBrep> { edit_with(g, faces, edit, true, true) }
 
-/// `chain`: whether all that hangs together smoothly may come along.
-fn edit_with(g: &GBrep, faces: &[usize], edit: Edit, chain: bool) -> R<GBrep> {
+/// `chain`: whether all that hangs together smoothly may come along; `step`: whether a flat face may leave a step
+/// towards what it goes over into smoothly.
+fn edit_with(g: &GBrep, faces: &[usize], edit: Edit, chain: bool, step: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
-    edit_ways(g, faces, edit, chain).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+    let by = if let &Edit::Offset(d) = &edit { Some(d) } else { None };
+    edit_ways(g, faces, edit, chain, step).inspect(|r| far(g, r, faces)).and_then(crate::gnarrow::unfolded).and_then(|r| welded(g, r, faces, by)).map_err(|e| if e.starts_with("two bound") { format!("face edit: {e}") } else { e })
+}
+
+/// Welded where it touches itself. Where flat faces come to lie flush with others, so that a face between them
+/// has nothing left in between (a boss as wide as its plate, a rib up to the next one): by blocks put on or cut off.
+fn welded(g: &GBrep, r: GBrep, faces: &[usize], by: Option<f64>) -> R<GBrep> {
+    crate::gtouch::welded(g, r).or_else(|e| {
+        let Some(d) = by.filter(|_| !crate::budget::env_on!("BZK_NO_FLUSH")) else { return Err(e) };
+        by_slabs(g, faces, d).map_err(|x| {
+            debug(|| format!("flush: {x}"));
+            e
+        })
+    })
+}
+
+/// Flat faces one after the other, each by its block.
+fn by_slabs(g: &GBrep, faces: &[usize], d: f64) -> R<GBrep> {
+    let mut h = g.clone();
+    h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let mut most = 0.0;
+    for &f in faces {
+        let k = h.faces.iter().position(|x| x.tag as usize == f + 1).ok_or("a face is gone")?;
+        most += (d * crate::gmass::face_props(&h, k).ok_or("a face without an area")?.area).abs();
+        h = by_slab(&h, k, d, false).ok_or("a face that does not stand square to those beside it")??;
+    }
+    let volume = |g: &GBrep| crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume)).ok_or("no volume");
+    let by = (volume(&h)? - volume(g)?) * d.signum();
+    if !(by > 0.0 && by <= most * (1.0 + 1e-9)) {
+        return Err("not what the blocks hold".into());
+    }
+    h.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).and_then(|k| g.faces.get(k)).map_or(0, |x| x.tag));
+    Ok(h)
 }
 
 /// The faces pulled outwards by d (pushed in below zero), as someone does it by hand: a round changes its radius
@@ -187,11 +220,11 @@ pub fn pull(g: &GBrep, faces: &[usize], d: f64) -> R<GBrep> {
     }
     let volume = |g: &GBrep| crate::gmass::volume(g).or_else(|| crate::gmass::props(g).map(|p| p.volume));
     let done = |r: R<GBrep>| {
-        let r = r.and_then(crate::gnarrow::unfolded).and_then(|r| crate::gtouch::welded(g, r)).ok()?;
+        let r = r.and_then(crate::gnarrow::unfolded).and_then(|r| welded(g, r, faces, Some(d))).ok()?;
         // Outwards is more, inwards is less.
         matches!((volume(g), volume(&r)), (Some(a), Some(b)) if (b - a) * d > 0.0).then_some(r)
     };
-    let along = if crate::budget::env_on!("BZK_NO_ROUNDS_ALONG") { None } else { crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, &Edit::Offset(d))) };
+    let along = if crate::budget::env_on!("BZK_NO_ROUNDS_ALONG") { None } else { crate::gunround::with_rounds(g, faces, &|h, on| by_itself(h, on, &Edit::Offset(d)).and_then(|r| welded(h, r, on, Some(d)))) };
     if let Some(r) = along.and_then(done) {
         return Ok(r);
     }
@@ -200,15 +233,16 @@ pub fn pull(g: &GBrep, faces: &[usize], d: f64) -> R<GBrep> {
     }
     // Walls all round a slot move together, the rounds at its rim go along.
     let round = ring(g, faces);
-    if let Some(r) = round.as_ref().and_then(|w| crate::gunround::with_rounds(g, w, &|h, on| by_itself(h, on, &Edit::Offset(d)))).and_then(done) {
+    if let Some(r) = round.as_ref().and_then(|w| crate::gunround::with_rounds(g, w, &|h, on| by_itself(h, on, &Edit::Offset(d)).and_then(|r| welded(h, r, on, Some(d))))).and_then(done) {
         return Ok(r);
     }
     // What hangs together smoothly comes along only as far as it is one row of walls: over a round rim it
     // would be the face the wall ends on as well.
     let all = smooth_chain(g, faces);
     let flat = |f: usize| matches!(g.faces[f].surf, Surface::Plane(_) | Surface::Cyl(..) | Surface::Torus(..) | Surface::Sphere(..));
-    let row = all.len() == faces.len() || !all.iter().all(|&f| flat(f)) || axes(g, &all).iter().any(|&a| wall_chain(g, faces, a).len() == all.len());
-    edit_with(g, faces, Edit::Offset(d), row).or_else(|e| {
+    let row = all.len() == faces.len() || !(faces.iter().all(|&f| matches!(g.faces[f].surf, Surface::Plane(_))) && all.iter().any(|&f| !faces.contains(&f) && corner_round(g, f)) && !crate::budget::env_on!("BZK_NO_CORNER_STAYS")) && (!all.iter().all(|&f| flat(f)) || axes(g, &all).iter().any(|&a| wall_chain(g, faces, a).len() == all.len()));
+    debug(|| format!("chain, a row {row}: {}", all.iter().map(|&f| format!("{f}{}{:.90}", if corner_round(g, f) { " CORNER " } else { " " }, format!("{:?}", g.faces[f].surf))).collect::<Vec<_>>().join("\n   ")));
+    edit_with(g, faces, Edit::Offset(d), row, !crate::budget::env_on!("BZK_NO_PULL_STEP")).or_else(|e| {
         let w = round.or_else(|| row.then_some(all)).unwrap_or_else(|| faces.to_vec());
         let Some((h, on)) = swallowed(g, &w, faces, d) else { return Err(e) };
         debug(|| format!("without the faces used up: {} of {} left", h.faces.len(), g.faces.len()));
@@ -265,6 +299,22 @@ fn swallowed(g: &GBrep, walls: &[usize], faces: &[usize], d: f64) -> Option<(GBr
     (h.faces.len() < g.faces.len()).then_some((h, on))
 }
 
+/// Whether a face is a round between two flat walls that would meet at a corner: one of them pulled does not move
+/// the other.
+fn corner_round(g: &GBrep, f: usize) -> bool {
+    let Surface::Cyl(..) = &g.faces[f].surf else { return false };
+    let ef = edge_faces(g);
+    let mut n: Vec<P3> = Vec::new();
+    for &(e, _) in g.faces[f].wires.iter().flatten() {
+        let (Some(c), &[x, y]) = (&g.edges[e].curve, ef[e].as_slice()) else { continue };
+        let q = if x.0 == f { y.0 } else { x.0 };
+        if let (true, Surface::Plane(a)) = (q != f && kind_of(g, &g.edges[e], c, &[x, y]) == Kind::Tangent, &g.faces[q].surf) {
+            n.push(mul(unit(cross(a.x, a.y)), if g.faces[q].rev { -1.0 } else { 1.0 }));
+        }
+    }
+    n.iter().any(|a| n.iter().any(|b| dot(*a, *b).abs() < 0.98))
+}
+
 /// The axes of the cylinders among these faces.
 fn axes(g: &GBrep, faces: &[usize]) -> Vec<P3> {
     let mut a: Vec<P3> = Vec::new();
@@ -317,7 +367,7 @@ fn far(g: &GBrep, r: &GBrep, faces: &[usize]) {
     }
 }
 
-fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit, chain: bool) -> R<GBrep> {
+fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit, chain: bool, step: bool) -> R<GBrep> {
     for &f in faces.iter().filter(|&&f| f < g.faces.len()) {
         debug(|| {
             let ef = edge_faces(g);
@@ -335,7 +385,7 @@ fn edit_ways(g: &GBrep, faces: &[usize], edit: Edit, chain: bool) -> R<GBrep> {
     let done = with_neighbours(g, faces, &edit, chain);
     // A flat face that goes over smoothly into one that cannot come along leaves a step there.
     match (done, &edit, faces) {
-        (Err(e), &Edit::Offset(d), &[f]) if !crate::budget::env_on!("BZK_NO_STEP") => match by_slab(g, f, d, true) {
+        (Err(e), &Edit::Offset(d), &[f]) if step && !crate::budget::env_on!("BZK_NO_STEP") => match by_slab(g, f, d, true) {
             Some(Ok(h)) => Ok(h),
             Some(Err(x)) => {
                 debug(|| format!("with a step: {x}"));
@@ -2268,6 +2318,8 @@ fn collapse(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) ->
         // to the others; else all of them meet.
         let line = (0..g.edges.len()).find(|&e| here(&g.edges[e]) && ef[e].iter().all(|u| !patch.contains(&u.0)) && ef[e].len() == 2 && (ef[e][0].0 == ef[e][1].0 || smooth(e)));
         let q = match line {
+            // A round that runs out to nothing ends where the others meet as they are.
+            _ if of.len() == 1 && !crate::budget::env_on!("BZK_NO_RUN_OUT_END") => mid,
             None => common(g, &faces, mid, None, sz)?,
             Some(e) => {
                 let ed = &g.edges[e];

@@ -13,6 +13,12 @@ fn across(g: &GBrep, f: usize, e: usize) -> Option<f64> {
     let ed = &g.edges[e];
     let Some(Curve::Circle { ax, r }) = &ed.curve else { return None };
     let s = &g.faces[f].surf;
+    // (Around a ring's own axis go its sides, which the ball touches as well where the radii are the same.)
+    if let Surface::Torus(t, ..) = s {
+        if dot(t.z, ax.z).abs() > 1e-6 && !crate::budget::env_on!("BZK_NO_RING_SIDES") {
+            return None;
+        }
+    }
     [0.2, 0.5, 0.8].iter().all(|x| {
         let p = ed.curve.as_ref().unwrap().at(ed.t0 + (ed.t1 - ed.t0) * x);
         let q = s.invert(p, None);
@@ -122,6 +128,24 @@ struct Taken {
     over: bool,
 }
 
+/// Whether a round lies in an inner corner.
+fn inward(g: &GBrep, t: &Taken) -> Option<bool> {
+    let sides: Vec<(usize, usize)> = t.between.iter().filter_map(|&b| {
+        Some((g.faces[t.face].wires.iter().flatten().map(|u| u.0).find(|&e| g.faces[b].wires.iter().flatten().any(|u| u.0 == e) && smooth(g, e, t.face, b))?, b))
+    }).collect();
+    hollow(g, t.face, &sides)
+}
+
+/// The same for a round with these side edges and what is behind them.
+fn hollow(g: &GBrep, f: usize, sides: &[(usize, usize)]) -> Option<bool> {
+    let &(first, b) = sides.first()?;
+    let &(other, _) = sides.iter().find(|x| x.1 != b)?;
+    let at = |e: usize| crate::gfillet::mark(g, e).and_then(|x| Some((x.0, crate::gfillet_chain::out_n(g, f, x.0)?)));
+    let ((p, m), (q, n)) = (at(first)?, at(other)?);
+    let x = dot(sub(p, q), sub(m, n));
+    (x.abs() > 1e-9 * dist(p, q)).then_some(x < 0.0)
+}
+
 /// Faces that go over into each other as well as files have it.
 fn smooth(g: &GBrep, e: usize, a: usize, b: usize) -> bool {
     let Some((p, _)) = crate::gfillet::mark(g, e) else { return false };
@@ -131,10 +155,11 @@ fn smooth(g: &GBrep, e: usize, a: usize, b: usize) -> bool {
 
 /// The rounds the given faces go over into, and all that these go over into in turn, as far as each lies between
 /// two faces; and the corners between rounds. None where one of the faces goes over smoothly into anything else.
-fn beside(g: &GBrep, faces: &[usize]) -> Option<(Vec<usize>, Vec<Taken>)> { runs(g, faces, false) }
+/// `mitred`: also the rounds of the same size that meet these in an edge at a corner.
+fn beside(g: &GBrep, faces: &[usize], mitred: bool) -> Option<(Vec<usize>, Vec<Taken>)> { runs(g, faces, false, mitred) }
 
 /// The same, or the rounds that the given faces are themselves (`own`), with all they go over into.
-fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>)> {
+fn runs(g: &GBrep, faces: &[usize], own: bool, mitred: bool) -> Option<(Vec<usize>, Vec<Taken>)> {
     let ef = crate::gshell::edge_faces(g);
     let next: Vec<Vec<(usize, usize)>> = {
         let mut next = vec![Vec::new(); g.faces.len()];
@@ -170,7 +195,8 @@ fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>
     // (What a round lies on is none: beside a round only those that run over it.)
     let begins = |f: usize, q: usize| radius(g, f).is_none() || radius(g, q).is_some() && sides(q).is_some_and(|x| x.1.iter().any(|y| y.1 == f));
     let mut todo: Vec<usize> = if own { faces.to_vec() } else { faces.iter().flat_map(|&f| next[f].iter().map(move |x| (f, x.1))).filter(|&(f, q)| !faces.contains(&q) && begins(f, q)).map(|x| x.1).collect() };
-    while let Some(f) = todo.pop() {
+    let mut corners: Vec<usize> = Vec::new();
+    while let Some(f) = todo.pop().or_else(|| corners.pop()) {
         if all.contains(&f) || !own && faces.contains(&f) {
             continue;
         }
@@ -179,14 +205,36 @@ fn runs(g: &GBrep, faces: &[usize], own: bool) -> Option<(Vec<usize>, Vec<Taken>
             todo.extend(next[f].iter().map(|x| x.1));
             continue;
         }
-        let (r, on) = sides(f)?;
+        let Some((r, on)) = sides(f) else {
+            if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds beside: face {f} is none: {}", format!("{:?}", g.faces[f].surf).chars().take(150).collect::<String>()) }
+            return None;
+        };
         let mut between: Vec<usize> = on.iter().map(|x| x.1).collect();
         between.sort_unstable();
         between.dedup();
-        let &[a, b] = &between[..] else { return None };
+        let &[a, b] = &between[..] else {
+            if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds beside: face {f} lies between {between:?}: {}", format!("{:?}", g.faces[f].surf).chars().take(150).collect::<String>()) }
+            return None;
+        };
         let mid = crate::gfillet::mark(g, on[0].0)?.0;
         taken.push(Taken { face: f, r, mid, between: [a, b], reach: f64::INFINITY, over: false });
         all.push(f);
+        if mitred {
+            for &(e, _) in g.faces[f].wires.iter().flatten() {
+                for &(q, _) in &ef[e] {
+                    let round = || radius(g, q).is_some_and(|x| (x - r).abs() < 1e-6 * r.max(1.0)) && g.faces[q].rev == g.faces[f].rev;
+                    if q != f && !all.contains(&q) && !faces.contains(&q) && next[f].iter().all(|x| x.1 != q) && round() {
+                        let mut two: Vec<usize> = sides(q).map_or(Vec::new(), |x| x.1.iter().map(|y| y.1).collect());
+                        two.sort_unstable();
+                        two.dedup();
+                        // (Between two faces, one of which this one goes over into as well.)
+                        if two.len() == 2 && two.iter().any(|x| between.contains(x)) {
+                            corners.push(q);
+                        }
+                    }
+                }
+            }
+        }
         // On along the run, and to the rounds of the same size that end in its corners.
         todo.extend(next[f].iter().map(|x| x.1).filter(|q| !between.contains(q)));
     }
@@ -205,8 +253,166 @@ pub(crate) fn with_rounds(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[us
     if crate::budget::env_on!("BZK_NO_ROUNDS_AGAIN") {
         return None;
     }
-    let (all, taken) = beside(g, faces)?;
+    if let Some(Ok(x)) = layered(g, faces, edit, 0) {
+        return Some(Ok(x));
+    }
+    let (all, taken) = beside(g, faces, false)?;
+    // Rounds that meet these at a corner are cut anew with them: a block with several round edges.
+    if !crate::budget::env_on!("BZK_NO_MITRED_AGAIN") {
+        if let Some((more, with)) = beside(g, faces, true).filter(|x| x.0.len() > all.len()) {
+            if let Ok(x) = put_again(g, faces, more, with, edit) {
+                return Some(Ok(x));
+            }
+        }
+    }
     Some(put_again(g, faces, all, taken, edit))
+}
+
+/// The same layer by layer: the rounds that lie on others were made after them, so they are taken away before them
+/// and put back after them. None where no round is beside the faces.
+fn layered(g: &GBrep, faces: &[usize], edit: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>, depth: usize) -> Option<R<GBrep>> {
+    if crate::budget::env_on!("BZK_NO_LAYERS") {
+        return None;
+    }
+    if depth > 8 {
+        return Some(Err("face edit: many layers of rounds".into()));
+    }
+    let (all, taken) = match top_layer(g, faces) {
+        Layer::None => return None,
+        Layer::Unclear(s) => {
+            if crate::budget::env_on!("BZK_DEBUG_EDIT") { eprintln!("rounds in layers: {s}") }
+            return Some(Err("face edit: rounds in no clear order".into()));
+        }
+        Layer::Top(all, taken) => (all, taken),
+    };
+    Some(put_again(g, faces, all, taken, &|h, on| layered(h, on, edit, depth + 1).unwrap_or_else(|| edit(h, on))))
+}
+
+enum Layer {
+    None,
+    Unclear(String),
+    Top(Vec<usize>, Vec<Taken>),
+}
+
+/// Of the rounds beside the faces, and those that lie on them in turn, the run on which no other one lies.
+fn top_layer(g: &GBrep, faces: &[usize]) -> Layer {
+    let ef = crate::gshell::edge_faces(g);
+    let mut known: Vec<Option<Option<(f64, Vec<(usize, usize)>)>>> = vec![None; g.faces.len()];
+    // A round: its radius and its side edges with what is behind them. A ball has none.
+    let mut round = |f: usize| -> Option<(f64, Vec<(usize, usize)>)> {
+        known[f].get_or_insert_with(|| {
+            let [w] = &g.faces[f].wires[..] else { return None };
+            if let Surface::Sphere(_, r) = &g.faces[f].surf {
+                return Some((*r, Vec::new()));
+            }
+            let r = radius(g, f)?;
+            let mut out = Vec::new();
+            for &(e, _) in w {
+                let &[(a, _), (b, _)] = ef[e].as_slice() else { continue };
+                let q = if a == f { b } else { a };
+                if q != f && across(g, f, e).is_none_or(|x| (x - r).abs() >= 1e-6 * r.max(1.0)) && smooth(g, e, f, q) {
+                    out.push((e, q));
+                }
+            }
+            (!out.is_empty()).then_some((r, out))
+        }).clone()
+    };
+    let beside = |f: usize| -> Vec<(usize, usize)> {
+        g.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(move |q| (u.0, q.0))).filter(|x| x.1 != f).collect()
+    };
+    let behind = |x: &(f64, Vec<(usize, usize)>)| -> Vec<usize> {
+        let mut v: Vec<usize> = x.1.iter().map(|y| y.1).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut todo: Vec<usize> = Vec::new();
+    for &f in faces {
+        for (_, q) in beside(f) {
+            if !faces.contains(&q) && !todo.contains(&q) && round(q).is_some_and(|x| behind(&x).contains(&f)) {
+                todo.push(q);
+            }
+        }
+    }
+    if todo.is_empty() {
+        return Layer::None;
+    }
+    // Runs: pieces that go on into each other across, over balls, and round corners.
+    let mut runs: Vec<(f64, Vec<usize>)> = Vec::new();
+    // Which lies on which.
+    let mut on: Vec<(usize, usize)> = Vec::new();
+    while let Some(f) = todo.pop() {
+        if runs.iter().any(|x| x.1.contains(&f)) {
+            continue;
+        }
+        let Some((r, _)) = round(f) else { continue };
+        let mut run = vec![f];
+        let mut k = 0;
+        while k < run.len() {
+            let c = run[k];
+            k += 1;
+            let mine = round(c).map_or(Vec::new(), |x| behind(&x));
+            for (e, q) in beside(c) {
+                if run.contains(&q) || faces.contains(&q) {
+                    continue;
+                }
+                let Some(x) = round(q).filter(|x| (x.0 - r).abs() < 1e-6 * r.max(1.0)) else { continue };
+                let theirs = behind(&x);
+                if mine.contains(&q) || theirs.contains(&c) {
+                    continue;
+                }
+                // (A hollow one does not go on in one that bulges.)
+                if let (Some(a), Some(b)) = (round(c).and_then(|x| hollow(g, c, &x.1)), hollow(g, q, &x.1)) {
+                    if a != b {
+                        continue;
+                    }
+                }
+                let ball = theirs.is_empty() || mine.is_empty();
+                if smooth(g, e, c, q) || !ball && mine.iter().any(|m| theirs.contains(m)) {
+                    run.push(q);
+                }
+            }
+        }
+        if runs.len() > 40 || run.len() > 200 {
+            return Layer::Unclear("very many".into());
+        }
+        let me = runs.len();
+        for &c in &run {
+            for (_, q) in beside(c) {
+                if !run.contains(&q) && !faces.contains(&q) && round(q).is_some_and(|x| behind(&x).contains(&c)) {
+                    on.push((q, me));
+                    todo.push(q);
+                }
+            }
+        }
+        runs.push((r, run));
+    }
+    let of = |f: usize| runs.iter().position(|x| x.1.contains(&f));
+    let mut why = String::new();
+    'run: for (k, (r, run)) in runs.iter().enumerate() {
+        // (Two that lie on each other: the one between two faces only came last.)
+        let two = |k: usize, round: &mut dyn FnMut(usize) -> Option<(f64, Vec<(usize, usize)>)>| runs[k].1.iter().all(|&f| round(f).is_some_and(|x| x.1.is_empty() || behind(&x).len() == 2));
+        if !two(k, &mut round) {
+            why += &format!("{run:?} not between two; ");
+            continue;
+        }
+        if let Some(x) = on.iter().find(|x| x.1 == k && of(x.0).is_some_and(|o| o != k && two(o, &mut round))) {
+            why += &format!("{run:?} under {}; ", x.0);
+            continue;
+        }
+        let mut taken = Vec::new();
+        for &f in run {
+            let Some((_, sides)) = round(f) else { continue 'run };
+            let &[a, b] = behind(&(0.0, sides.clone())).as_slice() else { continue };
+            let Some((mid, _)) = crate::gfillet::mark(g, sides[0].0) else { continue 'run };
+            taken.push(Taken { face: f, r: *r, mid, between: [a, b], reach: f64::INFINITY, over: false });
+        }
+        if taken.is_empty() {
+            continue;
+        }
+        return Layer::Top(run.clone(), taken);
+    }
+    Layer::Unclear(why)
 }
 
 /// Rounds pulled outwards by d (inwards below zero): what they are is their radius, so that is what changes, until
@@ -216,7 +422,7 @@ pub(crate) fn resized(g: &GBrep, faces: &[usize], d: f64) -> Option<R<GBrep>> {
     if crate::budget::env_on!("BZK_NO_ROUND_RESIZE") {
         return None;
     }
-    let (all, mut taken) = runs(g, faces, true)?;
+    let (all, mut taken) = runs(g, faces, true, false)?;
     let own: Vec<usize> = faces.iter().map(|f| taken.iter().position(|t| t.face == *f)).collect::<Option<_>>()?;
     let r = taken[*own.first()?].r;
     let alike = |x: f64| (x - r).abs() < 1e-6 * r.max(1.0);
@@ -276,13 +482,29 @@ fn without(g: &GBrep, all: &[usize], taken: &[Taken]) -> R<GBrep> {
 /// The solid without the runs of rounds that these faces are pieces of. None where one is no round, or where
 /// they are whole runs already.
 pub(crate) fn whole_runs(g: &GBrep, faces: &[usize]) -> Option<GBrep> {
-    let (all, taken) = runs(g, faces, true)?;
+    let (all, taken) = runs(g, faces, true, false)?;
     if all.len() <= faces.len() {
         return None;
     }
     let mut r = without(g, &all, &taken).ok()?;
     r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).and_then(|k| g.faces.get(k)).map_or(0, |x| x.tag));
     Some(r)
+}
+
+/// Whether the moved wall of this round goes over straight into what ends the face across: it lies in one plane
+/// with a face that has an edge with that.
+fn flush(m: &GBrep, ef: &[Vec<(usize, bool)>], t: &Taken, moved: &[usize]) -> bool {
+    let of = |f: usize| (0..m.faces.len()).filter(move |&k| m.faces[k].tag as usize == f + 1);
+    let [a, b] = t.between;
+    let (wall, across) = match (moved.contains(&a), moved.contains(&b)) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return false,
+    };
+    let Some(Surface::Plane(w)) = of(wall).next().map(|k| &m.faces[k].surf) else { return false };
+    of(across).flat_map(|k| m.faces[k].wires.iter().flatten()).flat_map(|u| &ef[u.0]).any(|&(q, _)| {
+        matches!(&m.faces[q].surf, Surface::Plane(x) if len(cross(x.z, w.z)) < 1e-9 && dot(sub(x.o, w.o), w.z).abs() < 1e-6) && m.faces[q].tag as usize != across + 1
+    })
 }
 
 /// The rounds taken away, the faces moved, and the rounds put on the edges there are then.
@@ -300,9 +522,11 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
         // The edges between the two faces of each round, the nearest to where it was.
         let ef = crate::gshell::edge_faces(&m);
         let edge_of = |m: &GBrep, ef: &[Vec<(usize, bool)>], t: &Taken| -> Option<usize> {
+            let was = inward(g, t);
             let is = |f: usize, k: usize| m.faces[f].tag as usize == t.between[k] + 1;
             (0..m.edges.len())
                 .filter(|&e| matches!(ef[e][..], [(a, _), (b, _)] if is(a, 0) && is(b, 1) || is(a, 1) && is(b, 0)))
+                .filter(|&e| was.is_none() || crate::gfillet::inner_edge(m, e).is_none_or(|x| Some(x) == was))
                 .filter_map(|e| { let ed = &m.edges[e]; Some((crate::gbool::near_curve(ed.curve.as_ref()?, ed.t0, ed.t1, t.mid).0, e)) })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .filter(|x| x.0 <= t.reach)
@@ -315,7 +539,14 @@ fn put_again(g: &GBrep, faces: &[usize], all: Vec<usize>, mut taken: Vec<Taken>,
             return Err("face edit: without its round a wall is gone".into());
         }
         for t in taken.iter().filter(|t| !t.over).filter(|t| t.between.iter().all(|&f| there(f))) {
-            let e = edge_of(&m, &ef, t).ok_or("face edit: a round without its edge")?;
+            let Some(e) = edge_of(&m, &ef, t) else {
+                // A wall that came to lie flush with what stood across it has no edge there any more.
+                if flush(&m, &ef, t, faces) && !crate::budget::env_on!("BZK_NO_ROUND_FLUSH") {
+                    say(format!("no edge for the round of face {}", t.face));
+                    continue;
+                }
+                return Err("face edit: a round without its edge".into());
+            };
             if !edges.iter().any(|x| x.1 == e) {
                 edges.push((t.r, e));
             }

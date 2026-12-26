@@ -117,6 +117,7 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
     }
     let mut out = body;
     let mut any = false;
+    let mut rest = Vec::new();
     for mut p in parts {
         let cls = crate::gxsect::RayClass::new(&p, reach).ok_or("a piece beside a wall")?;
         let (lo, hi) = whole(&p);
@@ -141,9 +142,28 @@ pub(super) fn keep(body: GBrep, g: &GBrep, walls: &Walls, size: f64, run: Option
             p.faces.iter_mut().for_each(|f| f.tag = WALL);
             out = crate::gbool::boolean_in_contact(&out, &p, BoolOp::Cut)?;
             any = true;
+        } else {
+            drop(cls);
+            rest.push(p);
         }
     }
-    if any { Ok(out) } else { Err("no wall over the blend".into()) }
+    if any {
+        return Ok(out);
+    }
+    // The blend just reaches an edge that a wall stands on (a step rounded by its whole height): there is
+    // nothing to keep, as long as only one piece of the body is in the solid at all.
+    let none = || Err("no wall over the blend".to_string());
+    if crate::budget::env_on!("BZK_NO_JUST_REACHED") {
+        return none();
+    }
+    let Some(v) = measure(g) else { return none() };
+    let mut within = 0;
+    for p in rest {
+        let r = crate::gbool::boolean_in_contact(g, &p, BoolOp::Cut)?;
+        within += usize::from(!measure(&r).is_some_and(|x| (x - v).abs() < 1e-9 * v));
+    }
+    note(|| format!("just reached: {within} pieces in the solid"));
+    if within <= 1 { Ok(out) } else { none() }
 }
 
 /// The edges of a solid that a blend of this size goes along.
