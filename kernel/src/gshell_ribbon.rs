@@ -47,11 +47,12 @@ pub(crate) fn plan(cx: &Ctx, edges: &[usize], base: usize, endv: &mut [[usize; 2
     for &e in edges {
         let ed = &g.edges[e];
         let c = ed.curve.as_ref().unwrap();
-        if !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) || ed.t1 <= ed.t0 {
+        let (o, k) = if open(cx.ef[e][0].0) { (cx.ef[e][0].0, cx.ef[e][1].0) } else { (cx.ef[e][1].0, cx.ef[e][0].0) };
+        let plain = matches!(c, Curve::Line { .. } | Curve::Circle { .. });
+        if !plain && (!matches!(g.faces[o].surf, Surface::Plane(_)) || crate::budget::env_on!("BZK_NO_SHELL_RIBBON_FREE")) || ed.t1 <= ed.t0 {
             return Err("shell: an opened face is tangent to a kept one along a curve of this kind".into());
         }
-        let (o, k) = if open(cx.ef[e][0].0) { (cx.ef[e][0].0, cx.ef[e][1].0) } else { (cx.ef[e][1].0, cx.ef[e][0].0) };
-        let moved = cx.shifted(e, k)?;
+        let moved = if plain { cx.shifted(e, k)? } else { level(cx, c, [ed.t0, ed.t1], o, k)? };
         let mut ends = Vec::new();
         for (i, v) in [ed.v0, ed.v1].into_iter().enumerate() {
             let (p, tv) = (g.verts[v].p, if i == 0 { ed.t0 } else { ed.t1 });
@@ -122,6 +123,23 @@ pub(crate) fn plan(cx: &Ctx, edges: &[usize], base: usize, endv: &mut [[usize; 2
     Ok((out, inner, added))
 }
 
+/// The edge of any kind of a flat opened face o moved with the kept face k: straight down.
+fn level(cx: &Ctx, c: &Curve, t: [f64; 2], o: usize, k: usize) -> R<Curve> {
+    let down = |x: f64| {
+        let q = c.at(t[0] + (t[1] - t[0]) * x);
+        mul(n_out(&cx.g.faces[o], q, None), -cx.t)
+    };
+    let by = down(0.5);
+    for x in [0.0, 0.13, 0.31, 0.5, 0.71, 0.87, 1.0] {
+        let q = c.at(t[0] + (t[1] - t[0]) * x);
+        // (The kept wall, where it was fitted, is as exact as that.)
+        if dist(mul(n_out(&cx.g.faces[k], q, None), -cx.t), by) > 1e-4 * cx.t || sdist(&cx.surfs[k], add(q, by)).is_none_or(|d| d.abs() > 10.0 * cx.tol) {
+            return Err("shell: an opened face that is not quite tangent to a kept one".into());
+        }
+    }
+    Ok(c.mapped(&|x| add(x, by), &|x| x))
+}
+
 /// The surface straight across the edge, over the edge's own parameter; n is the kept face's
 /// normal there.
 fn surface(rb: &Ribbon, c: &Curve, n: P3) -> R<Surface> {
@@ -137,6 +155,7 @@ fn surface(rb: &Ribbon, c: &Curve, n: P3) -> R<Surface> {
                 Err("shell: a ribbon on a cone, not built yet".into())
             }
         }
+        (Curve::Nurbs(_) | Curve::Ellipse { .. }, _) => Ok(Surface::Extrusion(Box::new(c.clone()), n)),
         _ => Err("shell: a ribbon of this kind".into()),
     }
 }
@@ -244,7 +263,7 @@ pub(crate) fn build(cx: &Ctx, ig: &mut GBrep, ribbons: &[Ribbon]) -> R<Vec<usize
                 // It lies at the end the long side before that use runs to.
                 let k = w.iter().position(|u| u.0 == side[0] && u.1).ok_or("shell: a seam used once")?;
                 let up = w[(k + 3) % 4].1;
-                if (t1 - t0 - TAU).abs() > 1e-9 {
+                if (t1 - t0 - TAU).abs() > 1e-9 && matches!(c, Curve::Circle { .. }) {
                     return Err("shell: a closed ribbon that is no circle".into());
                 }
                 if up { (at(t1), Some(at(t0))) } else { (at(t0), Some(at(t1))) }

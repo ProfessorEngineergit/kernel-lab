@@ -6922,6 +6922,27 @@ instead of three, and nothing to trim in space.
 - **Square to circle:** the round rim of such a loft was refused. Its walls go over smoothly at the rim's corners and part
   below, so the two balls beside a corner are not the same: the blends now meet in a crease there. One picked arc stands for
   the whole rim. 4693.6271 for OCCT's 4693.6277 (radius 0.6), 85 ms against 112; chamfer 9 ms against 540.
-- Still refused, by OCCT too: that loft opened at its round end. The moved walls have one normal where the crease between them
-  passes the rim's height and part again above it. A way on: take the crease's points from the bisector of the two
-  walls along the old edge, which stays defined there, and leave out the places next to it when it is fitted.
+- Refused then, by OCCT too: that loft opened at its round end. Solved in the next entry.
+
+### 2026-12-26: transition ducts and adapters hollowed; rounded rims that are opened
+
+Cases: lofts from a square, rectangle, hexagon, triangle or octagon to a circle, walls 0.5/1/2, heights 6 and 20,
+opened at the round end, the flat end or both; 15 small projects around a block, a duct and a pipe.
+- **At the round end** the moved walls have one normal where their crease passes the rim and part again above it, so the
+  crease could not be followed there. Places where both walls touch are left out when the crease is fitted, and at an
+  end the direction comes from the places beside it. Free walls are made longer first where a crease runs off them
+  (`BZK_NO_SHELL_TOUCH`, `BZK_NO_SHELL_LONG`).
+- **An edge that is smooth only in its middle** was taken for smooth. It is judged at three places now where a free face
+  takes part.
+- **Rim rounded, then opened on that side:** the wall's end under the round is built along an edge of any kind of a flat
+  face, not only lines and arcs (`BZK_NO_SHELL_RIBBON_FREE`). A pipe along a straight spline gives the cylinder's
+  222.125919 to 1e-11.
+- **Checked:** volumes of the square-to-circle ducts against an integration of the moved walls section by section:
+  equal to 1e-9. All 15 projects are solved and valid; OCCT fails or cannot pick in 6. Ellipse to circle: 1409.8965,
+  confirmed by the integration; OCCT's 1393.23 is 1.2 % off.
+- **2772 kept shells, pushes and drafts:** none lost, 6 newly solved. Eight pushes on foreign models changed their volume:
+  the smooth neighbours now come along (as meant, and as OCCT does it), where only the picked face moved before
+  because the chain had failed. OCCT's own bodies there are empty or invalid but for 302 (equal volume), so the volume
+  was followed over seven steps of the distance: smooth, and it starts at the untouched body.
+- Still refused: a 42 x 22 rectangle to a circle within a height of 6 with walls of 2; a round of 0.6 on a pipe
+  opened with a wall of 1 (the round's own offset folds).

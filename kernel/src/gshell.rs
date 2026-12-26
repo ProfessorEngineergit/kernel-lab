@@ -103,6 +103,10 @@ fn solve3(m: [[f64; 3]; 3], b: P3) -> Option<P3> {
     Some(x)
 }
 
+pub(crate) fn dom(s: &Surface) -> Option<[f64; 4]> {
+    if let Surface::Nurbs(n) = s { let (u, v) = (n.ku.domain(), n.kv.domain()); Some([u.0, u.1, v.0, v.1]) } else { None }
+}
+
 /// A constraint on a point: an offset surface (zero set of its signed distance) or a plane.
 pub(crate) enum Con<'a> {
     Surf(&'a Surface),
@@ -275,7 +279,17 @@ pub(crate) fn kind_of(g: &GBrep, ed: &GEdge, c: &Curve, uses: &[(usize, bool)]) 
     if uses[0].0 == uses[1].0 {
         return Kind::Seam;
     }
-    let (p, tan) = c.d1(0.5 * (ed.t0 + ed.t1));
+    let (kind, _) = kind_at(g, ed, c, uses, 0.5);
+    // Free walls may touch in the middle of an edge and part on both sides of it.
+    if kind == Kind::Tangent && uses.iter().any(|u| free(&g.faces[u.0].surf)) && !crate::budget::env_on!("BZK_NO_SHELL_TOUCH") {
+        return [0.29, 0.77].iter().map(|&x| kind_at(g, ed, c, uses, x)).find(|x| x.1 < 1.0 - 1e-6).map_or(kind, |x| x.0);
+    }
+    kind
+}
+
+/// What the edge is at the part x of its length, and the cosine between the faces' normals there.
+fn kind_at(g: &GBrep, ed: &GEdge, c: &Curve, uses: &[(usize, bool)], x: f64) -> (Kind, f64) {
+    let (p, tan) = c.d1(ed.t0 + (ed.t1 - ed.t0) * x);
     let tan = unit(tan);
     let mut dd = [[0.0; 3]; 2];
     let mut nn = [[0.0; 3]; 2];
@@ -288,13 +302,15 @@ pub(crate) fn kind_of(g: &GBrep, ed: &GEdge, c: &Curve, uses: &[(usize, bool)]) 
         dd[i] = unit(cross(ns, tu));
         nn[i] = if f.rev { mul(ns, -1.0) } else { ns };
     }
-    if dot(nn[0], nn[1]) > 1.0 - 1e-9 {
+    let cos = dot(nn[0], nn[1]);
+    let kind = if cos > 1.0 - 1e-9 {
         Kind::Tangent
     } else if dot(dd[0], nn[1]) < 0.0 && dot(dd[1], nn[0]) < 0.0 {
         Kind::Convex
     } else {
         Kind::Concave
-    }
+    };
+    (kind, cos)
 }
 
 /// Picks the face nearest each point (on its surface and inside its boundary).
@@ -624,23 +640,44 @@ pub(crate) fn moved_section(g: &GBrep, e: usize, f: [usize; 2], s: [&Surface; 2]
         qs[n].1 = qs[last].1;
     }
     let mut hint = f.map(|f| ed.pcs.iter().find(|x| x.0 == f).map(|x| x.1.at(ed.t0)));
+    // Where the two faces touch, at an end or on the way, their normals say nothing of the edge's direction: those
+    // points are left out, and at an end the points beside it say it.
     let mut xs: Vec<crate::gbool::XS> = Vec::with_capacity(n + 1);
+    let mut touch = [false; 2];
+    let mut left = 0;
     for k in (0..=n).filter(|&k| k == 0 || k == n || (first..=last).contains(&k)) {
         let (q, tan) = qs[k];
         let ua = s[0].invert(q, hint[0]);
         let ub = s[1].invert(q, hint[1]);
         hint = [Some(ua), Some(ub)];
         let w = cross(unit(s[0].normal(ua[0], ua[1])), unit(s[1].normal(ub[0], ub[1])));
-        if len(w) < 1e-3 {
-            return Err("shell: two moved faces nearly touch along an edge".into());
-        }
-        let w = unit(w);
+        let w = if len(w) >= 1e-3 {
+            unit(w)
+        } else {
+            left += 1;
+            if left > n / 4 || crate::budget::env_on!("BZK_NO_SHELL_TOUCH") {
+                return Err("shell: two moved faces nearly touch along an edge".into());
+            }
+            if k > 0 && k < n {
+                continue;
+            }
+            touch[k / n] = true;
+            tan
+        };
         let w = if dot(w, tan) < 0.0 { mul(w, -1.0) } else { w };
         // The moved edge must run on the way the old one did.
         if dot(w, tan) < 1e-3 || xs.last().is_some_and(|x| dot(sub(q, x.p), x.d) <= 0.0 || dot(sub(q, x.p), w) <= 0.0) {
             return Err("shell: an edge of the offset turns".into());
         }
         xs.push(crate::gbool::XS { p: q, ua, ub, d: w });
+    }
+    for end in (0..2).filter(|&k| touch[k]) {
+        let at = |i: usize| xs[if end == 0 { i } else { xs.len() - 1 - i }].p;
+        let (a, b) = (dist(at(0), at(1)), dist(at(1), at(2)));
+        // The parabola through three points, at its first.
+        let d = sub(mul(sub(at(1), at(0)), (2.0 * a + b) / (a * (a + b))), mul(sub(at(2), at(1)), a / (b * (a + b))));
+        let i = if end == 0 { 0 } else { xs.len() - 1 };
+        xs[i].d = mul(unit(d), if end == 0 { 1.0 } else { -1.0 });
     }
     let x = crate::gbool::build_edge(s[0], s[1], xs, tol.min(1e-7_f64.max(1e-10 * scale)), scale).map_err(|e| format!("shell: {e}"))?;
     // On a spline wall the edge may be off by what the old one was, besides.
@@ -738,7 +775,25 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         Some(Ok(s)) => Ok(s),
         _ => Err(e),
     };
-    moved(g, open, t, scale).or_else(|e| turned().ok_or(e)).or_else(again).or_else(anew).or_else(|e| {
+    // Walls that go over smoothly into each other at the opened face and part below it: moved, they cross where
+    // both go on past it.
+    let beside = || {
+        let ef = edge_faces(g);
+        ef.iter().any(|u| u.iter().any(|x| open.contains(&x.0)) && u.iter().any(|x| !open.contains(&x.0) && free(&g.faces[x.0].surf)))
+    };
+    let wide = |e: String| {
+        let parted = ["is not isolated", "does not solve", "off its faces", "leaves its faces", "lost between", "nearly touch"].iter().any(|x| e.contains(x));
+        if !parted || crate::budget::env_on!("BZK_NO_SHELL_LONG") || !beside() {
+            return Err(e);
+        }
+        moved(g, open, t, scale, Some(2.0)).map_err(|x| {
+            if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                eprintln!("with longer walls: {x}");
+            }
+            e
+        })
+    };
+    moved(g, open, t, scale, None).or_else(wide).or_else(|e| turned().ok_or(e)).or_else(again).or_else(anew).or_else(|e| {
         if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
             return Err(e);
         }
@@ -875,7 +930,15 @@ fn without(g: &GBrep, open: &[usize], t: f64, rounds: &[usize]) -> R<GBrep> {
 }
 
 /// The shell whose hollow has a face, edge and corner for each of the solid's.
-fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
+/// (long: by how many thicknesses walls of free form first go on past their edges.)
+fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<GBrep> {
+    let mut longer = None;
+    if let Some(by) = long {
+        let mut h = g.clone();
+        h.faces.iter_mut().filter(|f| free(&f.surf)).for_each(|f| f.surf = crate::gextend::surface_to(&f.surf, by * t, 1.0));
+        longer = Some(h);
+    }
+    let g = longer.as_ref().unwrap_or(g);
     let free_on = std::env::var_os("BZK_NO_SHELL_FREE").is_none();
     let h = 1e-7 * scale;
     let tol = (1e-9 * scale).max(1e-7);
@@ -900,7 +963,15 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
         } else {
             ([0.0; 2], [0.0; 2])
         };
-        let s = if is_open(fi) { f.surf.clone() } else { offset_surface(&f.surf, p, n, d_of(fi), h, span, 1e-10 * scale)? };
+        let s = if is_open(fi) {
+            f.surf.clone()
+        } else if long.is_some() && free(&f.surf) {
+            // As far as it goes on now.
+            let k = if dot(grad(&f.surf, p, h), n) >= 0.0 { d_of(fi) } else { -d_of(fi) };
+            crate::gshell_free::offset_to(&f.surf, span.0, span.1, f64::INFINITY, k, 2e-10 * scale)?
+        } else {
+            offset_surface(&f.surf, p, n, d_of(fi), h, span, 1e-10 * scale)?
+        };
         let q = madd(p, n, d_of(fi));
         if sdist(&s, q).unwrap().abs() > 1e-9 * scale {
             if std::env::var("BZK_DEBUG_SHELL").is_ok() {
@@ -1157,6 +1228,11 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64) -> R<GBrep> {
                 let ks: Vec<String> = vedges[v].iter().map(|&x| format!("{:?}/{}", kinds[x], match g.edges[x].curve { Some(Curve::Line{..}) => "L", Some(Curve::Circle{..}) => "C", Some(Curve::Ellipse{..}) => "E", _ => "O" })).collect();
                 let fs: Vec<String> = vfaces[v].iter().map(|&f| format!("{:?}", std::mem::discriminant(&g.faces[f].surf))).collect();
                 eprintln!("not isolated: cond {cond:e} edges {ks:?} faces {fs:?}");
+                for c in &cons {
+                    let mut near = None;
+                    let x = c.f(q, &mut near);
+                    eprintln!("  v{v} {p:?} -> {q:?}: off {x:e} normal {:?} at {near:?} of {:?}", c.g(q, 1e-7 * scale, near), if let Con::Surf(s) = c { crate::gshell::dom(s) } else { None });
+                }
             }
             return Err("shell: a vertex of the offset is not isolated".into());
         }

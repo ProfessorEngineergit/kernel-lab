@@ -202,6 +202,11 @@ fn breaks(s: &Surface) -> R<[Vec<(f64, usize)>; 2]> {
 
 /// The surface S + d n over the parameters `lo..hi` of the face, within `tol`.
 pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface> {
+    offset_to(s, lo, hi, 0.05, d, tol)
+}
+
+/// The same with the part `more` of the face's extent beside it, as far as the surface goes.
+pub(crate) fn offset_to(s: &Surface, lo: P2, hi: P2, more: f64, d: f64, tol: f64) -> R<Surface> {
     let (du, dv) = s.domain();
     let per = [s.uperiod().is_some(), s.vperiod().is_some()];
     // A little more than the face where the surface goes on: its edges may move outwards.
@@ -211,7 +216,7 @@ pub(crate) fn offset(s: &Surface, lo: P2, hi: P2, d: f64, tol: f64) -> R<Surface
         if !(dom[0].is_finite() && dom[1].is_finite()) {
             return Err("shell: a face of this kind cannot be offset yet".into());
         }
-        let pad = 0.05 * (hi[k] - lo[k]);
+        let pad = more * (hi[k] - lo[k]);
         rg[k] = if per[k] { dom } else { [(lo[k] - pad).max(dom[0]), (hi[k] + pad).min(dom[1])] };
         if !(rg[k][1] > rg[k][0]) {
             return Err("shell: a free-form face without extent".into());
