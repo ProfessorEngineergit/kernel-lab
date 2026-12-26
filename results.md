@@ -6989,3 +6989,13 @@ ambiguous, no kernel is asked. They stay counted as wrong.
 Six are blends along rims whose faces go over into each other not quite smoothly (gaps at the joint: 4e-5 in 88, 1e-4 in 4146, 6e-4 in
 2238, 4e-3 in 2692, 2e-2 in 2444). Tried on 88: a joint may miss by 1e-4 of the blend's size, or by the edge's own tolerance.
 Not kept: the latter is 1e-7 there, and with the former the changed face's boundary crosses itself. It needs a real mitre there.
+
+### 2026-12-26: all development cases with the kernel of c53cea0
+
+455 unit tests pass. 7293 cases against the run of 24.12.: **none lost, 34 won**; 140 counted wrong (135), 124 of them on the 31 unclean
+models. Of OCCT's cases 17 are refused (19 before). Five cases refused before now go through and are counted wrong:
+- splits of 4211, 785 and 1589: the files' edges are 1.4e-3, 4e-4 and 1.3e-3 off their faces (tolerances of our import; OCCT's import gives
+  9e-4, 2e-4, 3e-4). The boolean the split goes through puts them on the exact section of the two faces (tolerances of the halves at most 7e-6), which moves
+  the volume by 1.3e-6, 1.7e-6 and 5.3e-6 of the body's. Seen on 1589 and 4211: even faces the cut never touches change their area. The
+  halves fit their surfaces better than the body did; the check compares with the body as read. Its limit stays as it is.
+- fillet and chamfer of 1486: 5e-7 and 5e-7 of the volume outside the range; the case's display mesh misses OCCT's import by as much (1e-6).
