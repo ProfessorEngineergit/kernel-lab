@@ -6784,7 +6784,7 @@ way instead of the overlay; volumes equal to 1e-10. Test: `contact.rs`.
 ### 2026-12-26: 30 further fresh files (921 to 950, 180 edits), and pulls after the removal change
 
 - All 422 unit tests pass with the removal change. 916 kept pushes as the app pulls: one more solved, all others the same.
-- Bosses, pockets, rows of features and splits on files not used before: 162 of 180 ours, 161 OCCT; only OCCT: 5.
+- Bosses, pockets, rows of features and splits on files not used before: 141 of 180 ours, 128 OCCT; only OCCT: 5 (one of them our invalid one).
 - One result of ours counts as invalid (3638, split at the level of a face). Its section has the arcs, corners and area of
   OCCT's; at a corner where two arcs cross at a small angle the corner lies about 5e-7 off their crossing and the
   written tolerance is 2.3e-7. With a tolerance of 9e-7 the solid is valid. Left as it is: counted as invalid.
