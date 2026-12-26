@@ -754,6 +754,15 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
         if std::env::var_os("BZK_NO_SHELL_HOLLOW").is_some() {
             return Err(e);
         }
+        let folds = (!crate::budget::env_on!("BZK_NO_SHELL_UNFOLD")).then(|| crate::gshell_halves::unfolded(g, open, t)).flatten();
+        if let Some((h, of)) = folds {
+            return in_pieces(g, h, &of, open, t, scale).map_err(|x| {
+                if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+                    eprintln!("by its walls, divided: {x}");
+                }
+                if x.contains("nothing is left") || x.contains("separate solids") { x } else { e }
+            });
+        }
         let round = |x: String| {
             if !x.contains("cannot be fitted") || crate::budget::env_on!("BZK_NO_SHELL_HALVES") {
                 return Err(x);
@@ -815,16 +824,26 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
 /// The shell built from its walls, those of free form that go all the way round in two halves. None where
 /// there are none.
 fn in_halves(g: &GBrep, open: &[usize], t: f64, scale: f64) -> Option<R<GBrep>> {
-    let mut h = crate::gshell_halves::halved(g)?;
-    // Outside the halves become one face again.
+    Some(in_pieces(g, crate::gshell_halves::halved(g)?, &[], open, t, scale))
+}
+
+/// The shell of g built from the walls of h: the same solid with some faces divided. `of` tells which face each of
+/// h's is from, where they lie on parts of its surface.
+fn in_pieces(g: &GBrep, mut h: GBrep, of: &[usize], open: &[usize], t: f64, scale: f64) -> R<GBrep> {
+    // Outside the parts become one face again.
     let n = g.faces.len();
     let tags: Vec<u32> = h.faces.iter().map(|f| f.tag).collect();
     h.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
-    Some(crate::gshell_hollow::hollow(&h, open, t, scale).map(|r| {
+    crate::gshell_hollow::hollow(&h, open, t, scale).map(|mut r| {
+        for f in r.faces.iter_mut().filter(|f| f.tag > 0) {
+            if let Some(&k) = of.get(f.tag as usize - 1) {
+                f.surf = g.faces[k].surf.clone();
+            }
+        }
         let (mut r, _) = crate::gunify::unify_where(&r, &|a, b| r.faces[a].tag > 0 && r.faces[b].tag > 0 && (r.faces[a].tag as usize > n || r.faces[b].tag as usize > n));
         r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| tags[k]));
         r
-    }))
+    })
 }
 
 /// The shell of a solid with openings side by side: all but one of them are pushed out until the wall

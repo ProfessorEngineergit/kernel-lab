@@ -48,6 +48,12 @@ fn shells_opened_at_the_foot_of_a_wall_keep_their_volumes() {
     keep(include_str!("histories/levels.txt"), 27);
 }
 
+/// Boxes hollowed round letters cut through them: walls that bend tighter than they are thick.
+#[test]
+fn shells_round_letters_keep_their_volumes() {
+    keep(include_str!("histories/letters.txt"), 8);
+}
+
 /// Solids that came out differently in another position.
 #[test]
 fn results_do_not_depend_on_the_position() {

@@ -231,6 +231,22 @@ impl Hollow<'_> {
             away(bx, q) <= tol && ed.curve.as_ref().is_some_and(|c| nearest(ed, c, q).0 <= tol)
         })
     }
+    /// The point p of the wall behind f is where that wall ends at an edge of f. (Where the wall hardly moves along
+    /// with its foot, close to its turning back, the foot itself is not known well enough to tell.)
+    fn at_rim(&self, f: usize, p: P3) -> bool {
+        if crate::budget::env_on!("BZK_NO_SHELL_AT_RIM") {
+            return false;
+        }
+        let q = self.foot_on(f, p);
+        self.g.faces[f].wires.iter().flatten().zip(&self.sides[f].ebx).any(|(&(e, _), bx)| {
+            away(bx, q) <= 0.1 * self.t && {
+                let (ed, c) = self.edge(e);
+                let (d, x) = nearest(ed, c, q);
+                let b = c.at(x);
+                d <= 0.1 * self.t && dist(p, madd(b, self.n_out(f, b), -self.t)) <= self.near + ed.tol
+            }
+        })
+    }
     /// The foot of p lies beyond an edge at which the face counts as going on: that to an opened
     /// face, on the inner side of which p lies.
     fn beyond(&self, f: usize, p: P3) -> bool {
@@ -255,8 +271,11 @@ impl Hollow<'_> {
                     return false;
                 }
                 found |= self.is_open(other);
-                let c = dot(self.n_out(f, from), self.n_out(other, from));
-                far += 1.5 * self.t * c.max(0.0) / (1.0 - c * c).max(1e-6).sqrt();
+                // (Two kept walls that hardly turn there end where they meet.)
+                if self.is_open(other) || crate::budget::env_on!("BZK_NO_SHELL_BLUNT_OPEN") {
+                    let c = dot(self.n_out(f, from), self.n_out(other, from));
+                    far += 1.5 * self.t * c.max(0.0) / (1.0 - c * c).max(1e-6).sqrt();
+                }
             } else {
                 // Past a corner the pipe of a concave edge goes on instead, or the face beyond a
                 // smooth one.
@@ -286,7 +305,7 @@ impl Hollow<'_> {
     fn owns(&self, w: &Wall, p: P3) -> bool {
         match w.of {
             // (On the wall p is as far from the face as the wall is.)
-            Of::Face(_) => w.fs.iter().any(|&f| away(&self.sides[f].bx, p) <= 1.01 * self.t + 20.0 * self.near && self.foot_in(f, p)) || w.fs.iter().any(|&f| self.beyond(f, p)),
+            Of::Face(_) => w.fs.iter().any(|&f| away(&self.sides[f].bx, p) <= 1.01 * self.t + 20.0 * self.near && self.foot_in(f, p)) || w.fs.iter().any(|&f| self.beyond(f, p)) || !w.sh.elementary() && w.fs.iter().any(|&f| self.at_rim(f, p)),
             Of::Open(f) => self.foot_in(f, p),
             Of::Pipe(e) => self.on_edge(e, p).1,
             Of::Ball(_) => true,
@@ -630,6 +649,9 @@ fn walls(h: &Hollow) -> R<Vec<Wall>> {
         let n = n_out(face, p, Some(uv));
         // A face rounder than t has no moved one: what lies in its way is nearer to others.
         let elementary = Sheet::plain(face.surf.clone()).elementary();
+        if !elementary && fs.iter().all(|&f| crate::gshell_halves::folds(g, f, t)) && !crate::budget::env_on!("BZK_NO_SHELL_UNFOLD") {
+            continue;
+        }
         let Ok(sh) = (if elementary {
             offset_surface(&face.surf, p, n, -t, 1e-7 * h.scale, ([0.0; 2], [0.0; 2]), 1e-10 * h.scale).map(Sheet::plain)
         } else {
@@ -1036,7 +1058,12 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
         }
     }
     for (e, f, w) in joints {
-        let (c, s, stops) = joint(h, e, f)?;
+        let (c, s, stops) = match joint(h, e, f) {
+            // Where a wall bends tighter than it is thick the moved one runs backwards, and what lies there
+            // is nearer to it than t: no edge of the hollow. (Its boundary does not close if one is missing.)
+            Err(x) if x.contains("turns when moved") && !crate::budget::env_on!("BZK_NO_SHELL_TURNED_JOINT") => continue,
+            x => x?,
+        };
         let round = matches!(c, Curve::Circle { .. }) && g.edges[e].v0 == g.edges[e].v1;
         out.push(Cand { c, w, join: Join::Side { e, f: f[0] }, s, closed: round, stops: if round { [false; 2] } else { stops }, pcs: None });
     }
@@ -1044,8 +1071,27 @@ fn candidates(h: &Hollow, ws: &[Wall]) -> R<Vec<Cand>> {
         // (The first is the one that a grid is laid over.)
         let (i, j) = if ws[i].sh.elementary() || !ws[j].sh.elementary() { (i, j) } else { (j, i) };
         let (a, b) = (&ws[i], &ws[j]);
+        let (lo, hi) = both(&a.bx, &b.bx);
+        if let Some(lines) = upright(h, a, b, &[lo, hi]) {
+            // Beside a smooth joint of the two they touch only.
+            let joints: Vec<P3> = out.iter().filter(|x| x.join != Join::Cross && (x.w == [i, j] || x.w == [j, i])).map(|x| x.c.at(0.5 * (x.s.0 + x.s.1))).collect();
+            let wide = (8.0 * h.near * h.t).sqrt();
+            for (c, s) in lines {
+                let Curve::Line { p, d } = &c else { continue };
+                if joints.iter().all(|q| len(cross(sub(*q, *p), *d)) > wide) {
+                    out.push(Cand { c, w: [i, j], join: Join::Cross, s, closed: false, stops: [false; 2], pcs: None });
+                }
+            }
+            continue;
+        }
         // Walls that go over smoothly into each other meet along that joint.
         if out.iter().any(|x| x.join != Join::Cross && (x.w == [i, j] || x.w == [j, i])) {
+            continue;
+        }
+        if let Some(c) = level(h, a, b) {
+            let Curve::Nurbs(n) = &c else { continue };
+            let (lo, hi) = n.kn.domain();
+            out.push(Cand { c, w: [i, j], join: Join::Cross, s: (lo, hi), closed: false, stops: [false; 2], pcs: None });
             continue;
         }
         let Some(bx) = of_use(h, a, b) else { continue };
@@ -1085,7 +1131,7 @@ impl Hollow<'_> {
         let there = |w: &Wall| self.owns(w, p) && self.inside(self.foot(w, p), p);
         let ok = match x.join {
             Join::Cross => there(&ws[x.w[0]]) && there(&ws[x.w[1]]),
-            Join::Side { e, f } => self.on_edge(e, p).1 && there(&ws[x.w[0]]) && (matches!(ws[x.w[1]].of, Of::Pipe(_)) || there(&ws[x.w[1]])) && self.foot_in(f, p) | self.beyond(f, p),
+            Join::Side { e, f } => self.on_edge(e, p).1 && there(&ws[x.w[0]]) && (matches!(ws[x.w[1]].of, Of::Pipe(_)) || there(&ws[x.w[1]])) && (self.foot_in(f, p) || self.beyond(f, p) || self.at_rim(f, p)),
             Join::End { .. } => self.inside(self.foot(&ws[x.w[0]], p), p),
             Join::Tip { f, .. } => self.foot_in(f, p) && self.inside(self.foot(&ws[x.w[0]], p), p),
             Join::Under { e, f } => self.on_rib(e, p).is_some_and(|x| self.inside(x.0, p)) && self.foot_in(f, p),
@@ -1580,6 +1626,53 @@ fn join_up(cs: &[Cand], out: &mut Vec<Part>) {
             _ => i += 1,
         }
     }
+}
+
+/// Where both walls run along one direction, as the sides of extrusions along it do, they meet along lines that do:
+/// through the places where b's moved profile meets a. With each the stretch of it within the box.
+fn upright(h: &Hollow, a: &Wall, b: &Wall, bx: &Bx) -> Option<Vec<(Curve, (f64, f64))>> {
+    let (Surface::Nurbs(n), Of::Face(f)) = (&b.sh.surf, b.of) else { return None };
+    let Surface::Extrusion(_, d) = &h.g.faces[f].surf else { return None };
+    let d = unit(*d);
+    let along = match &a.sh.surf {
+        Surface::Plane(ax) => dot(ax.z, d).abs() < 1e-10,
+        Surface::Cyl(ax, _) => len(cross(ax.z, d)) < 1e-10,
+        _ => matches!(a.of, Of::Face(k) if matches!(&h.g.faces[k].surf, Surface::Extrusion(_, e) if len(cross(unit(*e), d)) < 1e-10)),
+    };
+    if !along || crate::budget::env_on!("BZK_NO_SHELL_UPRIGHT") {
+        return None;
+    }
+    let (_, [v0, v1]) = b.sh.surf.domain();
+    let c = crate::stepin::nurbs_line(n, 1, 0.5 * (v0 + v1))?;
+    let (lo, hi) = c.domain();
+    // (Both walls are as far from the same feet at every height.)
+    let speed = (0..=32).map(|k| len(c.d1(lo + (hi - lo) * k as f64 / 32.0).1)).fold(0.0, f64::max);
+    let at = zeros(&|t| a.sh.dist(c.at(t)), lo, hi, 480, 1e-3 * h.near, 1.5 * speed);
+    let (mid, half) = (mul(add(bx[0], bx[1]), 0.5), 0.5 * dist(bx[0], bx[1]));
+    Some(at.into_iter().map(|t| {
+        let p = c.at(t);
+        let o = madd(p, d, dot(sub(mid, p), d));
+        (Curve::Line { p: o, d }, (-half, half))
+    }).collect())
+}
+
+/// Where the flat wall a stands square to the way the side b of an extrusion runs, they meet along b's moved
+/// profile: nothing to be traced.
+fn level(h: &Hollow, a: &Wall, b: &Wall) -> Option<Curve> {
+    let (Surface::Plane(ax), Surface::Nurbs(n), Of::Face(f)) = (&a.sh.surf, &b.sh.surf, b.of) else { return None };
+    let Surface::Extrusion(c, d) = &h.g.faces[f].surf else { return None };
+    if crate::budget::env_on!("BZK_NO_SHELL_LEVEL_CUT") || len(cross(ax.z, unit(*d))) > 1e-10 {
+        return None;
+    }
+    let (lo, hi) = c.domain();
+    let high = |t: f64| dot(sub(ax.o, c.at(t)), ax.z) / dot(*d, ax.z);
+    let v = high(0.5 * (lo + hi));
+    if !(0..=8).all(|k| (high(lo + (hi - lo) * k as f64 / 8.0) - v).abs() * len(*d) < 0.1 * h.near) {
+        return None;
+    }
+    let c = crate::stepin::nurbs_line(n, 1, v)?;
+    let (x, y) = c.domain();
+    (0..=8).all(|k| sdist(&a.sh.surf, c.at(x + (y - x) * k as f64 / 8.0)).is_some_and(|d| d.abs() < h.near)).then_some(c)
 }
 
 /// The curve along which a round wall's parameter k has the value x.

@@ -6946,3 +6946,23 @@ opened at the round end, the flat end or both; 15 small projects around a block,
   was followed over seven steps of the distance: smooth, and it starts at the untouched body.
 - Still refused: a 42 x 22 rectangle to a circle within a height of 6 with walls of 2; a round of 0.6 on a pipe
   opened with a wall of 1 (the round's own offset folds).
+
+### 2026-12-26: boxes hollowed round letters cut through them; a lost round mended
+
+- **Letters.** 78 single letters (DejaVu Sans, Serif Bold; 12 high) cut through a box, which is then hollowed from below with
+  walls of 1: before nearly all refused, now 71 solved. Every volume agrees with a plane computation of its own (outline
+  moved out by 1 with a polygon clipper, times the height) to 2.5e-7, which is that computation's accuracy.
+  What it took: sides of extrusions that bend tighter than the wall is thick are divided where the moved wall turns back,
+  the part that runs backwards has no wall, and each part keeps only its stretch of the profile; two upright walls
+  meet in upright lines found on their profiles, level planes cut them in the profile itself (nothing is traced);
+  where a wall ends at an edge is told by the moved edge, as the foot is not known well enough close to the turn;
+  two kept walls that hardly turn at a convex edge no longer count as going on beyond it.
+  Without the pre-check for such pairs 3 to 6 times as fast (S in serifs 5.2 -> 1.1 s).
+- **Not solved:** sans J R s &, serif & j t. Letters engraved or raised (a floor within the wall): 39 of 78; text engraved
+  before hollowing is refused for nearly all words. OCCT solves some of those but leaves 0.2 of wall where 1 is asked.
+- **dev4/00001500, fillet:** refused since 858468d: the whole round rim was taken along and then failed the test for
+  changes far away. That way is now taken only where it passes the test. Same volume as before (8684.0450).
+- Checks: 48 tests of the parts touched. Old against new over the kept shell, edit and draft programs: 2704 of 2772 compared
+  so far, none lost, two more solved (u00004134-4shell, u00006819-4shell). The full check is still to come.
+- 1390333, the full check: 454 unit tests; 7293 cases, the one above lost, dev3/00003886 and dev2/00002928 shells won;
+  Bezier's suite 1911 of 1912 (one time limit under load, passes alone), adapter 131 of 131.

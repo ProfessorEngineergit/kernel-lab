@@ -83,7 +83,7 @@ pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let made = |es: &[usize]| blend_any(g, es, size, fillet).and_then(|r| settled(g, r));
     // Part of a rim that goes on without a turn: all of it (off: BZK_NO_BLEND_ROUND_RIM).
     let rim = if crate::budget::env_on!("BZK_NO_BLEND_ROUND_RIM") { Vec::new() } else { crate::gfillet_chain::round_rim(g, edges) };
-    let (r, edges) = match if rim.len() > edges.len() { made(&rim).ok() } else { None } {
+    let (r, edges) = match if rim.len() > edges.len() { made(&rim).ok().filter(|r| changed_far(g, r, &rim, size).is_empty()) } else { None } {
         Some(r) => (Ok(r), &rim[..]),
         None => (made(edges), edges),
     };
