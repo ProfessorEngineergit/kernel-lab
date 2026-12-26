@@ -27,7 +27,7 @@ install, write down the versions, and which OCCT FreeCAD brings.
 A machine for timings is set up: hardware, versions, how to build and a check with 31 cases in `bench/MACHINE.md`. Of ABC only 244 of 500 models are there: NYU is under
 maintenance, `corpus/fetch.py` falls back to a second source that holds the same files, but not all. Runs need
 `--ids ../corpus/_cache/<set>-cases.txt` until then. Next on it: `python3 corpus/fetch.py` again when NYU is back, then the clean timings.
-OCCT's half is done for the 4427 cases whose models are there (`bench/MACHINE.md`); `measure` waits for "ready to measure".
+Measured on 2026-12-26 for the 4427 cases whose models are there, OCCT and kernel: `bench/results/machine-2026-12-26.md`. Open: the rest, when NYU is back.
 
 ### Final checks (newest first)
 - 2026-12-26, later: 60 fresh foreign files (741 to 800, 353 edits): ours 281, OCCT 245, none of ours invalid. A pulled round changes

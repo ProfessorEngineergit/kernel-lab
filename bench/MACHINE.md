@@ -1,6 +1,6 @@
 # Test machine
 
-Set up and checked on 2026-12-25 with commit 1c036d8. The kernel's sources are untouched. OCCT is timed (end of this file), the kernel not yet.
+Set up and checked on 2026-12-25 with commit 1c036d8. The kernel's sources are untouched. OCCT is timed (end of this file), the kernel too: `results/machine-2026-12-26.md`.
 
 | | |
 |---|---|
