@@ -7001,3 +7001,4 @@ models. Of OCCT's cases 17 are refused (19 before). Five cases refused before no
 - fillet and chamfer of 1486: 5e-7 and 5e-7 of the volume outside the range; the case's display mesh misses OCCT's import by as much (1e-6).
 - Unseen models (totals only): 1424 of OCCT's 1457 (as before 07afdc8), 184 of its 243 failures (181), 41 of 1700 counted wrong (41), 51 refused (54).
   Behind OCCT there: split 168 of 180, mesh 84 of 95, step 87 of 93. Bezier's suite 1912 of 1912, the adapter's 131 of 131.
+- WebAssembly (warm, SIMD, LTO), all 7293 development cases: the same verdict as native in every one.
