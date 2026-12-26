@@ -6860,3 +6860,22 @@ such steps with volumes worked out by hand, or of the same part built directly, 
 - Open: blocks with eight or more round edges in two layers whose corners have three sizes of pieces; pocket walls whose
   round corners end on a chamfered floor (model 1323).
 
+### 2026-12-26: walls of one sketch in each other, rings about an axis
+
+Idea: the same list of exact positions for what comes from sketches: the same outline extruded to other heights, a pocket
+made deeper, a plug put back in its hole, a body cut in two and fused again.
+
+- **Found:** with lines and arcs all of it worked; with a spline in the outline 14 of 18 steps were refused ("degenerate
+  mesh contact"), all solved by OCCT. Two spline walls counted as one surface only when written digit by digit alike.
+- **Same outline:** walls straight in one direction are one surface when their outlines, seen in that direction, have the
+  same poles, or are ellipses alike, or are parts of one spline cut in different places.
+- **Neighbours on one smooth outline** touch along their common edge, which no tracing finds. Walls in one direction
+  now meet by their outlines (crossings and touches become rulings), a plane across one takes the outline itself, and
+  the halves of a tube count as meeting along their edges only if they are clear of each other everywhere else.
+- **Result:** seven outlines (stadium, lens, corners, smooth, eight pieces, tangent to lines, ellipse) by nine steps, and a
+  vase, a loft and a pipe by seven: 84 of 84 solved with OCCT's volumes; most of them 3 to 20 times faster, the vase about the same.
+- **Rings:** a torus against a cylinder, cone, sphere or torus about the same axis went to the slow way where a seam
+  fell on it. Their circles are now taken directly: fusing a ring with its shaft 227 ms -> 4 ms (OCCT 43 ms).
+- Looked at and left: tapers whose walls run together into a ridge or a point, and turns of an outline that touches
+  the axis in one point; OCCT refuses the first as well, the second is no manifold.
+

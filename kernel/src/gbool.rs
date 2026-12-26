@@ -10,7 +10,7 @@
 
 mod aligned;
 mod contact;
-mod overlay;
+pub(crate) mod overlay;
 pub(crate) use overlay::{assemble_touching, corners_where_touching, near_curve, same_surface, split_touching_edges, touches_itself};
 use crate::fxhash::FxMap;
 use crate::gbrep::*;

@@ -1,9 +1,11 @@
 # State
 
 
-**Last full check: fd9a55e** (flush bosses over corners, pulls that take rounds along): 7293 cases with none worse
-and one more solved, 421 unit tests, Bezier's suite 1912/1912, adapter 131/131. Not yet with it: the browser suite,
-WebAssembly, the unseen models. The kernel to measure stays 4e011ed.
+**Last full check: 31e2579** (pulls that end flush, rounds in layers): 7293 cases with none worse than at 07afdc8
+(12 differed only while the machine was busy; judged again they are all right on both), 429 unit tests, Bezier's suite
+1912 of 1912 and the adapter's 131 of 131 with that kernel. Unseen models were last measured at 07afdc8's predecessor:
+1424 of OCCT's 1457, 181 of its 243 failures, 41 of 1700 counted wrong, 54 refused.
+Not yet with it: the browser suite, WebAssembly, the unseen models. The kernel to measure stays 4e011ed.
 
 ## Web work — B1c, branch claude/busy-johnson-gca21j
 

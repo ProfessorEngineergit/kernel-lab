@@ -450,7 +450,7 @@ fn flat_crossings(a: &Curve, b: &Curve, eps: f64) -> Option<[P3; 2]> {
 }
 
 /// Places within eps of each other on two curves (not runs of them: those end at vertices).
-fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -> R<Vec<(f64, f64)>> {
+pub(crate) fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -> R<Vec<(f64, f64)>> {
     let d = |t: f64| near_curve(b, tb.0, tb.1, a.at(t));
     if let (Curve::Line { p, d: u }, Curve::Line { p: q, d: v }) = (a, b) {
         let n = cross(*u, *v);
@@ -535,6 +535,86 @@ fn curves_meet(a: &Curve, ta: (f64, f64), b: &Curve, tb: (f64, f64), eps: f64) -
     Ok(out)
 }
 
+/// Whether two splines run in each other wherever both are: parts of one, cut in different places. From an end
+/// of either to the next they do so all along or meet nowhere.
+fn parts_of_one(a: &Curve, b: &Curve, eps: f64) -> bool {
+    let (ta, tb) = (a.domain(), b.domain());
+    let spans = |c: &Curve| if let Curve::Nurbs(n) = c { n.kn.distinct().0.len() } else { 1 };
+    let mut ends = vec![ta.0, ta.1];
+    for t in [tb.0, tb.1] {
+        let (d, t) = near_curve(a, ta.0, ta.1, b.at(t));
+        if d <= eps {
+            ends.push(t);
+        }
+    }
+    ends.sort_by(f64::total_cmp);
+    let n = 8 * (spans(a) + spans(b));
+    let mut found = false;
+    for w in ends.windows(2).filter(|w| w[1] - w[0] > 1e-6 * (ta.1 - ta.0)) {
+        let on = (1..n).filter(|&i| near_curve(b, tb.0, tb.1, a.at(w[0] + (w[1] - w[0]) * i as f64 / n as f64)).0 <= eps).count();
+        if on == n - 1 {
+            found = true;
+        } else if on > 0 {
+            return false;
+        }
+    }
+    found
+}
+
+/// Whether two walls straight in one direction stand on the same outline seen in that direction, or two spline
+/// surfaces have the same poles: walls of one sketch. r is how far the direction reaches.
+fn same_outline(a: &Surface, b: &Surface, r: f64, eps: f64) -> bool {
+    if crate::budget::env_on!("BZK_NO_SAME_OUTLINE") {
+        return false;
+    }
+    // By the poles, each moved within the wall as far as `flat` does; the other way round as well.
+    let alike = |ka: &[&Knots], kb: &[&Knots], p: &[[f64; 4]], q: &[[f64; 4]], flat: &dyn Fn(P3) -> P3, eps: f64| {
+        let knots = |x: &Knots, y: &Knots, back: bool| {
+            let (n, (x0, y0)) = (x.k.len(), (x.k[0], y.k[0]));
+            let (lx, ly) = (x.k[n - 1] - x0, y.k[y.k.len() - 1] - y0);
+            x.deg == y.deg && n == y.k.len() && (0..n).all(|i| {
+                let w = (y.k[if back { n - 1 - i } else { i }] - y0) / ly;
+                ((x.k[i] - x0) / lx - if back { 1.0 - w } else { w }).abs() < 1e-9
+            })
+        };
+        let place = |q: &[f64; 4]| flat(mul([q[0], q[1], q[2]], 1.0 / q[3]));
+        let same = |back: bool| {
+            let n = p.len();
+            n == q.len() && ka.iter().zip(kb).all(|(x, y)| knots(x, y, back)) && (0..n).all(|i| {
+                let y = &q[if back { n - 1 - i } else { i }];
+                // Weights count up to a common factor.
+                let w = q[if back { n - 1 } else { 0 }][3] / p[0][3];
+                (p[i][3] * w - y[3]).abs() < 1e-9 * y[3] && dist(place(&p[i]), place(y)) <= eps
+            })
+        };
+        same(false) || same(true)
+    };
+    if let (Surface::Nurbs(x), Surface::Nurbs(y)) = (a, b) {
+        if alike(&[&x.ku, &x.kv], &[&y.ku, &y.kv], &x.pw, &y.pw, &|p| p, 4.0 * eps) {
+            return true;
+        }
+    }
+    let (Some((ca, da)), Some((cb, db))) = (crate::gxsect::extruded(a), crate::gxsect::extruded(b)) else { return false };
+    if len(cross(da, db)) * r > eps {
+        return false;
+    }
+    let flat = |p: P3| madd(p, da, -dot(p, da));
+    match (&ca, &cb) {
+        (Curve::Nurbs(x), Curve::Nurbs(y)) => {
+            alike(&[&x.kn], &[&y.kn], &x.pw, &y.pw, &flat, 3.0 * eps) || {
+                let m = Motion { pt: &flat, dir: &|v| v };
+                parts_of_one(&ca.moved(&m), &cb.moved(&m), eps)
+            }
+        }
+        (Curve::Ellipse { ax: x, a: p, b: q }, Curve::Ellipse { ax: y, a: u, b: v }) => {
+            // Half axes as vectors, without a sign.
+            let half = |x: P3, y: P3| dist(flat(x), flat(y)).min(len(add(flat(x), flat(y))));
+            dist(flat(x.o), flat(y.o)) + half(mul(x.x, *p), mul(y.x, *u)) + half(mul(x.y, *q), mul(y.y, *v)) <= 3.0 * eps
+        }
+        _ => false,
+    }
+}
+
 /// Whether two elementary surfaces are the same one over a box (centre c, half diagonal r).
 pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) -> R<bool> {
     use Surface::*;
@@ -556,7 +636,7 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
         (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => {
             return match (crate::gxsect::turned_arc(a, r.max(1.0)), crate::gxsect::turned_arc(b, r.max(1.0))) {
                 (Some(x), Some(y)) => same_surface(&x, &y, c, r, eps),
-                _ => Ok(format!("{a:?}") == format!("{b:?}")),
+                _ => Ok(same_outline(a, b, r, eps) || format!("{a:?}") == format!("{b:?}")),
             };
         }
         _ => return Ok(false),
@@ -615,18 +695,25 @@ fn reach(g: &GBrep, f: usize, n: &NurbsS) -> ((f64, f64), (f64, f64)) {
     (within(u, r[0]), within(v, r[1]))
 }
 
-/// Whether a freeform face meets an elementary surface along one of its own edges only, as a blend or a
-/// chamfer does the face it starts from: nothing new comes of the two there.
+/// Whether a freeform face meets another surface along one of its own edges only, as a blend or a
+/// chamfer does the face it starts from, or one half of a tube the other: nothing new comes of the two there.
 fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> bool {
     let sf = &g.faces[f].surf;
     let Surface::Nurbs(n) = sf else { return false };
-    if crate::gxsect::implicit(s, [0.0; 3]).is_none() || crate::budget::env_on!("BZK_NO_TOUCH_ALONG") {
+    let free = crate::gxsect::implicit(s, [0.0; 3]).is_none();
+    if (free && crate::budget::env_on!("BZK_NO_FREE_ALONG")) || crate::budget::env_on!("BZK_NO_TOUCH_ALONG") {
         return false;
     }
     if matches!(s, Surface::Plane(p) if beside_plane(n, p, eps)) {
         return true;
     }
-    let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or(f64::INFINITY);
+    // From a spline surface to its nearest place, which may be on its border: there without a side if square to it.
+    let off = |p: P3| crate::gxsect::implicit(s, p).unwrap_or_else(|| {
+        let q = s.invert(p, None);
+        let (d, n) = (sub(p, s.at(q[0], q[1])), s.normal(q[0], q[1]));
+        let (l, x) = (len(d), dot(d, n) / len(n));
+        if l <= eps { l } else if x.abs() > 1e-3 * l { l.copysign(x) } else { f64::NAN }
+    });
     // Edges along sides of the surface (first and last u, first and last v), on the other one.
     let mut on = [false; 4];
     let ((u0, u1), (v0, v1)) = if crate::budget::env_on!("BZK_NO_FACE_SIDES") { (n.ku.domain(), n.kv.domain()) } else { reach(g, f, n) };
@@ -635,7 +722,7 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> b
         let ed = &g.edges[e];
         let Some((c, pc)) = ed.curve.as_ref().zip(ed.pcs.iter().find(|x| x.0 == f).map(|x| &x.1)) else { continue };
         let at = |k: usize| ed.t0 + (ed.t1 - ed.t0) * k as f64 / 16.0;
-        if (0..=16).any(|k| off(c.at(at(k))).abs() > eps) {
+        if (0..=16).any(|k| !(off(c.at(at(k))).abs() <= eps)) {
             continue;
         }
         let q = [pc.at(ed.t0), pc.at(0.5 * (ed.t0 + ed.t1)), pc.at(ed.t1)];
@@ -682,7 +769,9 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> b
                     note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
                     return false;
                 }
-                way = d;
+                if !d.is_nan() {
+                    way = d;
+                }
             }
         }
     }

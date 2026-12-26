@@ -3123,7 +3123,11 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
             return dbg("a face that is not analytic");
         }
         let mut general: Vec<Comp> = Vec::new();
-        let curves = match if free { Ssi::Unsupported("a parametric surface") } else if free2 { Ssi::Unsupported("two parametric surfaces") } else { ssi(sa, sb, tau) } {
+        let curves = match if free { Ssi::Unsupported("a parametric surface") } else if free2 { Ssi::Unsupported("two parametric surfaces") } else { match ssi(sa, sb, tau) {
+            // About one axis: circles.
+            Ssi::Unsupported(w @ "torus against a surface of revolution") => rings(sa, sb, tau).map_or(Ssi::Unsupported(w), Ssi::Curves),
+            r => r,
+        } } {
             Ssi::Curves(c) => c,
             Ssi::Unsupported(why) => {
                 // A cylinder or cone against a quadric: by rulings.
@@ -7141,30 +7145,66 @@ fn note_pair(s: impl Fn() -> String) {
 }
 
 /// An extruded profile and its direction: an extrusion, or a spline surface that is one.
-fn extruded(s: &Surface) -> Option<(Curve, P3)> {
-    match s {
-        Surface::Extrusion(c, d) => Some(((**c).clone(), unit(*d))),
-        Surface::Nurbs(n) => {
-            let m = n.kv.k.len() - n.kv.deg - 1;
-            let k = n.pw.len() / m;
-            let at = |w: [f64; 4]| [w[0] / w[3], w[1] / w[3], w[2] / w[3]];
-            let along = |i: usize, j: usize| sub(at(n.pw[i * m + j]), at(n.pw[i * m]));
-            let far = along(0, m - 1);
-            let l = len(far);
-            if !(l > 0.0) || n.uclosed || n.vclosed {
-                return None;
-            }
-            let same = (0..k).all(|i| (0..m).all(|j| {
-                let w = n.pw[i * m + j];
-                dist(along(i, j), along(0, j)) <= 1e-12 * (l + len(at(w))) && (w[3] - n.pw[i * m][3]).abs() <= 1e-14 && len(cross(along(0, j), far)) <= 1e-12 * l * (l + len(at(w)))
-            }));
-            let poles: Vec<P3> = (0..k).map(|i| at(n.pw[i * m])).collect();
-            let ws: Vec<f64> = (0..k).map(|i| n.pw[i * m][3]).collect();
-            let (ks, ms) = n.ku.distinct();
-            same.then(|| (Curve::Nurbs(Box::new(Nurbs::new(n.ku.deg, &poles, n.rational.then_some(&ws[..]), &ks, &ms))), mul(far, 1.0 / l)))
+pub(crate) fn extruded(s: &Surface) -> Option<(Curve, P3)> {
+    let n = match s {
+        Surface::Extrusion(c, d) => return Some(((**c).clone(), unit(*d))),
+        Surface::Nurbs(n) => n,
+        _ => return None,
+    };
+    let at = |w: [f64; 4]| [w[0] / w[3], w[1] / w[3], w[2] / w[3]];
+    let (nu, nv) = (n.ku.n(), n.kv.n());
+    // Along the second parameter, or the first.
+    for swap in [false, true] {
+        let (k, m, kn) = if swap { (nv, nu, &n.kv) } else { (nu, nv, &n.ku) };
+        let q = |i: usize, j: usize| n.pw[if swap { j * nv + i } else { i * nv + j }];
+        let along = |i: usize, j: usize| sub(at(q(i, j)), at(q(i, 0)));
+        let far = along(0, m - 1);
+        let l = len(far);
+        if !(l > 0.0) {
+            continue;
         }
-        _ => None,
+        let same = (0..k).all(|i| (0..m).all(|j| {
+            let w = q(i, j);
+            dist(along(i, j), along(0, j)) <= 1e-12 * (l + len(at(w))) && (w[3] - q(i, 0)[3]).abs() <= 1e-14 && len(cross(along(0, j), far)) <= 1e-12 * l * (l + len(at(w)))
+        }));
+        if same {
+            let poles: Vec<P3> = (0..k).map(|i| at(q(i, 0))).collect();
+            let ws: Vec<f64> = (0..k).map(|i| q(i, 0)[3]).collect();
+            let (ks, ms) = kn.distinct();
+            return Some((Curve::Nurbs(Box::new(Nurbs::new(kn.deg, &poles, n.rational.then_some(&ws[..]), &ks, &ms))), mul(far, 1.0 / l)));
+        }
     }
+    None
+}
+
+/// Two profiles extruded in one direction: rulings through the points in which they cross or touch, seen along it.
+fn walls_meet(sa: &Surface, sb: &Surface, ba: (P3, P3), bb: (P3, P3), eps: f64) -> Result<Option<Vec<Curve>>, String> {
+    if crate::budget::env_on!("BZK_NO_WALLS_MEET") {
+        return Ok(None);
+    }
+    let (Some((ca, d)), Some((cb, e))) = (extruded(sa), extruded(sb)) else { return Ok(None) };
+    if len(cross(d, e)) * dist(ba.0, ba.1).max(dist(bb.0, bb.1)) > 0.01 * eps {
+        return Ok(None);
+    }
+    let m = Motion { pt: &|p| madd(p, d, -dot(p, d)), dir: &|v| v };
+    let mut cs = Vec::new();
+    for c in [&ca, &cb] {
+        let r = match c {
+            Curve::Nurbs(_) => c.domain(),
+            // Seen askew, a circle is none.
+            Curve::Circle { ax, .. } | Curve::Ellipse { ax, .. } if len(cross(ax.z, d)) < 1e-12 => (0.0, TAU),
+            _ => return Ok(None),
+        };
+        cs.push((c.moved(&m), r));
+    }
+    let [(fa, ta), (fb, tb)] = &cs[..] else { unreachable!() };
+    // On each other for a stretch: not rulings.
+    let on: Vec<bool> = (0..=64).map(|i| crate::gbool::overlay::near_curve(fb, tb.0, tb.1, fa.at(ta.0 + (ta.1 - ta.0) * i as f64 / 64.0)).0 <= eps).collect();
+    if on.windows(2).any(|w| w[0] && w[1]) {
+        return Ok(None);
+    }
+    let ps = crate::gbool::overlay::curves_meet(fa, *ta, fb, *tb, eps)?;
+    Ok(Some(ps.into_iter().map(|(t, _)| Curve::Line { p: ca.at(t), d }).collect()))
 }
 
 /// A plane or cylinder along the direction in which a profile is extruded: rulings, through the points in which the
@@ -7249,7 +7289,23 @@ fn along_rulings(p: &Surface, s: &Surface, ba: (P3, P3), bb: (P3, P3), eps: f64)
             _ => out.push(t),
         }
     }
+    // The two ends of a closed profile are one place.
+    if out.len() > 1 && dist(c.at(out[0]), c.at(out[out.len() - 1])) <= eps {
+        out.pop();
+    }
     Ok(Some(out.into_iter().map(|t| Curve::Line { p: c.at(t), d }).collect()))
+}
+
+/// A plane across an extruded spline: the spline moved along its direction into the plane.
+fn across_wall(p: &Surface, s: &Surface) -> Option<Curve> {
+    let Surface::Plane(pl) = p else { return None };
+    let (c, d) = extruded(s)?;
+    let k = dot(pl.z, d);
+    if !matches!(c, Curve::Nurbs(_)) || k.abs() < 0.02 || crate::budget::env_on!("BZK_NO_ACROSS_WALL") {
+        return None;
+    }
+    let onto = |q: P3| madd(q, d, -dot(sub(q, pl.o), pl.z) / k);
+    Some(c.moved(&Motion { pt: &onto, dir: &|v| v }))
 }
 
 /// A plane across an extruded circle or ellipse: the profile moved along its direction into the plane.
@@ -7328,9 +7384,15 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
     if let Some(c) = shallow_cylinders(sa, sb, eps) {
         return Ok(Meet::Curves(c));
     }
+    if let Some(c) = walls_meet(sa, sb, ba, bb, eps)? {
+        return Ok(Meet::Curves(c));
+    }
     for (p, s) in [(sa, sb), (sb, sa)] {
         if let Some(c) = along_rulings(p, s, ba, bb, eps)? {
             return Ok(Meet::Curves(c));
+        }
+        if let (Some(c), true) = (across_wall(p, s), matches!(s, Extrusion(c, _) if matches!(**c, Curve::Nurbs(_))) || matches!(s, Nurbs(_))) {
+            return Ok(Meet::Curves(vec![c]));
         }
         if let Some(c) = across_rulings(p, s) {
             return Ok(Meet::Curves(vec![c]));
@@ -7675,6 +7737,21 @@ fn at_equator(p: &Ax, dp: &FDom, (a, rr, r): (&Ax, f64, f64), dt: &FDom, eps: f6
     let after = mid - half >= -slack && mid + half <= std::f64::consts::PI + slack;
     let before = mid + half <= slack && mid - half >= -std::f64::consts::PI - slack;
     (after && flat.1 <= eps) || (before && flat.0 >= -eps)
+}
+
+/// The circles in which a torus and another surface of revolution about its axis cross, where they lie on both as
+/// exactly as anything does. None where the two touch.
+fn rings(sa: &Surface, sb: &Surface, tau: f64) -> Option<Vec<Curve>> {
+    if crate::budget::env_on!("BZK_NO_RINGS") {
+        return None;
+    }
+    let cs = coaxial_torus(sa, sb, 1e2 * tau).ok()??;
+    let on = |c: &Curve| (0..4).all(|k| [sa, sb].iter().all(|s| {
+        let p = c.at(TAU * k as f64 / 4.0);
+        let q = s.invert(p, None);
+        dist(s.at(q[0], q[1]), p) <= 10.0 * tau
+    }));
+    (cs.len() != 1 && cs.iter().all(on)).then_some(cs)
 }
 
 /// The circles in which a torus meets a surface of revolution about its axis: where the outlines of
