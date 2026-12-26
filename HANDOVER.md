@@ -34,11 +34,9 @@ top of `STATE.md`. Older history: `results.md`. Everything needed is in the repo
 - Full check of 1390333: 454 unit tests; 7293 cases, one lost (dev4/00001500 fillet, mended since), two won.
 
 ## Next, in this order
-1. **About 30 models whose import has another volume than OCCT's import** (2326, 2710, 3475, 4058, 1244, 3935, 1895, 2843,
-   3619, 2934, 3785 ...). They make up 100 of the 135 wrong results on the development sets, as splits, display meshes
-   and STEP round trips of the same model all count. Our volume is the same in all three. List: `scripts/lag.cjs`. Find
-   out per model which volume is right (edges off their faces? a face read differently?), then mend the import, or
-   note in `results.md` why OCCT's is wrong.
+1. (Done, see the end of `results.md`.) Results counted wrong: 124 of 140 are on 31 models whose files have edges up to
+   4e-3 off their faces; the others were looked at one by one, none could be pinned on the kernel. Six of the 17 refusals
+   of what OCCT solves are blends along rims that are not quite smooth: they need a real mitre at such a joint.
 2. Hollowed letters (`gshell_halves::unfolded`, `gshell_hollow::upright`, `level`): cut right through 71 of 78, all with
    the right volume. Open: sans J R s &, serif & j t. J: where the moved wall is within `near` of its neighbour over a
    stretch, `zeros` finds only one of two crossings. Engraved or raised letters: 39 of 78 (pipes round tight curves).
