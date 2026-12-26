@@ -6973,7 +6973,14 @@ Development sets, 7293 cases, 135 counted wrong. **122 of them are on 31 models 
 off their faces** (splits, meshes, round trips and booleans of the same model all count). For these the reference, OCCT's
 import, is not one number: integrated over its faces and along its edges the same body gives volumes 1e-7 to 3e-3 apart,
 and 5 to 33 of its edge uses lie beyond their tolerance. Our import lays the edges on the faces (no use beyond its tolerance
-in the five looked at) and both ways agree to 1e-8 or better on 24 of the 31. Exceptions: 1190 and 2934, where the two ways are 8e-4 and
+in the five looked at) and both ways agree to 1e-8 or better on 21 of the 31. Exceptions: 1190 and 2934, where the two ways are 8e-4 and
 2e-4 apart for both kernels (not looked into). Nothing in the check was changed; the cases still count as wrong.
 Left are 13 cases: abc 2, 163, 785, 2920, ftc_10, dev2 2834, 3052, 3955, dev3 152, 682, dev4 1269, 1589, 3226; with OCCT right
 in three (3052, 3226, ftc_10).
+
+The 13 left, one by one: none can be pinned on the kernel. 3052 and 2920: the shells are the same as OCCT's, number for number;
+BRepCheck's classifier says a void lies outside though all its sampled points lie inside (OCCT's own 2920 fails on it too).
+163 chamfer-in, 1269 pocket: OCCT's volume (3e-10 and 2e-12 apart); 163 leaves the range since the whole chain is chamfered.
+3226, 3955, ftc_10: valid, volumes 1e-8, 7e-8 and 1.5e-6 from OCCT's; the check mesh folds on slivers. 2, 785, 152, 682: slivers as well,
+noted before (785: OCCT leaves 1.4 of the 298.6 volume). 2834: edges off their faces. 1589: the case's own pick is
+ambiguous, no kernel is asked. They stay counted as wrong.
