@@ -14,15 +14,13 @@
  */
 import { Refused } from './occt-support.js';
 import {
-  compose,
   cross,
   IDENTITY,
   length,
   type Matrix,
+  motionOf,
   NONE,
-  slide,
   tiltOf,
-  turnAbout,
   twistOf,
   unit,
 } from './tweak-geometry.js';
@@ -33,15 +31,6 @@ import type { loadOcct } from './wasm.js';
 type RawKernel = Awaited<ReturnType<typeof loadOcct>>;
 type Handle = ReturnType<RawKernel['makeBox']>;
 type Evolution = ReturnType<RawKernel['cutWithHistory']>;
-
-function motionOf(motion: PartMotion): Matrix {
-  const { turn } = motion;
-  const turned =
-    turn && Math.abs(turn.angle) > NONE && length(turn.axis) > NONE
-      ? turnAbout(turn.origin, turn.axis, turn.angle)
-      : IDENTITY;
-  return compose(slide(motion.by), turned);
-}
 
 /** What a face is made of, for telling which picked parts lie on it and how far it reaches. */
 interface FaceParts {

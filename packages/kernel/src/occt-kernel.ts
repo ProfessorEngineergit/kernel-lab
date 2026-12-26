@@ -928,8 +928,21 @@ export async function createOcctKernel(
     stream?: (piece: MeshPiece) => void;
   } = {},
 ): Promise<GeometryKernel> {
+  // Tests in Node choose the kernel by environment: KERNEL=bzk, with the module's path in BZK_GLUE.
+  const node = (globalThis as { process?: NodeProcess }).process;
+  if (node?.env?.KERNEL === 'bzk') {
+    const { createBzkKernel } = await import('./bzk/bzk-kernel.js');
+    const bytes = node.getBuiltinModule('node:fs').readFileSync(node.env.BZK_GLUE ?? '');
+    return createBzkKernel(bytes, options.store === undefined ? {} : { store: options.store });
+  }
   const occt = await loadOcct(options);
   return new OcctGeometryKernel(occt, options.store, options.alive, options.stream);
+}
+
+/** The little of Node's `process` used above; this package has no Node types. */
+interface NodeProcess {
+  env?: Record<string, string | undefined>;
+  getBuiltinModule(name: string): { readFileSync(path: string): Uint8Array<ArrayBuffer> };
 }
 
 export type { OcctLoadOptions } from './wasm.js';

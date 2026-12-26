@@ -165,6 +165,36 @@ Within the noise for the tools; turning is faster with the orientation cube draw
 Neither run reproduces the slowness reported on a weak Windows laptop: that is a real graphics chip,
 which nothing here has.
 
+## 7. The bzk kernel beside OCCT
+
+Another machine than above: a virtual one, Intel Xeon E5-2680 v4, 8 cores, Ubuntu 24.04. Raw data and commands:
+[`bench/results/2026-12-26-xeon-e5-2680v4-bzk/`](../bench/results/2026-12-26-xeon-e5-2680v4-bzk).
+
+`pnpm bench` with both kernels, WebAssembly in Node, one run each, medians of ten rebuilds:
+
+| What | OCCT | bzk | Factor |
+| --- | ---: | ---: | ---: |
+| Cold kernel load | 202 ms | 156 ms | 1.3x |
+| Rebuild, 2 features | 4.56 ms | 1.31 ms | 3.5x |
+| Rebuild, 8 features | 51.3 ms | 7.80 ms | 6.6x |
+| Rebuild, **22 features** ("medium") | **154.2 ms** | **14.9 ms** | **10.3x** |
+| Rebuild, 42 features | 430.3 ms | 32.9 ms | 13.1x |
+| Edit the last of 40 features | 80.4 ms | 10.8 ms | 7.4x |
+
+Single operations on public models (NIST, ABC), each result checked for a closed, valid solid with the right volume
+(`operations.md`, by operation):
+
+| | Cases | bzk faster (geometric mean) | bzk solves | OCCT solves | Wrong results of bzk |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native, all sets | 4427 | 22.1x | 97.2 % | 90.4 % | 38 |
+| WebAssembly, first development set | 1045 | 13.5x | 97.3 % | 79.1 % | 11 |
+| WebAssembly, unseen models | 885 | 14.8x | 96.7 % | 82.7 % | 9 |
+
+**Read with care.** These are about half of the cases: the models of the others could not be downloaded, and the half that is
+there was not drawn at random. The operations were timed with a kernel a few changes older than the one shipped here. bzk solves fewer
+cases than OCCT when splitting by a plane and when meshing for display; what it cannot do it refuses. OCCT's
+WebAssembly share is low because the driver used cannot move faces.
+
 ## What was not measured
 
 - **A real GPU on Linux or Windows.** The runners draw in software. Frame times on

@@ -41,7 +41,26 @@ function alive(budgetMs?: number): void {
   scope.postMessage(budgetMs === undefined ? { kind: 'alive' } : { kind: 'alive', budgetMs });
 }
 
+/** bzk, unless built with `VITE_KERNEL=occt`; a server at occt.localhost runs OCCT, to compare. */
+const BZK =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_KERNEL !== 'occt' &&
+  !globalThis.location.hostname.startsWith('occt.');
+
+async function loadBzkKernel(): Promise<GeometryKernel> {
+  const { createBzkKernel } = await import('../bzk/bzk-kernel.js');
+  const file = await fetch(new URL('../../../../vendor/bzk/bzk.wasm', import.meta.url));
+  if (!file.ok) throw new Error(`the kernel could not be loaded (${String(file.status)})`);
+  return createBzkKernel(await file.arrayBuffer(), { store: opfsShapeStore() });
+}
+
 function load(wasmUrl?: string): Promise<GeometryKernel> {
+  if (BZK) {
+    loading ??= loadBzkKernel().then((created) => {
+      kernel = created;
+      return created;
+    });
+    return loading;
+  }
   const store = opfsShapeStore();
   loading ??= createOcctKernel({
     ...(wasmUrl === undefined ? {} : { wasmUrl }),

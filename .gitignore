@@ -31,6 +31,7 @@ crates/*/target/
 # the exception: they ship as separate files (LGPL relinking, ADR 0003).
 *.wasm
 !vendor/occt-wasm/dist/occt-wasm.wasm
+!vendor/bzk/bzk.wasm
 !packages/*/vendor/**/*.wasm
 third_party/**/build/
 

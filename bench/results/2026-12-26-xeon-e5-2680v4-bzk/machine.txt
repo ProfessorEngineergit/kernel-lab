@@ -1,0 +1,10 @@
+Date       2026-12-26
+Machine    Intel Xeon E5-2680 v4 at 2.40 GHz, 8 cores, 15.5 GiB; a KVM virtual machine
+System     Ubuntu 24.04.4, Linux 7.0.0-56-generic
+Software   Node 26.15.1; OCCT as occt-wasm (Bezier's vendored build) in kernel-*.txt,
+           OCCT 7.6.3 native and occt-wasm 5.25.1 in operations.md
+Running    the desktop, nothing else
+Kernel     kernel-bzk.txt: vendor/bzk/bzk.wasm of this commit (kernel-lab fbd370d)
+           operations.md: kernel-lab 4e011ed, an earlier state of the same day
+Commands   KERNEL=occt pnpm bench
+           KERNEL=bzk BZK_GLUE=$PWD/vendor/bzk/bzk.wasm pnpm bench

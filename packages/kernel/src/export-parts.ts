@@ -57,6 +57,19 @@ export function partsByFace(
   };
 }
 
+/** The part a solid belongs to, by the hashes of its faces. */
+export function partForFaces(parts: readonly StepPart[]) {
+  const byFace = new Map<number, StepPart>();
+  for (const part of parts) for (const face of part.faces) byFace.set(face, part);
+  return (faces: readonly number[]): StepPart | null => {
+    for (const face of faces) {
+      const part = byFace.get(face);
+      if (part !== undefined) return part;
+    }
+    return null;
+  };
+}
+
 /** The parts as one XCAF document: each a product of its own, with its name and colour. */
 function namedStep(occt: RawKernel, parts: readonly RawHandle[], nameOf: PartName): string {
   const doc = occt.createXCAFDocument();
@@ -177,7 +190,7 @@ export function exportStlInParts(
 }
 
 /** One mesh as a binary STL: an 80-byte header, a 32-bit count, then 50 bytes a triangle. */
-export function stlOf(piece: Piece): Uint8Array {
+export function stlOf(piece: Pick<Piece, 'positions' | 'indices'>): Uint8Array {
   const triangles = piece.indices.length / 3;
   const out = new Uint8Array(84 + triangles * 50);
   const view = new DataView(out.buffer);

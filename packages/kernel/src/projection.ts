@@ -13,6 +13,24 @@ export interface DrawingProjection {
   vertices?: { point: [number, number]; world: Vec3; depth: number }[];
 }
 
+export function drawingBasis(direction: DrawingDirection) {
+  const r3 = Math.sqrt(3);
+  const r2 = Math.sqrt(2);
+  const v = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
+  const [toViewer, right] = {
+    front: [v(0, -1, 0), v(1, 0, 0)],
+    top: [v(0, 0, 1), v(1, 0, 0)],
+    right: [v(1, 0, 0), v(0, 1, 0)],
+    isometric: [v(1 / r3, -1 / r3, 1 / r3), v(1 / r2, 1 / r2, 0)],
+  }[direction] as [Vec3, Vec3];
+  const up = v(
+    toViewer.y * right.z - toViewer.z * right.y,
+    toViewer.z * right.x - toViewer.x * right.z,
+    toViewer.x * right.y - toViewer.y * right.x,
+  );
+  return { toViewer, right, up };
+}
+
 export function projectBrep(
   kernel: Awaited<ReturnType<typeof loadOcct>>,
   shape: ReturnType<Awaited<ReturnType<typeof loadOcct>>['makeBox']>,

@@ -18,6 +18,8 @@ async function roundedBox(page: Page) {
   await page.locator('.edge-gizmo__value--input').fill('2');
   await page.locator('.edge-gizmo__value--input').press('Enter');
   await expect(page.locator('html[data-busy]')).toHaveCount(0);
+  // The round is ready about 100 ms after Enter with bzk; an Escape that soon leaves the part picked.
+  await page.waitForTimeout(500);
   await page.keyboard.press('Escape');
   await railButton(page, 'Measure').click();
   const panel = page.getByRole('complementary', { name: 'Measurements' });

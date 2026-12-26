@@ -3,7 +3,7 @@
  * row-major 3×4 matrices, the form the kernel reads (`tweak-parts.ts`).
  */
 import { Refused } from './occt-support.js';
-import type { Vec3 } from './types.js';
+import type { PartMotion, Vec3 } from './types.js';
 
 /** Row-major 3×4: rotation, then translation. What the kernel reads per face. */
 export type Matrix = readonly number[];
@@ -124,12 +124,12 @@ export function tiltOf(
   return turnAbout(add(line.at, mul(across, reach)), cross(across, normal), angle);
 }
 
-function apply(m: Matrix, p: Vec3): Vec3 {
+export function apply(m: Matrix, p: Vec3, direction = false): Vec3 {
   const at = (i: number) => m[i] ?? 0;
   return {
-    x: at(0) * p.x + at(1) * p.y + at(2) * p.z + at(3),
-    y: at(4) * p.x + at(5) * p.y + at(6) * p.z + at(7),
-    z: at(8) * p.x + at(9) * p.y + at(10) * p.z + at(11),
+    x: at(0) * p.x + at(1) * p.y + at(2) * p.z + (direction ? 0 : at(3)),
+    y: at(4) * p.x + at(5) * p.y + at(6) * p.z + (direction ? 0 : at(7)),
+    z: at(8) * p.x + at(9) * p.y + at(10) * p.z + (direction ? 0 : at(11)),
   };
 }
 
@@ -175,4 +175,13 @@ export function twistOf(
   const [p0, p1] = ends(picked);
   const [q0, q1] = [apply(whole, p0), apply(whole, p1)];
   return [...IDENTITY, f0.x, f0.y, f0.z, f1.x, f1.y, f1.z, q0.x, q0.y, q0.z, q1.x, q1.y, q1.z];
+}
+
+export function motionOf(motion: PartMotion): Matrix {
+  const { turn } = motion;
+  const turned =
+    turn && Math.abs(turn.angle) > NONE && length(turn.axis) > NONE
+      ? turnAbout(turn.origin, turn.axis, turn.angle)
+      : IDENTITY;
+  return compose(slide(motion.by), turned);
 }

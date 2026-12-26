@@ -121,10 +121,11 @@ export class Bvh {
     hit.distance = Number.POSITIVE_INFINITY;
     if (this.#nodeCount === 0) return false;
 
-    // Reciprocals once so the slab test multiplies; Infinity for axis-aligned rays is handled.
-    const rx = 1 / dx;
-    const ry = 1 / dy;
-    const rz = 1 / dz;
+    // Reciprocals once so the slab test multiplies. Along an axis a huge number, not Infinity: a box
+    // side in the ray's own plane is at distance 0, and 0 * Infinity would lose the box.
+    const rx = dx === 0 ? 1e300 : 1 / dx;
+    const ry = dy === 0 ? 1e300 : 1 / dy;
+    const rz = dz === 0 ? 1e300 : 1 / dz;
 
     let depth = 0;
     stack[depth++] = 0;

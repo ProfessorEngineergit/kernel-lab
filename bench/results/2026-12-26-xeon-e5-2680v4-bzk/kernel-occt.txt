@@ -1,0 +1,59 @@
+
+> bezier@0.0.0 bench ~/tools/beta/bezier
+> pnpm --filter @bezier/bench bench
+
+
+> @bezier/bench@0.0.0 bench ~/tools/beta/bezier/bench
+> tsx src/run.ts
+
+
+Bezier benchmarks
+
+kernel cold load: 202 ms  (budget 3000 ms)
+
+measurement                          p50       p95       p99       max   runs
+-----------------------------------------------------------------------------
+rebuild · simple (2 features)       4.56      9.36      9.36      9.36     10
+rebuild · small (8 features)        51.3      72.9      72.9      72.9     10
+rebuild · medium (22 features)     154.2     167.8     167.8     167.8     10
+rebuild · large (42 features)      430.3     438.3     438.3     438.3     10
+
+all figures in milliseconds
+
+scaling — cost per feature as history grows
+
+ features   total p50   per feature
+------------------------------------
+        4        12.0          3.01
+       12        59.8          4.98
+       22       145.1          6.60
+       42       419.2          9.98
+       82      1410.9         17.21
+incremental rebuild — editing one feature of a warm history
+
+  history   cold p50   edit last   edit first   speedup
+--------------------------------------------------------
+       10      147.3        23.8        140.9      6.2x
+       20      419.4        41.8        418.0     10.0x
+       40     1443.7        80.4       1424.6     18.0x
+
+all figures in milliseconds
+
+
+breakdown — a single medium rebuild
+
+measurement                        p50       p95       p99       max   runs
+---------------------------------------------------------------------------
+  tessellate                      2.64      2.90      2.90      2.90     20
+  extract edges                   0.12      0.14      0.14      0.14     20
+  describe faces                  0.28      0.32      0.32      0.32     20
+
+all figures in milliseconds
+
+budgets (docs/performance.md)
+
+  within kernel cold load: 202 ms against a 3000 ms budget
+  OVER   rebuild · medium (22 features): p99 167.8 ms against a 100 ms budget
+
+Some budgets are not met — see above.
+

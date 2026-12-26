@@ -72,7 +72,8 @@ describe('revolve with a rise per turn', () => {
             axis: 'v',
             angleDegrees: 360,
             operation: 'new',
-            pitch: 30,
+            // More than the profile is tall: the turns stay clear of each other.
+            pitch: 70,
             turns: 2,
           },
         }),
