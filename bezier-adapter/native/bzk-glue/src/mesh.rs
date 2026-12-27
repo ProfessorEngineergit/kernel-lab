@@ -238,7 +238,7 @@ fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
 }
 
 /// A fixed sag drawn on something a hundred metres wide takes millions of triangles, and the time
-/// runs out before there is a picture. From twenty metres on, at the usual 0.2 mm, the sag grows with
+/// runs out before there is a picture. From twenty metres on, where it is 0.2 mm, the sag grows with
 /// the body; small holes in it stay round, as their angle decides there. Taken from the whole
 /// body, so that the faces, the outlines and a close-up of one part agree.
 fn coarse_enough(g: &GBrep) -> f64 {
@@ -252,7 +252,8 @@ fn coarse_enough(g: &GBrep) -> f64 {
             b[1][k] = b[1][k].max(p[k]);
         }
     }
-    if g.verts.is_empty() { 0. } else { 1e-5 * (0..3).map(|k| b[1][k] - b[0][k]).fold(0., f64::hypot) }
+    let size = (0..3).map(|k| (b[1][k] - b[0][k]).max(0.)).fold(0., f64::hypot);
+    if size > 2e4 { 1e-5 * size } else { 0. }
 }
 
 /// Keep face numbers in the parent mesh even for a single selected part.
