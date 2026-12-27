@@ -82,7 +82,7 @@ fn vases() {
 fn bottles() {
     is("top", BOTTLE, "1 1 0 0 40", 2205.75043);
     is("foot", BOTTLE, "1 1 0 0 0", 1979.55577);
-    is("both", BOTTLE, "1.5 2 0 0 0 0 0 40", 2823.65357);
+    is("both bottle", BOTTLE, "1.5 2 0 0 0 0 0 40", 2823.65357);
 }
 
 /// Next to a round the wall ends straight across.
@@ -131,7 +131,7 @@ fn rims() {
     };
     near("fillet", "fillet 0 0.4 1 -6 0 40\n", 9297.53152938, 4);
     near("chamfer", "chamfer 0 0.4 1 -6 0 40\n", 9296.88206414, 4);
-    near("both", "fillet 0 0.4 1 -6 0 40\nfillet 1 0.6 1 -8 0 0\nshell 2 0.3 1 0 0 40\n", 699.632604807, 9);
+    near("both rims", "fillet 0 0.4 1 -6 0 40\nfillet 1 0.6 1 -8 0 0\nshell 2 0.3 1 0 0 40\n", 699.632604807, 9);
     let got = steps("bottle", BOTTLE, "fillet 0 0.4 1 -4 0 40\nfillet 1 0.6 1 -10 0 0\nshell 2 0.3 1 0 0 40\n");
     assert!(got.as_ref().is_ok_and(|v| (v.0 - 699.251246609).abs() < 1e-6), "{got:?}");
 }
