@@ -547,9 +547,9 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
                 }
             }
             // Reached only when sampling the edges more densely did not help: their sampling is as before then.
-            Err(_) if dense && output != Output::Labeled && bad.is_some_and(|f| spikes[f] < 3) => {
+            Err(_) if dense && output != Output::Labeled && bad.is_some_and(|f| spikes[f] != SMOOTH) => {
                 let f = bad.unwrap();
-                spikes[f] += 1;
+                spikes[f] = if spikes[f] < 3 { spikes[f] + 1 } else { SMOOTH };
                 b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = 1);
             }
             r => return r,
@@ -561,12 +561,45 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
 /// turned, for its boundary not to cross itself; None if neither helps.
 fn remedy(b: &GBrep, f: usize, defl: f64, ang: f64, maxlen: f64) -> Option<(u32, u8)> {
     let face = crate::gbrep::part(b, &[f]);
-    [(4, 0), (16, 0), (64, 0), (1, 1), (1, 2), (1, 3)].into_iter().find(|&(m, s)| {
+    [(4, 0), (16, 0), (64, 0), (1, 1), (1, 2), (1, 3), (1, SMOOTH)].into_iter().find(|&(m, s)| {
         mesh_once(&face, defl, ang, Output::Display, maxlen, None, &vec![m; face.edges.len()], &[s], &mut None).is_ok()
     })
 }
 
-/// For debugging: which chords of a face's boundary cross.
+/// Instead of a number of spikes: the points crowded together are spread.
+const SMOOTH: u8 = 255;
+
+/// Spreads the points of a boundary that crowd within `reach` along the ways in and out of the place, in
+/// order: a parameter curve that overshoots a corner by a rounding error and comes back crosses the
+/// next edge there and itself. In the parameter plane only: the mesh keeps the points of the edges.
+fn spread(poly: &mut [(P2, u32)], scale: [f64; 2], reach: f64) {
+    let n = poly.len();
+    let apart = |a: P2, b: P2| ((a[0] - b[0]) * scale[0]).hypot((a[1] - b[1]) * scale[1]);
+    let near = |p: &[(P2, u32)], k: usize| p[k % n].0 != p[(k + 1) % n].0 && apart(p[k % n].0, p[(k + 1) % n].0) < reach;
+    let Some(first) = (0..n).find(|&k| !near(poly, k)) else { return };
+    let mut k = first + 1;
+    while k < first + n {
+        let mut end = k;
+        while end < first + n && near(poly, end) && apart(poly[k % n].0, poly[(end + 1) % n].0) < reach {
+            end += 1;
+        }
+        if end > k + 1 && end < first + n {
+            // The one in the middle stays, the others lie evenly on the way to the neighbour on their side.
+            let mid = (k + end) / 2;
+            let c = poly[mid % n].0;
+            for (from, side) in [(poly[(k - 1) % n].0, k..mid), (poly[(end + 1) % n].0, mid + 1..end + 1)] {
+                let l = apart(from, c);
+                let step = (reach / l).min(0.5) / side.len().max(1) as f64;
+                for i in side {
+                    let w = step * i.abs_diff(mid) as f64;
+                    poly[i % n].0 = [c[0] + w * (from[0] - c[0]), c[1] + w * (from[1] - c[1])];
+                }
+            }
+        }
+        k = end + 1;
+    }
+}
+
 /// Turns the first spike that lies inside out the right way round: where a boundary runs past a corner and
 /// back beside itself, its two sides may cross in the parameter plane by less than the edges are exact, and no
 /// triangulation has them both. The points of the spike are mirrored at its axis, in the parameter
@@ -614,6 +647,7 @@ fn unfold(surf: &Surface, polys: &mut [Vec<(P2, u32)>], tol: f64) -> bool {
     false
 }
 
+/// For debugging: which chords of a face's boundary cross.
 fn print_crossings(polys: &[Vec<(P2, u32)>], fi: usize) {
     let segs: Vec<(P2, P2)> = polys.iter().flat_map(|p| (0..p.len()).map(move |i| (p[i].0, p[(i + 1) % p.len()].0))).collect();
     let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -1111,9 +1145,17 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         if polys.is_empty() {
             continue;
         }
-        for _ in 0..spikes[fi] {
+        if spikes[fi] == SMOOTH {
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for (p, _) in polys.iter().flatten() {
+                (lo, hi) = ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]);
+            }
+            let (su, sv) = scales(surf, [lo[0], lo[1], hi[0], hi[1]]);
+            polys.iter_mut().for_each(|p| spread(p, [su, sv], 1e-2 * defl));
+        }
+        for _ in 0..if spikes[fi] == SMOOTH { 0 } else { spikes[fi] } {
             if !unfold(surf, &mut polys, defl) {
-                *bad = None;
+                *bad = Some(fi);
                 return Err("tessellate: boundary crosses itself in parameter space".into());
             }
         }

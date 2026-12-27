@@ -27,6 +27,12 @@ impl Extent {
     /// Whether p would make the box larger.
     fn beyond(&self, p: P3) -> bool { (0..3).any(|k| p[k] < self.lo[k] || p[k] > self.hi[k]) }
 
+    /// Whether a curve or surface with these poles lies in the box already: it never leaves their hull while no weight is
+    /// negative.
+    fn holds(&self, pw: &[[f64; 4]]) -> bool {
+        pw.iter().all(|p| p[3] > 0.0 && !self.beyond([p[0] / p[3], p[1] / p[3], p[2] / p[3]]))
+    }
+
     pub fn edge(&mut self, g: &GBrep, e: usize) {
         let ed = &g.edges[e];
         self.put(g.verts[ed.v0].p);
@@ -55,6 +61,9 @@ impl Extent {
         }
         // Where a coordinate stops growing, between samples in every span.
         let Curve::Nurbs(n) = c else { return };
+        if self.holds(&n.pw) {
+            return;
+        }
         let mut ks: Vec<f64> = n.kn.distinct().0.into_iter().filter(|&k| k > a && k < b).collect();
         ks.insert(0, a);
         ks.push(b);
@@ -88,6 +97,9 @@ impl Extent {
     /// The extreme points inside a face. Flat and straight-lined faces have none.
     fn inside(&mut self, g: &GBrep, f: usize) {
         let s = &g.faces[f].surf;
+        if matches!(s, Surface::Nurbs(n) if self.holds(&n.pw)) {
+            return;
+        }
         let mut at: Vec<P3> = Vec::new();
         match s {
             Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Extrusion(..) => return,
@@ -193,6 +205,8 @@ fn climb(s: &Surface, mut q: P2, step: P2, k: usize, sg: f64, lo: P2, hi: P2) ->
 /// The box round the whole solid.
 pub fn bounds(g: &GBrep) -> Extent {
     let mut b = Extent::empty();
+    // The corners first: most of what follows then lies inside already and costs nothing.
+    g.edges.iter().for_each(|e| [e.v0, e.v1].into_iter().for_each(|v| b.put(g.verts[v].p)));
     (0..g.edges.len()).for_each(|e| b.edge(g, e));
     (0..g.faces.len()).for_each(|f| b.inside(g, f));
     b

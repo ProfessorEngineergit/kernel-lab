@@ -763,10 +763,11 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             }
             Ok(Shape::G(g))
         }
-        "tessellate" => match s(t.int()?)? {
+        "tessellate" | "display" => match s(t.int()?)? {
             Shape::G(g) => {
                 let (lin, ang) = (t.num()?, t.num()?);
-                let m = bzk::tess::tessellate_dense(g, lin, ang).map_err(Fail::Error)?;
+                let make = if op == "display" { bzk::tess::tessellate_display } else { bzk::tess::tessellate_dense };
+                let m = make(g, lin, ang).map_err(Fail::Error)?;
                 MESH.with(|x| *x.borrow_mut() = Some(m));
                 Ok(Shape::G(g.clone()))
             }
