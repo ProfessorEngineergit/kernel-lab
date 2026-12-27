@@ -1,5 +1,7 @@
 # Go on here (2026-12-26)
 
+**For the work inside Bezier on a Windows machine start in [`finish/`](../finish/README.md).** This folder stays the reference for the kernel.
+
 For whoever takes over the kernel in a new session or under another account. Read in this order, about 20 minutes:
 
 1. `CLAUDE.md`: the rules of this repository.
