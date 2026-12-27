@@ -18,12 +18,20 @@ pub fn triangles(g: &GBrep, lin: f64, ang: f64) -> Result<Display, String> {
     display_buffers(g, m)
 }
 
+/// What can be drawn: a face that no triangulation is found for is left out, so that it does not
+/// hide the others.
 fn render(g: &GBrep, lin: f64, ang: f64) -> Result<Display, String> {
-    display_buffers(g, bzk::tess::tessellate_display(g, lin, ang)?)
+    let (m, left) = bzk::tess::tessellate_drawable(g, lin, ang)?;
+    if !left.is_empty() {
+        eprintln!("mesh: faces not drawn: {left:?}");
+    }
+    if left.len() == g.faces.len() && !left.is_empty() {
+        return Err("tessellate: no face can be drawn".into());
+    }
+    display_buffers(g, m)
 }
 
-/// One part of an assembly. Where its mesh fails, its faces one by one, without those that
-/// cannot be drawn, so that one face does not hide all the other parts.
+/// One part of an assembly. Where its mesh fails as a whole, its faces one by one.
 fn render_part(g: &GBrep, lin: f64, ang: f64) -> Display {
     if let Ok(d) = render(g, lin, ang) {
         return d;
@@ -229,6 +237,24 @@ fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
     true
 }
 
+/// A fixed sag drawn on something a hundred metres wide takes millions of triangles, and the time
+/// runs out before there is a picture. From twenty metres on, at the usual 0.2 mm, the sag grows with
+/// the body; small holes in it stay round, as their angle decides there. Taken from the whole
+/// body, so that the faces, the outlines and a close-up of one part agree.
+fn coarse_enough(g: &GBrep) -> f64 {
+    let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    // Corners and the middle of each edge (a ring has one corner) are near enough, and this runs
+    // for every close-up of one part.
+    let middles = g.edges.iter().filter_map(|e| e.curve.as_ref().map(|c| c.at((e.t0 + e.t1) / 2.)));
+    for p in g.verts.iter().map(|v| v.p).chain(middles) {
+        for k in 0..3 {
+            b[0][k] = b[0][k].min(p[k]);
+            b[1][k] = b[1][k].max(p[k]);
+        }
+    }
+    if g.verts.is_empty() { 0. } else { 1e-5 * (0..3).map(|k| b[1][k] - b[0][k]).fold(0., f64::hypot) }
+}
+
 /// Keep face numbers in the parent mesh even for a single selected part.
 pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<(), String> {
     let g = super::body(i.num()?)?;
@@ -236,6 +262,7 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
     if !lin.is_finite() || lin <= 0. || !ang.is_finite() || ang <= 0. {
         return Err("invalid display deflection".into());
     }
+    let lin = lin.max(coarse_enough(&g));
     let groups = if g.solids.len() <= 1 {
         vec![(0..g.faces.len()).collect()]
     } else {
