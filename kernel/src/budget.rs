@@ -39,6 +39,12 @@ pub fn guard() -> Guard {
     Guard { owner }
 }
 
+/// Forgets a deadline whose operation never came to its end: where a panic stops the program without unwinding,
+/// as in the browser, nobody else does, and everything after it would be out of time.
+pub fn clear() {
+    DEADLINE.with(|d| d.set(None));
+}
+
 /// A nearer deadline while it lives, for a way that need not take all the time there is.
 pub struct Part(Option<Instant>);
 

@@ -150,8 +150,23 @@ impl Src<'_> {
     }
 }
 
+/// A body with the hashes of its faces behind it.
+pub fn read_tagged(bytes: &[u8]) -> R<GBrep> {
+    let s = &mut Src(bytes);
+    let mut g = body(s)?;
+    for f in &mut g.faces {
+        f.tag = s.n()? as u32;
+    }
+    if s.0.is_empty() { Ok(g) } else { Err("a broken packet".into()) }
+}
+
 pub fn read(bytes: &[u8]) -> R<GBrep> {
     let s = &mut Src(bytes);
+    let g = body(s)?;
+    if s.0.is_empty() { Ok(g) } else { Err("a broken packet".into()) }
+}
+
+fn body(s: &mut Src) -> R<GBrep> {
     let g = GBrep {
         verts: s.list(|s| Ok(GVert { p: s.p()?, tol: s.x()? }))?,
         edges: s.list(|s| {
@@ -163,8 +178,7 @@ pub fn read(bytes: &[u8]) -> R<GBrep> {
         solids: s.list(|s| s.list(Src::n))?,
     };
     let (v, e, f, sh) = (g.verts.len(), g.edges.len(), g.faces.len(), g.shells.len());
-    let sound = s.0.is_empty()
-        && g.edges.iter().all(|x| x.v0 < v && x.v1 < v && x.pcs.iter().all(|p| p.0 < f))
+    let sound = g.edges.iter().all(|x| x.v0 < v && x.v1 < v && x.pcs.iter().all(|p| p.0 < f))
         && g.faces.iter().flat_map(|x| x.wires.iter().flatten()).all(|u| u.0 < e)
         && g.shells.iter().flatten().all(|&x| x < f)
         && g.solids.iter().flatten().all(|&x| x < sh);

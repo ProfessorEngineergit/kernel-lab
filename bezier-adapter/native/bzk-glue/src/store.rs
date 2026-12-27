@@ -31,10 +31,82 @@ pub struct Store {
     described: HashMap<u32, usize>,
     /// Bodies let go of since the last description.
     gone: Vec<Rc<GBrep>>,
+    /// The bodies on their way to another instance (`hand_over`) or from one.
+    moving: Vec<Rc<GBrep>>,
 }
 
-
 impl Store {
+    /// Everything held but the bodies themselves, as numbers. The bodies follow one by one
+    /// (`moving`), each once, however many shapes are parts of it.
+    pub fn hand_over(&mut self) -> Vec<u32> {
+        let mut at: HashMap<*const GBrep, u32> = HashMap::new();
+        let mut bodies = Vec::new();
+        let mut place = |g: &Rc<GBrep>| {
+            *at.entry(Rc::as_ptr(g)).or_insert_with(|| {
+                bodies.push(g.clone());
+                bodies.len() as u32
+            })
+        };
+        let mut out = vec![self.tags, self.kept.as_ref().map_or(0, &mut place), self.items.len() as u32];
+        for item in &self.items {
+            out.extend(match item {
+                None => [0; 3],
+                Some(Item::Body(g)) => [1, place(g), 0],
+                Some(Item::Face(g, k)) => [2, place(g), *k as u32],
+                Some(Item::Edge(g, k)) => [3, place(g), *k as u32],
+                Some(Item::Vertex(g, k)) => [4, place(g), *k as u32],
+            });
+        }
+        out.push(self.described.len() as u32);
+        self.described.iter().for_each(|(&tag, &item)| out.extend([tag, item as u32]));
+        out.push(self.gone.len() as u32);
+        out.extend(self.gone.iter().map(&mut place));
+        self.moving = bodies;
+        out
+    }
+
+    /// How many bodies are on their way.
+    pub fn moving(&self) -> usize { self.moving.len() }
+
+    pub fn body_on_the_move(&self, k: usize) -> R<Rc<GBrep>> {
+        self.moving.get(k).cloned().ok_or_else(|| "no such body".into())
+    }
+
+    pub fn arrive(&mut self, g: GBrep) {
+        self.moving.push(Rc::new(g));
+    }
+
+    /// Takes the place of the store `hand_over` described, once all of its bodies have arrived.
+    pub fn take_over(&mut self, head: &[u32]) -> R<()> {
+        let bodies = std::mem::take(&mut self.moving);
+        let mut head = head.iter().copied();
+        let mut next = || head.next().map(|x| x as usize).ok_or("a cut-off store");
+        let body = |k: usize| bodies.get(k.wrapping_sub(1)).cloned().ok_or("a missing body");
+        let mut new = Store { tags: next()? as u32, ..Store::default() };
+        new.kept = match next()? {
+            0 => None,
+            k => Some(body(k)?),
+        };
+        for _ in 0..next()? {
+            let (kind, g, k) = (next()?, next()?, next()?);
+            new.items.push(match kind {
+                0 => None,
+                1 => Some(Item::Body(body(g)?)),
+                2 => Some(Item::Face(body(g)?, k)),
+                3 => Some(Item::Edge(body(g)?, k)),
+                _ => Some(Item::Vertex(body(g)?, k)),
+            });
+        }
+        for _ in 0..next()? {
+            new.described.insert(next()? as u32, next()?);
+        }
+        for _ in 0..next()? {
+            new.gone.push(body(next()?)?);
+        }
+        *self = new;
+        Ok(())
+    }
+
     /// Of a body let go of, keeps only the described faces that are not in a newer one.
     fn shrink(&mut self, old: &Rc<GBrep>) {
         let held = |x: &Option<Item>, f: usize| matches!(x, Some(Item::Face(g, k)) if Rc::ptr_eq(g, old) && *k == f);

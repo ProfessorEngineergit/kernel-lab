@@ -364,6 +364,18 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             file(packet::write(&solids(&g, &(from..to).collect::<Vec<_>>())), out);
         }
         62 => file(packet::write(&*body(i.num()?)?), out),
+        71 => {
+            let (head, bodies) = with(|s| (s.hand_over(), s.moving()));
+            file(head.iter().flat_map(|x| x.to_le_bytes()).collect(), out);
+            out.push(bodies as f64);
+        }
+        72 => {
+            let k = i.count()?;
+            let g = with(|s| s.body_on_the_move(k))?;
+            let mut bytes = packet::write(&g);
+            g.faces.iter().for_each(|f| bytes.extend(f.tag.to_le_bytes()));
+            file(bytes, out);
+        }
         _ => return Err("unknown call".into()),
     }
     Ok(())
@@ -424,6 +436,7 @@ pub extern "C" fn bz_alloc(n: usize) -> *mut f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bz_call(op: u32, ptr: *mut f64, n: usize) -> *const f64 {
     let input = unsafe { Vec::from_raw_parts(ptr, n, n) };
+    bzk::budget::clear();
     let mut out = vec![0.0, 0.0];
     let result = run(op, &mut In { v: &input, i: 0 }, &mut out);
     finish(result, out)
@@ -447,15 +460,27 @@ pub extern "C" fn bz_alloc_bytes(n: usize) -> *mut u8 {
 pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 {
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, n)) };
     let mut out = vec![0.0, 0.0];
+    bzk::budget::clear();
+    if matches!(op, 73 | 74) {
+        let numbers = |b: &[u8]| b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+        let result = if op == 73 {
+            packet::read_tagged(&bytes).map(|g| with(|s| s.arrive(g)))
+        } else {
+            with(|s| s.take_over(&numbers(&bytes)))
+        };
+        return finish(result, out);
+    }
     if matches!(op, 53 | 56 | 63) {
         let result = bzk::stepin::import_with_sources(&bytes).or_else(|e| loose(&bytes, e).map(|g| (g, vec![]))).map(|(mut g, sources)| {
             if op != 56 {
                 name_all(&mut g);
-                let g = Rc::new(g.clone());
+            }
+            let g = Rc::new(g);
+            if op != 56 {
                 if op == 53 {
                     with(|s| s.kept = Some(g.clone()));
                 }
-                out.push(put(Item::Body(g)));
+                out.push(put(Item::Body(g.clone())));
             }
             for (id, shells) in sources.iter().zip(&g.solids) {
                 let faces: usize = shells.iter().map(|&s| g.shells[s].len()).sum();
