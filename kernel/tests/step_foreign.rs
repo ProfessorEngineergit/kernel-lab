@@ -83,6 +83,7 @@ fn a_void_is_hollow_whichever_way_it_faces() {
     is(&hollow(false, ".F."), 26.);
     is(&hollow(true, ".T."), 26.);
     is(&hollow(false, ".T."), 26.);
+    is(&hollow(true, ".F."), 26.);
 }
 
 /// The line of the record with this id.

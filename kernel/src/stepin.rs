@@ -12,6 +12,7 @@ mod units;
 mod closed;
 mod extend;
 mod heal;
+mod known;
 pub(crate) use heal::{common_curve, settle};
 mod igesgeom;
 mod igesin;
@@ -30,6 +31,7 @@ use crate::gbrep::*;
 use crate::geom::*;
 use crate::step::{self, Ent, File, Val};
 use std::f64::consts::{PI, TAU};
+use std::rc::Rc;
 
 type R<T> = Result<T, String>;
 
@@ -43,6 +45,8 @@ struct Imp<'a> {
     edges: FxMap<u32, (usize, bool)>,
     /// Base parameter curves per (edge, face) and their deviation.
     pcs: FxMap<(usize, usize), (PCurve, f64)>,
+    /// What earlier readings of the same solid have worked out.
+    known: Rc<known::Known>,
     /// Known parameters of vertices on faces: hints that spare a global search.
     vuv: FxMap<(usize, usize), P2>,
     /// Largest distance allowed between an edge and its parameter curve.
@@ -94,7 +98,7 @@ impl<'a> Imp<'a> {
         Self {
             f, len, ang, tol, healed: false, own: false, gaps: false, joined: false, wide: false, seam: None, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
-            pcs: FxMap::default(), vuv: FxMap::default(),
+            pcs: FxMap::default(), vuv: FxMap::default(), known: Rc::default(),
             near: Vec::new(), one_knot: false, sides: FxMap::default(), corners: FxMap::default(),
         }
     }
@@ -737,6 +741,45 @@ fn add_linear(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2) -> PCurve {
     }
 }
 
+/// The same correction, faded out smoothly over about `part` of the curve from each end (one piece of a
+/// spline at least) instead of carried along all of it. None for a trigonometric curve.
+fn add_faded(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2, part: f64) -> Option<PCurve> {
+    let span = t1 - t0;
+    let (knots, poles) = match pc {
+        PCurve::Spline { knots, poles } => (knots.clone(), poles.clone()),
+        PCurve::Line { .. } => {
+            let w = part.max(0.01) * span;
+            let knots = vec![t0, t0 + w, t1 - w, t1];
+            let on = |i: usize| pc.at(knots[i / 3] + if i < 9 { (knots[i / 3 + 1] - knots[i / 3]) * (i % 3) as f64 / 3.0 } else { 0.0 });
+            let poles = (0..10).map(on).collect();
+            (knots, poles)
+        }
+        PCurve::Trig { .. } => return None,
+    };
+    let (a, b) = (*knots.get(1)?, *knots.get(knots.len().checked_sub(2)?)?);
+    let to = *knots.iter().find(|&&k| k >= (t0 + part * span).max(a))?;
+    let from = *knots.iter().rev().find(|&&k| k <= (t1 - part * span).min(b))?;
+    // How much of an end's correction there is at t, and how that changes.
+    let fade = |t: f64, end: f64, off: f64| {
+        let w = off - end;
+        let x = (t - end) / w;
+        if x < 1.0 { (1.0 - x * x * (3.0 - 2.0 * x), 6.0 * x * (x - 1.0) / w) } else { (0.0, 0.0) }
+    };
+    let mut poles = poles;
+    let last = poles.len() - 1;
+    for (i, q) in poles.iter_mut().enumerate() {
+        let (k, j) = if i == last { (knots.len() - 2, 3) } else { (i / 3, i % 3) };
+        let third = (knots[k + 1] - knots[k]) / 3.0;
+        let (t, by) = [(knots[k], 0.0), (knots[k], third), (knots[k + 1], -third), (knots[k + 1], 0.0)][j];
+        for (d, end, off) in [(d0, t0, to), (d1, t1, from)] {
+            let (f, slope) = fade(t, end, off);
+            let c = f + slope * by;
+            *q = [q[0] + c * d[0], q[1] + c * d[1]];
+        }
+    }
+    Some(PCurve::Spline { knots, poles })
+}
+
 /// An edge past the end of a closed spline (a cut may leave one there): the spline starts anew
 /// where the edge does, or a turn later. The edge's parameters stay.
 fn at_home(ed: &mut GEdge) {
@@ -898,22 +941,26 @@ impl<'a> Imp<'a> {
             let s = &self.b.faces[f].surf;
             let hint = self.vuv.get(&(f, ed.v0)).copied();
             let tq = std::time::Instant::now();
-            let mut r = match &ed.curve {
-                Some(c) => rim::fit(c, ed.t0, ed.t1, s, self.tol, hint),
-                None => unreachable!(),
-            };
-            if let (true, false, true, Some(c)) = (self.healed || self.joined || self.gaps, r.1.is_finite(), rim::loose_on(), &ed.curve) {
-                // An edge that sways about the end of its surface by the file's error has a projection
-                // full of corners: followed as closely as that allows, which its tolerance then says.
-                r = rim::loosely(c, ed.t0, ed.t1, s, self.tol, hint).unwrap_or(r);
-            }
-            if let (true, true, Some(c)) = (self.healed || self.joined, r.1.is_finite(), &ed.curve) {
-                r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
-            }
-            if let (true, Some(c)) = (r.1 > 1e-10 && r.1.is_finite() && rim::dense_on(), &ed.curve) {
-                // Off its surface: by how much, a few samples do not tell.
-                r.1 = r.1.max(rim::densely(c, ed.t0, ed.t1, s, &r.0));
-            }
+            let Some(c) = &ed.curve else { unreachable!() };
+            let (again, knots) = (self.healed || self.joined || self.gaps, self.healed || self.joined);
+            let h = hint.unwrap_or([f64::NAN; 2]);
+            let key = known::Key::new(u64::from(again) << 1 | u64::from(knots)).curve(c).surface(s).nums(&[ed.t0, ed.t1, self.tol, h[0], h[1]]);
+            let r = self.known.get(key, || {
+                let mut r = rim::fit(c, ed.t0, ed.t1, s, self.tol, hint);
+                if again && !r.1.is_finite() && rim::loose_on() {
+                    // An edge that sways about the end of its surface by the file's error has a projection
+                    // full of corners: followed as closely as that allows, which its tolerance then says.
+                    r = rim::loosely(c, ed.t0, ed.t1, s, self.tol, hint).unwrap_or(r);
+                }
+                if knots && r.1.is_finite() {
+                    r.1 = r.1.max(heal::between_knots(c, ed.t0, ed.t1, s, &r.0));
+                }
+                if r.1 > 1e-10 && r.1.is_finite() && rim::dense_on() {
+                    // Off its surface: by how much, a few samples do not tell.
+                    r.1 = r.1.max(rim::densely(c, ed.t0, ed.t1, s, &r.0));
+                }
+                r
+            });
             let us = tq.elapsed().as_secs_f64() * 1e6;
             if !r.1.is_finite() && std::env::var_os("BZK_DEBUG_PC").is_some() {
                 if let Some(c) = &ed.curve {
@@ -1103,7 +1150,7 @@ impl<'a> Imp<'a> {
             let (t0, t1) = (self.b.edges[e].t0, self.b.edges[e].t1);
             let (c0, c1) = if fw { (corr[i][0], corr[i][1]) } else { (corr[i][1], corr[i][0]) };
             let (pc, dev) = self.base_pc(e, f).clone();
-            let npc = add_linear(&pc, t0, t1, c0, c1);
+            let mut npc = add_linear(&pc, t0, t1, c0, c1);
             let mut dev = dev + moved[i];
             if self.joined {
                 // Where the surface runs unevenly a shift at the end is a large one elsewhere.
@@ -1114,7 +1161,18 @@ impl<'a> Imp<'a> {
                     let q = npc.at(t);
                     dist(c.at(t), surf.at(q[0], q[1]))
                 }).fold(0.0, f64::max);
-                if !self.gaps && !(dev <= 4.0 * moved[i] + own.max(self.b.edges[e].tol)) {
+                let most = 4.0 * moved[i] + own.max(self.b.edges[e].tol);
+                if !(dev <= most) && !crate::budget::env_on!("BZK_NO_FADED") {
+                    // Then only near the ends.
+                    for part in [0.25, 0.05, 0.0] {
+                        let Some(near) = add_faded(&pc, t0, t1, c0, c1, part) else { break };
+                        let off = rim::densely(c, t0, t1, &surf, &near);
+                        if off < dev {
+                            (npc, dev) = (near, off);
+                        }
+                    }
+                }
+                if !self.gaps && !(dev <= most) {
                     if std::env::var_os("BZK_DEBUG").is_some() {
                         eprintln!("not joined: face {f} e{e} moved {:e} is off {dev:e}", moved[i]);
                     }
@@ -2040,20 +2098,10 @@ fn faces_of(im: &Imp<'_>, shell: &[Val], reverse: bool) -> R<Vec<(u32, bool)>> {
     Ok(faces)
 }
 
-fn read(src: &[u8], mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
+fn read(src: &[u8], sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     let _budget = crate::budget::guard();
     let file = step::parse(src)?;
-    let mut unsure = false;
-    let first = read_file(&file, sources.as_deref_mut(), false, &mut unsure);
-    if !unsure || first.is_ok() {
-        return first;
-    }
-    // Voids given as not reversed, whose faces do not look into the void either: reversed after all.
-    if let Some(ids) = &mut sources {
-        ids.clear();
-    }
-    let again = read_file(&file, sources.as_deref_mut(), true, &mut unsure);
-    if again.is_ok() { again } else { first }
+    read_file(&file, sources)
 }
 
 /// The closed shells of a file's surface models, for a file without solids.
@@ -2095,7 +2143,7 @@ fn closed_solids(mut g: GBrep) -> R<GBrep> {
     Ok(g)
 }
 
-fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>, flip: bool, unsure: &mut bool) -> R<GBrep> {
+fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     let mut contexts = units::Contexts::default();
     let tol = std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7);
     let mut im = Imp::new(file, 1., 1., tol);
@@ -2130,8 +2178,7 @@ fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>, flip: bool, unsure
             for hole in holes {
                 let a = args(im.ent(hole)?, "ORIENTED_CLOSED_SHELL")?;
                 let given = a.get(3).and_then(Val::flag).ok_or("STEP: void shell without a sense")?;
-                *unsure |= given;
-                shells_in.push(shell_faces(&im, &a[2], !given || flip)?);
+                shells_in.push(shell_faces(&im, &a[2], !given)?);
             }
         }
         groups.push(first..shells_in.len());
@@ -2178,11 +2225,24 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
         }
         // A coarse mesh can miss a small void, or its sign: then again with finer ones.
         let mut last = String::new();
+        let mut turned = false;
         for fine in [2e-3, 1e-4, 1e-5] {
             let mut b = body.clone();
-            let found = crate::gbool::assemble(&mut b, fine * diagonal);
-            for shell in &mut b.shells {
-                shell.sort_unstable();
+            let mut found = crate::gbool::assemble(&mut b, fine * diagonal);
+            b.shells.iter_mut().for_each(|s| s.sort_unstable());
+            // Some systems give the void's faces and its shell a sense that do not go together: as solids
+            // of their own its faces look away from the void. What a void is, the file says by its place.
+            if !turned && found.is_ok() && b.shells == shells {
+                let away: Vec<usize> = groups.iter().flat_map(|g| g.clone().skip(1)).filter(|&i| b.solids.contains(&vec![i])).collect();
+                if !away.is_empty() {
+                    turned = true;
+                    for &f in away.iter().flat_map(|&i| &shells[i]) {
+                        body.faces[f].rev = !body.faces[f].rev;
+                    }
+                    b = body.clone();
+                    found = crate::gbool::assemble(&mut b, fine * diagonal);
+                    b.shells.iter_mut().for_each(|s| s.sort_unstable());
+                }
             }
             if found.is_ok() && b.shells == shells && b.solids == expected {
                 return Ok(b);
@@ -2197,6 +2257,10 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
                 return Ok(body);
             }
             last = found.err().unwrap_or("STEP: inconsistent void shell membership".into());
+            // A face that cannot be meshed says nothing about the voids: then by what each of them is alone.
+            if last.starts_with("tessellate") {
+                return voids_alone(body, shells, expected).ok_or(last);
+            }
             if std::env::var_os("BZK_NO_FINE_VOIDS").is_some() {
                 break;
             }
@@ -2204,6 +2268,29 @@ fn read_groups(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>], groups: &[std::ops::
         return Err(last);
     }
     Ok(body)
+}
+
+/// The body with the shells and solids the file names, where every void lies within its host's box and,
+/// taken alone, is one: its faces look into it, or are turned to.
+fn voids_alone(mut body: GBrep, shells: Vec<Vec<usize>>, solids: Vec<Vec<usize>>) -> Option<GBrep> {
+    let alone = |body: &GBrep, i: usize| crate::gbrep::part(body, &shells[i]);
+    for solid in &solids {
+        let (lo, hi) = crate::gprim::bbox(&alone(&body, solid[0]));
+        for &i in &solid[1..] {
+            let void = alone(&body, i);
+            let (a, b) = crate::gprim::bbox(&void);
+            if (0..3).any(|k| a[k] < lo[k] || b[k] > hi[k]) {
+                return None;
+            }
+            if crate::gmass::signed_estimate(&void, mul(add(a, b), 0.5))? > 0.0 {
+                for &f in &shells[i] {
+                    body.faces[f].rev = !body.faces[f].rev;
+                }
+            }
+        }
+    }
+    (body.shells, body.solids) = (shells, solids);
+    Some(body)
 }
 
 /// Faces in reading order, each with the vertices that bound it without an edge.
@@ -2216,15 +2303,20 @@ fn read_shells(im: Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<GBrep> {
 /// The solids as the file has them; where that cannot be read, with its poor edges recomputed;
 /// where the faces do not determine them, with edges that miss each other on a face joined there.
 fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
-    let (file, len, ang, tol) = (im.f, im.len, im.ang, im.tol);
+    let (file, len, ang, tol, known) = (im.f, im.len, im.ang, im.tol, im.known.clone());
+    let anew = || Imp { known: known.clone(), ..Imp::new(file, len, ang, tol) };
     let once = |mut im: Imp<'_>, heal: bool| {
         let (own, gaps, joined) = (im.own, im.gaps, im.joined);
+        let from = std::time::Instant::now();
         let faces = load(&mut im)?;
         let done = finish(im, faces, heal);
+        if std::env::var_os("BZK_DEBUG_PARTS").is_some() {
+            eprintln!("  read in {:.0} ms, heal {heal} gaps {gaps} joined {joined}: {:?}", 1e3 * from.elapsed().as_secs_f64(), done.as_ref().err());
+        }
         if !done.as_ref().is_err_and(|e| e == turns::TOO_LONG) || !turns::wide_on() {
             return done;
         }
-        let mut im = Imp::new(file, len, ang, tol);
+        let mut im = anew();
         (im.own, im.gaps, im.joined, im.wide) = (own, gaps, joined, true);
         let faces = load(&mut im)?;
         finish(im, faces, heal)
@@ -2234,14 +2326,14 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
     if !heal::on() {
         return Err(e);
     }
-    let healed = once(Imp::new(file, len, ang, tol), true);
+    let healed = once(anew(), true);
     if let (Err(x), true) = (&healed, std::env::var_os("BZK_DEBUG_HEAL").is_some()) {
         eprintln!("heal: refused: {x}");
     }
     // A part of a solid is smaller than the solid whose gaps it shares: a result of this kernel is
     // not refused for them once it has been written.
     if healed.is_err() && file.own && e.contains("shell closure") && std::env::var_os("BZK_NO_OWN_FILE").is_none() {
-        let mut im = Imp::new(file, len, ang, tol);
+        let mut im = anew();
         im.own = true;
         return once(im, false).map_err(|_| e);
     }
@@ -2250,7 +2342,7 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
     let poor = ["shell closure", "not closed in parameter space", "detached", "no parameter curve", "leaves its spline"];
     let gaps = || {
         let with = |heal: bool| {
-            let mut im = Imp::new(file, len, ang, tol);
+            let mut im = anew();
             (im.gaps, im.joined) = (true, true);
             once(im, heal).inspect_err(|x| {
                 if std::env::var_os("BZK_DEBUG_HEAL").is_some() {
@@ -2268,7 +2360,7 @@ fn read_with(im: Imp<'_>, load: &dyn Fn(&mut Imp<'_>) -> R<Faces>) -> R<GBrep> {
     if healed.is_ok() || !e.contains("not closed in parameter space") || std::env::var_os("BZK_NO_JOIN").is_some() {
         return healed.or_else(|_| gaps().ok_or(e.clone()));
     }
-    let mut im = Imp::new(file, len, ang, tol);
+    let mut im = anew();
     im.joined = true;
     once(im, false).or_else(|x| {
         if std::env::var_os("BZK_DEBUG").is_some() {
@@ -2679,7 +2771,10 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
         if std::env::var_os("BZK_DEBUG_HEAL").is_some() {
             eprintln!("with gaps: open by {open:e} of the box, widest {wide:e} of {:e}", dist(lo, hi));
         }
-        return if open <= 1e-2 && wide <= 2e-3 * dist(lo, hi) { Ok(im.b) } else { Err("STEP: the faces are too far apart".into()) };
+        // On a part of a millimetre or two a gap that nobody could measure is a larger share.
+        let size = dist(lo, hi);
+        let fine = open <= 1e-2 && wide <= 2e-3 * size || open <= 3e-2 && wide <= (5e-3 * size).min(0.01);
+        return if fine { Ok(im.b) } else { Err("STEP: the faces are too far apart".into()) };
     }
     let mode = if im.healed { crate::gcheck::Closure::Healed } else { crate::gcheck::Closure::Import };
     crate::gcheck::check_closure(&im.b, if im.own { crate::gcheck::Closure::Own } else { mode })?;

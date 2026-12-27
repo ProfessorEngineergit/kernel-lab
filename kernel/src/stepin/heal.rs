@@ -7,7 +7,7 @@
 //! faces, each by no more than the error found in the file. Where faces touch each other
 //! tangentially the common curve is not determined across the edge; there the file's stays.
 
-use super::*;
+use super::{known::Key, *};
 
 pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -206,12 +206,12 @@ impl Imp<'_> {
             for (k, &f) in [*fa, *fb].iter().enumerate() {
                 let Some(pc) = self.foot_curve(e, f) else { continue };
                 let s = &self.b.faces[f].surf;
-                for i in 0..=n {
+                worst[k] = self.known.get(Key::new(10).curve(c).surface(s).pcurve(&pc).nums(&[ed.t0, ed.t1]), || (0..=n).map(|i| {
                     let t = ed.t0 + (ed.t1 - ed.t0) * i as f64 / n as f64;
                     let p = c.at(t);
                     let uv = s.invert(p, Some(pc.at(t)));
-                    worst[k] = worst[k].max(dist(p, s.at(uv[0], uv[1])));
-                }
+                    dist(p, s.at(uv[0], uv[1]))
+                }).fold(0.0, f64::max));
             }
             let off = worst[0].max(worst[1]);
             err = err.max(off);
@@ -358,12 +358,18 @@ impl Imp<'_> {
             let (fa, fb) = (pr.faces[0], pr.faces[1]);
             let reach = (3.0 * pr.err.max(allow[ed.v0]).max(allow[ed.v1]) + CLEAN).max(coarsest);
             let (Some(ha), Some(hb)) = (self.foot_curve(e, fa), self.foot_curve(e, fb)) else { return fail("no start on a face") };
-            match common_curve(c, ed.t0, ed.t1, [&self.b.faces[fa].surf, &self.b.faces[fb].surf], [&ha, &hb], p0, p1, [ed.v0, ed.v1].map(|v| rest[v]), reach, pr.err.max(coarsest)) {
+            let (s, rest, err) = ([&self.b.faces[fa].surf, &self.b.faces[fb].surf], [ed.v0, ed.v1].map(|v| rest[v]), pr.err.max(coarsest));
+            let key = Key::new(11).curve(c).surface(s[0]).surface(s[1]).pcurve(&ha).pcurve(&hb).nums(&p0).nums(&p1);
+            match self.known.get(key.nums(&[ed.t0, ed.t1, rest[0], rest[1], reach, err]), || common_curve(c, ed.t0, ed.t1, s, [&ha, &hb], p0, p1, rest, reach, err)) {
                 Ok((c, t0, t1)) => {
                     let x = &mut self.b.edges[e];
                     (x.curve, x.t0, x.t1, x.tol) = (Some(c), t0, t1, 1e-7);
                 }
-                Err(_) if gaps => {}
+                Err(why) if gaps => {
+                    if debug() {
+                        eprintln!("heal: edge {e} stays: {why}");
+                    }
+                }
                 Err(why) => return fail(&format!("edge {e} (faces {fa} {fb}, vertices {} {}): {why}", ed.v0, ed.v1)),
             }
         }
@@ -525,6 +531,21 @@ pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&P
             add(mul(b.1, 3.0 * x2 - 2.0 * x3), mul(b.2, (x3 - x2) * w)),
         )
     };
+    // Beside the faces the curve may lie only where its ends do, or by a fifth of the file's own error:
+    // that much is gained, and whether the shell is closed well enough with it is measured in the end.
+    let part = if tenth_on() { err * if coarsest_on() { 0.2 } else { 0.1 } } else { 0.0 };
+    let most = (CLOSE + 1.5 * rest[0].max(rest[1])).max(part);
+    let beside = |t: f64, p: P3| s.iter().zip(h).map(|(s, h)| {
+        let uv = s.invert(p, Some(h.at(t)));
+        dist(p, s.at(uv[0], uv[1]))
+    }).fold(0.0, f64::max);
+    let apart = |off: f64| format!("the faces do not meet along the curve ({off:e})");
+    // Told early: where the faces miss each other the curve below would follow their noise for long.
+    let meets = |n: &(f64, P3, P3)| {
+        let off = beside(n.0, n.1);
+        if off <= most { Ok(()) } else { Err(apart(off)) }
+    };
+    nodes.iter().try_for_each(meets)?;
     let mut out = vec![nodes[0]];
     let (mut far, mut over) = (0.0f64, 0.0f64);
     for p in nodes.windows(2) {
@@ -534,6 +555,7 @@ pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&P
             let off = [0.25, 0.5, 0.75].iter().map(|&x| dist(at(&a, &b, x), point(a.0 + w * x))).fold(0.0, f64::max);
             if off > 2e-8 && depth < 16 && out.len() < 4000 {
                 let m = node(a.0 + 0.5 * w, 0.5 * w);
+                meets(&m)?;
                 todo.push((m, b, depth + 1));
                 todo.push((a, m, depth + 1));
                 continue;
@@ -560,21 +582,12 @@ pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&P
             out.push(b);
         }
     }
-    // Beside the faces the curve may lie only where its ends do.
-    let off = out.windows(2).flat_map(|w| [0.0, 0.5, 1.0].map(|x| (w[0].0 + (w[1].0 - w[0].0) * x, at(&w[0], &w[1], x)))).map(|(t, p)| {
-        s.iter().zip(h).map(|(s, h)| {
-            let uv = s.invert(p, Some(h.at(t)));
-            dist(p, s.at(uv[0], uv[1]))
-        }).fold(0.0, f64::max)
-    }).fold(0.0, f64::max);
+    let off = out.windows(2).flat_map(|w| [0.0, 0.5, 1.0].map(|x| (w[0].0 + (w[1].0 - w[0].0) * x, at(&w[0], &w[1], x)))).map(|(t, p)| beside(t, p)).fold(0.0, f64::max);
     if debug() {
         eprintln!("heal: curve moves {far:e} of {reach:e}, {} pieces, still off {off:e}", out.len() - 1);
     }
-    // Or by a fifth of the file's own error: that much is gained, and whether the shell is closed
-    // well enough with it is measured in the end.
-    let part = if tenth_on() { err * if coarsest_on() { 0.2 } else { 0.1 } } else { 0.0 };
-    if !(off <= (CLOSE + 1.5 * rest[0].max(rest[1])).max(part)) {
-        return Err(format!("the faces do not meet along the curve ({off:e})"));
+    if !(off <= most) {
+        return Err(apart(off));
     }
     let slid = b0.abs().max(b1.abs());
     let length: f64 = out.windows(2).map(|w| dist(w[0].1, w[1].1)).sum();

@@ -613,3 +613,39 @@ fn a_mapped_item_that_only_carries_a_style_places_nothing() {
     let loose = src.replace("#962=STYLED_ITEM('',(),#961);\n", "");
     assert!(stepin::import(loose.as_bytes()).is_err());
 }
+
+/// Every record once more, its ids `by` higher.
+fn copied(src: &str, by: u32) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    while let Some(i) = rest.find('#') {
+        let digits = rest[i + 1..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - i - 1);
+        out += &rest[..=i];
+        out += &(rest[i + 1..i + 1 + digits].parse::<u32>().unwrap() + by).to_string();
+        rest = &rest[i + 1 + digits..];
+    }
+    out + rest
+}
+
+#[test]
+fn a_part_written_twice_is_the_same_part_unless_a_number_differs() {
+    let source = mapped();
+    let shape = |l: &&str| ["_SURFACE", "PLANE", "LINE", "CURVE", "EDGE", "LOOP", "BOUND", "ADVANCED_FACE", "CLOSED_SHELL", "SOLID_BREP", "VERTEX", "POINT", "DIRECTION", "VECTOR", "AXIS2"]
+        .iter().any(|n| l.split_once('=').is_some_and(|(_, r)| r.contains(n) && !r.starts_with("PRODUCT")));
+    let again = copied(&source.lines().filter(|l| l.starts_with('#')).filter(shape).collect::<Vec<_>>().join("\n"), 50_000);
+    let solid = again.lines().find(|l| l.contains("=MANIFOLD_SOLID_BREP")).unwrap().split_once('=').unwrap().0.to_owned();
+    let with = |again: &str| source.replace(
+        "#807=MAPPED_ITEM('',#800,#805);",
+        &format!("{again}\n#831=ADVANCED_BREP_SHAPE_REPRESENTATION('',({solid},#167),#820);\n#832=REPRESENTATION_MAP(#167,#831);\n#807=MAPPED_ITEM('',#832,#805);")
+    );
+    let with = |again: &str| with(again).replace("#820);", &format!("{});", source.lines().find(|l| l.contains("GLOBAL_UNIT_ASSIGNED_CONTEXT")).unwrap().split_once('=').unwrap().0));
+    let (g, ids) = stepin::import_with_sources(with(&again).as_bytes()).unwrap();
+    assert_eq!((g.solids.len(), ids.len()), (2, 2));
+    assert_ne!(ids[0], ids[1]);
+    assert!((volume(&g).unwrap() - 48.).abs() < 1e-9);
+    // Taller: every point at 4 lies at 5.
+    let taller = again.replace(",4.));", ",5.));");
+    assert_ne!(taller, again);
+    let g = stepin::import(with(&taller).as_bytes()).unwrap();
+    assert!((volume(&g).unwrap() - 54.).abs() < 1e-9);
+}

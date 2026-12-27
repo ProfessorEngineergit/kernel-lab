@@ -63,6 +63,10 @@ impl Ent {
         }
         self.more.iter().find(|p| &*p.0 == n).map(|p| &p.1[..])
     }
+    /// The entity's names, more than one where it is written as a complex one, each with its arguments.
+    pub fn parts(&self) -> impl Iterator<Item = (&str, &[Val])> {
+        std::iter::once((&*self.name, &self.args[..])).chain(self.more.iter().map(|(n, a)| (&**n, &a[..])))
+    }
     pub fn has(&self, n: &str) -> bool { &*self.name == n || self.more.iter().any(|p| &*p.0 == n) }
 }
 

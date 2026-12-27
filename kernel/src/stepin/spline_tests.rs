@@ -74,3 +74,23 @@ fn validate_each_axis_and_keep_simple_splines() {
     assert!(midpoint(&FACE.replace("(2,2),(2,2)", "(2,2),(2,1)")).is_err());
     assert!(midpoint(&FACE.replace("(#3,#4)", "(#3)")).is_err());
 }
+
+/// An end's correction is there in full and with the curve's own direction, and gone in the middle.
+#[test]
+fn a_faded_correction_leaves_the_middle_alone() {
+    let line = PCurve::Line { o: [1.0, 2.0], d: [3.0, -1.0] };
+    let (t0, t1, d0, d1) = (0.5, 2.5, [0.0, 1e-3], [2e-3, 0.0]);
+    for part in [0.02, 0.1, 0.25] {
+        let c = add_faded(&line, t0, t1, d0, d1, part).unwrap();
+        let off = |t: f64| { let (a, b) = (c.at(t), line.at(t)); [a[0] - b[0], a[1] - b[1]] };
+        let near = |a: P2, b: P2| assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-12, "{part}: {a:?} {b:?}");
+        near(off(t0), d0);
+        near(off(t1), d1);
+        near(off(1.5), [0.0; 2]);
+        // Smooth where the correction ends and at the ends themselves, and never more than the correction.
+        let far = (0..=400).map(|i| off(t0 + (t1 - t0) * i as f64 / 400.0)).fold(0.0, |m: f64, o| m.max(o[0].hypot(o[1])));
+        assert!(far < 2e-3 + 1e-12, "{part}: {far}");
+        near(off(t0 + 1e-9), d0);
+    }
+    assert!(add_faded(&PCurve::Trig { o: [0.0; 2], d: [0.0; 2], x: [1.0, 0.0], y: [0.0, 1.0] }, 0.0, 1.0, d0, d1, 0.1).is_none());
+}
