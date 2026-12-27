@@ -283,6 +283,21 @@ fn cusp(x: &Span, x_end: bool, y: &Span, y_end: bool, v: P3, tol: f64) -> bool {
 /// Whether two pieces come within `tol` of each other, apart from a corner they share.
 fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bool> {
     let ends = |s: &Span| (s.p.c.at(s.a), s.p.c.at(s.b));
+    // A curve may set off across its way for a hair's breadth, as the foot of an involute does by
+    // rounding. How far each runs from the corner before it is 10 `tol` away: up to there it is the
+    // corner. A curve that comes back later is not.
+    let start = |s: &Span, at_end: bool| {
+        let (t, way) = if at_end { (s.b, -1.0) } else { (s.a, 1.0) };
+        let (o, mut h) = (s.p.c.at(t), s.b - s.a);
+        for _ in 0..60 {
+            if dist(s.p.c.at(t + way * h), o) + h * h * s.bend / 8.0 < 10.0 * tol {
+                break;
+            }
+            h *= 0.5;
+        }
+        if at_end { (s.b - h, s.b) } else { (s.a, s.a + h) }
+    };
+    let starts = joint.map(|(ax, ay)| (start(x, ax), start(y, ay)));
     let mut stack = vec![(x.a, x.b, y.a, y.b, joint)];
     while let Some((a, b, c, d, j)) = stack.pop() {
         if *budget == 0 {
@@ -294,7 +309,14 @@ fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bo
         let (hx, hy) = (b - a, d - c);
         // A curve strays from its chord by at most h² |c''| / 8.
         let (ex, ey) = (hx * hx * x.bend / 8.0, hy * hy * y.bend / 8.0);
-        if let Some((ax, ay)) = j {
+        let in_corner = |(lo, hi): (f64, f64), a: f64, b: f64| a >= lo && b <= hi;
+        let (cx, cy) = starts.map_or((false, false), |(u, v)| (in_corner(u, a, b), in_corner(v, c, d)));
+        if cx && cy {
+            continue;
+        }
+        if j.is_some() && (cx || cy) {
+            // Only one of them is all corner; the other is split until it is too.
+        } else if let Some((ax, ay)) = j {
             // Both lie in cones about their directions at the shared corner, as wide as they turn.
             let away = |s: &Span, at_end: bool, h: f64| {
                 let v = s.p.c.d1(if at_end { s.b } else { s.a }).1;
@@ -346,7 +368,7 @@ fn touch(x: &Span, y: &Span, joint: Joint, tol: f64, budget: &mut usize) -> R<bo
             }
         }
         // Split the longer one; the corner stays with the part that has it.
-        let by_x = if j.is_some() { hx * hx * x.bend >= hy * hy * y.bend } else { dist(p, q) + ex >= dist(r, s) + ey };
+        let by_x = if j.is_some() && (cx || cy) { cy } else if j.is_some() { hx * hx * x.bend >= hy * hy * y.bend } else { dist(p, q) + ex >= dist(r, s) + ey };
         if by_x {
             let m = 0.5 * (a + b);
             stack.push((a, m, c, d, j.filter(|j| !j.0)));
