@@ -45,6 +45,8 @@ RUSTFLAGS="-C target-feature=+simd128 -C link-arg=--export=__stack_pointer -C li
 cp target/wasm32-wasip1/release/bzk_glue.wasm ../../../../bezier-dev/vendor/bzk/bzk.wasm
 ```
 Then write the kernel's commit into `vendor/bzk/VERSION`, and commit both together. The build flags matter: without the 8 MB stack large models crash.
+Paths of the building machine, with the user's name, end up in the binary. Add `--remap-path-prefix=<home folder>=/build` to `RUSTFLAGS` and check that the
+finished file contains no home folder. The one in `kernel/1.6.7` still does: replace it with the first build, it must not be published.
 For quick test runs: `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
 
 Nobody has built the kernel or Bezier with bzk on Windows yet. Faults in the scripts (paths, line endings, shell) are part of the task.

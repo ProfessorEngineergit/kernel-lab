@@ -10,6 +10,7 @@ Measured on one build, kernel and app commit written down.
 - [ ] `pnpm check` green. Whole browser suite in Chromium and WebKit: nothing fails that passes on `dev`.
 - [ ] Kernel: all tests, nothing lost against c53cea0, unseen models at least 99 % of OCCT's cases in every category, every remaining kind of wrong result explained on
       development models. If 99 % is not reached: the number, and what is missing.
+- [ ] `vendor/bzk/bzk.wasm` and the installer contain no user name and no home folder.
 - [ ] No path in the app that reaches OCCT while bzk is chosen.
 - [ ] `finish/OTHERS.md` complete: what has to be checked on macOS and Linux before a release.
 - [ ] `finish/LOG.md`, `STATE.md` and `results.md` current, everything on the working branches.
