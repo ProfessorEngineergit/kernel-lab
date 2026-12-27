@@ -391,9 +391,38 @@ pub const DISPLAY_FINER: f64 = 0.5;
 /// Face and UV labels for rendering. Edge provenance and boolean refinement
 /// are not needed by the renderer.
 pub fn tessellate_display(b: &GBrep, defl: f64, ang: f64) -> Result<Mesh, String> {
-    let _budget = crate::budget::guard();
-    mesh(b, DISPLAY_FINER * defl, DISPLAY_FINER * ang, Output::Display, f64::INFINITY, None)
+    let (m, left) = tessellate_drawable(b, defl, ang)?;
+    if left.is_empty() { Ok(m) } else { Err(CROSSES.into()) }
 }
+
+/// The same, without the faces that no triangulation was found for: their numbers.
+pub fn tessellate_drawable(b: &GBrep, defl: f64, ang: f64) -> Result<(Mesh, Vec<usize>), String> {
+    let _budget = crate::budget::guard();
+    let (defl, ang) = (DISPLAY_FINER * defl, DISPLAY_FINER * ang);
+    let mut mult = vec![1u32; b.edges.len()];
+    let mut turned = vec![0u8; b.faces.len()];
+    let mut asked = vec![false; b.faces.len()];
+    loop {
+        let mut bad = Vec::new();
+        match mesh_once(b, defl, ang, Output::Display, f64::INFINITY, None, &mult, &turned, &mut bad) {
+            // What helps a face is found on that face alone, and for all of them before the next
+            // attempt: a part of hundreds of faces took seconds to begin again for each.
+            Err(_) if !bad.is_empty() => {
+                for f in bad {
+                    turned[f] = if !std::mem::replace(&mut asked[f], true) {
+                        let (k, how) = remedy(b, f, defl, ang).unwrap_or((1, LEFT_OUT));
+                        b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = mult[ei].max(k));
+                        how
+                    } else if turned[f] == SPLIT { LEFT_OUT } else { SPLIT };
+                }
+            }
+            Err(e) => return Err(e),
+            Ok(m) => return Ok((m, (0..turned.len()).filter(|&f| turned[f] == LEFT_OUT).collect())),
+        }
+    }
+}
+
+const CROSSES: &str = "tessellate: boundary crosses itself in parameter space";
 
 /// Points whose box holds what a curve does between samples: where an arc turns back along an axis, and
 /// the poles that a piece of a spline depends on. Off: BZK_NO_BOX_BULGES.
@@ -508,7 +537,7 @@ fn grid_shift() -> bool {
 }
 
 fn mesh(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>) -> Result<Mesh, String> {
-    mesh_dense(b, defl, ang, output, maxlen, region, output != Output::Plain)
+    mesh_dense(b, defl, ang, output, maxlen, region, output == Output::Labeled)
 }
 
 /// With `dense`, a boundary that crosses itself is sampled more densely.
@@ -520,35 +549,23 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
     // that OCCT meshes non-manifold at the checker's deflection (results.md, r34).
     let mut mult = vec![1u32; b.edges.len()];
     let mut tries = 0;
-    // Spikes of a face's boundary to turn the right way round, for display only.
+    // Spikes of a face's boundary to turn the right way round.
     let mut spikes = vec![0u8; b.faces.len()];
-    let mut settled = vec![false; b.faces.len()];
     loop {
-        let mut bad: Option<usize> = None;
+        let mut bad = Vec::new();
         match mesh_once(b, defl, ang, output, maxlen, region, &mult, &spikes, &mut bad) {
-            // For display, what helps a face is found on that face alone: the edges sampled more densely
-            // are its neighbours' too, and a part of a hundred faces took seconds to make each time.
-            Err(e) if dense && output == Output::Display && b.faces.len() > 1 && bad.is_some() && edge_retry() => {
-                let f = bad.unwrap();
-                if std::mem::replace(&mut settled[f], true) {
-                    return Err(e);
-                }
-                let Some((m, s)) = remedy(b, f, defl, ang, maxlen) else { return Err(e) };
-                b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = mult[ei].max(m));
-                spikes[f] = s;
-            }
-            Err(e) if dense && tries < 3 && bad.is_some() && edge_retry() => {
-                for &(ei, _) in b.faces[bad.unwrap()].wires.iter().flatten() {
+            Err(e) if dense && tries < 3 && !bad.is_empty() && edge_retry() => {
+                for &(ei, _) in b.faces[bad[0]].wires.iter().flatten() {
                     mult[ei] *= 4;
                 }
                 tries += 1;
                 if crate::budget::env_on!("BZK_DEBUG_TESS") {
-                    eprintln!("tess retry {tries}: {e} (face {})", bad.unwrap());
+                    eprintln!("tess retry {tries}: {e} (face {})", bad[0]);
                 }
             }
             // Reached only when sampling the edges more densely did not help: their sampling is as before then.
-            Err(_) if dense && output != Output::Labeled && bad.is_some_and(|f| spikes[f] != SMOOTH) => {
-                let f = bad.unwrap();
+            Err(_) if dense && output != Output::Labeled && bad.first().is_some_and(|&f| spikes[f] != SMOOTH) => {
+                let f = bad[0];
                 spikes[f] = if spikes[f] < 3 { spikes[f] + 1 } else { SMOOTH };
                 b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = 1);
             }
@@ -558,12 +575,84 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
 }
 
 /// How much more densely the edges of a face have to be sampled for display, or how many of its spikes
-/// turned, for its boundary not to cross itself; None if neither helps.
-fn remedy(b: &GBrep, f: usize, defl: f64, ang: f64, maxlen: f64) -> Option<(u32, u8)> {
+/// turned, for its boundary not to cross itself; None if nothing helps.
+fn remedy(b: &GBrep, f: usize, defl: f64, ang: f64) -> Option<(u32, u8)> {
     let face = crate::gbrep::part(b, &[f]);
-    [(4, 0), (16, 0), (64, 0), (1, 1), (1, 2), (1, 3), (1, SMOOTH)].into_iter().find(|&(m, s)| {
-        mesh_once(&face, defl, ang, Output::Display, maxlen, None, &vec![m; face.edges.len()], &[s], &mut None).is_ok()
+    [(4, 0), (16, 0), (1, 1), (1, 2), (1, 3), (1, SMOOTH), (1, SPLIT)].into_iter().find(|&(m, s)| {
+        mesh_once(&face, defl, ang, Output::Display, f64::INFINITY, None, &vec![m; face.edges.len()], &[s], &mut Vec::new()).is_ok()
     })
+}
+
+/// Instead of a number of spikes: the boundary is cut where it crosses itself.
+const SPLIT: u8 = 254;
+/// Not drawn at all.
+const LEFT_OUT: u8 = 253;
+
+/// Cuts the sides that cross or touch each other where they do. `put` makes the mesh point of a new
+/// corner. Sides that then lie on each other in pairs enclose nothing and are left out. False if
+/// there was nothing to cut.
+fn split_crossings(verts: &mut Vec<TV>, sides: &mut Vec<[usize; 2]>, put: &mut dyn FnMut(Point2<f64>) -> u32) -> bool {
+    let turn = |a: Point2<f64>, b: Point2<f64>, c: Point2<f64>| robust::orient2d(robust::Coord { x: a.x, y: a.y }, robust::Coord { x: b.x, y: b.y }, robust::Coord { x: c.x, y: c.y });
+    let ends = |s: [usize; 2], verts: &[TV]| (verts[s[0]].p, verts[s[1]].p);
+    // From left to right, each with those that begin before it ends.
+    let mut order: Vec<usize> = (0..sides.len()).collect();
+    let left = |s: usize| { let (a, b) = ends(sides[s], verts); a.x.min(b.x) };
+    order.sort_by(|&i, &j| left(i).total_cmp(&left(j)));
+    let mut place: crate::fxhash::FxMap<[u64; 2], usize> = verts.iter().enumerate().map(|(i, v)| ([v.p.x.to_bits(), v.p.y.to_bits()], i)).collect();
+    let mut cuts: Vec<Vec<(f64, usize)>> = vec![Vec::new(); sides.len()];
+    let mut any = false;
+    for n in 0..order.len() {
+        let i = order[n];
+        let (a, b) = ends(sides[i], verts);
+        for &j in &order[n + 1..] {
+            let (c, d) = ends(sides[j], verts);
+            if c.x.min(d.x) > a.x.max(b.x) {
+                break;
+            }
+            if c.y.min(d.y) > a.y.max(b.y) || c.y.max(d.y) < a.y.min(b.y) || sides[i].iter().all(|v| sides[j].contains(v)) {
+                continue;
+            }
+            let (sc, sd, sa, sb) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+            // An end of one on the other, between that one's ends.
+            for (s, v, on, (p, q)) in [(i, sides[j][0], sc, (a, b)), (i, sides[j][1], sd, (a, b)), (j, sides[i][0], sa, (c, d)), (j, sides[i][1], sb, (c, d))] {
+                let r = verts[v].p;
+                let t = if (q.x - p.x).abs() > (q.y - p.y).abs() { (r.x - p.x) / (q.x - p.x) } else { (r.y - p.y) / (q.y - p.y) };
+                if on == 0.0 && t > 0.0 && t < 1.0 {
+                    cuts[s].push((t, v));
+                    any = true;
+                }
+            }
+            if !(sc * sd < 0.0 && sa * sb < 0.0) {
+                continue;
+            }
+            let (t, u) = (sa / (sa - sb), sc / (sc - sd));
+            let p = Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+            let v = *place.entry([p.x.to_bits(), p.y.to_bits()]).or_insert_with(|| {
+                verts.push(TV { p, g: put(p) });
+                verts.len() - 1
+            });
+            cuts[i].push((t, v));
+            cuts[j].push((u, v));
+            any = true;
+        }
+    }
+    let mut out = Vec::with_capacity(sides.len());
+    for (s, mut c) in sides.iter().zip(cuts) {
+        c.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut from = s[0];
+        for v in c.into_iter().map(|x| x.1).chain([s[1]]) {
+            if from != v {
+                out.push([from, v]);
+            }
+            from = v;
+        }
+    }
+    let ends = |s: &[usize; 2]| (s[0].min(s[1]), s[0].max(s[1]));
+    let mut times: crate::fxhash::FxMap<(usize, usize), usize> = Default::default();
+    out.iter().for_each(|s| *times.entry(ends(s)).or_default() += 1);
+    out.retain(|s| std::mem::replace(times.get_mut(&ends(s)).unwrap(), 0) % 2 == 1);
+    *sides = out;
+    any
 }
 
 /// Instead of a number of spikes: the points crowded together are spread.
@@ -935,7 +1024,7 @@ fn in_time(n: usize) -> Result<(), String> {
     if n % 1024 == 0 { crate::budget::check("tessellate") } else { Ok(()) }
 }
 
-fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], spikes: &[u8], bad: &mut Option<usize>) -> Result<Mesh, String> {
+fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region: Option<&[(P3, P3)]>, mult: &[u32], spikes: &[u8], bad: &mut Vec<usize>) -> Result<Mesh, String> {
     // A boolean's mesh: short triangles, refined at spots.
     let labels = output == Output::Labeled;
     // Corners' parameters wanted.
@@ -1097,8 +1186,11 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
     }
     let shared = m.pos.len();
     let dbg = crate::budget::env_on!("BZK_DEBUG_TESS");
-    for (fi, f) in b.faces.iter().enumerate() {
+    'faces: for (fi, f) in b.faces.iter().enumerate() {
         crate::budget::check("tessellate")?;
+        if spikes[fi] == LEFT_OUT {
+            continue;
+        }
         let t_face = std::time::Instant::now();
         let n_before = m.pos.len();
         let surf = &f.surf;
@@ -1153,10 +1245,11 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
             let (su, sv) = scales(surf, [lo[0], lo[1], hi[0], hi[1]]);
             polys.iter_mut().for_each(|p| spread(p, [su, sv], 1e-2 * defl));
         }
-        for _ in 0..if spikes[fi] == SMOOTH { 0 } else { spikes[fi] } {
+        for _ in 0..if spikes[fi] >= LEFT_OUT { 0 } else { spikes[fi] } {
             if !unfold(surf, &mut polys, defl) {
-                *bad = Some(fi);
-                return Err("tessellate: boundary crosses itself in parameter space".into());
+                bad.push(fi);
+                if output == Output::Display { continue 'faces }
+                return Err(CROSSES.into());
             }
         }
         if output == Output::Display && spots.is_empty() && polys.len() == 1
@@ -1222,7 +1315,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         };
         let mut cdt;
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
-        if bulk_cdt() {
+        if bulk_cdt() || spikes[fi] == SPLIT {
             // All boundary points and segments at once (spade's bulk load: sorted insertion, no
             // walks along the hull); a point repeated in the parameter plane (a pole) is one
             // vertex, the last one's mesh point, as incremental insertion would keep.
@@ -1257,15 +1350,24 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                     }
                 }
             }
+            let mut rounds = 0;
+            // A piece may cross another by its rounding: a few rounds.
+            while spikes[fi] == SPLIT && rounds < 4 && split_crossings(&mut verts, &mut edges, &mut |p| {
+                m.pos.push(surf.at(p.x / su, p.y / sv));
+                (m.pos.len() - 1) as u32
+            }) {
+                rounds += 1;
+            }
             let nv = verts.len();
             let mut conflict = false;
             cdt = Cdt::try_bulk_load_cdt(verts, edges, |_| conflict = true).map_err(|e| format!("tessellate: {e:?}"))?;
             if conflict || cdt.num_vertices() != nv {
-                *bad = Some(fi);
+                bad.push(fi);
                 if crate::budget::env_on!("BZK_DEBUG_TESS") {
                     print_crossings(&polys, fi);
                 }
-                return Err("tessellate: boundary crosses itself in parameter space".into());
+                if output == Output::Display { continue }
+                return Err(CROSSES.into());
             }
         } else {
             cdt = Cdt::new();
@@ -1302,11 +1404,12 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 for k in 0..hs.len() {
                     let (a, b2) = (hs[k], hs[(k + 1) % hs.len()]);
                     if a != b2 && !cdt.can_add_constraint(a, b2) {
-                        *bad = Some(fi);
+                        bad.push(fi);
                         if crate::budget::env_on!("BZK_DEBUG_TESS") {
                             print_crossings(&polys, fi);
                         }
-                        return Err("tessellate: boundary crosses itself in parameter space".into());
+                        if output == Output::Display { continue 'faces }
+                        return Err(CROSSES.into());
                     }
                     if a != b2 {
                         cdt.add_constraint(a, b2);
@@ -1314,6 +1417,8 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 }
             }
         }
+        // This attempt is lost already: only which other boundaries cross is of use.
+        if !bad.is_empty() { continue }
         let uvpolys: Vec<Vec<P2>> = polys.iter().map(|p| p.iter().map(|x| x.0).collect()).collect();
         // Next to a pole line: no inner points nearer to the line (in the parameter across it)
         // than the nearest boundary point off it. Between the line and those boundary points the
@@ -1802,6 +1907,9 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         if dbg {
             eprintln!("tess face {fi} tris<{} {:?}: {} points, {} boundary points, {:.2} ms (boundary {t_bnd:.2}, grid {t_grid:.2}, refined {t_ref:.2})", m.idx.len() / 3, std::mem::discriminant(surf), m.pos.len() - n_before, polys.iter().map(|p| p.len()).sum::<usize>(), t_face.elapsed().as_secs_f64() * 1e3);
         }
+    }
+    if !bad.is_empty() {
+        return Err(CROSSES.into());
     }
     if output != Output::Labeled {
         drop_opposite(&mut m, shared);
