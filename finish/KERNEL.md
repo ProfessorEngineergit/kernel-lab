@@ -21,6 +21,12 @@ repeated.
 9. **Edge cases by the row**: one feature, size and position varied through every flush, tangent and equal case. Random histories with a fresh seed
    (`bench/tools/fuzz/history_fuzz.py`).
 10. **Stability**: no panic may reach the app, no endless loop, no crash when memory runs out. After an error the kernel must still be usable and the last model intact. Test it by causing each of them.
+11. **Meshes at cusps**: a half cylinder with two touching half cylinders cut out (radii a and b, outer radius a + b) has the right volume, but in 13 of 21 variants
+    `tessellate_display` fails with "boundary crosses itself in parameter space". Try a:b = 20:30, 25:25, 5:45, 1:49 with height 40 or 10, turned by 0, 0.3 and 1.1 rad; volume pi a b h.
+    For a = 0.1, b = 49.9 the boolean itself refuses. All of them must be built and drawn.
+12. **A test nobody here wrote**: an adapter for `springcraft-ai/brep-conformance` (JSON lines on stdin and stdout), on top of `bzk-glue`. Run it unchanged, keep the full result, good or bad.
+    Do not tune the kernel to single cases of it.
+13. **OCCT 8.0**: repeat the comparison against the current OCCT, all 1700 unseen cases with times, one after another on a quiet machine. Make it one command that others can run.
 
 After every change: `cargo test --release`, the programs byte by byte, the development sets for the operation touched. The full check (`chain52.sh`), then the holdout once, only for a
 kernel meant to ship. FreeCAD (`handover/FREECAD.md`) is not part of this task.
