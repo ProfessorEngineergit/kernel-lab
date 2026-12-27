@@ -3573,7 +3573,10 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 }
                 return Err("boolean: a face boundary does not close".into());
             }
-            cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            if cands.iter().any(|c| c.0.is_nan()) {
+                return Err("boolean: an edge without a place on its face".into());
+            }
+            cands.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut j = cands[0].1;
             // On a plane every edge end at the vertex is at the same place, within its tolerance
             // (elsewhere the vertex can have several places, a period apart: the same place but

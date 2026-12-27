@@ -4303,7 +4303,10 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                 eprintln!("no number: pair {fa}/{fb} {c:?} of {sa:?} {sb:?}: {list:?}");
             }
             list.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
-            for w in list.windows(2) {
+            let closed = !matches!(c, Curve::Line { .. });
+            // On a closed curve the last is next to the first, a turn on.
+            let round = if closed && list.len() > 1 { Some([list[list.len() - 1], (list[0].0 + TAU, list[0].1)]) } else { None };
+            for w in list.windows(2).chain(round.as_ref().map(|r| &r[..])) {
                 // Apart by less than 1e4 tau along the curve (the parameter of a circle or
                 // ellipse is an angle: scaled by the curve's speed there).
                 // Two exact crossings (analytic edges and surfaces) stay apart ten times closer.
@@ -4325,7 +4328,6 @@ fn section_at(a: &GBrep, b: &GBrep, scale: f64) -> Option<(Vec<XEv>, Vec<XArc>)>
                     return dbg("two crossings at one point");
                 }
             }
-            let closed = !matches!(c, Curve::Line { .. });
             let n = list.len();
             if n == 0 {
                 if closed {
