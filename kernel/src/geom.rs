@@ -971,7 +971,52 @@ pub enum Surface {
     Revolution(Box<Curve>, P3, P3),
 }
 
+/// The same numbers, bit for bit.
+fn same_numbers<const N: usize>(a: &[[f64; N]], b: &[[f64; N]]) -> bool {
+    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+impl Ax {
+    fn is(&self, b: &Ax) -> bool {
+        same_numbers(&[self.o, self.z, self.x, self.y], &[b.o, b.z, b.x, b.y])
+    }
+}
+
+impl Knots {
+    fn is(&self, b: &Knots) -> bool {
+        self.deg == b.deg && self.k.len() == b.k.len() && self.k.iter().zip(&b.k).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+}
+
+impl Curve {
+    /// Whether both are written down with the same numbers.
+    pub fn is(&self, b: &Curve) -> bool {
+        match (self, b) {
+            (Curve::Line { p, d }, Curve::Line { p: q, d: e }) => same_numbers(&[*p, *d], &[*q, *e]),
+            (Curve::Circle { ax, r }, Curve::Circle { ax: x, r: q }) => ax.is(x) && same_numbers(&[[*r]], &[[*q]]),
+            (Curve::Ellipse { ax, a, b }, Curve::Ellipse { ax: x, a: c, b: d }) => ax.is(x) && same_numbers(&[[*a, *b]], &[[*c, *d]]),
+            (Curve::Nurbs(m), Curve::Nurbs(n)) => m.rational == n.rational && m.periodic == n.periodic && m.kn.is(&n.kn) && same_numbers(&m.pw, &n.pw),
+            _ => false,
+        }
+    }
+}
+
 impl Surface {
+    /// Whether both are written down with the same numbers.
+    pub fn is(&self, b: &Surface) -> bool {
+        use Surface::*;
+        match (self, b) {
+            (Plane(x), Plane(y)) => x.is(y),
+            (Cyl(x, p), Cyl(y, q)) | (Sphere(x, p), Sphere(y, q)) => x.is(y) && same_numbers(&[[*p]], &[[*q]]),
+            (Cone(x, p, u), Cone(y, q, v)) | (Torus(x, p, u), Torus(y, q, v)) => x.is(y) && same_numbers(&[[*p, *u]], &[[*q, *v]]),
+            (Nurbs(m), Nurbs(n)) => {
+                (m.rational, m.uclosed, m.vclosed) == (n.rational, n.uclosed, n.vclosed) && m.ku.is(&n.ku) && m.kv.is(&n.kv) && same_numbers(&m.pw, &n.pw)
+            }
+            (Extrusion(c, d), Extrusion(e, f)) => c.is(e) && same_numbers(&[*d], &[*f]),
+            (Revolution(c, o, z), Revolution(e, p, y)) => c.is(e) && same_numbers(&[*o, *z], &[*p, *y]),
+            _ => false,
+        }
+    }
     /// The surface under a rigid motion (same parametrisation).
     pub fn moved(&self, m: &Motion) -> Surface {
         match self {

@@ -1708,7 +1708,7 @@ fn sound(g: &GBrep, (h, touched): (GBrep, Vec<bool>), was: &[usize], grows: f64,
 }
 
 fn same(a: &Surface, b: &Surface) -> bool {
-    format!("{a:?}") == format!("{b:?}")
+    a.is(b)
 }
 
 /// Every hollow of a solid lies inside its outer shell and outside the other hollows. Returns the

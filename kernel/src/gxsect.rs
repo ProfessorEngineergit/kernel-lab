@@ -7095,11 +7095,17 @@ pub(crate) struct FaceDomain<'a> {
     d: FDom<'a>,
     s: &'a Surface,
     scale: f64,
+    /// Its enclosures as `surfaces_meet` needs them, made once: a face meets many others.
+    wide: std::cell::OnceCell<Option<crate::gfree::FaceCover>>,
 }
 
 impl<'a> FaceDomain<'a> {
     pub(crate) fn new(g: &'a GBrep, f: usize, scale: f64) -> Option<FaceDomain<'a>> {
-        Some(FaceDomain { d: face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?, s: &g.faces[f].surf, scale })
+        Some(FaceDomain { d: face_dom(g, f, 2e-4 * scale, Some(1e-6 * scale))?, s: &g.faces[f].surf, scale, wide: Default::default() })
+    }
+    /// Whether a curve keeps more than tol away from the face, where that is freeform. False also where it is not known.
+    pub(crate) fn clear_of(&self, c: &Curve, t0: f64, t1: f64, tol: f64) -> bool {
+        self.d.cover(self.s).is_some_and(|(x, _)| crate::gfree::clear_of(c, t0, t1, self.s, x, tol))
     }
     /// The parameters of a point on the face's surface, from others nearby: a search from there may end on
     /// the next turn of a thread, and one without them as well.
@@ -7530,8 +7536,9 @@ fn surfaces_meet_in<'a>(da: &FaceDomain<'a>, db: &FaceDomain<'a>, ba: (P3, P3), 
         }
     }
     let cover = |d: &FaceDomain| uv_box(d.s, &d.d, wpad, scale).map(|(bx, tx)| crate::gfree::FaceCover::new(d.s, bx, tx));
-    if let (Some(ca), Some(cb)) = (cover(da), cover(db)) {
-        if let Some(cs) = crate::gfree::free_ssi(sa, sb, &ca, &cb, false, tau, scale) {
+    let (ca, cb) = (da.wide.get_or_init(|| cover(da)), db.wide.get_or_init(|| cover(db)));
+    if let (Some(ca), Some(cb)) = (ca, cb) {
+        if let Some(cs) = crate::gfree::free_ssi(sa, sb, ca, cb, false, tau, scale) {
             return Ok(Meet::Branches(cs));
         }
     }

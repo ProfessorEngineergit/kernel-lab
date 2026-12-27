@@ -138,7 +138,7 @@ fn faces(g: &GBrep, pick: &dyn Fn(usize, usize) -> bool) -> (GBrep, Vec<Vec<usiz
 pub(crate) fn same(a: &Surface, b: &Surface, p: P3, scale: f64) -> bool {
     use Surface::*;
     match (a, b) {
-        (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => format!("{a:?}") == format!("{b:?}"),
+        (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => a.is(b),
         _ => same_surface(a, b, p, scale, (2e-8f64).max(1e-10 * scale)).unwrap_or(false),
     }
 }
@@ -240,7 +240,7 @@ fn turn_apart(g: &GBrep, f: usize) -> bool {
 
 /// A parameter curve of the surface a on b, the same surface in another frame.
 fn carried(a: &Surface, b: &Surface, pc: &PCurve, ed: &GEdge, seam: bool, scale: f64) -> R<PCurve> {
-    if format!("{a:?}") == format!("{b:?}") {
+    if a.is(b) {
         return Ok(pc.clone());
     }
     let (q0, q1) = (pc.at(ed.t0), pc.at(ed.t1));

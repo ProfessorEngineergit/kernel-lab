@@ -636,7 +636,7 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface, c: P3, r: f64, eps: f64) ->
         (Nurbs(_) | Extrusion(..) | Revolution(..), Nurbs(_) | Extrusion(..) | Revolution(..)) => {
             return match (crate::gxsect::turned_arc(a, r.max(1.0)), crate::gxsect::turned_arc(b, r.max(1.0))) {
                 (Some(x), Some(y)) => same_surface(&x, &y, c, r, eps),
-                _ => Ok(same_outline(a, b, r, eps) || format!("{a:?}") == format!("{b:?}")),
+                _ => Ok(same_outline(a, b, r, eps) || a.is(b)),
             };
         }
         _ => return Ok(false),
@@ -1225,7 +1225,12 @@ impl<'a> Overlay<'a> {
                     if !meets(&be, &self.fbox[o][f], grey() * eps) {
                         continue;
                     }
-                    let surf = &self.shape(o, f).clone();
+                    let (g, arc) = (self.g, self.arcs[o][f].clone());
+                    let surf = arc.as_ref().unwrap_or(&g[o].faces[f].surf);
+                    // Every distance to a freeform face is a search over it: not for an edge that never comes near.
+                    if !crate::budget::env_on!("BZK_NO_CLEAR") && self.dom(o, f)?.clear_of(c, ed.t0, ed.t1, grey() * eps) {
+                        continue;
+                    }
                     let hits = match curve_hits(c, ed.t0, ed.t1, surf, eps)? {
                         Hits::At(h) => h,
                         Hits::All => {

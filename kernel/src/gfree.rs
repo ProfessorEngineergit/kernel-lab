@@ -801,6 +801,44 @@ fn once_through(s: &Surface, x: &Patch, k: &Span) -> Option<()> {
     row.iter().all(|x| *x < 0.999).then_some(())
 }
 
+/// Whether the curve c over [t0, t1] keeps more than tol away from the covered part of the surface, told
+/// by their enclosures alone. False: it comes near, or that takes too long to tell.
+pub(crate) fn clear_of(c: &Curve, t0: f64, t1: f64, s: &Surface, cover: &FaceCover, tol: f64) -> bool {
+    let Some(pieces) = &cover.pieces else { return false };
+    let start: Vec<f64> = match c {
+        Curve::Nurbs(n) => {
+            let (lo, hi) = n.kn.domain();
+            if t0 < lo || t1 > hi {
+                return false;
+            }
+            Patch::cuts(&n.kn, t0, t1)
+        }
+        Curve::Line { .. } => vec![t0, t1],
+        _ => (0..=8).map(|k| t0 + (t1 - t0) * k as f64 / 8.0).collect(),
+    };
+    let mut stack = Vec::new();
+    for w in start.windows(2) {
+        let Some(k) = Span::new(c, w[0], w[1]).map(std::rc::Rc::new) else { return false };
+        stack.extend(pieces.iter().take_while(|x| x.lo[0] <= k.hi[0] + tol).filter(|x| !k.apart(x, tol)).map(|x| (k.clone(), x.clone())));
+    }
+    let mut left = 400usize;
+    while let Some((k, x)) = stack.pop() {
+        let (sk, sx) = (k.size(), x.size());
+        if left == 0 || sk.max(sx) <= 4.0 * tol {
+            return false;
+        }
+        left -= 1;
+        if sk >= sx {
+            let Some(h) = k.halves(c) else { return false };
+            stack.extend(h.into_iter().filter(|h| !h.apart(&x, tol)).map(|h| (std::rc::Rc::new(h), x.clone())));
+        } else {
+            let Some(h) = x.kids(s) else { return false };
+            stack.extend(h.iter().filter(|h| !k.apart(h, tol)).map(|h| (k.clone(), h.clone())));
+        }
+    }
+    true
+}
+
 /// Where the curve c over [t0, t1] meets the covered part of the surface: all points, by
 /// enclosure as in `line_hits`, sorted by the curve's parameter. None: a touch, or a place too
 /// small to settle.
@@ -1570,6 +1608,28 @@ mod line_tests {
             }
         }
         assert!(seen[0] > 20 && seen[2] > 50 && seen[4] > 50, "{seen:?}");
+    }
+
+    /// A line said to be clear of a torus is, and one well away from it is said to be.
+    #[test]
+    fn lines_clear_of_a_torus() {
+        let s = Surface::Torus(Ax { o: [0.0; 3], z: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }, 3.0, 1.0);
+        let t = std::f64::consts::TAU;
+        let c = FaceCover::new(&s, [0.0, 0.0, t, t], [0.0, 0.0, t, t]);
+        let mut x = 11u64;
+        let mut seen = [0usize; 2];
+        for _ in 0..600 {
+            let p = [-6.0, 5.0 * rnd(&mut x), 2.5 * rnd(&mut x)];
+            let d = unit(sub([6.0, 5.0 * rnd(&mut x), 2.5 * rnd(&mut x)], p));
+            // Its distance to the skin, from inside as well: a line that ends in the hollow is not near.
+            let len = 12.0 * (0.5 + 0.5 * rnd(&mut x));
+            let near = (0..=4000).map(|i| add(p, mul(d, len * i as f64 / 4000.0))).map(|q| (((q[0].hypot(q[1]) - 3.0).hypot(q[2])) - 1.0).abs()).fold(f64::MAX, f64::min);
+            let clear = clear_of(&Curve::Line { p, d }, 0.0, len, &s, &c, 1e-3);
+            assert!(!clear || near > 0.9e-3, "{p:?} {d:?} {len} is {near} away");
+            assert!(clear || near < 0.05, "{p:?} {d:?} {len} is {near} away and not told apart");
+            seen[clear as usize] += 1;
+        }
+        assert!(seen[0] > 50 && seen[1] > 50, "{seen:?}");
     }
 
     /// Flat lines through a wavy spline graph, which crosses them many times.
