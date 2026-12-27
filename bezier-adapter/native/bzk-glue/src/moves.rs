@@ -14,6 +14,57 @@ use bzk::gprim::cylinder_brep;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+/// Moves the solids that own the given faces, all without any, and leaves the rest of the body as it is, in the same
+/// order. Writes the new body, then per moved solid its place in the body and its faces, each as
+/// the hash it had, the id and hash it has now and its kind of surface. A 0 where solids hang
+/// together and cannot be moved on their own.
+pub fn move_solids(i: &mut In, out: &mut Vec<f64>) -> R<()> {
+    let g = body(i.num()?)?;
+    let turned = i.count()? == 1;
+    let (o, axis, angle) = if turned { (i.place()?, i.dir()?, i.num()?) } else { (i.place()?, [0.0, 0.0, 1.0], 0.0) };
+    if !angle.is_finite() {
+        return Err("invalid rotation".into());
+    }
+    let wanted: std::collections::HashSet<u32> = i.list()?.into_iter().map(|h| h as u32).collect();
+    let mut owner = vec![0; g.faces.len()];
+    for (s, shells) in g.solids.iter().enumerate() {
+        shells.iter().flat_map(|&sh| &g.shells[sh]).for_each(|&f| owner[f] = s);
+    }
+    let picked: Vec<usize> = (0..g.faces.len()).filter(|&f| wanted.contains(&g.faces[f].tag)).collect();
+    if picked.len() != wanted.len() {
+        return Err("a face of another shape".into());
+    }
+    let mut which: Vec<usize> = picked.iter().map(|&f| owner[f]).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if wanted.is_empty() {
+        which = (0..g.solids.len()).collect();
+    }
+    if which.is_empty() {
+        return Err("no solid selected".into());
+    }
+    let (s, c) = angle.sin_cos();
+    let turn = |v: P3| if turned { add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c))) } else { v };
+    let place = |q: P3| if turned { add(o, turn(sub(q, o))) } else { add(q, o) };
+    let Some((mut r, faces)) = g.moved_solids(&which, &Motion { pt: &place, dir: &turn }) else {
+        out.push(0.0);
+        return Ok(());
+    };
+    if r.verts.iter().flat_map(|v| v.p).any(|x| !x.is_finite()) {
+        return Err("coordinate overflow".into());
+    }
+    faces.iter().for_each(|&f| r.faces[f].tag = new_tag());
+    let r = Rc::new(r);
+    let ids = put_faces(&r);
+    out.extend([put(Item::Body(r.clone())), which.len() as f64]);
+    for s in which {
+        let own: Vec<usize> = r.solids[s].iter().flat_map(|&sh| r.shells[sh].iter().copied()).collect();
+        out.extend([s as f64, own.len() as f64]);
+        for f in own {
+            out.extend([f64::from(g.faces[f].tag), ids[f], f64::from(r.faces[f].tag), surface_kind(&r.faces[f].surf)]);
+        }
+    }
+    Ok(())
+}
+
 /// Every face with something picked on it: its index, whether it is flat, whether it was picked
 /// itself, its normal, points along its boundary, and points of what is picked on it.
 pub fn picked(g: &Rc<GBrep>, p: &Picks, out: &mut Vec<f64>) {

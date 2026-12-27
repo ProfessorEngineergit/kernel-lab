@@ -522,9 +522,21 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
     let mut tries = 0;
     // Spikes of a face's boundary to turn the right way round, for display only.
     let mut spikes = vec![0u8; b.faces.len()];
+    let mut settled = vec![false; b.faces.len()];
     loop {
         let mut bad: Option<usize> = None;
         match mesh_once(b, defl, ang, output, maxlen, region, &mult, &spikes, &mut bad) {
+            // For display, what helps a face is found on that face alone: the edges sampled more densely
+            // are its neighbours' too, and a part of a hundred faces took seconds to make each time.
+            Err(e) if dense && output == Output::Display && b.faces.len() > 1 && bad.is_some() && edge_retry() => {
+                let f = bad.unwrap();
+                if std::mem::replace(&mut settled[f], true) {
+                    return Err(e);
+                }
+                let Some((m, s)) = remedy(b, f, defl, ang, maxlen) else { return Err(e) };
+                b.faces[f].wires.iter().flatten().for_each(|&(ei, _)| mult[ei] = mult[ei].max(m));
+                spikes[f] = s;
+            }
             Err(e) if dense && tries < 3 && bad.is_some() && edge_retry() => {
                 for &(ei, _) in b.faces[bad.unwrap()].wires.iter().flatten() {
                     mult[ei] *= 4;
@@ -543,6 +555,15 @@ fn mesh_dense(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, regio
             r => return r,
         }
     }
+}
+
+/// How much more densely the edges of a face have to be sampled for display, or how many of its spikes
+/// turned, for its boundary not to cross itself; None if neither helps.
+fn remedy(b: &GBrep, f: usize, defl: f64, ang: f64, maxlen: f64) -> Option<(u32, u8)> {
+    let face = crate::gbrep::part(b, &[f]);
+    [(4, 0), (16, 0), (64, 0), (1, 1), (1, 2), (1, 3)].into_iter().find(|&(m, s)| {
+        mesh_once(&face, defl, ang, Output::Display, maxlen, None, &vec![m; face.edges.len()], &[s], &mut None).is_ok()
+    })
 }
 
 /// For debugging: which chords of a face's boundary cross.

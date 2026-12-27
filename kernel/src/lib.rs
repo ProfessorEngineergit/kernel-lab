@@ -78,4 +78,6 @@ pub use poly::{Face, Solid};
 // WebAssembly: talc instead of the default dlmalloc (MIT, single-threaded heap).
 #[cfg(all(not(target_feature = "atomics"), target_family = "wasm"))]
 #[global_allocator]
-static TALC: talc::wasm::WasmDynamicTalc = talc::wasm::new_wasm_dynamic_allocator();
+static TALC: talc::cell::TalcSyncCell<heap::Steps, talc::wasm::WasmBinning> = heap::new();
+#[cfg(all(not(target_feature = "atomics"), target_family = "wasm"))]
+mod heap;

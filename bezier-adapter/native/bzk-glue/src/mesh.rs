@@ -22,6 +22,28 @@ fn render(g: &GBrep, lin: f64, ang: f64) -> Result<Display, String> {
     display_buffers(g, bzk::tess::tessellate_display(g, lin, ang)?)
 }
 
+/// One part of an assembly. Where its mesh fails, its faces one by one, without those that
+/// cannot be drawn, so that one face does not hide all the other parts.
+fn render_part(g: &GBrep, lin: f64, ang: f64) -> Display {
+    if let Ok(d) = render(g, lin, ang) {
+        return d;
+    }
+    let mut all = Display { pos: vec![], nrm: vec![], idx: vec![], face: vec![] };
+    for f in 0..g.faces.len() {
+        match render(&part(g, &[f]), lin, ang) {
+            Ok(d) => {
+                let start = all.pos.len() as u32;
+                all.idx.extend(d.idx.into_iter().map(|v| v + start));
+                all.pos.extend(d.pos);
+                all.nrm.extend(d.nrm);
+                all.face.extend(d.face.iter().map(|_| f as u32));
+            }
+            Err(e) => eprintln!("mesh: a face is not drawn: {e}"),
+        }
+    }
+    all
+}
+
 fn display_buffers(g: &GBrep, m: bzk::tess::Mesh) -> Result<Display, String> {
     let mut d = Display { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), face: m.tri_face };
     // A vertex per mesh point and face, so each face keeps its own normal at a sharp edge.
@@ -274,7 +296,7 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
             &part
         };
         if triangles_only {
-            let d = render(body, lin, ang)?;
+            let d = if whole { render(body, lin, ang)? } else { render_part(body, lin, ang) };
             if whole {
                 all = d;
                 continue;

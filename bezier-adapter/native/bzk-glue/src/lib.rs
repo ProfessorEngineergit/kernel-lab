@@ -276,6 +276,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             let turn = move |v: P3| add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c)));
             moved(out, &g, rigid(&g, Motion { pt: &|q| add(o, turn(sub(q, o))), dir: &turn })?);
         }
+        70 => moves::move_solids(i, out)?,
         25 => {
             let (g, f) = face(i.num()?)?;
             out.push(new_body(bzk::gcreate::extrude_face(&g, f, i.num()?)?));

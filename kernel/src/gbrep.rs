@@ -282,6 +282,34 @@ impl GBrep {
         }
         g
     }
+    /// The B-rep with some of its solids under a rigid motion, everything in the same order, and the
+    /// faces that moved. None where another solid shares an edge or a corner with them.
+    pub fn moved_solids(&self, which: &[usize], m: &Motion) -> Option<(GBrep, Vec<usize>)> {
+        let faces: Vec<usize> = which.iter().flat_map(|&s| &self.solids[s]).flat_map(|&s| self.shells[s].iter().copied()).collect();
+        let mut on = vec![false; self.faces.len()];
+        faces.iter().for_each(|&f| on[f] = true);
+        let (mut edges, mut verts) = (vec![false; self.edges.len()], vec![false; self.verts.len()]);
+        for u in faces.iter().flat_map(|&f| self.faces[f].wires.iter().flatten()) {
+            edges[u.0] = true;
+            verts[self.edges[u.0].v0] = true;
+            verts[self.edges[u.0].v1] = true;
+        }
+        let shared = |e: usize| edges[e] || verts[self.edges[e].v0] || verts[self.edges[e].v1];
+        if self.faces.iter().enumerate().any(|(i, f)| !on[i] && f.wires.iter().flatten().any(|u| shared(u.0))) {
+            return None;
+        }
+        let mut g = self.clone();
+        for (v, _) in g.verts.iter_mut().zip(&verts).filter(|x| *x.1) {
+            v.p = (m.pt)(v.p);
+        }
+        for (e, _) in g.edges.iter_mut().zip(&edges).filter(|x| *x.1) {
+            e.curve = e.curve.as_ref().map(|c| c.moved(m));
+        }
+        for &f in &faces {
+            g.faces[f].surf = g.faces[f].surf.moved(m);
+        }
+        Some((g, faces))
+    }
 }
 
 /// The given faces as a shell and solid of their own, in that order, with what they use.

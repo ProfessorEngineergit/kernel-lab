@@ -554,3 +554,62 @@ fn explicit_products_can_coexist_with_placed_parts() {
     );
     assert!(stepin::import(orphan.as_bytes()).is_err());
 }
+
+/// Autodesk's form: the occurrences place a plain representation, which a relationship ties to the B-rep.
+fn related() -> String {
+    let src = assembly();
+    let rep = src
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION"))
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .0;
+    let axis = src
+        .lines()
+        .find(|line| line.starts_with("#911="))
+        .unwrap()
+        .split(',')
+        .nth(2)
+        .unwrap();
+    let ctx = src
+        .lines()
+        .find(|line| line.starts_with("#904="))
+        .unwrap()
+        .rsplit_once(',')
+        .unwrap()
+        .1;
+    src.replace(
+        &format!("REPRESENTATION_RELATIONSHIP('','',{rep},#904)"),
+        "REPRESENTATION_RELATIONSHIP('','',#950,#904)",
+    )
+    .replace(
+        "#904=SHAPE",
+        &format!(
+            "#950=SHAPE_REPRESENTATION('',({axis}),{ctx}
+#951=SHAPE_REPRESENTATION_RELATIONSHIP('','',#950,{rep});
+#904=SHAPE"
+        ),
+    )
+}
+
+#[test]
+fn a_related_brep_stands_where_its_representation_is_placed() {
+    let g = stepin::import(related().as_bytes()).unwrap();
+    assert_eq!(g.solids.len(), 2);
+    assert_eq!(bbox(&g), ([7., 0., 0.], [20., 2., 4.]));
+}
+
+#[test]
+fn a_mapped_item_that_only_carries_a_style_places_nothing() {
+    let src = related().replace(
+        "#904=SHAPE",
+        "#960=REPRESENTATION_MAP(#910,#904);
+#961=MAPPED_ITEM('',#960,#910);
+#962=STYLED_ITEM('',(),#961);
+#904=SHAPE",
+    );
+    assert_eq!(stepin::import(src.as_bytes()).unwrap().solids.len(), 2);
+    let loose = src.replace("#962=STYLED_ITEM('',(),#961);\n", "");
+    assert!(stepin::import(loose.as_bytes()).is_err());
+}

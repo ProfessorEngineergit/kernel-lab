@@ -2,6 +2,9 @@
 use super::*;
 use crate::fxhash::FxSet;
 
+/// Time for each part; an assembly may take as long as its parts need together.
+const PART_MS: u64 = 10_000;
+
 fn rotate(frame: Ax, v: P3) -> P3 {
     add(
         mul(frame.x, v[0]),
@@ -125,7 +128,9 @@ pub(super) fn place(
     let mut usages = FxMap::default();
     let mut relations = FxMap::default();
     let mut links = Vec::new();
+    let mut shapes = Vec::new();
     let mut maps = FxSet::default();
+    let mut styled = FxSet::default();
     let mut parents = Vec::new();
     let mut definitions = Vec::new();
     // Numeric order is the order used to gather shells in the reader.
@@ -142,9 +147,11 @@ pub(super) fn place(
                 usages.insert(id, ());
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => links.push(e),
+            "SHAPE_REPRESENTATION_RELATIONSHIP" => shapes.push(e),
             "MAPPED_ITEM" => {
                 maps.insert(id);
             }
+            "STYLED_ITEM" => styled.extend(e.args().get(2).and_then(Val::r)),
             "SHAPE_REPRESENTATION" => parents.push((id, e)),
             "SHAPE_DEFINITION_REPRESENTATION" => definitions.push(e.args()),
             _ => {}
@@ -194,6 +201,27 @@ pub(super) fn place(
     if !usages.is_empty() || !relations.is_empty() {
         return Err("STEP: unlinked assembly component".into());
     }
+    // Many exporters give a product a plain representation holding only its axes and relate the
+    // B-rep to it, without a motion. A B-rep that an occurrence places directly keeps that place.
+    let mut related = FxSet::default();
+    for shape in shapes {
+        let [_, _, a, b] = shape.args() else {
+            return Err("STEP: incomplete shape relationship".into());
+        };
+        let (Some(first), Some(second)) = (a.r(), b.r()) else {
+            return Err("STEP: missing related representation".into());
+        };
+        let (holder, brep) = match (im.ent(a)?.name(), im.ent(b)?.name()) {
+            ("SHAPE_REPRESENTATION", "ADVANCED_BREP_SHAPE_REPRESENTATION") => (first, second),
+            ("ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION") => (second, first),
+            _ => continue,
+        };
+        if !placed.contains(&brep) && related.insert((holder, brep)) {
+            let identity = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
+            children.entry(holder).or_default().push((brep, identity));
+        }
+    }
+    placed.extend(related.into_iter().map(|(_, brep)| brep));
     // A mapped item's target is referenced directly and need not be
     // listed separately among the parent representation's items.
     let mut used = FxSet::default();
@@ -234,7 +262,9 @@ pub(super) fn place(
             }
         }
     }
-    if used.len() != maps.len() {
+    // An item that no representation lists and that only carries a colour (Autodesk writes one for
+    // the whole assembly) places nothing.
+    if maps.iter().any(|id| !used.contains(id) && !styled.contains(id)) {
         return Err("STEP: unplaced mapped item".into());
     }
     let mut roots: Vec<_> = children
@@ -291,7 +321,8 @@ pub(super) fn place(
     }
     let mut free_parts = FxSet::default();
     let mut out = GBrep::default();
-    let mut prototypes = FxMap::default();
+    let mut prototypes: FxMap<u32, Option<GBrep>> = FxMap::default();
+    let mut last = String::new();
     let mut expanded = FxSet::default();
     let mut path = FxSet::default();
     let identity = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
@@ -349,17 +380,28 @@ pub(super) fn place(
                 let reader = Imp::new(im.f, length, angle, im.tol);
                 let part = &shells[groups[index].clone()];
                 let local = 0..part.len();
-                prototypes.insert(id, read_groups(reader, part, std::slice::from_ref(&local))?);
+                crate::budget::extend(PART_MS);
+                // One part that cannot be read must not cost the assembly all the others.
+                let read = read_groups(reader, part, std::slice::from_ref(&local));
+                if let Err(e) = &read {
+                    eprintln!("STEP: part #{id} left out: {e}");
+                    last = e.clone();
+                }
+                prototypes.insert(id, read.ok());
+                crate::budget::extend(PART_MS);
             }
+            count += 1;
+            let Some(prototype) = &prototypes[&id] else {
+                continue;
+            };
             crate::gprim::append(
                 &mut out,
-                &prototypes[&id],
+                prototype,
                 Some(&Motion { pt: &pt, dir: &dir }),
             );
             if let Some(ids) = &mut sources {
                 ids.push(id);
             }
-            count += 1;
         }
         if count == 0 {
             return Err("STEP: empty assembly part".into());
@@ -367,6 +409,9 @@ pub(super) fn place(
     }
     if prototypes.len() != parts.len() || expanded.len() != children.len() {
         return Err("STEP: unplaced assembly component".into());
+    }
+    if out.solids.is_empty() {
+        return Err(last);
     }
     Ok(out)
 }

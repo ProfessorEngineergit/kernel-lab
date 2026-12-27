@@ -99,7 +99,17 @@ pub fn put_faces(g: &Rc<GBrep>) -> Vec<f64> {
 pub fn dispose(id: usize) {
     let described = with(|s| match s.items.get(id.wrapping_sub(1)) {
         Some(Some(Item::Body(g))) => {
-            s.gone.push(g.clone());
+            // Only a body with described faces has something to leave behind. Any other goes now: the
+            // next description may never come, and an assembly holds hundreds of megabytes.
+            let g = g.clone();
+            let holds = |f: &GFace| s.described.get(&f.tag).is_some_and(|&i| matches!(&s.items[i], Some(Item::Face(h, _)) if Rc::ptr_eq(h, &g)));
+            let left = g.faces.iter().filter(|f| holds(f)).count();
+            if left > 0 && 2 * left < g.faces.len() {
+                // A newer body has most of them already.
+                s.shrink(&g);
+            } else if left > 0 {
+                s.gone.push(g);
+            }
             false
         }
         Some(Some(Item::Face(g, f))) => s.described.get(&g.faces[*f].tag).is_some_and(|d| d + 1 == id),

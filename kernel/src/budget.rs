@@ -55,6 +55,15 @@ pub fn part(ms: u64) -> Part {
     Part(old)
 }
 
+/// Moves a running deadline to `ms` from now, for work made of many independent pieces.
+pub fn extend(ms: u64) {
+    DEADLINE.with(|d| {
+        if d.get().is_some() {
+            d.set(Some(Instant::now() + Duration::from_millis(ms)));
+        }
+    });
+}
+
 /// Err once the deadline has passed.
 pub fn check(what: &str) -> Result<(), String> {
     match DEADLINE.with(|d| d.get()) {
