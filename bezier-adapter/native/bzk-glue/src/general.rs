@@ -8,12 +8,22 @@ use bzk::geom::*;
 
 /// A sketch as the calls send it, and the number that goes with it (a height, an angle).
 pub(super) fn sketch(i: &mut In) -> Result<(Profile, f64), String> {
+    let (p, by, _) = with_joints(i)?;
+    Ok((p, by))
+}
+
+/// The same, and the points where the cubics of a spline sent as one curve meet: one wall may run
+/// over them. A closed spline that is an outline by itself keeps the one halfway, so that its wall
+/// has a beginning and an end.
+fn with_joints(i: &mut In) -> Result<(Profile, f64, Vec<[f64; 2]>), String> {
+    let mut inner = Vec::new();
     let start = i.i;
     let (o, n, x, by) = (i.p3()?, i.p3()?, i.p3()?, i.num()?);
     let mut loops = Vec::new();
     for _ in 0..i.count()? {
         let mut segs = Vec::new();
-        for _ in 0..i.count()? {
+        let n = i.count()?;
+        for _ in 0..n {
             segs.push(match i.count()? {
                 0 => Seg2::Line { a: i.p2()?, b: i.p2()? },
                 1 => Seg2::Arc { a: i.p2()?, m: i.p2()?, b: i.p2()? },
@@ -27,6 +37,13 @@ pub(super) fn sketch(i: &mut In) -> Result<(Profile, f64), String> {
                     let n = i.count()?;
                     Seg2::Spline { poles: (0..n).map(|_| i.p2()).collect::<Result<_, _>>()? }
                 }
+                5 => {
+                    let poles = (0..i.count()?).map(|_| i.p2()).collect::<Result<Vec<_>, _>>()?;
+                    let cubics = poles.len().saturating_sub(1) / 3;
+                    let kept = if n == 1 { cubics / 2 } else { 0 };
+                    inner.extend((1..cubics).filter(|&k| k != kept).map(|k| poles[3 * k]));
+                    Seg2::Spline { poles }
+                }
                 _ => return Err("unknown profile curve".into()),
             });
         }
@@ -35,15 +52,15 @@ pub(super) fn sketch(i: &mut In) -> Result<(Profile, f64), String> {
     if !i.v[start..i.i].iter().all(|v| v.is_finite()) {
         return Err("non-finite profile input".into());
     }
-    Ok((Profile { o, n, x, loops }, by))
+    Ok((Profile { o, n, x, loops }, by, inner))
 }
 
 pub(super) fn create(op: u32, i: &mut In) -> Result<GBrep, String> {
-    let (p, by) = sketch(i)?;
+    let (p, by, inner) = with_joints(i)?;
     match op {
-        1 => gcreate::extrude(&p, by),
+        1 => gcreate::extrude_whole(&p, by, &inner),
         51 => gcreate::taper(&p, by, i.num()?.to_radians()),
-        29 => gcreate::revolve(&p, i.p3()?, i.p3()?, by, i.num()?),
+        29 => gcreate::revolve_whole(&p, i.p3()?, i.p3()?, by, i.num()?, &inner),
         42 => gcreate::sweep(&p, &sketch(i)?.0),
         // The number with the first section says whether the sides are ruled.
         _ => {

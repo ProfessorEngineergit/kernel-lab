@@ -106,6 +106,15 @@ pub(crate) fn push_wall(p: &Piece, sec: (&Piece, f64), end: (&Piece, f64), d: P3
             let small = 1e-12 * len(a);
             return Ok(if x.abs().max(y.abs()) <= small { iso_v(s, 1.0, h) } else { PCurve::Trig { o: [s, h], d: [1.0, 0.0], x: [0.0, x], y: [0.0, y] } });
         }
+        if let (Curve::Nurbs(a), Curve::Nurbs(b)) = (&c.c, &p.c) {
+            // Of several spans: only ever the same curve further on.
+            if a.pw.len() == b.pw.len() && a.pw.len() > a.kn.deg + 1 {
+                let h: Vec<f64> = (0..a.pw.len()).map(|k| dot(sub(a.pole(k).0, b.pole(k).0), dir)).collect();
+                if h.iter().all(|x| (x - h[0]).abs() <= 1e-12 * (1.0 + h[0].abs())) {
+                    return Ok(iso_v(0.0, 1.0, h[0]));
+                }
+            }
+        }
         let (Some(q), Some(q0)) = (poles(&c.c), poles(&p.c)) else { return Err("sweep: this section".into()) };
         let h: Vec<f64> = q.iter().zip(&q0).map(|(a, b)| dot(sub(*a, *b), dir)).collect();
         if h.iter().all(|x| (x - h[0]).abs() <= 1e-12 * (1.0 + h[0].abs())) {

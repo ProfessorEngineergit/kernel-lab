@@ -4,7 +4,7 @@ use super::build::*;
 use super::check::{finish, Expect, OFF};
 use super::seg::*;
 use super::track::Track;
-use super::{Outline, Profile};
+use super::{whole, Outline, Profile};
 use crate::gbrep::{GBrep, GEdge};
 use crate::geom::*;
 use std::f64::consts::{PI, TAU};
@@ -219,10 +219,17 @@ fn onto_axis(s: &Outline, ax: &Axis) -> Outline {
 
 /// A profile turned about an axis by an angle (radians, signed), rising by `pitch` per turn.
 pub fn revolve(p: &Profile, axis_o: P3, axis_d: P3, angle: f64, pitch: f64) -> Result<GBrep, String> {
+    revolve_whole(p, axis_o, axis_d, angle, pitch, &[])
+}
+
+/// The same with one wall where the cubics of a spline run smoothly into each other, as in
+/// `extrude_whole`. Not where the outline rises: those walls are fitted cubic by cubic.
+pub fn revolve_whole(p: &Profile, axis_o: P3, axis_d: P3, angle: f64, pitch: f64, inner: &[P2]) -> Result<GBrep, String> {
     if !(len(axis_d) > 0.0) || !angle.is_finite() || !pitch.is_finite() {
         return Err("revolve: no axis or angle".into());
     }
     let s = Outline::new(p)?;
+    let inner = whole::places(&s.ax, inner);
     // A turn the other way is one about the opposite axis.
     let ax = Axis { o: axis_o, z: mul(unit(axis_d), if angle < 0.0 { -1.0 } else { 1.0 }) };
     let (ang, rise) = (angle.abs(), pitch * angle.signum() * angle.signum() / TAU);
@@ -232,7 +239,7 @@ pub fn revolve(p: &Profile, axis_o: P3, axis_d: P3, angle: f64, pitch: f64) -> R
         if !(ang * reach > 100.0 * TOL) {
             return Err("revolve: no angle".into());
         }
-        return turned(&onto_axis(&s, &ax), &ax, ang.min(TAU));
+        return turned(&whole::joined(onto_axis(&s, &ax), &inner), &ax, ang.min(TAU));
     }
     screw(s, &ax, ang, rise)
 }

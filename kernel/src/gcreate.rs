@@ -26,6 +26,7 @@ mod taper;
 mod track;
 pub(crate) mod turn;
 mod vanish;
+mod whole;
 
 use crate::gbrep::GBrep;
 use crate::geom::*;
@@ -41,7 +42,7 @@ pub(crate) use face::over_loop;
 pub use face::{along_rim, extrude_face, round_tool};
 pub use sweep::sweep;
 pub use taper::taper;
-pub use turn::revolve;
+pub use turn::{revolve, revolve_whole};
 
 /// A segment of a sketch outline, in the sketch plane's coordinates.
 #[derive(Clone, Debug)]
@@ -262,10 +263,16 @@ fn oriented(l: &[Piece], ax: &Ax, ccw: bool) -> Vec<Piece> {
 }
 
 /// A profile pushed along its normal by a signed distance.
-pub fn extrude(p: &Profile, d: f64) -> Result<GBrep, String> {
+pub fn extrude(p: &Profile, d: f64) -> Result<GBrep, String> { extrude_whole(p, d, &[]) }
+
+/// The same with one wall where the cubics of a spline run smoothly into each other: `inner` are
+/// the points of the sketch where they may.
+pub fn extrude_whole(p: &Profile, d: f64, inner: &[P2]) -> Result<GBrep, String> {
     if !(d.abs() > 10.0 * TOL) {
         return Err("extrude: no height".into());
     }
     let s = Outline::new(p)?;
+    let inner = whole::places(&s.ax, inner);
+    let s = whole::joined(s, &inner);
     sweep::straight(&s, mul(s.ax.z, d))
 }
