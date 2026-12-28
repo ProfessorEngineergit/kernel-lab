@@ -325,7 +325,7 @@ fn along_axis(g: &mut GBrep, ax: &Axis) -> R<()> {
     let first = g.edges.len();
     for w in stops.windows(2) {
         let l = Piece::line(g.verts[w[0]].p, g.verts[w[1]].p);
-        g.edges.push(GEdge { curve: Some(l.c), t0: l.t0, t1: l.t1, v0: w[0], v1: w[1], tol: TOL, pcs: Vec::new() });
+        g.edges.push(GEdge { curve: Some(l.c), t0: l.t0, t1: l.t1, v0: w[0], v1: w[1], tol: TOL, pcs: Vec::new().into() });
     }
     let mut uses = vec![0; g.edges.len()];
     for f in 0..g.faces.len() {

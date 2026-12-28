@@ -42,7 +42,7 @@ pub(super) fn surface(s: Surface, d: f64) -> R<Surface> {
             };
             Surface::Revolution(Box::new(curve(&c, &n, d)?), o, a)
         }
-        Surface::Nurbs(ns) => Surface::Nurbs(Box::new(spline(&ns, d).ok_or(NO)?)),
+        Surface::Nurbs(ns) => Surface::Nurbs(Shared::new(spline(&ns, d).ok_or(NO)?)),
         _ => return Err(NO.into()),
     })
 }
@@ -121,7 +121,7 @@ fn curve(c: &Curve, n_at: &dyn Fn(f64) -> P3, d: f64) -> R<Curve> {
     let mut nb = fit_sided(&f, &df, &ks, tol)?;
     // A closed base curve (a full circle or ellipse) gives a closed offset: periodic like it.
     nb.periodic = c.period().is_some_and(|p| (p - (t1 - t0)).abs() < 1e-12 * p);
-    Ok(Curve::Nurbs(Box::new(nb)))
+    Ok(Curve::Nurbs(Shared::new(nb)))
 }
 
 /// The C1 cubic spline through the curve f with slopes df, on the breaks ks halved until three
@@ -368,7 +368,7 @@ pub(super) fn between_creases(s: &NurbsS, d: f64, near: &[P3]) -> Option<NurbsS>
     if creases.iter().all(Vec::is_empty) || near.is_empty() {
         return None;
     }
-    let whole = Surface::Nurbs(Box::new(s.clone()));
+    let whole = Surface::Nurbs(Shared::new(s.clone()));
     let feet: Vec<P2> = near.iter().map(|&p| whole.invert(p, None)).collect();
     let mut out = s.clone();
     for dir in 0..2 {
@@ -446,7 +446,7 @@ mod tests {
     /// or a hair beyond it.
     fn section(x0: f64) -> Curve {
         let p = [[x0, 0., 0.], [1.0, 0., 0.], [2.0, 0., 0.3], [3.0, 0., 0.9], [4.0, 0., 1.5], [5.0, 0., 1.5], [6.0, 0., 0.0]];
-        Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])))
+        Curve::Nurbs(Shared::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])))
     }
 
     #[test]
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_section_with_a_corner_has_no_offset() {
         let p = [[1., 0., 0.], [2., 0., 0.], [3., 0., 0.], [4., 0., 0.], [4., 0., 1.], [4., 0., 2.], [4., 0., 3.]];
-        let c = Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])));
+        let c = Curve::Nurbs(Shared::new(Nurbs::new(3, &p, None, &[0., 1., 2.], &[4, 3, 4])));
         assert!(surface(Surface::Revolution(Box::new(c), [0.; 3], [0., 0., 1.]), 0.1).is_err());
     }
 }

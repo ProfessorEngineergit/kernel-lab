@@ -140,7 +140,7 @@ impl Spans {
 
     fn into_curve(self, tol: f64) -> Curve {
         let (kn, rows) = self.knots(tol);
-        Curve::Nurbs(Box::new(Nurbs { kn, pw: rows.into_iter().map(|r| r[0]).collect(), rational: false, periodic: false, spans: SpanCache::default() }))
+        Curve::Nurbs(Shared::new(Nurbs { kn, pw: rows.into_iter().map(|r| r[0]).collect(), rational: false, periodic: false, spans: SpanCache::default() }))
     }
 }
 
@@ -273,8 +273,8 @@ fn one(g: &mut GBrep, run: &[usize], sp: &[Option<Spans>], scale: f64) -> Result
     }
     let (kn, rows) = all.knots(1e-10 * scale.max(1.0));
     let surf = match &g.faces[first].surf {
-        Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS::new(kn, n.kv.clone(), rows.concat(), false, 1e-9))),
-        Surface::Extrusion(_, d) => Surface::Extrusion(Box::new(Curve::Nurbs(Box::new(Nurbs { kn, pw: rows.concat(), rational: false, periodic: false, spans: SpanCache::default() }))), *d),
+        Surface::Nurbs(n) => Surface::Nurbs(Shared::new(NurbsS::new(kn, n.kv.clone(), rows.concat(), false, 1e-9))),
+        Surface::Extrusion(_, d) => Surface::Extrusion(Box::new(Curve::Nurbs(Shared::new(Nurbs { kn, pw: rows.concat(), rational: false, periodic: false, spans: SpanCache::default() }))), *d),
         _ => return Err("no spline".into()),
     };
     let mut count = vec![0; g.edges.len()];
@@ -427,7 +427,7 @@ fn joined_edges(g: &mut GBrep) {
                     knots.extend(k);
                     poles.extend(p);
                 }
-                let pc = PCurve::Spline { knots, poles };
+                let pc = PCurve::Spline { knots: knots.into(), poles: poles.into() };
                 let dev = (0..=8 * run.len()).map(|i| t0 + (t1 - t0) * i as f64 / (8 * run.len()) as f64).map(|t| { let q = pc.at(t); dist(c.at(t), g.faces[*f].surf.at(q[0], q[1])) }).fold(0.0, f64::max);
                 if !(dev < 20.0 * tol) {
                     if crate::budget::debug_on() {
@@ -438,7 +438,7 @@ fn joined_edges(g: &mut GBrep) {
                 tol = tol.max(1.5 * dev);
                 pcs.push((*f, pc, None));
             }
-            Some(GEdge { curve: Some(c), t0, t1, v0: v, v1: w, tol, pcs })
+            Some(GEdge { curve: Some(c), t0, t1, v0: v, v1: w, tol, pcs: pcs.into() })
         };
         let Some(new) = whole(&run) else { continue };
         let (keep, way) = run[0];

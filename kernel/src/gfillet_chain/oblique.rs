@@ -325,7 +325,7 @@ impl Ctx {
             return Err(bad());
         }
         let (c, t0, t1) = crate::gfillet_sweep::through(&|y: f64| at(if first { 1.0 - y } else { y }), self.tol)?;
-        let mut new = GEdge { curve: Some(c.clone()), t0, t1, v0: if first { to } else { ed.v0 }, v1: if first { ed.v1 } else { to }, tol: ed.tol.max(self.tol), pcs: Vec::new() };
+        let mut new = GEdge { curve: Some(c.clone()), t0, t1, v0: if first { to } else { ed.v0 }, v1: if first { ed.v1 } else { to }, tol: ed.tol.max(self.tol), pcs: Vec::new().into() };
         let mut end = [0.0; 2];
         for (k, old, two) in &ed.pcs {
             if two.is_some() {

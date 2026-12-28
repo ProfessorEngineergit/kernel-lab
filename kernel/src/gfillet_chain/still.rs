@@ -59,8 +59,8 @@ pub(super) fn sweep(g: &GBrep, s: &Seg, tol: f64) -> Option<Sweep> {
     let at = |(x, y, _): (f64, f64, f64), d: P3| madd(madd(c, d, r * x), up, r * y);
     let pw: Vec<[f64; 4]> = rows.iter().flat_map(|&k| ring.map(|(d, w)| crate::gfillet_sweep::hom(at(k, d), w * k.2))).collect();
     let k = || Knots::from_mults(2, &[0.0, 1.0], &[3, 3]);
-    let surf = Surface::Nurbs(Box::new(NurbsS::new(k(), k(), pw, true, tol)));
-    let line = |d: P3| Curve::Nurbs(Box::new(Nurbs::new(2, &rows.map(|k| at(k, d)), Some(&rows.map(|k| k.2)), &[0.0, 1.0], &[3, 3])));
+    let surf = Surface::Nurbs(Shared::new(NurbsS::new(k(), k(), pw, true, tol)));
+    let line = |d: P3| Curve::Nurbs(Shared::new(Nurbs::new(2, &rows.map(|k| at(k, d)), Some(&rows.map(|k| k.2)), &[0.0, 1.0], &[3, 3])));
     let lines = [line(m), line(n)];
     let ends = [0.0, 1.0].map(|t| [lines[0].at(t), lines[1].at(t)]);
     let rev = dot(surf.normal(0.5, 0.5), sub(surf.at(0.5, 0.5), c)) < 0.0;
@@ -86,7 +86,7 @@ pub(super) fn flat(g: &GBrep, s: &Seg, h: &Host, tol: f64) -> Option<Sweep> {
     }
     let half = (0.5 * (1.0 + cos)).sqrt();
     let on = |d: P3| madd(c, d, r);
-    let arc = Curve::Nurbs(Box::new(Nurbs::new(2, &[on(m), on(mul(add(m, n), 1.0 / (1.0 + cos))), on(n)], Some(&[1.0, half, 1.0]), &[0.0, 1.0], &[3, 3])));
+    let arc = Curve::Nurbs(Shared::new(Nurbs::new(2, &[on(m), on(mul(add(m, n), 1.0 / (1.0 + cos))), on(n)], Some(&[1.0, half, 1.0]), &[0.0, 1.0], &[3, 3])));
     let p = on(h.n);
     let point = Curve::Line { p, d: [0.0; 3] };
     let x = add(h.n, unit(add(m, n)));

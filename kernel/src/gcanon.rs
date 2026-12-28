@@ -355,7 +355,7 @@ mod tests {
                 pw.push([q[0] * q[3], q[1] * q[3], q[2] * q[3], q[3]]);
             }
         }
-        Surface::Nurbs(Box::new(NurbsS::new(Knots { k: ku, deg: du }, Knots { k: vec![0., 0., 1., 1.], deg: 1 }, pw, true, 1e-7)))
+        Surface::Nurbs(Shared::new(NurbsS::new(Knots { k: ku, deg: du }, Knots { k: vec![0., 0., 1., 1.], deg: 1 }, pw, true, 1e-7)))
     }
 
     fn turned(profile: Curve) -> Surface {

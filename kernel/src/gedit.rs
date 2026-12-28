@@ -137,7 +137,7 @@ fn longer_curve(c: &Curve, by: f64, past: Past) -> Curve {
         return crate::gextend::curve(c, by);
     }
     let (kn, mut l) = straight_on(&n.kn, std::slice::from_ref(&n.pw), by);
-    Curve::Nurbs(Box::new(Nurbs { kn, pw: l.remove(0), rational: n.rational, periodic: false, spans: SpanCache::default() }))
+    Curve::Nurbs(Shared::new(Nurbs { kn, pw: l.remove(0), rational: n.rational, periodic: false, spans: SpanCache::default() }))
 }
 
 fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
@@ -159,7 +159,7 @@ fn longer_surface(s: &Surface, by: f64, past: Past) -> Surface {
                 n.ku = k;
             }
             n.patches = PatchCache::default();
-            Surface::Nurbs(Box::new(n))
+            Surface::Nurbs(Shared::new(n))
         }
         s => crate::gextend::surface(s, by),
     }
@@ -966,10 +966,10 @@ fn part(h: &mut GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], long
                     new.extend([(side[0], [a.0, a.0]), (side[1], [b.0, b.0]), (foot, [face, face])]);
                     let mut f = h.faces[m].clone();
                     f.rev = !f.rev;
-                    f.wires = vec![vec![(side[0], true), (foot, true), (side[1], false)]];
+                    f.wires = vec![vec![(side[0], true), (foot, true), (side[1], false)]].into();
                     let Surface::Plane(ax) = &surfs[m] else { unreachable!() };
                     if dot(up, ax.z) < 0.0 {
-                        f.wires = vec![vec![(side[1], true), (foot, false), (side[0], false)]];
+                        f.wires = vec![vec![(side[1], true), (foot, false), (side[0], false)]].into();
                     }
                     let shell = h.shells.iter_mut().find(|s| s.contains(&m)).ok_or("face edit: a face without a shell")?;
                     shell.push(h.faces.len());
@@ -2415,7 +2415,7 @@ fn plug(g: &GBrep, patch: &[usize], rs: &[Run], ways: &[Option<bool>], sz: &Size
         touched[fi] = true;
         let rest: Vec<Vec<(usize, bool)>> = g.faces[fi].wires.iter().enumerate().filter(|x| !here.iter().any(|&k| rs[k].wire == x.0)).map(|x| x.1.clone()).collect();
         if !here.iter().any(|&k| ways[k] == Some(true)) {
-            h.faces[fi].wires = rest;
+            h.faces[fi].wires = rest.into();
             continue;
         }
         if rest.is_empty() {
@@ -2431,7 +2431,7 @@ fn plug(g: &GBrep, patch: &[usize], rs: &[Run], ways: &[Option<bool>], sz: &Size
         for (k, w) in rest.into_iter().enumerate() {
             let wire: Vec<(usize, bool)> = w.iter().rev().map(|&(e, fw)| (e, !fw)).collect();
             let old = &g.faces[fi];
-            let face = GFace { surf: old.surf.clone(), rev: !old.rev, wires: vec![wire], tol: old.tol, tag: old.tag };
+            let face = GFace { surf: old.surf.clone(), rev: !old.rev, wires: vec![wire].into(), tol: old.tol, tag: old.tag };
             if k == 0 {
                 h.faces[fi] = face;
                 continue;
@@ -2531,7 +2531,7 @@ fn corner(g: &GBrep, patch: &[usize], rs: &[Run], sz: &Size) -> R<(GBrep, Vec<us
             continue;
         }
         fresh.push((w, h.edges.len()));
-        h.edges.push(GEdge { curve: Some(Curve::Line { p, d: mul(sub(q, p), 1.0 / long) }), t0: 0.0, t1: long, v0: w, v1: v, tol: sz.tol, pcs: Vec::new() });
+        h.edges.push(GEdge { curve: Some(Curve::Line { p, d: mul(sub(q, p), 1.0 / long) }), t0: 0.0, t1: long, v0: w, v1: v, tol: sz.tol, pcs: Vec::new().into() });
     }
     ends.retain(|w| !fresh.iter().any(|x| x.0 == *w));
     corners_to(&mut h, &ends, v);

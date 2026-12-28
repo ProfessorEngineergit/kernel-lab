@@ -414,7 +414,7 @@ fn without_kinks(c: &Curve, t0: f64, t1: f64) -> Option<Curve> {
     poles.push(c.at(t1));
     let mut mults = vec![2; n];
     (mults[0], mults[n - 1]) = (4, 4);
-    Some(Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &ks, &mults))))
+    Some(Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &ks, &mults))))
 }
 
 /// The largest distance between an edge and its parameter curve in the middle and at quarters of
@@ -604,5 +604,5 @@ pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&P
     let knots: Vec<f64> = out.iter().map(|x| x.0).collect();
     let mut mults = vec![2; knots.len()];
     (mults[0], mults[knots.len() - 1]) = (4, 4);
-    Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))), t0, t1))
+    Ok((Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &knots, &mults))), t0, t1))
 }

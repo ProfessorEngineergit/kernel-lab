@@ -115,7 +115,7 @@ pub(super) fn sweep(h: &Host, pa: P3, pb: P3, tan: P3, size: f64, tol: f64) -> R
     let arcs = [0, 1].map(|i| {
         let (m, w) = last[i];
         let q = if side == 0 { [p, m, on(t[i])] } else { [on(t[i]), m, p] };
-        (Curve::Nurbs(Box::new(Nurbs::new(2, &q, Some(&[1.0, w, 1.0]), &[0.0, 1.0], &[3, 3]))), 0.0, 1.0)
+        (Curve::Nurbs(Shared::new(Nurbs::new(2, &q, Some(&[1.0, w, 1.0]), &[0.0, 1.0], &[3, 3]))), 0.0, 1.0)
     });
     // Nothing lies along the flat face: its line only stands for the side.
     let lines = if side == 0 { [Curve::Line { p, d: [0.0; 3] }, foot] } else { [foot, Curve::Line { p, d: [0.0; 3] }] };
@@ -183,7 +183,7 @@ pub(super) fn chamfer(h: &Host, pa: P3, pb: P3, tan: P3, size: f64, tol: f64) ->
     let surf = if side == 0 { sections([&tip, &mid, &far], t, tol)? } else { sections([&far, &mid, &tip], t, tol)? };
     let Surface::Nurbs(ns) = &surf else { return Err(WIDE.into()) };
     let col = ns.pw.iter().skip(if side == 0 { 2 } else { 0 }).step_by(3).copied().collect();
-    let far = Curve::Nurbs(Box::new(Nurbs { kn: ns.ku.clone(), pw: col, rational: false, periodic: false, spans: Default::default() }));
+    let far = Curve::Nurbs(Shared::new(Nurbs { kn: ns.ku.clone(), pw: col, rational: false, periodic: false, spans: Default::default() }));
     let ends = [0, 1].map(|i| if side == 0 { [w[i].3, w[i].2] } else { [w[i].2, w[i].3] });
     let arcs = [0, 1].map(|i| {
         let (a, b) = if side == 0 { (p, w[i].2) } else { (w[i].2, p) };

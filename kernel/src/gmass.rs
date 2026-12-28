@@ -470,7 +470,7 @@ pub fn face_props(g: &GBrep, fi: usize) -> Option<Props> {
             let (knots, step) = match pc {
                 PCurve::Line { .. } => (Vec::new(), f64::INFINITY),
                 PCurve::Trig { .. } => (Vec::new(), PI / 8.0),
-                PCurve::Spline { knots, .. } => (knots.clone(), f64::INFINITY),
+                PCurve::Spline { knots, .. } => (knots.to_vec(), f64::INFINITY),
             };
             uses.push((Box::new(move |t| (pc.at(t), pc_d(pc, t))), a, b, fw, knots, step));
         }

@@ -1983,7 +1983,7 @@ mod ear_tests {
             (Curve::Circle { ax, r: 5.0 }, -1.3, 5.0),
             (Curve::Circle { ax, r: 5.0 }, 0.2, 0.9),
             (Curve::Ellipse { ax, a: 7.0, b: 1.0 }, 4.0, 10.0),
-            (Curve::Nurbs(Box::new(k)), 0.1, 0.8),
+            (Curve::Nurbs(Shared::new(k)), 0.1, 0.8),
         ] {
             let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             let mut put = |p: P3| (0..3).for_each(|i| (lo[i], hi[i]) = (lo[i].min(p[i]), hi[i].max(p[i])));

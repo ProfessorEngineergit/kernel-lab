@@ -55,7 +55,7 @@ impl Made {
         self.g.verts.len() - 1
     }
     fn edge(&mut self, p: &Piece, v0: usize, v1: usize) -> usize {
-        self.g.edges.push(GEdge { curve: Some(p.c.clone()), t0: p.t0, t1: p.t1, v0, v1, tol: TOL, pcs: Vec::new() });
+        self.g.edges.push(GEdge { curve: Some(p.c.clone()), t0: p.t0, t1: p.t1, v0, v1, tol: TOL, pcs: Vec::new().into() });
         self.g.edges.len() - 1
     }
     /// A face from wires that run counter-clockwise seen from outside.
@@ -105,7 +105,7 @@ impl Made {
             }
             out.push(w.into_iter().map(|u| (u.0, u.1)).collect());
         }
-        self.g.faces.push(GFace { surf, rev, wires: out, tol: TOL, tag: 0 });
+        self.g.faces.push(GFace { surf, rev, wires: out.into(), tol: TOL, tag: 0 });
         Ok(fi)
     }
 }
@@ -155,7 +155,7 @@ pub(crate) fn closed_by(shapes: &[Vec<Strip>], caps: Option<[Option<Ax>; 2]>) ->
                     if point(k) {
                         // Each wall has a collapsed edge of its own.
                         let p = &s.sec[k][$j];
-                        m.g.edges.push(GEdge { curve: None, t0: p.t0, t1: p.t1, v0: vid[k][0], v1: vid[k][0], tol: TOL, pcs: Vec::new() });
+                        m.g.edges.push(GEdge { curve: None, t0: p.t0, t1: p.t1, v0: vid[k][0], v1: vid[k][0], tol: TOL, pcs: Vec::new().into() });
                         sec[k][$j] = m.g.edges.len() - 1;
                     } else if sec[k][$j] == usize::MAX {
                         sec[k][$j] = m.edge(&s.sec[k][$j], vid[k][$j], vid[k][($j + 1) % n]);
@@ -172,7 +172,7 @@ pub(crate) fn closed_by(shapes: &[Vec<Strip>], caps: Option<[Option<Ax>; 2]>) ->
                         rail[k][i] = match &s.rail[k][i] {
                             Rail::Way(p) => m.edge(p, a, b),
                             Rail::Still(t0, t1) => {
-                                m.g.edges.push(GEdge { curve: None, t0: *t0, t1: *t1, v0: a, v1: a, tol: TOL, pcs: Vec::new() });
+                                m.g.edges.push(GEdge { curve: None, t0: *t0, t1: *t1, v0: a, v1: a, tol: TOL, pcs: Vec::new().into() });
                                 m.g.edges.len() - 1
                             }
                         };

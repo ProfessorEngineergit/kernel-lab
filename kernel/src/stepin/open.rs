@@ -54,7 +54,7 @@ pub(super) fn started_at(s: &Surface, dir: usize, c: f64) -> Option<Surface> {
                 let (p, q) = if dir == 0 { (ns.at(old, o), nn.at(t, o)) } else { (ns.at(o, old), nn.at(o, t)) };
                 dist(p, q) <= 1e-9 * (1.0 + len(p))
             }));
-            same.then(|| Surface::Nurbs(Box::new(nn)))
+            same.then(|| Surface::Nurbs(Shared::new(nn)))
         }
         (Surface::Extrusion(b, d), 0) => Some(Surface::Extrusion(Box::new(curve_from(b, c)?), *d)),
         (Surface::Revolution(b, o, d), 1) => Some(Surface::Revolution(Box::new(curve_from(b, c)?), *o, *d)),
@@ -84,7 +84,7 @@ pub(super) fn curve_from(k: &Curve, c: f64) -> Option<Curve> {
         let p = n.d1(if t > b { t - (b - a) } else { t }).0;
         dist(p, nn.d1(t).0) <= 1e-9 * (1.0 + len(p)) + 2.0 * gap
     });
-    same.then(|| Curve::Nurbs(Box::new(nn)))
+    same.then(|| Curve::Nurbs(Shared::new(nn)))
 }
 
 /// The parameter of a curve nearest to `from` in the direction `sgn` at which it meets the axis
@@ -170,7 +170,7 @@ impl Imp<'_> {
             }
         }
         let gap = dist(curve.at(from.1), self.b.verts[from.0].p).max(dist(curve.at(to.1), self.b.verts[to.0].p));
-        self.b.edges.push(GEdge { curve: Some(curve), t0: from.1, t1: to.1, v0: from.0, v1: to.0, tol: gap.max(1e-7), pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: Some(curve), t0: from.1, t1: to.1, v0: from.0, v1: to.0, tol: gap.max(1e-7), pcs: Vec::new().into() });
         let e = self.b.edges.len() - 1;
         let (mut o, mut d) = ([0.0; 2], [0.0; 2]);
         o[dir] = c;
@@ -180,7 +180,7 @@ impl Imp<'_> {
     }
 
     fn pole_edge(&mut self, f: usize, dir: usize, c: f64, per: f64, at: f64, v: usize) -> usize {
-        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: per, v0: v, v1: v, tol: 1e-7, pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: per, v0: v, v1: v, tol: 1e-7, pcs: Vec::new().into() });
         let e = self.b.edges.len() - 1;
         let (mut o, mut d) = ([0.0; 2], [0.0; 2]);
         o[dir] = c;
@@ -675,10 +675,10 @@ impl Imp<'_> {
     pub(super) fn take_regions(&mut self, f: usize, regions: Vec<Vec<Wire>>) -> R<()> {
         for (k, ws) in regions.into_iter().enumerate() {
             if k == 0 {
-                self.b.faces[f].wires = ws;
+                self.b.faces[f].wires = ws.into();
                 continue;
             }
-            let copy = GFace { wires: Vec::new(), ..self.b.faces[f].clone() };
+            let copy = GFace { wires: Vec::new().into(), ..self.b.faces[f].clone() };
             self.b.faces.push(copy);
             let g = self.b.faces.len() - 1;
             let shell = self.b.shells.iter().position(|s| s.contains(&f)).ok_or("STEP: face without shell")?;
@@ -687,7 +687,7 @@ impl Imp<'_> {
                 let pc = self.base_pc(e, f).clone();
                 self.pcs.insert((e, g), pc);
             }
-            self.b.faces[g].wires = ws;
+            self.b.faces[g].wires = ws.into();
         }
         Ok(())
     }

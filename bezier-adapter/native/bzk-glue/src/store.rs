@@ -4,6 +4,7 @@
 use bzk::gbrep::*;
 use bzk::geom::*;
 use std::cell::RefCell;
+use bzk::fxhash::FxMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -21,14 +22,17 @@ pub enum Item {
 #[derive(Default)]
 pub struct Store {
     items: Vec<Option<Item>>,
+    /// Solids of a body taken out by number and not built yet, by the id they were given. What a
+    /// step leaves alone is often only put back beside the rest, or not looked at again.
+    rests: FxMap<usize, (Rc<GBrep>, Vec<usize>)>,
     /// The last import, kept for the next time it is asked for.
     pub kept: Option<Rc<GBrep>>,
     pub file: Vec<u8>,
     pub out: Vec<f64>,
     tags: u32,
-    /// The places of described faces by hash. They stay: a caller may come back to an earlier
-    /// state of a body with the ids it was given then.
-    described: HashMap<u32, usize>,
+    /// The places of described faces by hash. They stay for as long as a body with them is held: a
+    /// caller may come back to an earlier state of a body with the ids it was given then.
+    described: FxMap<u32, usize>,
     /// Bodies let go of since the last description.
     gone: Vec<Rc<GBrep>>,
     /// The bodies on their way to another instance (`hand_over`) or from one.
@@ -39,6 +43,9 @@ impl Store {
     /// Everything held but the bodies themselves, as numbers. The bodies follow one by one
     /// (`moving`), each once, however many shapes are parts of it.
     pub fn hand_over(&mut self) -> Vec<u32> {
+        for (id, (g, which)) in std::mem::take(&mut self.rests) {
+            self.items[id - 1] = Some(Item::Body(Rc::new(solids(&g, &which))));
+        }
         let mut at: HashMap<*const GBrep, u32> = HashMap::new();
         let mut bodies = Vec::new();
         let mut place = |g: &Rc<GBrep>| {
@@ -107,16 +114,45 @@ impl Store {
         Ok(())
     }
 
-    /// Of a body let go of, keeps only the described faces that are not in a newer one.
-    fn shrink(&mut self, old: &Rc<GBrep>) {
+    /// The described faces that are looked up in this body, and not in a newer one.
+    fn left_in(&self, old: &Rc<GBrep>) -> Vec<usize> {
         let held = |x: &Option<Item>, f: usize| matches!(x, Some(Item::Face(g, k)) if Rc::ptr_eq(g, old) && *k == f);
-        let left: Vec<usize> = (0..old.faces.len()).filter(|&f| self.described.get(&old.faces[f].tag).is_some_and(|&i| held(&self.items[i], f))).collect();
-        if left.is_empty() || left.len() == old.faces.len() {
-            return;
-        }
-        let small = Rc::new(part(old, &left));
+        (0..old.faces.len()).filter(|&f| self.described.get(&old.faces[f].tag).is_some_and(|&i| held(&self.items[i], f))).collect()
+    }
+
+    /// Of a body let go of, keeps those faces alone, until the next description.
+    fn shrink(&mut self, old: &Rc<GBrep>, left: &[usize]) {
+        let small = Rc::new(part(old, left));
         for (k, &f) in left.iter().enumerate() {
             self.items[self.described[&old.faces[f].tag]] = Some(Item::Face(small.clone(), k));
+        }
+        self.gone.push(small);
+    }
+
+    /// Takes the described faces out of a body let go of. One that is in another body held is looked
+    /// up there from now on. Any other nobody can come back to: kept, each state of a large body
+    /// that is built anew would leave a whole body behind.
+    fn retire(&mut self, old: &Rc<GBrep>) {
+        let mut left: FxMap<u32, ()> = self.left_in(old).into_iter().map(|f| (old.faces[f].tag, ())).collect();
+        let bodies = self.items.iter().filter_map(|x| match x {
+            Some(Item::Body(g)) => Some(g),
+            _ => None,
+        });
+        let bodies: Vec<Rc<GBrep>> = bodies.chain(self.rests.values().map(|x| &x.0)).chain(&self.kept).cloned().collect();
+        for g in bodies {
+            if left.is_empty() {
+                return;
+            }
+            for (f, face) in g.faces.iter().enumerate() {
+                if left.remove(&face.tag).is_some() {
+                    self.items[self.described[&face.tag]] = Some(Item::Face(g.clone(), f));
+                }
+            }
+        }
+        for tag in left.into_keys() {
+            if let Some(i) = self.described.remove(&tag) {
+                self.items[i] = None;
+            }
         }
     }
 }
@@ -129,6 +165,20 @@ pub fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// After an operation that stopped in the middle: a store it held then is held for good, and nothing
+/// would be readable any more, not even to carry the shapes over to a new instance.
+pub fn let_go() {
+    STORE.with(|s| {
+        if s.try_borrow_mut().is_err() {
+            // What held it is gone with its stack.
+            unsafe {
+                let store = std::ptr::read(s.as_ptr());
+                std::ptr::write((s as *const RefCell<Store>).cast_mut(), RefCell::new(store));
+            }
+        }
+    });
+}
+
 pub fn put(item: Item) -> f64 {
     with(|s| {
         s.items.push(Some(item));
@@ -136,12 +186,26 @@ pub fn put(item: Item) -> f64 {
     })
 }
 
+/// Keeps these solids of a body without building them.
+pub fn put_rest(g: Rc<GBrep>, which: Vec<usize>) -> f64 {
+    with(|s| {
+        s.items.push(None);
+        s.rests.insert(s.items.len(), (g, which));
+        s.items.len() as f64
+    })
+}
+
 pub fn get(id: f64) -> R<Item> {
+    if let Some((g, which)) = with(|s| s.rests.remove(&(id as usize))) {
+        let item = Item::Body(Rc::new(solids(&g, &which)));
+        with(|s| s.items[id as usize - 1] = Some(item));
+    }
     with(|s| s.items.get((id as usize).wrapping_sub(1)).and_then(|x| x.clone())).ok_or_else(|| "that shape no longer exists".to_string())
 }
 
 pub fn drop_item(id: usize) {
     with(|s| {
+        s.rests.remove(&id);
         if let Some(slot) = s.items.get_mut(id.wrapping_sub(1)) {
             *slot = None;
         }
@@ -149,7 +213,8 @@ pub fn drop_item(id: usize) {
 }
 
 /// The faces of a body, for the caller to hold without disposing of them: a face nothing has
-/// changed gets the id it had in the last description, whatever body it is in now.
+/// changed gets the id it had in the last description, whatever body it is in now. The ids last as
+/// long as a body with the face is held, and until the next description.
 pub fn put_faces(g: &Rc<GBrep>) -> Vec<f64> {
     with(|s| {
         let ids = (0..g.faces.len()).map(|f| {
@@ -161,7 +226,7 @@ pub fn put_faces(g: &Rc<GBrep>) -> Vec<f64> {
         });
         let ids = ids.collect();
         for old in std::mem::take(&mut s.gone) {
-            s.shrink(&old);
+            s.retire(&old);
         }
         ids
     })
@@ -174,12 +239,11 @@ pub fn dispose(id: usize) {
             // Only a body with described faces has something to leave behind. Any other goes now: the
             // next description may never come, and an assembly holds hundreds of megabytes.
             let g = g.clone();
-            let holds = |f: &GFace| s.described.get(&f.tag).is_some_and(|&i| matches!(&s.items[i], Some(Item::Face(h, _)) if Rc::ptr_eq(h, &g)));
-            let left = g.faces.iter().filter(|f| holds(f)).count();
-            if left > 0 && 2 * left < g.faces.len() {
+            let left = s.left_in(&g);
+            if !left.is_empty() && 2 * left.len() < g.faces.len() {
                 // A newer body has most of them already.
-                s.shrink(&g);
-            } else if left > 0 {
+                s.shrink(&g, &left);
+            } else if !left.is_empty() {
                 s.gone.push(g);
             }
             false
@@ -193,7 +257,7 @@ pub fn dispose(id: usize) {
 }
 
 pub fn count() -> usize {
-    with(|s| s.items.iter().filter(|x| x.is_some()).count())
+    with(|s| s.items.iter().filter(|x| x.is_some()).count() + s.rests.len())
 }
 
 pub fn new_tag() -> u32 {
@@ -223,6 +287,14 @@ pub fn body(id: f64) -> R<Rc<GBrep>> {
     }
 }
 
+/// A body to change: a copy, unless it is only a choice of solids so far, which is built for it.
+pub fn own(id: f64) -> R<GBrep> {
+    match with(|s| s.rests.get(&(id as usize)).cloned()) {
+        Some((g, which)) => Ok(solids(&g, &which)),
+        None => Ok((*body(id)?).clone()),
+    }
+}
+
 pub fn face(id: f64) -> R<(Rc<GBrep>, usize)> {
     match get(id)? {
         Item::Face(g, f) => Ok((g, f)),
@@ -245,7 +317,7 @@ pub fn middle(e: &GEdge, g: &GBrep) -> P3 {
 }
 
 /// The faces of a body by their hashes.
-pub fn by_hash(g: &GBrep) -> HashMap<u32, usize> {
+pub fn by_hash(g: &GBrep) -> FxMap<u32, usize> {
     g.faces.iter().enumerate().map(|(i, f)| (f.tag, i)).collect()
 }
 
@@ -294,4 +366,56 @@ pub fn picks(g: &Rc<GBrep>, ids: &[f64]) -> R<Picks> {
         v.dedup();
     }
     Ok(out)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_held_by_an_operation_that_stopped_can_be_read_again() {
+        let id = put(Item::Body(Rc::new(GBrep::default())));
+        // What a trap leaves behind: the borrow is never given back.
+        STORE.with(|s| std::mem::forget(s.borrow_mut()));
+        let_go();
+        assert!(get(id).is_ok());
+        let_go();
+        assert!(put(Item::Body(Rc::new(GBrep::default()))) > id);
+    }
+
+    /// A box whose last face is another one in each state, and its id.
+    fn state(last: u32) -> (Rc<GBrep>, f64) {
+        let mut g = bzk::gprim::box_brep([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0; 3]);
+        g.faces.iter_mut().zip(1..).for_each(|(f, tag)| f.tag = tag);
+        g.faces[5].tag = last;
+        let g = Rc::new(g);
+        let id = put(Item::Body(g.clone()));
+        (g, id)
+    }
+
+    #[test]
+    fn faces_go_with_the_last_body_that_has_them() {
+        let (mut ids, mut faces) = (Vec::new(), Vec::new());
+        for k in 0..4 {
+            let (g, id) = state(100 + k);
+            ids.push(id);
+            faces.push(put_faces(&g));
+        }
+        assert!(faces.iter().all(|f| f[..5] == faces[0][..5]), "an unchanged face keeps its id");
+        assert_eq!(count(), 4 + 5 + 4);
+        // Out of order, as an undo does: the newest goes, an older one stays and is looked at again.
+        dispose(ids[3] as usize);
+        dispose(ids[0] as usize);
+        let (g, id) = state(104);
+        let new = put_faces(&g);
+        assert_eq!(new[..5], faces[0][..5]);
+        assert_eq!(count(), 3 + 5 + 3);
+        assert!(get(faces[0][5]).is_err() && get(faces[3][5]).is_err());
+        assert!(faces[1].iter().chain(&faces[2]).all(|&f| get(f).is_ok()));
+        // Whatever still had the shared faces: they are read in a body that is left.
+        dispose(id as usize);
+        dispose(ids[2] as usize);
+        put_faces(&state(105).0);
+        assert!(faces[1].iter().all(|&f| get(f).is_ok()));
+        assert!(get(faces[2][5]).is_err());
+    }
 }

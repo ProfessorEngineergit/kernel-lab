@@ -160,7 +160,7 @@ impl Changing {
             for v in [v0, v1] {
                 g.verts[v].tol = g.verts[v].tol.max(1.01 * off);
             }
-            g.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: tol.max(1.01 * off), pcs: Vec::new() });
+            g.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: tol.max(1.01 * off), pcs: Vec::new().into() });
             Ok(g.edges.len() - 1)
         };
         let mut st: Vec<Station> = Vec::new();
@@ -198,7 +198,7 @@ impl Changing {
                 wire.reverse();
                 wire.iter_mut().for_each(|u| u.1 = !u.1);
             }
-            g.faces.push(GFace { surf, rev, wires: vec![wire], tol, tag });
+            g.faces.push(GFace { surf, rev, wires: vec![wire].into(), tol, tag });
         };
         for (k, p) in parts.iter().enumerate() {
             let (a, b) = (st[k], st[(k + 1) % st.len()]);

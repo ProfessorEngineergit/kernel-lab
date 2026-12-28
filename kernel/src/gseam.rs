@@ -494,9 +494,9 @@ fn reseat(g: &GBrep, f: usize) -> Option<(GBrep, [(usize, usize); 2])> {
         v0: ends[0],
         v1: ends[1],
         tol: old.tol,
-        pcs: vec![(f, line(a[0]), Some(line(b[0])))],
+        pcs: vec![(f, line(a[0]), Some(line(b[0])))].into(),
     };
-    h.faces[f].wires = vec![[&new[0][..], &[(seam, true)], &new[1], &[(seam, false)]].concat()];
+    h.faces[f].wires = vec![[&new[0][..], &[(seam, true)], &new[1], &[(seam, false)]].concat()].into();
     h.faces[f].wires.extend(holes);
     Some((h, split))
 }

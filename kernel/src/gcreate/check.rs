@@ -312,7 +312,7 @@ pub(crate) fn flux(g: &GBrep, fi: usize, o: P3) -> f64 {
         let ed = &g.edges[e];
         for (_, p1, p2) in ed.pcs.iter().filter(|x| x.0 == fi) {
             let pc = if fw { p1 } else { p2.as_ref().unwrap_or(p1) };
-            let knots = match pc { PCurve::Spline { knots, .. } => knots.clone(), _ => Vec::new() };
+            let knots = match pc { PCurve::Spline { knots, .. } => knots.to_vec(), _ => Vec::new() };
             let mut ts = cuts(ed.t0, ed.t1, &knots, if matches!(ed.curve, Some(Curve::Line { .. })) { f64::INFINITY } else { PI / 8.0 });
             if let Some(Curve::Nurbs(n)) = &ed.curve {
                 ts = cuts(ed.t0, ed.t1, &[knots, n.kn.distinct().0].concat().into_iter().collect::<Vec<_>>(), f64::INFINITY);

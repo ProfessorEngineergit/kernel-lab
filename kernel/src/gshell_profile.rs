@@ -112,7 +112,7 @@ pub(crate) fn moved(c: &Curve, dir: P3, d: f64, t0: f64, t1: f64, tol: f64) -> R
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
     let mut out = Nurbs::new(3, &poles, None, &knots, &mults);
     out.periodic = all_round;
-    Ok(Curve::Nurbs(Box::new(out)))
+    Ok(Curve::Nurbs(Shared::new(out)))
 }
 
 /// The parameter curve on the plane `a` of a moved profile lying in it, over [t0, t1]: piece by
@@ -139,5 +139,5 @@ pub(crate) fn in_plane(c: &Curve, t0: f64, t1: f64, a: &Ax) -> Option<PCurve> {
         }
         poles.extend([flat(madd(p, dp, h)), flat(madd(q, dq, -h)), flat(q)]);
     }
-    Some(PCurve::Spline { knots, poles })
+    Some(PCurve::Spline { knots: knots.into(), poles: poles.into() })
 }

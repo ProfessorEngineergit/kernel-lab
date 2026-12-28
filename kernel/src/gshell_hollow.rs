@@ -2124,7 +2124,7 @@ fn build(h: &Hollow, src: &GBrep, ws: &[Wall], cs: &[Cand], ps: &[Part], places:
             w.tol = w.tol.max(etol).max(1.1 * dist(w.p, x.c.at(s)));
         }
         let e = if top.0 == usize::MAX {
-            out.edges.push(GEdge { curve: Some(x.c.clone()), t0: p.s.0, t1: p.s.1, v0: v[0], v1: v[1], tol: etol, pcs: Vec::new() });
+            out.edges.push(GEdge { curve: Some(x.c.clone()), t0: p.s.0, t1: p.s.1, v0: v[0], v1: v[1], tol: etol, pcs: Vec::new().into() });
             out.edges.len() - 1
         } else {
             let ed = &mut out.edges[top.0];

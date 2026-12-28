@@ -104,7 +104,7 @@ pub(super) fn curve(poles: &[[f64; 4]], f0: f64, f1: f64) -> (Curve, f64, f64) {
     let w: Vec<f64> = p.iter().map(|p| p[3]).collect();
     let c = { let (k, m) = kn.distinct(); Nurbs::new(kn.deg, &q, Some(&w), &k, &m) };
     let t = if back { [1.0 - f0, 1.0 - f1] } else { [f0, f1] };
-    (Curve::Nurbs(Box::new(c)), t[0], t[1])
+    (Curve::Nurbs(Shared::new(c)), t[0], t[1])
 }
 
 /// The size along one segment of a run: a cubic in the length from where its piece of the law starts, which

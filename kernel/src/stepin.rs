@@ -207,7 +207,7 @@ impl<'a> Imp<'a> {
             let (kn, pw) = crate::convert::clamp(&n.kn, n.pw.iter().map(|q| vec![*q]).collect());
             n = Nurbs { kn, pw: pw.concat(), rational: n.rational, periodic: false, spans: SpanCache::default() };
         }
-        Ok(Curve::Nurbs(Box::new(n)))
+        Ok(Curve::Nurbs(Shared::new(n)))
     }
     fn curve(&self, r: &Val) -> R<Curve> {
         let (curve, forward) = self.oriented_curve(r)?;
@@ -324,7 +324,7 @@ impl<'a> Imp<'a> {
             let d = if std::env::var_os("BZK_OFFSET_NEG").is_some() { -distance } else { distance };
             if let Surface::Nurbs(ns) = &base {
                 if let Some(cut) = offset::between_creases(ns, d, &self.near) {
-                    base = Surface::Nurbs(Box::new(cut));
+                    base = Surface::Nurbs(Shared::new(cut));
                 }
             }
             base = offset::surface(base, d)?;
@@ -430,7 +430,7 @@ impl<'a> Imp<'a> {
             kv = k;
             pw = (0..nu).flat_map(|i| cols.iter().map(move |c| c[i])).collect();
         }
-        Ok(Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, rational, 1e-7))))
+        Ok(Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, pw, rational, 1e-7))))
     }
     fn vertex(&mut self, r: &Val) -> R<usize> {
         let id = r.r().ok_or("STEP: vertex ref")?;
@@ -577,7 +577,7 @@ impl<'a> Imp<'a> {
             }
         }
         let gap = dist(c.at(t0), p0).max(dist(c.at(t1), p1));
-        self.b.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new().into() });
         Ok(self.b.edges.len() - 1)
     }
     /// Straight edges around a polygon, shared with the other polygons that have the same corners.
@@ -605,7 +605,7 @@ impl<'a> Imp<'a> {
             let e = *self.sides.entry((a.min(b), a.max(b))).or_insert_with(|| {
                 let (v0, v1) = (a.min(b), a.max(b));
                 let (p, q) = (self.b.verts[v0].p, self.b.verts[v1].p);
-                self.b.edges.push(GEdge { curve: Some(Curve::Line { p, d: unit(sub(q, p)) }), t0: 0.0, t1: dist(p, q), v0, v1, tol: 1e-7, pcs: Vec::new() });
+                self.b.edges.push(GEdge { curve: Some(Curve::Line { p, d: unit(sub(q, p)) }), t0: 0.0, t1: dist(p, q), v0, v1, tol: 1e-7, pcs: Vec::new().into() });
                 self.b.edges.len() - 1
             });
             (e, a < b)
@@ -752,7 +752,7 @@ fn add_faded(pc: &PCurve, t0: f64, t1: f64, d0: P2, d1: P2, part: f64) -> Option
             let knots = vec![t0, t0 + w, t1 - w, t1];
             let on = |i: usize| pc.at(knots[i / 3] + if i < 9 { (knots[i / 3 + 1] - knots[i / 3]) * (i % 3) as f64 / 3.0 } else { 0.0 });
             let poles = (0..10).map(on).collect();
-            (knots, poles)
+            (knots.into(), poles)
         }
         PCurve::Trig { .. } => return None,
     };
@@ -797,7 +797,7 @@ fn at_home(ed: &mut GEdge) {
     let mut k = (**n).clone();
     k.kn.k.iter_mut().for_each(|x| *x += turns);
     k.spans = Default::default();
-    let moved = Curve::Nurbs(Box::new(k));
+    let moved = Curve::Nurbs(Shared::new(k));
     *c = if ed.t1 <= b + turns + eps { moved } else {
         open::curve_from(&moved, ed.t0).unwrap_or(moved)
     };
@@ -931,7 +931,7 @@ pub(crate) fn nurbs_line(n: &NurbsS, dir: usize, a: f64) -> Option<Curve> {
     let poles: Vec<P3> = q.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
     let w: Vec<f64> = q.iter().map(|x| x[3]).collect();
     let (ks, ms) = kb.distinct();
-    Some(Curve::Nurbs(Box::new(Nurbs::new(kb.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
+    Some(Curve::Nurbs(Shared::new(Nurbs::new(kb.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
 }
 
 impl<'a> Imp<'a> {
@@ -1398,7 +1398,7 @@ impl<'a> Imp<'a> {
                     let (e, fw) = w[i];
                     let v = if fw { self.b.edges[e].v0 } else { self.b.edges[e].v1 };
                     let l = (du * du + dv * dv).sqrt();
-                    self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: l, v0: v, v1: v, tol: 1e-7, pcs: Vec::new() });
+                    self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: l, v0: v, v1: v, tol: 1e-7, pcs: Vec::new().into() });
                     let de = self.b.edges.len() - 1;
                     self.pcs.insert((de, f), (PCurve::Line { o: p, d: [du / l, dv / l] }, 0.0));
                     out.push((de, true));
@@ -1428,7 +1428,7 @@ impl<'a> Imp<'a> {
         }
         let (e, fw) = next;
         let v = if fw { self.b.edges[e].v0 } else { self.b.edges[e].v1 };
-        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: d.abs(), v0: v, v1: v, tol: 1e-7, pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: d.abs(), v0: v, v1: v, tol: 1e-7, pcs: Vec::new().into() });
         let de = self.b.edges.len() - 1;
         self.pcs.insert((de, f), (PCurve::Line { o: [p[0].min(p[0] + d), p[1]], d: [1.0, 0.0] }, 0.0));
         out.push((de, d > 0.0));
@@ -1457,7 +1457,7 @@ impl<'a> Imp<'a> {
             }
             None => ed.v0,
         };
-        self.b.edges.push(GEdge { curve: ed.curve.clone(), t0: t, t1: ed.t1, v0: vn, v1: ed.v1, tol: ed.tol, pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: ed.curve.clone(), t0: t, t1: ed.t1, v0: vn, v1: ed.v1, tol: ed.tol, pcs: Vec::new().into() });
         let e2 = self.b.edges.len() - 1;
         let x = &mut self.b.edges[e];
         x.t1 = t;
@@ -1898,7 +1898,7 @@ impl<'a> Imp<'a> {
             let mut org = [0.0; 2];
             org[dir] = c_s;
             let gap = dist(curve.at(t0), me.b.verts[v0].p).max(dist(curve.at(t1), me.b.verts[v1].p));
-            me.b.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
+            me.b.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: gap.max(1e-7), pcs: Vec::new().into() });
             let ei = me.b.edges.len() - 1;
             me.pcs.insert((ei, f), (PCurve::Line { o: org, d }, 0.0));
             Ok((ei, fwd))
@@ -1949,7 +1949,7 @@ impl<'a> Imp<'a> {
         org[dir] = c_s;
         let mut d = [0.0; 2];
         d[dir] = 1.0;
-        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: per, v0: vp, v1: vp, tol: 1e-7, pcs: Vec::new() });
+        self.b.edges.push(GEdge { curve: None, t0: 0.0, t1: per, v0: vp, v1: vp, tol: 1e-7, pcs: Vec::new().into() });
         let de = self.b.edges.len() - 1;
         self.pcs.insert((de, f), (PCurve::Line { o: org, d }, 0.0));
         let mut w = wa.clone();
@@ -2420,7 +2420,7 @@ fn load_shells(im: &mut Imp<'_>, shells_in: &[Vec<(u32, bool)>]) -> R<Faces> {
                     }
                 }
             }
-            im.b.faces.push(GFace { surf, rev, wires, tol: 1e-7, tag: 0 });
+            im.b.faces.push(GFace { surf, rev, wires: wires.into(), tol: 1e-7, tag: 0 });
             let fi = im.b.faces.len() - 1;
             face_ids.push((fi, vloops));
         }
@@ -2492,7 +2492,7 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
     let mut turned = false;
     for (fi, vloops) in all_faces {
         {
-            let mut wires = std::mem::take(&mut im.b.faces[fi].wires);
+            let mut wires = std::mem::take(&mut *im.b.faces[fi].wires);
             let periodic = im.b.faces[fi].surf.uperiod().is_some() || im.b.faces[fi].surf.vperiod().is_some();
             let given = !wires.is_empty();
             im.seam = None;
@@ -2504,8 +2504,8 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
                 if !(periodic && open::on()) {
                     return Err(if given { "STEP: face bounded by its seam only" } else { "STEP: face without edge loops unsupported" }.into());
                 }
-                wires = vec![im.whole(fi, &vloops)?];
-                im.b.faces[fi].wires = wires;
+                wires = vec![im.whole(fi, &vloops)?].into();
+                im.b.faces[fi].wires = wires.into();
                 continue;
             }
             if matches!(im.b.faces[fi].surf, Surface::Sphere(..) | Surface::Cone(..) | Surface::Revolution(..)) || horn(&im.b.faces[fi].surf) || closed_dome(&im.b.faces[fi].surf) {
@@ -2555,7 +2555,7 @@ fn finish(mut im: Imp<'_>, all_faces: Faces, heal: bool) -> R<GBrep> {
                     }
                 }
             }
-            im.b.faces[fi].wires = wires;
+            im.b.faces[fi].wires = wires.into();
         }
     }
     if turned {

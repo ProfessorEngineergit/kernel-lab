@@ -121,7 +121,7 @@ fn cut(g: &mut GBrep, f: usize, s: &Surface, dir: usize, per: f64, k_outer: usiz
     let tol = g.edges[ei].tol.max(g.edges[ej].tol).max(off);
     g.verts[va].tol = g.verts[va].tol.max(off);
     g.verts[vb].tol = g.verts[vb].tol.max(off);
-    g.edges.push(GEdge { curve: Some(c), t0: a, t1: b, v0: va, v1: vb, tol, pcs: vec![(f, pc.clone(), None), (new, pc, None)] });
+    g.edges.push(GEdge { curve: Some(c), t0: a, t1: b, v0: va, v1: vb, tol, pcs: vec![(f, pc.clone(), None), (new, pc, None)].into() });
     let line = g.edges.len() - 1;
     // The boundary from one place to the other, and back.
     let w = &g.faces[f].wires[k_outer];
@@ -161,8 +161,8 @@ fn cut(g: &mut GBrep, f: usize, s: &Surface, dir: usize, per: f64, k_outer: usiz
         ed.pcs.iter_mut().filter(|x| x.0 >= usize::MAX / 2).for_each(|x| x.0 -= usize::MAX / 2);
     }
     let mut other = g.faces[f].clone();
-    other.wires = twos;
-    g.faces[f].wires = ones;
+    other.wires = twos.into();
+    g.faces[f].wires = ones.into();
     g.faces.push(other);
     g.shells.iter_mut().find(|s| s.contains(&f))?.push(new);
     Some(new)
@@ -218,7 +218,7 @@ pub(crate) fn unfolded(g: &GBrep, open: &[usize], t: f64) -> Option<(GBrep, Vec<
             let r = range(&out, k)?;
             if let Surface::Extrusion(c, _) = &mut out.faces[k].surf {
                 if let Curve::Nurbs(n) = &**c {
-                    **c = Curve::Nurbs(Box::new(clipped(n, r[0], r[1])?));
+                    **c = Curve::Nurbs(Shared::new(clipped(n, r[0], r[1])?));
                 }
             }
         }
@@ -262,8 +262,8 @@ fn clipped(n: &Nurbs, a: f64, b: f64) -> Option<Nurbs> {
         weights.push(q[3]);
     }
     let out = Nurbs::new(p, &poles, n.rational.then_some(&weights[..]), &ks, &ms);
-    let (old, out) = (Curve::Nurbs(Box::new(n.clone())), out);
-    let new = Curve::Nurbs(Box::new(out.clone()));
+    let (old, out) = (Curve::Nurbs(Shared::new(n.clone())), out);
+    let new = Curve::Nurbs(Shared::new(out.clone()));
     let l = dist(new.at(a), new.at(b)).max(dist(new.at(a), new.at(0.5 * (a + b))));
     (0..=8).map(|i| a + (b - a) * i as f64 / 8.0).all(|t| dist(old.at(t), new.at(t)) < 1e-9 * l.max(1e-3)).then_some(out)
 }

@@ -478,7 +478,7 @@ impl Seg {
         }
         let k: Vec<f64> = (0..=pieces).map(|k| k as f64).collect();
         let mu: Vec<usize> = (0..=pieces).map(|k| if k == 0 || k == pieces { 3 } else { 2 }).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(2, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, 0.0)));
+        let surf = Surface::Nurbs(Shared::new(NurbsS::new(Knots::from_mults(2, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, 0.0)));
         let uv = [0.5 * pieces as f64, 0.5];
         let p = self.point(0.5 * self.len, c);
         let rev = dot(surf.normal(uv[0], uv[1]), sub(surf.at(uv[0], uv[1]), p)) < 0.0;
@@ -709,7 +709,7 @@ impl Ctx {
         self.g.verts.len() - 1
     }
     fn edge(&mut self, c: (Curve, f64, f64), v0: usize, v1: usize) -> usize {
-        self.g.edges.push(GEdge { curve: Some(c.0), t0: c.1, t1: c.2, v0, v1, tol: self.tol, pcs: Vec::new() });
+        self.g.edges.push(GEdge { curve: Some(c.0), t0: c.1, t1: c.2, v0, v1, tol: self.tol, pcs: Vec::new().into() });
         self.fresh.push(self.g.edges.len() - 1);
         self.g.edges.len() - 1
     }
@@ -1774,7 +1774,7 @@ impl Ctx {
                 }
                 pcs.push((*f, np, None));
             }
-            self.g.edges[a].pcs = pcs;
+            self.g.edges[a].pcs = pcs.into();
         }
         let ed = &mut self.g.edges[a];
         if ed.v0 == u {
@@ -2029,7 +2029,7 @@ impl Ctx {
                 // No contact line at a tip: only a line of parameters.
                 None if fits[k].side() == Some(i) => match tips[k].as_ref().unwrap() {
                     (v, Some(_)) => {
-                        self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: *v, v1: *v, tol: self.tol, pcs: Vec::new() });
+                        self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: *v, v1: *v, tol: self.tol, pcs: Vec::new().into() });
                         self.g.edges.len() - 1
                     }
                     _ => usize::MAX,
@@ -2090,7 +2090,7 @@ impl Ctx {
                 _ if run[k].fade == Some(end) => {
                     // The blend ends in the old vertex, with an edge that has no length.
                     let v = run[k].v[end];
-                    self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: self.tol, pcs: Vec::new() });
+                    self.g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: self.tol, pcs: Vec::new().into() });
                     let p = vec![self.g.verts[v].p];
                     Cap { v: [v; 2], a: [run[k].span[end]; 2], cuts: vec![(self.g.edges.len() - 1, true)], side: [p.clone(), p], skip: Vec::new(), under: Vec::new() }
                 }
@@ -2134,7 +2134,7 @@ impl Ctx {
                     return Err("blend: a contact line leaves its face".into());
                 }
                 let e = lines[k][i];
-                self.g.edges[e] = GEdge { curve: Some(c), t0, t1, v0: c0.v[i], v1: c1.v[i], tol: self.tol.max(1.5 * dev).max(s.sweep.as_ref().map_or(0.0, |w| 2.0 * w.off)), pcs };
+                self.g.edges[e] = GEdge { curve: Some(c), t0, t1, v0: c0.v[i], v1: c1.v[i], tol: self.tol.max(1.5 * dev).max(s.sweep.as_ref().map_or(0.0, |w| 2.0 * w.off)), pcs: pcs.into() };
             }
         }
         for [f, a, b] in parted {

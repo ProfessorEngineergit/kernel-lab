@@ -91,11 +91,12 @@ impl Extent {
         for &(e, _) in g.faces[f].wires.iter().flatten() {
             self.edge(g, e);
         }
-        self.inside(g, f);
+        self.inside(g, f, &Default::default());
     }
 
     /// The extreme points inside a face. Flat and straight-lined faces have none.
-    fn inside(&mut self, g: &GBrep, f: usize) {
+    /// `size` is that of the whole body, worked out once for all its faces.
+    fn inside(&mut self, g: &GBrep, f: usize, size: &std::cell::OnceCell<f64>) {
         let s = &g.faces[f].surf;
         if matches!(s, Surface::Nurbs(n) if self.holds(&n.pw)) {
             return;
@@ -159,8 +160,8 @@ impl Extent {
             return;
         }
         let whole = matches!(s, Surface::Sphere(..) | Surface::Torus(..)) && g.faces[f].wires.iter().flatten().all(|&(e, _)| g.edges[e].curve.is_none() || g.faces[f].wires.iter().flatten().filter(|u| u.0 == e).count() == 2);
-        let (lo, hi) = crate::gprim::bbox(g);
-        let scale = dist(lo, hi).max(match s { Surface::Sphere(_, r) => 2.0 * r, Surface::Torus(_, m, r) => 2.0 * (m + r), _ => 0.0 });
+        let size = *size.get_or_init(|| { let (lo, hi) = crate::gprim::bbox(g); dist(lo, hi) });
+        let scale = size.max(match s { Surface::Sphere(_, r) => 2.0 * r, Surface::Torus(_, m, r) => 2.0 * (m + r), _ => 0.0 });
         let dom = if whole { None } else { FaceDomain::new(g, f, scale) };
         for p in at {
             // Too near the boundary to tell: the boundary's own extreme point is as good.
@@ -208,7 +209,43 @@ pub fn bounds(g: &GBrep) -> Extent {
     // The corners first: most of what follows then lies inside already and costs nothing.
     g.edges.iter().for_each(|e| [e.v0, e.v1].into_iter().for_each(|v| b.put(g.verts[v].p)));
     (0..g.edges.len()).for_each(|e| b.edge(g, e));
-    (0..g.faces.len()).for_each(|f| b.inside(g, f));
+    let size = Default::default();
+    (0..g.faces.len()).for_each(|f| b.inside(g, f, &size));
+    b
+}
+
+/// A box a solid of a body surely lies in, quickly: from whole circles and from poles.
+pub fn loose_bounds(g: &GBrep, solid: usize) -> Extent {
+    let mut b = Extent::empty();
+    let round = |b: &mut Extent, o: P3, r: f64| [o.map(|x| x - r), o.map(|x| x + r)].into_iter().for_each(|p| b.put(p));
+    let hull = |b: &mut Extent, pw: &[[f64; 4]]| {
+        for p in pw {
+            // With a weight that is not positive the curve may leave its poles.
+            let q = if p[3] > 0.0 { [p[0] / p[3], p[1] / p[3], p[2] / p[3]] } else { [f64::INFINITY; 3] };
+            b.put(q);
+            if p[3] <= 0.0 { b.put([f64::NEG_INFINITY; 3]); }
+        }
+    };
+    for f in g.solids[solid].iter().flat_map(|&s| &g.shells[s]).map(|&f| &g.faces[f]) {
+        for &(e, _) in f.wires.iter().flatten() {
+            let e = &g.edges[e];
+            [e.v0, e.v1].into_iter().for_each(|v| b.put(g.verts[v].p));
+            match &e.curve {
+                Some(Curve::Circle { ax, r }) => round(&mut b, ax.o, *r),
+                Some(Curve::Ellipse { ax, a, .. }) => round(&mut b, ax.o, *a),
+                Some(Curve::Nurbs(n)) => hull(&mut b, &n.pw),
+                Some(Curve::Line { .. }) | None => {}
+            }
+        }
+        match &f.surf {
+            // Bounded by their edges.
+            Surface::Plane(_) | Surface::Cyl(..) | Surface::Cone(..) | Surface::Extrusion(..) => {}
+            Surface::Sphere(ax, r) => round(&mut b, ax.o, *r),
+            Surface::Torus(ax, m, r) => round(&mut b, ax.o, m + r),
+            Surface::Nurbs(n) => hull(&mut b, &n.pw),
+            Surface::Revolution(..) => return Extent { lo: [f64::NEG_INFINITY; 3], hi: [f64::INFINITY; 3] },
+        }
+    }
     b
 }
 

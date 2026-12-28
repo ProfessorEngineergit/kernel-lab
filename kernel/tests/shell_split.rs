@@ -24,12 +24,12 @@ fn pyramid(base: &[P2], h: f64) -> GBrep {
                 continue;
             }
             let d = sub(p[j], p[i]);
-            edges.push(GEdge { curve: Some(Curve::Line { p: p[i], d: unit(d) }), t0: 0., t1: len(d), v0: i, v1: j, tol: 1e-7, pcs: vec![] });
+            edges.push(GEdge { curve: Some(Curve::Line { p: p[i], d: unit(d) }), t0: 0., t1: len(d), v0: i, v1: j, tol: 1e-7, pcs: vec![].into() });
             w.push((edges.len() - 1, true));
         }
         let x = unit(sub(p[l[1]], p[l[0]]));
         let z = unit(cross(x, sub(p[l[2]], p[l[1]])));
-        faces.push(GFace { tag: 0, surf: Surface::Plane(Ax { o: p[l[0]], z, x, y: cross(z, x) }), rev: false, wires: vec![w], tol: 1e-7 });
+        faces.push(GFace { tag: 0, surf: Surface::Plane(Ax { o: p[l[0]], z, x, y: cross(z, x) }), rev: false, wires: vec![w].into(), tol: 1e-7 });
     }
     let shells = vec![(0..faces.len()).collect()];
     GBrep { verts: p.into_iter().map(|p| GVert { p, tol: 1e-7 }).collect(), edges, faces, shells, solids: vec![vec![0]] }

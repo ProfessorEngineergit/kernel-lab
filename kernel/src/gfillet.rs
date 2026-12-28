@@ -836,7 +836,7 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
                     oe.v1 = vqq;
                     oe.t1 = sa;
                 }
-                out.edges.push(GEdge { curve: Some(curve.0), t0: curve.1, t1: curve.2, v0: vf, v1: vqq, tol, pcs: Vec::new() });
+                out.edges.push(GEdge { curve: Some(curve.0), t0: curve.1, t1: curve.2, v0: vf, v1: vqq, tol, pcs: Vec::new().into() });
                 mitres.push((*v, out.edges.len() - 1, third, sa));
                 continue;
             }
@@ -1015,7 +1015,7 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
             let len = dist(p0, en_point(&ends, 1, i));
             // An imported edge can lie off its flat faces a little, and the line with it.
             let dev = plane_of(&g.faces[b.f[i]]).map_or(0.0, |(ax, _)| [0.0, len].map(|t| dot(sub(madd(p0, b.dir, t), ax.o), ax.z).abs()).into_iter().fold(0.0, f64::max));
-            out.edges.push(GEdge { curve: Some(Curve::Line { p: p0, d: b.dir }), t0: 0.0, t1: len, v0: vq[0][i], v1: vq[1][i], tol: tol.max(1.5 * dev), pcs: Vec::new() });
+            out.edges.push(GEdge { curve: Some(Curve::Line { p: p0, d: b.dir }), t0: 0.0, t1: len, v0: vq[0][i], v1: vq[1][i], tol: tol.max(1.5 * dev), pcs: Vec::new().into() });
             lines[i] = out.edges.len() - 1;
             let (fi, wi, pos, fw) = edge_uses(&out, b.e).into_iter().find(|u| u.0 == b.f[i]).ok_or("blend: edge lost")?;
             out.faces[fi].wires[wi][pos] = (lines[i], fw);
@@ -1067,7 +1067,7 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
                     }
                     _ => (Curve::Line { p: q0, d: unit(sub(q1, q0)) }, 0.0, dist(q0, q1)),
                 };
-                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol, pcs: Vec::new() });
+                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol, pcs: Vec::new().into() });
                 cuts[k] = out.edges.len() - 1;
                 corner_arcs.push((v, cuts[k], new_faces.len()));
                 continue;
@@ -1101,7 +1101,7 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
                     }
                 };
                 let dev = dist(curve.at(t0), en.q[0]).max(dist(curve.at(t1), en.q[1]));
-                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * dev), pcs: Vec::new() });
+                out.edges.push(GEdge { curve: Some(curve), t0, t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * dev), pcs: Vec::new().into() });
             } else {
                 // A curved end face: the blend surface meets it along a curve traced ruling by
                 // ruling of the blend surface, fitted to the fit tolerance.
@@ -1133,7 +1133,7 @@ fn direct(g: &GBrep, edges: &[usize], size: f64, fillet: bool, scale: f64, tol: 
                 for j in 1..n {
                     cut_pts.push(xe.curve.at(xe.t1 * j as f64 / n as f64));
                 }
-                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * xe.dev), pcs: vec![(en.g, xe.pb, None)] });
+                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0: vq[k][0], v1: vq[k][1], tol: tol.max(1.5 * xe.dev), pcs: vec![(en.g, xe.pb, None)].into() });
             }
             {
                 let mut poly = pieces[k][0].clone();
@@ -1575,8 +1575,8 @@ fn cut_fast(blend: &Surface, pt: &dyn Fn(f64, f64) -> P3, (w0, w1): (f64, f64), 
     }
     bp.push(xs[n].p);
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
-    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
-    Ok(crate::gbool::XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev })
+    let curve = Curve::Nurbs(Shared::new(Nurbs::new(3, &bp, None, &ts, &mults)));
+    Ok(crate::gbool::XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone().into(), poles: pa.into() }, pb: PCurve::Spline { knots: ts.into(), poles: pb.into() }, dev })
 }
 
 /// The same curve through the general intersection fit (surface-surface projections), for

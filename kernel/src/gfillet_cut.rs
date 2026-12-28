@@ -388,7 +388,7 @@ fn fill(g: &GBrep, p: P3) -> R<(GBrep, GBrep, usize, bool)> {
         let fc = &g.faces[f];
         // Its boundary the other way round is that of a face like it.
         let lid: Vec<(usize, bool)> = fc.wires[w].iter().rev().map(|u| (u.0, !u.1)).collect();
-        plug.faces.push(GFace { surf: fc.surf.clone(), rev: fc.rev, wires: vec![lid], tol: fc.tol, tag: 0 });
+        plug.faces.push(GFace { surf: fc.surf.clone(), rev: fc.rev, wires: vec![lid].into(), tol: fc.tol, tag: 0 });
         plug.edges.iter_mut().for_each(|ed| {
             if let Some(i) = ed.pcs.iter().position(|x| x.0 == f) {
                 let mut pc = ed.pcs[i].clone();

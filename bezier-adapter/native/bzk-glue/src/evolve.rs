@@ -3,7 +3,7 @@
 use crate::store::*;
 use bzk::gbrep::*;
 use bzk::geom::*;
-use std::collections::HashSet;
+use bzk::fxhash::FxSet;
 use std::rc::Rc;
 
 /// A result, and for each of its faces those it comes from: (which input, its face).
@@ -22,8 +22,8 @@ impl Traced {
         Traced { g, from: faces.into_iter().map(|f| vec![(side, f)]).collect() }
     }
     pub fn join(parts: Vec<Traced>) -> Traced {
-        let g = bzk::gprim::merge_all(parts.iter().map(|p| &p.g));
-        Traced { g, from: parts.into_iter().flat_map(|p| p.from).collect() }
+        let (gs, from): (Vec<_>, Vec<_>) = parts.into_iter().map(|p| (p.g, p.from)).unzip();
+        Traced { g: bzk::gprim::merge_owned(gs), from: from.into_iter().flatten().collect() }
     }
 }
 
@@ -32,9 +32,23 @@ fn outward(f: &GFace, p: P3) -> P3 {
     unit(mul(f.surf.normal(q[0], q[1]), if f.rev { -1.0 } else { 1.0 }))
 }
 
+/// Whether a face is a mere copy: most of a large body is, and seeing that takes no evaluation.
+fn copied(a: &GBrep, x: &GFace, b: &GBrep, y: &GFace) -> bool {
+    let curve = |p: &Option<Curve>, q: &Option<Curve>| p.as_ref().zip(q.as_ref()).map_or(p.is_none() && q.is_none(), |(p, q)| p.is(q));
+    x.rev == y.rev && x.wires.len() == y.wires.len() && x.surf.is(&y.surf) && x.wires.iter().zip(&y.wires).all(|(p, q)| {
+        p.len() == q.len() && p.iter().zip(q).all(|(&(e, s), &(d, t))| {
+            let (e, d) = (&a.edges[e], &b.edges[d]);
+            s == t && e.t0 == d.t0 && e.t1 == d.t1 && a.verts[e.v0].p == b.verts[d.v0].p && a.verts[e.v1].p == b.verts[d.v1].p && curve(&e.curve, &d.curve)
+        })
+    })
+}
+
 /// Whether a face is where and what it was.
 fn same(a: &GBrep, f: usize, b: &GBrep, k: usize) -> bool {
     let (x, y) = (&a.faces[f], &b.faces[k]);
+    if copied(a, x, b, y) {
+        return true;
+    }
     if std::mem::discriminant(&x.surf) != std::mem::discriminant(&y.surf) || x.wires.len() != y.wires.len() {
         return false;
     }
@@ -64,7 +78,7 @@ pub fn settle(out: &mut Vec<f64>, inputs: &[(&GBrep, bool)], t: Traced) {
     for (k, ps) in from.iter().enumerate() {
         ps.iter().for_each(|&(s, f)| children[s][f].push(k));
     }
-    let mut used = HashSet::new();
+    let mut used: FxSet<u32> = FxSet::default();
     let mut kept = vec![false; g.faces.len()];
     for (k, ps) in from.iter().enumerate() {
         let followed: Vec<_> = ps.iter().filter(|p| inputs[p.0].1).collect();
@@ -114,10 +128,10 @@ pub fn moved(out: &mut Vec<f64>, was: &GBrep, mut g: GBrep) {
 }
 
 /// The first body as it is, the second beside it.
-pub fn beside(out: &mut Vec<f64>, a: &GBrep, b: &GBrep) {
-    let mut g = bzk::gprim::merge(a, b);
-    let n = a.faces.len();
-    let taken: HashSet<u32> = a.faces.iter().map(|f| f.tag).collect();
+pub fn beside(out: &mut Vec<f64>, mut g: GBrep, b: &GBrep) {
+    let n = g.faces.len();
+    let taken: FxSet<u32> = g.faces.iter().map(|f| f.tag).collect();
+    bzk::gprim::add_to(&mut g, b);
     g.faces[n..].iter_mut().filter(|f| taken.contains(&f.tag)).for_each(|f| f.tag = new_tag());
     let tags: Vec<f64> = g.faces.iter().map(|f| f64::from(f.tag)).collect();
     out.push(put(Item::Body(Rc::new(g))));

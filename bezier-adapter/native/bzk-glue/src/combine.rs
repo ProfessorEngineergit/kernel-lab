@@ -5,22 +5,71 @@ use crate::evolve::Traced;
 use crate::store::R;
 use bzk::gbool::{boolean_with_origins, BoolOp};
 use bzk::gbrep::*;
-use bzk::gextent::{bounds, Extent};
+use bzk::gextent::{bounds, loose_bounds, Extent};
 
 /// Closer than this counts as meeting.
 const NEAR: f64 = 1e-6;
 
+/// A solid of the first body, taken out of it only once something is done to it.
 struct Part {
-    t: Traced,
+    /// Its number in the body, while nothing has happened to it.
+    solid: usize,
+    made: Option<Traced>,
+    /// Whether something was done to it, so `made` is no copy of the solid any more.
+    changed: bool,
     b: Extent,
 }
 
-fn parts(g: &GBrep, side: usize) -> Vec<Part> {
-    let one = |t: Traced| { let b = bounds(&t.g); Part { t, b } };
-    if g.solids.len() < 2 {
-        return vec![one(Traced::all(g, side))];
+impl Part {
+    fn take(&mut self, g: &GBrep) -> &Traced {
+        self.made.get_or_insert_with(|| Traced::some(g, &[self.solid], 0))
     }
-    (0..g.solids.len()).map(|s| one(Traced::some(g, &[s], side))).collect()
+}
+
+/// The solids of a body. Those surely clear of all of `others` keep a box that is larger than they
+/// are: measuring an assembly exactly takes longer than the boolean itself.
+fn parts(g: &GBrep, others: &[(Traced, Extent)]) -> Vec<Part> {
+    (0..g.solids.len())
+        .map(|solid| {
+            let b = loose_bounds(g, solid);
+            if others.iter().all(|(_, o)| o.gap(&b) > NEAR) {
+                return Part { solid, made: None, changed: false, b };
+            }
+            let made = Traced::some(g, &[solid], 0);
+            let b = bounds(&made.g);
+            Part { solid, made: Some(made), changed: false, b }
+        })
+        .collect()
+}
+
+/// The parts as one body again, those left alone copied in runs. With `merge`, faces that go on in
+/// each other become one, on the parts that were worked on.
+fn whole(g: &GBrep, parts: Vec<Part>, merge: bool) -> Traced {
+    let mut out: Vec<Traced> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for p in parts {
+        match p.made.filter(|_| p.changed) {
+            None => run.push(p.solid),
+            Some(t) => {
+                if !run.is_empty() {
+                    out.push(Traced::some(g, &std::mem::take(&mut run), 0));
+                }
+                out.push(if merge { unified(t) } else { t });
+            }
+        }
+    }
+    if !run.is_empty() {
+        out.push(Traced::some(g, &run, 0));
+    }
+    if out.len() == 1 { out.remove(0) } else { Traced::join(out) }
+}
+
+fn tools(g: &GBrep) -> Vec<(Traced, Extent)> {
+    let one = |t: Traced| { let b = bounds(&t.g); (t, b) };
+    if g.solids.len() < 2 {
+        return vec![one(Traced::all(g, 1))];
+    }
+    (0..g.solids.len()).map(|s| one(Traced::some(g, &[s], 1))).collect()
 }
 
 fn op(a: &Traced, b: &Traced, kind: BoolOp) -> R<Traced> {
@@ -54,54 +103,78 @@ fn cut(a: &Traced, tools: &[&Traced], boxes: &[&Extent]) -> R<Traced> {
 
 /// The result may be empty: whether that is right is for the caller to say.
 pub fn combine(a: &GBrep, b: &GBrep, kind: BoolOp, merge: bool) -> R<Traced> {
-    let (mut xs, ys) = (parts(a, 0), parts(b, 1));
-    let r = match kind {
+    let ys = tools(b);
+    // A body that is no solid stands for itself.
+    let mut xs = if a.solids.is_empty() {
+        vec![Part { solid: 0, made: Some(Traced::all(a, 0)), changed: true, b: bounds(a) }]
+    } else {
+        parts(a, &ys)
+    };
+    Ok(match kind {
         BoolOp::Fuse => {
-            for y in ys {
-                let mut acc = y;
-                let mut at = xs.len();
-                let mut i = 0;
-                while i < xs.len() {
-                    if xs[i].b.gap(&acc.b) > NEAR {
-                        i += 1;
-                        continue;
-                    }
-                    let r = op(&xs[i].t, &acc.t, BoolOp::Fuse)?;
-                    if r.g.solids.len() > 1 && r.g.solids.len() >= xs[i].t.g.solids.len() + acc.t.g.solids.len() {
-                        // Near each other only.
-                        i += 1;
-                        continue;
-                    }
-                    xs.remove(i);
-                    at = at.min(i);
-                    acc = Part { b: bounds(&r.g), t: r };
-                    // What has grown may reach solids that were passed over.
-                    i = 0;
-                }
-                xs.insert(at.min(xs.len()), acc);
+            for (y, box_) in ys {
+                add(a, &mut xs, y, box_)?;
             }
-            Traced::join(xs.into_iter().map(|p| p.t).collect())
+            whole(a, xs, merge)
         }
         BoolOp::Cut => {
-            let mut out = Vec::new();
-            for x in xs {
-                let near: Vec<&Part> = ys.iter().filter(|y| y.b.gap(&x.b) <= NEAR).collect();
-                let (tools, boxes): (Vec<_>, Vec<_>) = near.iter().map(|y| (&y.t, &y.b)).unzip();
-                out.push(if near.is_empty() { x.t } else { cut(&x.t, &tools, &boxes)? });
+            for x in &mut xs {
+                let near: Vec<_> = ys.iter().filter(|y| y.1.gap(&x.b) <= NEAR).collect();
+                if !near.is_empty() {
+                    let (tools, boxes): (Vec<_>, Vec<_>) = near.iter().map(|y| (&y.0, &y.1)).unzip();
+                    x.made = Some(cut(x.take(a), &tools, &boxes)?);
+                    x.changed = true;
+                }
             }
-            Traced::join(out)
+            whole(a, xs, merge)
         }
         _ => {
             let mut out = Vec::new();
-            for x in &xs {
-                for y in ys.iter().filter(|y| y.b.gap(&x.b) <= NEAR) {
-                    out.push(op(&x.t, &y.t, kind)?);
+            for x in &mut xs {
+                let near: Vec<_> = ys.iter().filter(|y| y.1.gap(&x.b) <= NEAR).collect();
+                for y in near {
+                    out.push(op(x.take(a), &y.0, kind)?);
                 }
             }
-            Traced::join(out)
+            let r = Traced::join(out);
+            if merge { unified(r) } else { r }
         }
-    };
-    Ok(if merge { unified(r) } else { r })
+    })
+}
+
+/// Joins `y` with the solids it meets itself. Others that only touch those stay what they are: a
+/// boss on a panel does not make one part of the panel and the frame it lies on.
+fn add(g: &GBrep, xs: &mut Vec<Part>, y: Traced, box_: Extent) -> R<()> {
+    let solids = |t: &Traced| t.g.solids.len();
+    let mut joined: Vec<usize> = Vec::new();
+    let mut all: Option<Traced> = None;
+    for i in 0..xs.len() {
+        if xs[i].b.gap(&box_) > NEAR {
+            continue;
+        }
+        let through = all.is_some() && joined.iter().any(|&k| xs[k].b.gap(&xs[i].b) <= NEAR);
+        let x = xs[i].take(g);
+        let meets = |r: &Traced, y: &Traced| solids(r) < 2 || solids(r) < solids(x) + solids(y);
+        let r = op(x, all.as_ref().unwrap_or(&y), BoolOp::Fuse)?;
+        if !meets(&r, all.as_ref().unwrap_or(&y)) {
+            continue;
+        }
+        // It may have met what was joined before, and not `y`.
+        if through && !meets(&op(x, &y, BoolOp::Fuse)?, &y) {
+            continue;
+        }
+        joined.push(i);
+        all = Some(r);
+    }
+    let mut b = box_;
+    for &i in joined.iter().rev() {
+        let x = xs.remove(i);
+        b.put(x.b.lo);
+        b.put(x.b.hi);
+    }
+    let at = joined.first().copied().unwrap_or(xs.len());
+    xs.insert(at, Part { solid: 0, made: Some(all.unwrap_or(y)), changed: true, b });
+    Ok(())
 }
 
 /// Faces that go on in each other as one.

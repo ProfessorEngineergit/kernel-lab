@@ -204,12 +204,12 @@ fn timed(p: &PCurve, k: f64, h: f64) -> Option<PCurve> {
     Some(match p {
         PCurve::Line { o, d } => PCurve::Line { o: [o[0] + d[0] * h, o[1] + d[1] * h], d: [d[0] * k, d[1] * k] },
         PCurve::Spline { knots, poles } => {
-            let (mut knots, mut poles): (Vec<f64>, Vec<P2>) = (knots.iter().map(|t| (t - h) / k).collect(), poles.clone());
+            let (mut knots, mut poles): (Vec<f64>, Vec<P2>) = (knots.iter().map(|t| (t - h) / k).collect(), poles.to_vec());
             if k < 0.0 {
                 knots.reverse();
                 poles.reverse();
             }
-            PCurve::Spline { knots, poles }
+            PCurve::Spline { knots: knots.into(), poles: poles.into() }
         }
         PCurve::Trig { o, d, x, y } => {
             if (k.abs() - 1.0).abs() > 1e-12 {

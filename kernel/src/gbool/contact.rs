@@ -410,7 +410,7 @@ fn spline_bounds_use_euclidean_poles_and_reject_extrapolation() {
         v0: 0,
         v1: 1,
         tol: 1e-7,
-        pcs: Vec::new(),
+        pcs: Vec::new().into(),
     };
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];

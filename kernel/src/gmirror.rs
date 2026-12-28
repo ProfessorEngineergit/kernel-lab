@@ -70,7 +70,7 @@ fn similar(g: &GBrep, c: P3, k: f64, mirror: Option<P3>) -> R<GBrep> {
                     *q = [p[0] * q[3], p[1] * q[3], p[2] * q[3], q[3]];
                 }
                 m.patches = PatchCache::default();
-                (Surface::Nurbs(Box::new(m)), (1.0, 0.0), (1.0, 0.0), false)
+                (Surface::Nurbs(Shared::new(m)), (1.0, 0.0), (1.0, 0.0), false)
             }
         };
         f.surf = s;
@@ -125,7 +125,7 @@ pub fn scale(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
 }
 
 fn rational(poles: &[[f64; 4]], deg: usize, knots: &[f64], mults: &[usize]) -> Curve {
-    Curve::Nurbs(Box::new(Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: poles.to_vec(), rational: true, periodic: false, spans: SpanCache::default() }))
+    Curve::Nurbs(Shared::new(Nurbs { kn: Knots::from_mults(deg, knots, mults), pw: poles.to_vec(), rational: true, periodic: false, spans: SpanCache::default() }))
 }
 
 /// Weights and places on the unit circle of the quadratic pieces of the turn from a to b.
@@ -170,7 +170,7 @@ fn stretched(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
                 let mut m = (**n).clone();
                 m.pw = n.pw.iter().map(pw).collect();
                 m.spans = SpanCache::default();
-                (Curve::Nurbs(Box::new(m)), 1.0, 0.0)
+                (Curve::Nurbs(Shared::new(m)), 1.0, 0.0)
             }
         })
     };
@@ -227,7 +227,7 @@ fn stretched(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
                 let mut m = (**n).clone();
                 m.pw = n.pw.iter().map(pw).collect();
                 m.patches = PatchCache::default();
-                (Surface::Nurbs(Box::new(m)), Box::new(|q| q))
+                (Surface::Nurbs(Shared::new(m)), Box::new(|q| q))
             }
             s => {
                 // Turned about an axis: the meridian as a rational spline, turned by arcs.
@@ -235,7 +235,7 @@ fn stretched(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
                     Surface::Cone(a, r, h) => {
                         let at = |v: f64| add(a.o, add(mul(a.x, r + v * h.sin()), mul(a.z, v * h.cos())));
                         let (p, q) = (at(lo[1]), at(hi[1]));
-                        (*a, Curve::Nurbs(Box::new(Nurbs::new(1, &[p, q], None, &[lo[1], hi[1]], &[2, 2]))))
+                        (*a, Curve::Nurbs(Shared::new(Nurbs::new(1, &[p, q], None, &[lo[1], hi[1]], &[2, 2]))))
                     }
                     Surface::Sphere(a, _) | Surface::Torus(a, ..) => {
                         let (off, r) = match s { Surface::Sphere(_, r) => (0.0, *r), Surface::Torus(_, m, r) => (*m, *r), _ => unreachable!() };
@@ -269,7 +269,7 @@ fn stretched(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
                 }
                 let n = NurbsS::new(Knots::from_mults(2, &uk, &um), m.kn.clone(), pws, true, 1e-7);
                 // Not the parameters of the turn itself, so the edges are found by place.
-                h.surf = Surface::Nurbs(Box::new(n));
+                h.surf = Surface::Nurbs(Shared::new(n));
                 to.push(Some(Box::new(|q| q)));
                 continue;
             }
@@ -301,7 +301,7 @@ fn stretched(g: &GBrep, c: P3, by: P3) -> R<GBrep> {
             pcs.push((*f, first, q.as_ref().map(&mut again)));
         }
         let _ = (a, b);
-        e.pcs = pcs;
+        e.pcs = pcs.into();
     }
     out.fix_tolerances();
     crate::gcheck::check_closure(&out, crate::gcheck::Closure::Split)?;

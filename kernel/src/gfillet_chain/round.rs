@@ -81,7 +81,7 @@ impl Ctx {
             pcs.push((nf, PCurve::Line { o: [0.0, v(c.at(0.0))], d: [1.0, 0.0] }, None));
             let v0 = self.g.edges[l].v0;
             let ed = &mut self.g.edges[l];
-            (ed.t0, ed.t1, ed.v1, ed.pcs) = (0.0, TAU, v0, pcs);
+            (ed.t0, ed.t1, ed.v1, ed.pcs) = (0.0, TAU, v0, pcs.into());
             for w in self.g.faces[s.f[i]].wires.iter_mut() {
                 w.retain(|x| !gone.contains(&x.0));
             }
@@ -99,8 +99,8 @@ impl Ctx {
         } else {
             (vec![(seam, true), (l1, true), (seam, false), (l0, false)], (nf, at(0.0), Some(at(TAU))))
         };
-        ed.pcs = vec![pcs];
-        self.g.faces.push(GFace { surf, rev: *rev, wires: vec![wire], tol: self.tol, tag: 0 });
+        ed.pcs = vec![pcs].into();
+        self.g.faces.push(GFace { surf, rev: *rev, wires: vec![wire].into(), tol: self.tol, tag: 0 });
         let sh = self.g.shells.iter().position(|x| x.contains(&s.f[0])).ok_or("blend: a face without a shell")?;
         self.g.shells[sh].push(nf);
         Ok(Some(nf))
@@ -180,8 +180,8 @@ impl Ctx {
             wire = wire.into_iter().rev().map(|(e, fw)| (e, !fw)).collect();
             (nf, at(0.0), Some(at(TAU)))
         };
-        self.g.edges[seam].pcs = vec![pcs];
-        self.g.faces.push(GFace { surf, rev, wires: vec![wire], tol: self.tol, tag: 0 });
+        self.g.edges[seam].pcs = vec![pcs].into();
+        self.g.faces.push(GFace { surf, rev, wires: vec![wire].into(), tol: self.tol, tag: 0 });
         let sh = self.g.shells.iter().position(|x| x.contains(&run[0].f[0])).ok_or("blend: a face without a shell")?;
         self.g.shells[sh].push(nf);
         Ok(Some(nf))

@@ -105,7 +105,7 @@ fn block_from(lo: f64, a: f64, b: f64) -> GBrep {
     let c = [[lo, lo], [1., lo], [1., 1.], [lo, 1.]];
     g.verts.extend(c.iter().map(|q| GVert { p: [q[0], q[1], -2.], tol }));
     g.verts.extend(c.iter().map(|q| GVert { p: [q[0], q[1], a * q[0] * q[0] + b * q[1] * q[1]], tol }));
-    let line = |g: &GBrep, i: usize, j: usize| GEdge { curve: Some(Curve::Line { p: g.verts[i].p, d: unit(sub(g.verts[j].p, g.verts[i].p)) }), t0: 0., t1: dist(g.verts[i].p, g.verts[j].p), v0: i, v1: j, tol, pcs: vec![] };
+    let line = |g: &GBrep, i: usize, j: usize| GEdge { curve: Some(Curve::Line { p: g.verts[i].p, d: unit(sub(g.verts[j].p, g.verts[i].p)) }), t0: 0., t1: dist(g.verts[i].p, g.verts[j].p), v0: i, v1: j, tol, pcs: vec![].into() };
     for i in 0..4 {
         let e = line(&g, i, (i + 1) % 4);
         g.edges.push(e);
@@ -119,24 +119,24 @@ fn block_from(lo: f64, a: f64, b: f64) -> GBrep {
         let (p, q) = (g.verts[i + 4].p, g.verts[(i + 1) % 4 + 4].p);
         let low = [a * lo + b * lo * lo, a + b * lo, a * lo + b, a * lo * lo + b * lo][i];
         let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), low];
-        let c = Curve::Nurbs(Box::new(Nurbs::new(2, &[p, m, q], None, &[0., 1.], &[3, 3])));
-        g.edges.push(GEdge { curve: Some(c), t0: 0., t1: 1., v0: i + 4, v1: (i + 1) % 4 + 4, tol, pcs: vec![] });
+        let c = Curve::Nurbs(Shared::new(Nurbs::new(2, &[p, m, q], None, &[0., 1.], &[3, 3])));
+        g.edges.push(GEdge { curve: Some(c), t0: 0., t1: 1., v0: i + 4, v1: (i + 1) % 4 + 4, tol, pcs: vec![].into() });
     }
     let k = || Knots::from_mults(2, &[0., 1.], &[3, 3]);
     let x = [lo, 0.5 * (lo + 1.), 1.];
     let sq = [lo * lo, lo, 1.];
     let pw = (0..9).map(|n| [x[n / 3], x[n % 3], a * sq[n / 3] + b * sq[n % 3], 1.]).collect();
-    let top = Surface::Nurbs(Box::new(NurbsS::new(k(), k(), pw, false, 1e-9)));
+    let top = Surface::Nurbs(Shared::new(NurbsS::new(k(), k(), pw, false, 1e-9)));
     let bottom = Surface::Plane(Ax::new([0., 0., -2.], [0., 0., -1.], None));
-    g.faces.push(GFace { tag: 0, surf: bottom, rev: false, wires: vec![(0..4).rev().map(|i| (i, false)).collect()], tol });
+    g.faces.push(GFace { tag: 0, surf: bottom, rev: false, wires: vec![(0..4).rev().map(|i| (i, false)).collect()].into(), tol });
     for i in 0..4 {
         let (p, q) = (c[i], c[(i + 1) % 4]);
         let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.];
         let n = [[0., -1., 0.], [1., 0., 0.], [0., 1., 0.], [-1., 0., 0.]][i];
         let w = vec![(i, true), (4 + (i + 1) % 4, true), (8 + i, false), (4 + i, false)];
-        g.faces.push(GFace { tag: 0, surf: Surface::Plane(Ax::new(m, n, None)), rev: false, wires: vec![w], tol });
+        g.faces.push(GFace { tag: 0, surf: Surface::Plane(Ax::new(m, n, None)), rev: false, wires: vec![w].into(), tol });
     }
-    g.faces.push(GFace { tag: 0, surf: top, rev: false, wires: vec![(8..12).map(|e| (e, true)).collect()], tol });
+    g.faces.push(GFace { tag: 0, surf: top, rev: false, wires: vec![(8..12).map(|e| (e, true)).collect()].into(), tol });
     let uv = [([0., 0.], [1., 0.]), ([1., 0.], [0., 1.]), ([1., 1.], [-1., 0.]), ([0., 1.], [0., -1.])];
     for (i, (o, d)) in uv.into_iter().enumerate() {
         g.edges[8 + i].pcs.push((5, PCurve::Line { o, d }, None));
@@ -210,7 +210,7 @@ fn turned(walls: &[([f64; 2], [f64; 2], Surface)]) -> GBrep {
     let ring = |g: &mut GBrep, r: f64, z: f64| {
         g.verts.push(GVert { p: [r, 0., z], tol });
         let v = g.verts.len() - 1;
-        g.edges.push(GEdge { curve: Some(Curve::Circle { ax: at(z), r }), t0: 0., t1: tau, v0: v, v1: v, tol, pcs: vec![] });
+        g.edges.push(GEdge { curve: Some(Curve::Circle { ax: at(z), r }), t0: 0., t1: tau, v0: v, v1: v, tol, pcs: vec![].into() });
         (v, g.edges.len() - 1)
     };
     let flat = |z: f64, up: bool| Surface::Plane(Ax::new([0., 0., z], [0., 0., if up { 1. } else { -1. }], None));
@@ -219,14 +219,14 @@ fn turned(walls: &[([f64; 2], [f64; 2], Surface)]) -> GBrep {
         let foot = match last {
             None => {
                 let c = ring(&mut g, a[0], a[1]);
-                g.faces.push(GFace { tag: 0, surf: flat(a[1], false), rev: false, wires: vec![vec![(c.1, false)]], tol });
+                g.faces.push(GFace { tag: 0, surf: flat(a[1], false), rev: false, wires: vec![vec![(c.1, false)]].into(), tol });
                 c
             }
             Some((c, r)) if r == a[0] => c,
             Some((c, _)) => {
                 let n = ring(&mut g, a[0], a[1]);
                 let c: (usize, usize) = c;
-                g.faces.push(GFace { tag: 0, surf: flat(a[1], true), rev: false, wires: vec![vec![(c.1, true)], vec![(n.1, false)]], tol });
+                g.faces.push(GFace { tag: 0, surf: flat(a[1], true), rev: false, wires: vec![vec![(c.1, true)], vec![(n.1, false)]].into(), tol });
                 n
             }
         };
@@ -247,17 +247,17 @@ fn turned(walls: &[([f64; 2], [f64; 2], Surface)]) -> GBrep {
             v0: foot.0,
             v1: top.0,
             tol,
-            pcs: vec![(fi, PCurve::Line { o: [tau, 0.], d: [0., 1.] }, Some(PCurve::Line { o: [0., 0.], d: [0., 1.] }))],
+            pcs: vec![(fi, PCurve::Line { o: [tau, 0.], d: [0., 1.] }, Some(PCurve::Line { o: [0., 0.], d: [0., 1.] }))].into(),
         });
         let seam = g.edges.len() - 1;
         g.edges[foot.1].pcs.push((fi, PCurve::Line { o: [0., va], d: [1., 0.] }, None));
         g.edges[top.1].pcs.push((fi, PCurve::Line { o: [0., vb], d: [1., 0.] }, None));
-        g.faces.push(GFace { tag: 0, surf: s.clone(), rev: false, wires: vec![vec![(foot.1, true), (seam, true), (top.1, false), (seam, false)]], tol });
+        g.faces.push(GFace { tag: 0, surf: s.clone(), rev: false, wires: vec![vec![(foot.1, true), (seam, true), (top.1, false), (seam, false)]].into(), tol });
         last = Some((top, b[0]));
     }
     let (c, _) = last.unwrap();
     let z = g.verts[c.0].p[2];
-    g.faces.push(GFace { tag: 0, surf: flat(z, true), rev: false, wires: vec![vec![(c.1, true)]], tol });
+    g.faces.push(GFace { tag: 0, surf: flat(z, true), rev: false, wires: vec![vec![(c.1, true)]].into(), tol });
     g.shells = vec![(0..g.faces.len()).collect()];
     g.solids = vec![vec![0]];
     g

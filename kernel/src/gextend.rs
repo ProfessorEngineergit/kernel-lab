@@ -207,7 +207,7 @@ pub(crate) fn curve_to(c: &Curve, by: f64, most: f64) -> Curve {
     } else {
         both(&n.kn, &n.pw, at(a), at(b))
     };
-    Curve::Nurbs(Box::new(Nurbs { kn, pw, rational: n.rational, periodic: false, spans: SpanCache::default() }))
+    Curve::Nurbs(Shared::new(Nurbs { kn, pw, rational: n.rational, periodic: false, spans: SpanCache::default() }))
 }
 
 /// The surface continued by about the length `by` on all sides that end, by a quarter of its range at most.
@@ -253,7 +253,7 @@ pub(crate) fn surface_to(s: &Surface, by: f64, most: f64) -> Surface {
                     pw = (0..ku.n() * nv).map(|x| cols[x % nv].1[x / nv]).collect();
                 }
             }
-            Surface::Nurbs(Box::new(NurbsS { ku, kv, pw, rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed, patches: PatchCache::default() }))
+            Surface::Nurbs(Shared::new(NurbsS { ku, kv, pw, rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed, patches: PatchCache::default() }))
         }
         s => s.clone(),
     }

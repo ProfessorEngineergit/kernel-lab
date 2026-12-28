@@ -211,11 +211,11 @@ fn make(ps: &[Piece]) -> R<GBrep> {
     }
     for (k, &(p, fw)) in run.iter().enumerate() {
         let (a, b) = if fw { (k, (k + 1) % n) } else { ((k + 1) % n, k) };
-        g.edges.push(GEdge { curve: Some(ps[p].c.clone()), t0: ps[p].r[0], t1: ps[p].r[1], v0: a, v1: b, tol: 1e-7, pcs: Vec::new() });
+        g.edges.push(GEdge { curve: Some(ps[p].c.clone()), t0: ps[p].r[0], t1: ps[p].r[1], v0: a, v1: b, tol: 1e-7, pcs: Vec::new().into() });
     }
     let wire: Vec<(usize, bool)> = run.iter().enumerate().map(|(k, r)| (k, r.1)).collect();
     if let Some(ax) = flat(ps, &run, size) {
-        g.faces.push(GFace { surf: Surface::Plane(ax), rev: false, wires: vec![wire], tol: 1e-7, tag: 0 });
+        g.faces.push(GFace { surf: Surface::Plane(ax), rev: false, wires: vec![wire].into(), tol: 1e-7, tag: 0 });
         return done(g, size);
     }
     // Corners, where the direction changes.
@@ -411,7 +411,7 @@ fn patch(ps: &[Piece], run: &[(usize, bool)], corners: &[usize], mut g: GBrep, w
     let breaks = |k: usize| -> Vec<(f64, usize)> { run_of[k].as_ref().map_or(Vec::new(), |s| s.breaks().into_iter().map(|(x, m)| (if k < 2 { x } else { 1.0 - x }, m)).collect()) };
     let two = |a: usize, b: usize| sorted(breaks(a).into_iter().chain(breaks(b)).collect());
     let tol = if smooth { 1e-9 * size } else { (1e-9 * size).max(1e-8) };
-    let s = Surface::Nurbs(Box::new(fit(&point, [two(0, 2), two(3, 1)], [[0.0, 1.0]; 2], tol, &|_, _, _| Ok(())).map_err(own)?));
+    let s = Surface::Nurbs(Shared::new(fit(&point, [two(0, 2), two(3, 1)], [[0.0, 1.0]; 2], tol, &|_, _, _| Ok(())).map_err(own)?));
     if !regular(&s, [[0.0, 1.0]; 2], &|_| true) {
         return Err("fill: the face folds".into());
     }
@@ -422,7 +422,7 @@ fn patch(ps: &[Piece], run: &[(usize, bool)], corners: &[usize], mut g: GBrep, w
         let Some(side) = &run_of[k] else {
             let v = if at[k].is_empty() { let last = *at[(k + 3) % 4].last().unwrap(); (last + 1) % n } else { unreachable!() };
             let (a, b) = (square(k, 0.0), square(k, 1.0));
-            g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: 1e-7, pcs: vec![(0, PCurve::Line { o: a, d: [b[0] - a[0], b[1] - a[1]] }, None)] });
+            g.edges.push(GEdge { curve: None, t0: 0.0, t1: 1.0, v0: v, v1: v, tol: 1e-7, pcs: vec![(0, PCurve::Line { o: a, d: [b[0] - a[0], b[1] - a[1]] }, None)].into() });
             loop_.push((g.edges.len() - 1, true));
             continue;
         };
@@ -439,7 +439,7 @@ fn patch(ps: &[Piece], run: &[(usize, bool)], corners: &[usize], mut g: GBrep, w
             loop_.push(wire[e]);
         }
     }
-    g.faces.push(GFace { surf: s, rev: false, wires: vec![loop_], tol: 1e-7, tag: 0 });
+    g.faces.push(GFace { surf: s, rev: false, wires: vec![loop_].into(), tol: 1e-7, tag: 0 });
     let g = done(g, size)?;
     joins(&g, ps, run)?;
     Ok(g)
@@ -467,7 +467,7 @@ fn on_side(side: &Side, i: usize, a: f64, b: f64, to: &dyn Fn(f64) -> P2) -> PCu
         let h = (knots[k + 1] - knots[k]) / 3.0;
         poles.extend([to(x[k] + rate(knots[k]) * h), to(x[k + 1] - rate(knots[k + 1]) * h), to(x[k + 1])]);
     }
-    PCurve::Spline { knots, poles }
+    PCurve::Spline { knots: knots.into(), poles: poles.into() }
 }
 
 /// No corners: over the unit disc.
@@ -493,7 +493,7 @@ fn disc(ps: &[Piece], run: &[(usize, bool)], mut g: GBrep, wire: Vec<(usize, boo
     let range = [[-1.0, 1.0], [-1.1, 1.1]];
     let tol = 1e-9 * size;
     let flat = fit(&|x, y| chord(&|a| side.p(round(a)), x, y), [br, Vec::new()], range, tol, &|_, _, _| Ok(())).map_err(own)?;
-    let mut s = Surface::Nurbs(Box::new(flat));
+    let mut s = Surface::Nurbs(Shared::new(flat));
     if ps.iter().any(|p| p.to.is_some()) {
         let first = s.clone();
         // The slope along the radius, and what must be taken off it. (1 - r r falls by 2 at the rim.)
@@ -506,7 +506,7 @@ fn disc(ps: &[Piece], run: &[(usize, bool)], mut g: GBrep, wire: Vec<(usize, boo
         let Surface::Nurbs(n) = &first else { unreachable!() };
         let inner = |k: &Knots| { let (x, m) = k.distinct(); x.into_iter().zip(m).map(|(x, m)| (x, k.deg.saturating_sub(m))).collect::<Vec<_>>() };
         let r = fit(&|x, y| madd(first.at(x, y), chord(&off, x, y), 1.0 - x * x - y * y), [inner(&n.ku), inner(&n.kv)], range, tol, &|_, _, _| Ok(()));
-        s = Surface::Nurbs(Box::new(r.map_err(own)?));
+        s = Surface::Nurbs(Shared::new(r.map_err(own)?));
     }
     if !regular(&s, [[-1.0, 1.0]; 2], &|q| q[0].hypot(q[1]) < 1.0) {
         return Err("fill: the face folds".into());
@@ -526,7 +526,7 @@ fn disc(ps: &[Piece], run: &[(usize, bool)], mut g: GBrep, wire: Vec<(usize, boo
         };
         g.edges[e.0].pcs.push((0, pc, None));
     }
-    g.faces.push(GFace { surf: s, rev: false, wires: vec![wire], tol: 1e-7, tag: 0 });
+    g.faces.push(GFace { surf: s, rev: false, wires: vec![wire].into(), tol: 1e-7, tag: 0 });
     let g = done(g, size)?;
     joins(&g, ps, run)?;
     Ok(g)
@@ -542,5 +542,5 @@ fn rim(t0: f64, t1: f64, n: usize, angle: &dyn Fn(f64) -> (f64, f64)) -> PCurve 
         let ((p, d), (q, e)) = (w[0], w[1]);
         poles.extend([[p[0] + d[0] * h, p[1] + d[1] * h], [q[0] - e[0] * h, q[1] - e[1] * h], q]);
     }
-    PCurve::Spline { knots, poles }
+    PCurve::Spline { knots: knots.into(), poles: poles.into() }
 }

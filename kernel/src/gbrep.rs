@@ -21,7 +21,7 @@ pub struct GEdge {
     pub tol: f64,
     /// Per face: the parameter curve, and for a seam the second one (the first is for the
     /// forward use of the edge in the face's wire).
-    pub pcs: Vec<(usize, PCurve, Option<PCurve>)>,
+    pub pcs: Shared<Vec<(usize, PCurve, Option<PCurve>)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +31,7 @@ pub struct GFace {
     pub rev: bool,
     /// Edge uses (edge, forward), oriented relative to the surface normal (outer boundary
     /// counter-clockwise in parameter space).
-    pub wires: Vec<Vec<(usize, bool)>>,
+    pub wires: Shared<Vec<Vec<(usize, bool)>>>,
     pub tol: f64,
     /// Whatever the caller marked the face with before an operation; its pieces keep it, faces the
     /// operation makes have 0. Nothing in the kernel reads it.
@@ -317,29 +317,58 @@ pub fn part(g: &GBrep, faces: &[usize]) -> GBrep {
     part_from(g, faces).0
 }
 
+/// New places by old ones: a table when much of a body is taken, a map when little is.
+enum Places {
+    Table(Vec<u32>),
+    Map(crate::fxhash::FxMap<usize, usize>),
+}
+
+impl Places {
+    fn new(all: usize, taken: usize) -> Self {
+        if taken > all / 16 { Places::Table(vec![u32::MAX; all]) } else { Places::Map(Default::default()) }
+    }
+    fn get(&self, old: usize) -> Option<usize> {
+        match self {
+            Places::Table(t) => Some(t[old]).filter(|&x| x != u32::MAX).map(|x| x as usize),
+            Places::Map(m) => m.get(&old).copied(),
+        }
+    }
+    fn set(&mut self, old: usize, new: usize) {
+        match self {
+            Places::Table(t) => t[old] = new as u32,
+            Places::Map(m) => { m.insert(old, new); }
+        }
+    }
+}
+
 /// The same, and for every edge the one it was.
 pub fn part_from(g: &GBrep, faces: &[usize]) -> (GBrep, Vec<usize>) {
     let mut were = Vec::new();
     let mut out = GBrep::default();
-    let place: crate::fxhash::FxMap<usize, usize> = faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
-    let mut edges: crate::fxhash::FxMap<usize, usize> = Default::default();
-    let mut verts: crate::fxhash::FxMap<usize, usize> = Default::default();
+    let mut place = Places::new(g.faces.len(), faces.len());
+    faces.iter().enumerate().for_each(|(i, &f)| place.set(f, i));
+    // A solid has more edges than faces, and fewer corners than edges.
+    let mut edges = Places::new(g.edges.len(), 3 * faces.len());
+    let mut verts = Places::new(g.verts.len(), 2 * faces.len());
     for &f in faces {
         let mut face = g.faces[f].clone();
         for u in face.wires.iter_mut().flatten() {
             let old = u.0;
-            u.0 = *edges.entry(old).or_insert_with(|| {
+            u.0 = edges.get(old).unwrap_or_else(|| {
                 let o = &g.edges[old];
-                let mut e = GEdge { curve: o.curve.clone(), pcs: Vec::new(), ..*o };
+                let mut e = GEdge { curve: o.curve.clone(), pcs: Vec::new().into(), ..*o };
                 for v in [&mut e.v0, &mut e.v1] {
-                    *v = *verts.entry(*v).or_insert_with(|| {
+                    *v = verts.get(*v).unwrap_or_else(|| {
                         out.verts.push(g.verts[*v].clone());
+                        verts.set(*v, out.verts.len() - 1);
                         out.verts.len() - 1
                     });
                 }
-                e.pcs = o.pcs.iter().filter_map(|x| Some((*place.get(&x.0)?, x.1.clone(), x.2.clone()))).collect();
+                e.pcs.reserve_exact(o.pcs.len());
+                e.pcs.extend(o.pcs.iter().filter_map(|x| Some((place.get(x.0)?, x.1.clone(), x.2.clone()))));
                 out.edges.push(e);
                 were.push(old);
+                edges.set(old, out.edges.len() - 1);
                 out.edges.len() - 1
             });
         }

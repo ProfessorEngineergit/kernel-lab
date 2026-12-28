@@ -797,8 +797,8 @@ fn graph_edge(s: &Surface, g: &Graph, u0: f64, u1: f64, tol: f64) -> R<(Curve, P
         }
     }
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
-    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &us, &mults)));
-    Ok((curve, PCurve::Spline { knots: us, poles: p2 }, dev))
+    let curve = Curve::Nurbs(Shared::new(Nurbs::new(3, &bp, None, &us, &mults)));
+    Ok((curve, PCurve::Spline { knots: us.into(), poles: p2.into() }, dev))
 }
 
 fn hermite3(p0: P3, d0: P3, p1: P3, d1: P3, h: f64, s: f64) -> P3 {
@@ -940,8 +940,8 @@ fn lead_end(a: &mut Arc, surf: &Surface, end: usize, p: P3, q: P2, least: f64, t
     b.push(ns[n].p);
     let ts: Vec<f64> = ns.iter().map(|m| m.t).collect();
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
-    a.curve = Curve::Nurbs(Box::new(Nurbs::new(3, &b, None, &ts, &mults)));
-    a.pc = PCurve::Spline { knots: ts, poles: b2 };
+    a.curve = Curve::Nurbs(Shared::new(Nurbs::new(3, &b, None, &ts, &mults)));
+    a.pc = PCurve::Spline { knots: ts.into(), poles: b2.into() };
     a.dev = a.dev.max(2.0 * gap);
     Ok(())
 }
@@ -2046,7 +2046,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                     Some(&x) => x,
                     None => {
                         let (v0, v1) = (part.vert(pc.v0, &vp), part.vert(pc.v1, &vp));
-                        part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new() });
+                        part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new().into() });
                         let x = part.out.edges.len() - 1;
                         part.emap.insert((it.e, it.k), x);
                         x
@@ -2125,7 +2125,7 @@ fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep
                             None => {
                                 let ed = &g.edges[e];
                                 let (v0, v1) = (part.vert(pc.v0, &vp), part.vert(pc.v1, &vp));
-                                part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new() });
+                                part.out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0, v1, tol: ed.tol, pcs: Vec::new().into() });
                                 let x = part.out.edges.len() - 1;
                                 part.emap.insert((e, k), x);
                                 x
@@ -2172,7 +2172,7 @@ fn arc_edge(part: &mut Part, ai: usize, a: &Arc, vp: &[(P3, f64)]) -> usize {
     }
     let (v0, v1) = (part.vert(a.v0, vp), part.vert(a.v1, vp));
     let dev = dist(a.curve.at(a.t0), vp[a.v0].0).max(dist(a.curve.at(a.t1), vp[a.v1].0)).max(a.dev);
-    part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: a.floor.max(1.5 * dev), pcs: Vec::new() });
+    part.out.edges.push(GEdge { curve: Some(a.curve.clone()), t0: a.t0, t1: a.t1, v0, v1, tol: a.floor.max(1.5 * dev), pcs: Vec::new().into() });
     let x = part.out.edges.len() - 1;
     part.amap.insert(ai, x);
     x

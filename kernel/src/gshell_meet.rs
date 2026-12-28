@@ -743,10 +743,10 @@ fn lengthen(x: crate::gbool::XEdge, [o, z]: [crate::gbool::XS; 2], front: bool, 
     let n = ts.len() - 1;
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
     crate::gbool::XEdge {
-        curve: Curve::Nurbs(Box::new(Nurbs::new(3, &p3, None, &ts, &mults))),
+        curve: Curve::Nurbs(Shared::new(Nurbs::new(3, &p3, None, &ts, &mults))),
         t1: ts[n],
-        pa: PCurve::Spline { knots: ts.clone(), poles: put(front, pa.iter().copied(), o.ua, ia) },
-        pb: PCurve::Spline { knots: ts, poles: put(front, pb.iter().copied(), o.ub, ib) },
+        pa: PCurve::Spline { knots: ts.clone().into(), poles: put(front, pa.iter().copied(), o.ua, ia).into() },
+        pb: PCurve::Spline { knots: ts.into(), poles: put(front, pb.iter().copied(), o.ub, ib).into() },
         dev: x.dev,
     }
 }

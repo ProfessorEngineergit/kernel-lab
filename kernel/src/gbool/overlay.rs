@@ -2362,7 +2362,7 @@ fn result(o: &Overlay, ps: &[Vec<Piece>; 2], secs: &[Section], op: BoolOp) -> R<
                 out.verts[v].tol = out.verts[v].tol.max(1.01 * d).max(tol);
             }
         }
-        out.edges.push(GEdge { curve: c.cloned(), t0, t1, v0: v[0], v1: v[1], tol, pcs: Vec::new() });
+        out.edges.push(GEdge { curve: c.cloned(), t0, t1, v0: v[0], v1: v[1], tol, pcs: Vec::new().into() });
         emap.insert((k.id, k.copy), out.edges.len() - 1);
     }
     // Edges that only touch each other in a flat face: the point becomes a corner of both.

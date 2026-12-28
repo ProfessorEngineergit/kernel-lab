@@ -106,7 +106,7 @@ impl Ctx {
                 }
             }
             let c = Nurbs::new(2, &[a, v, b], Some(&[1.0, lo / (1.0 - lo), 1.0]), &[0.0, 1.0], &[3, 3]);
-            cuts.push((Curve::Nurbs(Box::new(c)), 0.0, 1.0));
+            cuts.push((Curve::Nurbs(Shared::new(c)), 0.0, 1.0));
         }
         let lines = [0, 1].map(|i| {
             let (a, b) = (ends[0][i], ends[1][i]);

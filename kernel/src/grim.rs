@@ -230,7 +230,7 @@ pub(crate) fn blend(g: &GBrep, edge: usize, size: f64, round: bool) -> Result<GB
         v0: end,
         v1: end,
         tol: TOL,
-        pcs: vec![(f, line([0., vc], [1., 0.]), None)],
+        pcs: vec![(f, line([0., vc], [1., 0.]), None)].into(),
     });
     let fw = plane.wires[wire][0].1;
     out.faces[cap].wires[wire][0] = (rim, fw == same);
@@ -243,7 +243,7 @@ pub(crate) fn blend(g: &GBrep, edge: usize, size: f64, round: bool) -> Result<GB
         v0,
         v1,
         tol: TOL,
-        pcs: vec![(f, line([TAU, 0.], [0., 1.]), Some(line([0., 0.], [0., 1.])))],
+        pcs: vec![(f, line([TAU, 0.], [0., 1.]), Some(line([0., 0.], [0., 1.])))].into(),
     });
     let (lo, hi) = if wall_low {
         ((edge, same), (rim, false))
@@ -253,7 +253,7 @@ pub(crate) fn blend(g: &GBrep, edge: usize, size: f64, round: bool) -> Result<GB
     out.faces.push(GFace {
         surf: surface,
         rev,
-        wires: vec![vec![lo, (join, true), hi, (join, false)]],
+        wires: vec![vec![lo, (join, true), hi, (join, false)]].into(),
         tol: TOL,
         tag: 0,
     });

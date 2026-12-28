@@ -239,7 +239,7 @@ pub(crate) fn offset_to(s: &Surface, lo: P2, hi: P2, more: f64, d: f64, tol: f64
         let least = 0.5 * tr - (0.25 * tr * tr - dt).max(0.0).sqrt();
         if least > 1e-3 { Ok(()) } else { Err("shell: a free-form face folds when moved".into()) }
     };
-    Ok(Surface::Nurbs(Box::new(fit(&point, breaks(s)?, rg, tol, &check)?)))
+    Ok(Surface::Nurbs(Shared::new(fit(&point, breaks(s)?, rg, tol, &check)?)))
 }
 
 /// The surface S + d n over the range `rg` of its parameters, whether it folds there or not.
@@ -270,7 +270,7 @@ pub(crate) fn offset_any(s: &Surface, rg: [[f64; 2]; 2], d: f64, tol: f64) -> R<
     };
     let br = [again(bu, s.uperiod()), again(bv, s.vperiod())];
     let point = |u: f64, v: f64| { let (p, n) = place(s, [u, v]); madd(p, n, d) };
-    Ok(Surface::Nurbs(Box::new(fit(&point, br, rg, tol, &|_, _, _| Ok(()))?)))
+    Ok(Surface::Nurbs(Shared::new(fit(&point, br, rg, tol, &|_, _, _| Ok(()))?)))
 }
 
 /// A spline surface through `point` over the range `rg`, within `tol` of it; `check` sees it at
@@ -528,7 +528,7 @@ impl<'a> Moved<'a> {
         }
         mults.push(4);
         poles.push(done.last().unwrap().2[1].0);
-        Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))), a, b))
+        Ok((Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &knots, &mults))), a, b))
     }
 }
 

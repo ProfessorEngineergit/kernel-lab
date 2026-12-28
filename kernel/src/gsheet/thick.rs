@@ -432,7 +432,7 @@ impl Made {
         self.g.verts.len() - 1
     }
     fn edge(&mut self, c: Curve, t0: f64, t1: f64, v0: usize, v1: usize) -> usize {
-        self.g.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: 1e-7, pcs: Vec::new() });
+        self.g.edges.push(GEdge { curve: Some(c), t0, t1, v0, v1, tol: 1e-7, pcs: Vec::new().into() });
         self.g.edges.len() - 1
     }
     /// The straight edge between two corners, one that is there already or a new one, and whether it
@@ -501,7 +501,7 @@ impl Made {
                 }
             }
         }
-        self.g.faces.push(GFace { surf, rev, wires, tol: 1e-7, tag: 0 });
+        self.g.faces.push(GFace { surf, rev, wires: wires.into(), tol: 1e-7, tag: 0 });
         Ok(fi)
     }
 }
@@ -566,7 +566,7 @@ impl Base {
         let surfs = g.faces.iter().map(|f| self.moved(f, d)).collect::<R<Vec<_>>>()?;
         for (f, s) in g.faces.iter().zip(&surfs) {
             // The outer side of a layer looks away from the solid between the two.
-            m.g.faces.push(GFace { surf: s.clone(), rev: f.rev ^ inner, wires: Vec::new(), tol: f.tol, tag: if d == 0.0 { f.tag } else { 0 } });
+            m.g.faces.push(GFace { surf: s.clone(), rev: f.rev ^ inner, wires: Vec::new().into(), tol: f.tol, tag: if d == 0.0 { f.tag } else { 0 } });
         }
         let mut l = Layer { d, faces, edges: Vec::new(), spots: Vec::new(), trims: FxMap::default(), links: FxMap::default() };
         if d == 0.0 {
@@ -608,7 +608,7 @@ impl Base {
                 }
                 wires.push(out);
             }
-            m.g.faces[l.faces[fi]].wires = wires;
+            m.g.faces[l.faces[fi]].wires = wires.into();
         }
         Ok(l)
     }
@@ -895,7 +895,7 @@ impl Base {
             if (0..=8).any(|k| { let uv = pc.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / 8.0); !(dist(s.at(uv[0], uv[1]), at[0]) <= self.slack(e, d)) }) {
                 return Err("thicken: the point of a face opens up when moved".into());
             }
-            m.g.edges.push(GEdge { curve: None, t0: ed.t0, t1: ed.t1, v0: ends[0], v1: ends[1], tol: ed.tol, pcs: vec![(l.faces[*f], pc, None)] });
+            m.g.edges.push(GEdge { curve: None, t0: ed.t0, t1: ed.t1, v0: ends[0], v1: ends[1], tol: ed.tol, pcs: vec![(l.faces[*f], pc, None)].into() });
             return Ok(m.g.edges.len() - 1);
         };
         let (l0, u) = (ed.t1 - ed.t0, &self.uses[e]);
@@ -981,7 +981,7 @@ impl Base {
             pcs.push((l.faces[*f], new, twin));
         }
         let x = m.edge(c, t0, t1, ends[0], ends[1]);
-        (m.g.edges[x].tol, m.g.edges[x].pcs) = (tol, pcs);
+        (m.g.edges[x].tol, m.g.edges[x].pcs) = (tol, pcs.into());
         Ok(x)
     }
 
@@ -1123,7 +1123,7 @@ impl Base {
         };
         let point = |t: f64, v: f64| { let (p, n) = at(t); madd(p, n, v) };
         let s = fit(&point, [breaks, Vec::new()], [r, [lo.d, hi.d]], self.tol, &|_, _, _| Ok(())).map_err(own)?;
-        Ok((Surface::Nurbs(Box::new(s)), out))
+        Ok((Surface::Nurbs(Shared::new(s)), out))
     }
 }
 

@@ -1,6 +1,7 @@
 //! What files of other programs hold beside clean solids: edges next to nothing, neighbours that
 //! cross beside their vertex, loops through the pole of a closed spline surface.
 use bzk::{
+    geom::Shared,
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{add, cross, dist, dot, mul, Ax, Curve, Knots, NurbsS, Surface, P3},
     gmass::{props, volume},
@@ -122,13 +123,13 @@ fn neighbours_that_cross_beside_their_vertex() {
         let l = dist(p, q);
         let t1 = if curve.is_some() { 1.0 } else { l };
         let curve = curve.unwrap_or(Curve::Line { p, d: mul(add(q, mul(p, -1.0)), 1.0 / l) });
-        g.edges.push(GEdge { curve: Some(curve), t0: 0.0, t1, v0: a, v1: b, tol: 1e-7, pcs: vec![] });
+        g.edges.push(GEdge { curve: Some(curve), t0: 0.0, t1, v0: a, v1: b, tol: 1e-7, pcs: vec![].into() });
         g.edges.len() - 1
     };
     let ring = [0, 1].map(|k| [edge(&mut g, 3 * k, 3 * k + 1, None), edge(&mut g, 3 * k + 1, 3 * k + 2, None), edge(&mut g, 3 * k, 3 * k + 2, Some(arc(h * k as f64)))]);
     let up = [0, 1, 2].map(|i| edge(&mut g, i, i + 3, None));
     let plane = |p: P3, n: P3| Surface::Plane(Ax::new(p, n, None));
-    let mut face = |surf: Surface, rev: bool, w: Vec<(usize, bool)>| g.faces.push(GFace { tag: 0, surf, rev, wires: vec![w], tol: 1e-7 });
+    let mut face = |surf: Surface, rev: bool, w: Vec<(usize, bool)>| g.faces.push(GFace { tag: 0, surf, rev, wires: vec![w].into(), tol: 1e-7 });
     let (b, t) = (ring[0], ring[1]);
     face(plane([0.; 3], [0., 0., -1.]), false, vec![(b[2], true), (b[1], false), (b[0], false)]);
     face(plane([0., 0., h], [0., 0., 1.]), false, vec![(t[0], true), (t[1], true), (t[2], false)]);
@@ -167,7 +168,7 @@ fn spline_ball(r: f64, k: f64) -> Surface {
     })).collect();
     let ku = Knots::from_mults(2, &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3]);
     let kv = Knots::from_mults(2, &[0., 1., 2.], &[3, 2, 3]);
-    Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, true, 1e-7)))
+    Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, pw, true, 1e-7)))
 }
 
 /// An eighth of the ball: its loop meets the collapsed end once, at a corner of a right angle.
@@ -190,7 +191,7 @@ fn a_corner_at_the_pole_of_a_closed_spline_surface() {
         (line(ex, 2.0), 3, 1),
         (line(ey, 2.0), 3, 2),
     ] {
-        g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![] });
+        g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![].into() });
     }
     let out = |n: P3| Surface::Plane(Ax::new([0.; 3], mul(n, -1.0), None));
     for (surf, w) in [
@@ -199,7 +200,7 @@ fn a_corner_at_the_pole_of_a_closed_spline_surface() {
         (out(ez), vec![(1, false), (4, false), (5, true)]),
         (out(ex), vec![(2, false), (5, false), (3, true)]),
     ] {
-        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w].into(), tol: 1e-7 });
     }
     g.shells.push((0..4).collect());
     g.solids.push(vec![0]);

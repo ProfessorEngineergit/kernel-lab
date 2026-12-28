@@ -1551,8 +1551,8 @@ pub(crate) fn edge_through(fa: &Surface, fb: &Surface, xs: &[XS], n_in: usize) -
     }
     bp.push(p3[3 * n]);
     let mults: Vec<usize> = (0..=n).map(|i| if i == 0 || i == n { 4 } else { 2 }).collect();
-    let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
-    XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone(), poles: pa }, pb: PCurve::Spline { knots: ts, poles: pb }, dev }
+    let curve = Curve::Nurbs(Shared::new(Nurbs::new(3, &bp, None, &ts, &mults)));
+    XEdge { curve, t1: ts[n], pa: PCurve::Spline { knots: ts.clone().into(), poles: pa.into() }, pb: PCurve::Spline { knots: ts.into(), poles: pb.into() }, dev }
 }
 
 // ------------------------------------------------------------------ point in solid
@@ -2346,14 +2346,14 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
             };
             if let Some(xs) = &x.samples {
                 let xe = build_edge(&a.faces[x.fa].surf, &b.faces[x.fb].surf, xs.clone(), tol, scale)?;
-                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new() });
+                out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new().into() });
                 eorig.push((9, 0));
                 arcs.push(Arc { e: out.edges.len() - 1, fa: x.fa, fb: x.fb, pa: xe.pa, pb: xe.pb });
                 continue;
             }
             let (pa, da) = pcurve(&x.curve, x.t0, x.t1, &a.faces[x.fa].surf, tol, Some(x.hint.0));
             let (pb, db) = pcurve(&x.curve, x.t0, x.t1, &b.faces[x.fb].surf, tol, Some(x.hint.1));
-            out.edges.push(GEdge { curve: Some(x.curve.clone()), t0: x.t0, t1: x.t1, v0, v1, tol: (1.5 * da.max(db)).max(tol), pcs: Vec::new() });
+            out.edges.push(GEdge { curve: Some(x.curve.clone()), t0: x.t0, t1: x.t1, v0, v1, tol: (1.5 * da.max(db)).max(tol), pcs: Vec::new().into() });
             eorig.push((9, 0));
             arcs.push(Arc { e: out.edges.len() - 1, fa: x.fa, fb: x.fb, pa, pb });
         }
@@ -2644,7 +2644,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
         } else {
             (evv[&r.pts[0].0].v, evv[&r.pts[m - 1].0].v)
         };
-        out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new() });
+        out.edges.push(GEdge { curve: Some(xe.curve), t0: 0.0, t1: xe.t1, v0, v1, tol: (1.5 * xe.dev).max(tol), pcs: Vec::new().into() });
         eorig.push((9, 0));
         arcs.push(Arc { e: out.edges.len() - 1, fa: r.fa, fb: r.fb, pa: xe.pa, pb: xe.pb });
     }
@@ -2959,7 +2959,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                             }
                         }
                     }
-                    out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0: rv0, v1: rv1, tol: etol, pcs: Vec::new() });
+                    out.edges.push(GEdge { curve: ed.curve.clone(), t0: pc.t0, t1: pc.t1, v0: rv0, v1: rv1, tol: etol, pcs: Vec::new().into() });
                     eorig.push((s, e));
                     pieces[s][e].push((pc.t0, pc.t1, Some(out.edges.len() - 1)));
                 }
@@ -2986,7 +2986,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                 };
                 let id = if st == want {
                     let (rv0, rv1) = (map_v(v0, ed.v0), map_v(v1, ed.v1));
-                    out.edges.push(GEdge { curve: ed.curve.clone(), t0, t1, v0: rv0, v1: rv1, tol: ed.tol, pcs: Vec::new() });
+                    out.edges.push(GEdge { curve: ed.curve.clone(), t0, t1, v0: rv0, v1: rv1, tol: ed.tol, pcs: Vec::new().into() });
                     eorig.push((s, e));
                     Some(out.edges.len() - 1)
                 } else {
@@ -3061,7 +3061,7 @@ fn boolean_ops(a: &GBrep, b: &GBrep, ops: &[BoolOp], rel: f64, exact: bool) -> R
                     }
                     ws.push(wv);
                 }
-                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws, tol: f.tol, tag: f.tag });
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev ^ flip, wires: ws.into(), tol: f.tol, tag: f.tag });
                 if crate::budget::debug2_on() {
                     eprintln!("solid {s} face {fi} -> result face {nf} (unchanged)");
                 }
@@ -3525,7 +3525,7 @@ fn unlooped(out: &GBrep, u: &Use, surf: &Surface) -> R<Option<(PCurve, f64)>> {
         poles.push([p[k + 1][0] - b[0] / 3.0, p[k + 1][1] - b[1] / 3.0]);
         poles.push(p[k + 1]);
     }
-    let pc = PCurve::Spline { knots: (0..=N).map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / N as f64).collect(), poles };
+    let pc = PCurve::Spline { knots: (0..=N).map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / N as f64).collect(), poles: poles.into() };
     let c = e.curve.as_ref().ok_or("boolean: a degenerate edge loops on its face")?;
     let off = (0..=4 * N).map(|k| e.t0 + (e.t1 - e.t0) * k as f64 / (4 * N) as f64).map(|t| { let q = pc.at(t); dist(surf.at(q[0], q[1]), c.at(t)) }).fold(0.0, f64::max);
     if crate::budget::debug_on() {
@@ -4004,7 +4004,7 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
             }
             ws.push(wv);
         }
-        out.faces.push(GFace { surf: surf.clone(), rev, wires: ws, tol: ftol, tag: 0 });
+        out.faces.push(GFace { surf: surf.clone(), rev, wires: ws.into(), tol: ftol, tag: 0 });
         made.push(nf);
     }
     Ok(made)

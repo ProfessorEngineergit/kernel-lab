@@ -1154,8 +1154,8 @@ impl Chain {
             mults.push(if i + 1 == n { 4 } else { 2 });
         }
         let t1 = ts[n];
-        let curve = Curve::Nurbs(Box::new(Nurbs::new(3, &bp, None, &ts, &mults)));
-        Ok((curve, PCurve::Spline { knots: ts, poles: p2 }, 0.0, t1, dev))
+        let curve = Curve::Nurbs(Shared::new(Nurbs::new(3, &bp, None, &ts, &mults)));
+        Ok((curve, PCurve::Spline { knots: ts.into(), poles: p2.into() }, 0.0, t1, dev))
     }
 }
 

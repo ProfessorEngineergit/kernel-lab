@@ -156,12 +156,12 @@ pub(crate) fn knit(br: &[f64], spans: &[Vec<P3>], kn: &Knots) -> Vec<P3> {
 
 pub(crate) fn spline(kn: Knots, p: Vec<P3>) -> Curve {
     let pw = p.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
-    Curve::Nurbs(Box::new(Nurbs { kn, pw, rational: false, periodic: false, spans: SpanCache::default() }))
+    Curve::Nurbs(Shared::new(Nurbs { kn, pw, rational: false, periodic: false, spans: SpanCache::default() }))
 }
 
 pub(crate) fn surface(ku: Knots, kv: Knots, rows: Vec<Vec<P3>>) -> Surface {
     let pw = rows.iter().flatten().map(|p| [p[0], p[1], p[2], 1.0]).collect();
-    Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, false, 1e-9)))
+    Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, pw, false, 1e-9)))
 }
 
 /// A motion in spans of degree 7: poles of the origin and of the frame's directions.

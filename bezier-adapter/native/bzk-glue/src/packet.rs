@@ -112,7 +112,15 @@ impl Src<'_> {
         }
         Ok(a)
     }
-    fn list<T>(&mut self, one: impl Fn(&mut Self) -> R<T>) -> R<Vec<T>> { (0..self.many()?).map(|_| one(self)).collect() }
+    fn list<T>(&mut self, one: impl Fn(&mut Self) -> R<T>) -> R<Vec<T>> {
+        // As long as it says, no longer: a list grown item by item keeps up to twice the room.
+        let n = self.many()?;
+        let mut all = Vec::with_capacity(n.min(self.0.len() / 4));
+        for _ in 0..n {
+            all.push(one(self)?);
+        }
+        Ok(all)
+    }
     fn ax(&mut self) -> R<Ax> { Ok(Ax { o: self.p()?, z: self.p()?, x: self.p()?, y: self.p()? }) }
     fn knots(&mut self) -> R<Knots> { Ok(Knots { deg: self.n()?, k: self.list(Self::x)? }) }
     fn curve(&mut self) -> R<Option<Curve>> {
@@ -121,7 +129,7 @@ impl Src<'_> {
             1 => Curve::Line { p: self.p()?, d: self.p()? },
             2 => Curve::Circle { ax: self.ax()?, r: self.x()? },
             3 => Curve::Ellipse { ax: self.ax()?, a: self.x()?, b: self.x()? },
-            4 => Curve::Nurbs(Box::new(Nurbs { kn: self.knots()?, pw: self.list(Self::p)?, rational: self.b()?, periodic: self.b()?, spans: SpanCache::default() })),
+            4 => Curve::Nurbs(Shared::new(Nurbs { kn: self.knots()?, pw: self.list(Self::p)?, rational: self.b()?, periodic: self.b()?, spans: SpanCache::default() })),
             _ => return Err("a broken packet".into()),
         }))
     }
@@ -133,7 +141,7 @@ impl Src<'_> {
             2 => Surface::Cone(self.ax()?, self.x()?, self.x()?),
             3 => Surface::Sphere(self.ax()?, self.x()?),
             4 => Surface::Torus(self.ax()?, self.x()?, self.x()?),
-            5 => Surface::Nurbs(Box::new(NurbsS { ku: self.knots()?, kv: self.knots()?, pw: self.list(Self::p)?, rational: self.b()?, uclosed: self.b()?, vclosed: self.b()?, patches: PatchCache::default() })),
+            5 => Surface::Nurbs(Shared::new(NurbsS { ku: self.knots()?, kv: self.knots()?, pw: self.list(Self::p)?, rational: self.b()?, uclosed: self.b()?, vclosed: self.b()?, patches: PatchCache::default() })),
             6 => Surface::Extrusion(curve(self)?, self.p()?),
             7 => Surface::Revolution(curve(self)?, self.p()?, self.p()?),
             _ => return Err("a broken packet".into()),
@@ -143,7 +151,7 @@ impl Src<'_> {
         Ok(Some(match self.n()? {
             0 => return Ok(None),
             1 => PCurve::Line { o: self.p()?, d: self.p()? },
-            2 => PCurve::Spline { knots: self.list(Self::x)?, poles: self.list(Self::p)? },
+            2 => PCurve::Spline { knots: self.list(Self::x)?.into(), poles: self.list(Self::p)?.into() },
             3 => PCurve::Trig { o: self.p()?, d: self.p()?, x: self.p()?, y: self.p()? },
             _ => return Err("a broken packet".into()),
         }))
@@ -171,9 +179,9 @@ fn body(s: &mut Src) -> R<GBrep> {
         verts: s.list(|s| Ok(GVert { p: s.p()?, tol: s.x()? }))?,
         edges: s.list(|s| {
             let [t0, t1, tol] = s.p()?;
-            Ok(GEdge { t0, t1, tol, v0: s.n()?, v1: s.n()?, curve: s.curve()?, pcs: s.list(|s| Ok((s.n()?, s.pcurve()?.ok_or("a broken packet")?, s.pcurve()?)))? })
+            Ok(GEdge { t0, t1, tol, v0: s.n()?, v1: s.n()?, curve: s.curve()?, pcs: s.list(|s| Ok((s.n()?, s.pcurve()?.ok_or("a broken packet")?, s.pcurve()?)))?.into() })
         })?,
-        faces: s.list(|s| Ok(GFace { tag: 0, surf: s.surface()?, rev: s.b()?, tol: s.x()?, wires: s.list(|s| s.list(|s| Ok((s.n()?, s.b()?))))? }))?,
+        faces: s.list(|s| Ok(GFace { tag: 0, surf: s.surface()?, rev: s.b()?, tol: s.x()?, wires: s.list(|s| s.list(|s| Ok((s.n()?, s.b()?))))?.into() }))?,
         shells: s.list(|s| s.list(Src::n))?,
         solids: s.list(|s| s.list(Src::n))?,
     };

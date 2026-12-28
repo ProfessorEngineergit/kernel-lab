@@ -62,7 +62,7 @@ pub(crate) fn elsewhere(g: &GBrep) -> Option<GBrep> {
             continue;
         }
         n.faces[f].surf = surf;
-        n.faces[f].wires = vec![kept];
+        n.faces[f].wires = vec![kept].into();
         out = Some(n);
     }
     let mut n = out?;

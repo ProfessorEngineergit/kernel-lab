@@ -390,7 +390,7 @@ fn run_on(g: &GBrep, v: usize, (a, ea): (usize, usize), (b, eb): (usize, usize),
             }
         }
     }
-    Some((GEdge { curve: Some(c), t0, t1, v0, v1, tol, pcs }, fw))
+    Some((GEdge { curve: Some(c), t0, t1, v0, v1, tol, pcs: pcs.into() }, fw))
 }
 
 #[cfg(test)]

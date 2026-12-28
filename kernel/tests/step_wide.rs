@@ -1,5 +1,6 @@
 //! Faces of other programs, whole on closed surfaces, that must be cut open in more than one place.
 use bzk::{
+    geom::Shared,
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{add, cross, dist, dot, mul, Ax, Curve, Nurbs, Surface, P3},
     gmass::volume,
@@ -27,16 +28,16 @@ fn spline(f: impl Fn(f64) -> P3, end: f64, n: usize) -> Curve {
     poles.push(if dist(f(0.0), f(end)) < 1e-9 { f(0.0) } else { f(end) });
     let mut m = vec![2; n + 1];
     (m[0], m[n]) = (4, 4);
-    Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &(0..=n).map(at).collect::<Vec<_>>(), &m)))
+    Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &(0..=n).map(at).collect::<Vec<_>>(), &m)))
 }
 
 /// One closed edge between two faces, which lies forwards in the first.
 fn two_faces(curve: Curve, t0: f64, t1: f64, a: (Surface, bool), b: (Surface, bool)) -> GBrep {
     let mut g = GBrep::default();
     g.verts.push(GVert { p: curve.at(t0), tol: 1e-7 });
-    g.edges.push(GEdge { curve: Some(curve), t0, t1, v0: 0, v1: 0, tol: 1e-7, pcs: vec![] });
+    g.edges.push(GEdge { curve: Some(curve), t0, t1, v0: 0, v1: 0, tol: 1e-7, pcs: vec![].into() });
     for ((surf, rev), fw) in [(a, true), (b, false)] {
-        g.faces.push(GFace { tag: 0, surf, rev, wires: vec![vec![(0, fw)]], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev, wires: vec![vec![(0, fw)]].into(), tol: 1e-7 });
     }
     g.shells.push(vec![0, 1]);
     g.solids.push(vec![0]);
@@ -109,7 +110,7 @@ fn coil_with_window(turns: f64, at: f64) -> GBrep {
         g.verts.len() - 1
     };
     let edge = |g: &mut GBrep, curve: Curve, t0: f64, t1: f64, v0: usize, v1: usize| {
-        g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![] });
+        g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![].into() });
         g.edges.len() - 1
     };
     let line = |g: &mut GBrep, a: usize, b: usize| {
@@ -163,7 +164,7 @@ fn coil_with_window(turns: f64, at: f64) -> GBrep {
                 let ks: Vec<f64> = (0..=n).map(|i| end * i as f64 / n as f64).collect();
                 let pw = c0.pw.iter().chain(&c1.pw).copied().collect();
                 let s = bzk::geom::NurbsS::new(bzk::geom::Knots::from_mults(1, &[0., 1.], &[2, 2]), bzk::geom::Knots::from_mults(3, &ks, &m), pw, false, 1e-7);
-                faces.push((Surface::Nurbs(Box::new(s)), t == 0, vec![w]));
+                faces.push((Surface::Nurbs(Shared::new(s)), t == 0, vec![w]));
             }
         }
     }
@@ -172,7 +173,7 @@ fn coil_with_window(turns: f64, at: f64) -> GBrep {
     }
     for (surf, rev, wires) in faces {
         // Loops above are given as seen from outside the bar; a reversed face lists them from its side.
-        g.faces.push(GFace { tag: 0, surf, rev, wires, tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev, wires: wires.into(), tol: 1e-7 });
     }
     g.shells.push((0..g.faces.len()).collect());
     g.solids.push(vec![0]);

@@ -1574,7 +1574,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
                     pcs.push((f, pc.clone(), None));
                 }
             }
-            ig.edges[e].pcs = pcs;
+            ig.edges[e].pcs = pcs.into();
             continue;
         }
         for (fi, pc, pc2) in old.pcs.iter().filter(|x| !ribbons.iter().any(|r| r.e == e && r.o == x.0)) {
@@ -1600,7 +1600,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
             });
             pcs.push((*fi, np, np2));
         }
-        ig.edges[e].pcs = pcs;
+        ig.edges[e].pcs = pcs.into();
     }
     crate::gshell_free::pin_poles(&mut ig);
     // Edges end at their vertices within the vertices' tolerance.
@@ -1618,7 +1618,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
     let mut ring_src: Vec<(usize, usize)> = Vec::new();
     let mut cut_edges: Vec<usize> = Vec::new();
     for c in &joins.cuts {
-        ig.edges.push(GEdge { curve: Some(c.curve.clone()), t0: c.t0, t1: c.t1, v0: c.v0, v1: c.v1, tol, pcs: Vec::new() });
+        ig.edges.push(GEdge { curve: Some(c.curve.clone()), t0: c.t0, t1: c.t1, v0: c.v0, v1: c.v1, tol, pcs: Vec::new().into() });
         let ce = ig.edges.len() - 1;
         cut_edges.push(ce);
         new_edges.push(ce);
@@ -1680,7 +1680,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
             if !(dist(c.at(s0), c.at(0.5 * (s0 + s1))) > 5.0 * tol) || !(s1 > s0) {
                 return Err("shell: a join's tangent line turns".into());
             }
-            ig.edges.push(GEdge { curve: Some(c.clone()), t0: s0, t1: s1, v0: vs[0], v1: vs[1], tol, pcs: Vec::new() });
+            ig.edges.push(GEdge { curve: Some(c.clone()), t0: s0, t1: s1, v0: vs[0], v1: vs[1], tol, pcs: Vec::new().into() });
             let ne = ig.edges.len() - 1;
             touch[k] = ne;
             new_edges.push(ne);
@@ -1755,11 +1755,11 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
     }
     for rg in &rings {
         let ed = &g.edges[rg.e];
-        ig.edges.push(GEdge { curve: Some(rg.ta.clone()), t0: ed.t0, t1: ed.t1, v0: rg.v, v1: rg.v, tol, pcs: Vec::new() });
+        ig.edges.push(GEdge { curve: Some(rg.ta.clone()), t0: ed.t0, t1: ed.t1, v0: rg.v, v1: rg.v, tol, pcs: Vec::new().into() });
         let ia = ig.edges.len() - 1;
-        ig.edges.push(GEdge { curve: Some(rg.tb.clone()), t0: ed.t0, t1: ed.t1, v0: rg.b, v1: rg.b, tol, pcs: Vec::new() });
+        ig.edges.push(GEdge { curve: Some(rg.tb.clone()), t0: ed.t0, t1: ed.t1, v0: rg.b, v1: rg.b, tol, pcs: Vec::new().into() });
         let ib = ig.edges.len() - 1;
-        ig.edges.push(GEdge { curve: Some(rg.arc.clone()), t0: 0.0, t1: rg.arc_t1, v0: rg.v, v1: rg.b, tol, pcs: Vec::new() });
+        ig.edges.push(GEdge { curve: Some(rg.arc.clone()), t0: 0.0, t1: rg.arc_t1, v0: rg.v, v1: rg.b, tol, pcs: Vec::new().into() });
         let ic = ig.edges.len() - 1;
         new_edges.extend([ia, ib]);
         ring_src.push((ia, rg.e));
@@ -1947,7 +1947,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
             if s.wall.is_some() {
                 let (a, b) = ((ends[i].0, ends[i].1), (s.w + nvg, s.t));
                 let ((v0, t0), (v1, t1)) = if i == 0 { (a, b) } else { (b, a) };
-                out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new(), ..ed.clone() });
+                out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new().into(), ..ed.clone() });
                 part[i] = Some(out.edges.len() - 1);
             } else {
                 // Its end is the solid's own vertex.
@@ -2006,7 +2006,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
             if t1 <= t0 {
                 return Err("shell: the opening goes past the edge between two opened faces".into());
             }
-            out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new(), ..ed.clone() });
+            out.edges.push(GEdge { v0, v1, t0, t1, pcs: Vec::new().into(), ..ed.clone() });
             part[i] = Some(out.edges.len() - 1);
         }
         if at[1] <= at[0] {
@@ -2051,7 +2051,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
                     let (e, fw) = iw[(a + j) % n];
                     lp.push((e + neg, !fw));
                 }
-                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp], tol: f.tol, tag: f.tag };
+                let rim = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![lp].into(), tol: f.tol, tag: f.tag };
                 let mut polys_of = out.clone();
                 for &(e, src) in [(pa, w[a].0), (pb, w[b].0)].iter() {
                     polys_of.edges[e].pcs = g.edges[src].pcs.clone();
@@ -2109,14 +2109,14 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
                 let s = out.edges.len() - 1;
                 let ri = out.faces.len();
                 rim_of.extend([(e, ri), (e + neg, ri), (s, ri)]);
-                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![vec![(e, fw), (s, along), (e + neg, !fw), (s, !along)]], tol: f.tol, tag: f.tag });
+                out.faces.push(GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![vec![(e, fw), (s, along), (e + neg, !fw), (s, !along)]].into(), tol: f.tol, tag: f.tag });
             }
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
             if stops[0].1 >= stops[1].0 {
                 return Err("shell: nothing is open in a round wall".into());
             }
         } else if whole(ko) {
-        let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])], tol: f.tol, tag: f.tag };
+        let main = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![f.wires[ko].clone(), rev_wire(&fi.wires[ko])].into(), tol: f.tol, tag: f.tag };
         let polys_main = wire_polys(&out, &main, dev);
         if std::env::var("BZK_DEBUG_SHELL").is_ok() {
             eprintln!("rim: clear {} areas {:e} {:e}; open face wires {}", wires_clear(&polys_main), area(&polys_main[0]), area(&polys_main[1]), f.wires.len());
@@ -2134,7 +2134,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
         out.faces.push(main);
         }
         for k in (0..f.wires.len()).filter(|&k| k != ko && whole(k)) {
-            let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()], tol: f.tol, tag: f.tag };
+            let ring = GFace { surf: f.surf.clone(), rev: f.rev, wires: vec![rev_wire(&fi.wires[k]), f.wires[k].clone()].into(), tol: f.tol, tag: f.tag };
             let pr = wire_polys(&out, &ring, dev);
             if !wires_clear(&pr) || area(&pr[0]) <= 0.0 || area(&pr[1]) >= 0.0 || !poly_in(&pr[0], pr[1][0]) {
                 return Err("shell: a ring round a hole of an opened face is not a ring".into());
@@ -2163,7 +2163,7 @@ fn moved(g: &GBrep, open: &[usize], t: f64, scale: f64, long: Option<f64>) -> R<
                 pcs.push((r, pc, pc2));
             }
         }
-        e.pcs = pcs;
+        e.pcs = pcs.into();
     }
     // The cut edges keep their parameters on the faces beside them.
     for ((rb, part), &top) in ribbons.iter().zip(&parts).zip(&tops) {

@@ -144,7 +144,7 @@ fn ramp_step() -> GBrep {
                 let d = sub(p[j], p[i]);
                 (Curve::Line { p: p[i], d: unit(d) }, 0., len(d))
             };
-            edges.push(GEdge { curve: Some(c), t0, t1, v0: i, v1: j, tol: 1e-7, pcs: vec![] });
+            edges.push(GEdge { curve: Some(c), t0, t1, v0: i, v1: j, tol: 1e-7, pcs: vec![].into() });
             w.push((edges.len() - 1, true));
         }
         let (surf, rev) = if fi == 9 {
@@ -163,7 +163,7 @@ fn ramp_step() -> GBrep {
             }
             (Surface::Plane(Ax::new(p[l[0]], unit(n), None)), false)
         };
-        faces.push(GFace { tag: 0, surf, rev, wires: vec![w], tol: 1e-7 });
+        faces.push(GFace { tag: 0, surf, rev, wires: vec![w].into(), tol: 1e-7 });
     }
     let verts = p.iter().map(|&p| GVert { p, tol: 1e-7 }).collect();
     GBrep { verts, edges, faces, shells: vec![(0..10).collect()], solids: vec![vec![0]] }

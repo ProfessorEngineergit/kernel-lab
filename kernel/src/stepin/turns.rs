@@ -53,7 +53,7 @@ fn slice(pc: &PCurve, t0: f64, t1: f64) -> PCurve {
     let n = knots.len() - 1;
     let a = (0..n).rev().find(|&k| knots[k] <= t0).unwrap_or(0);
     let b = (a + 1..=n).find(|&k| knots[k] >= t1).unwrap_or(n);
-    PCurve::Spline { knots: knots[a..=b].to_vec(), poles: poles[3 * a..=3 * b].to_vec() }
+    PCurve::Spline { knots: knots[a..=b].to_vec().into(), poles: poles[3 * a..=3 * b].to_vec().into() }
 }
 
 /// A place where the boundary crosses a cut: the use starting there, the height, and whether the
@@ -97,7 +97,7 @@ impl Imp<'_> {
 
     /// Cuts a face whose loops do not wind, but reach further than one period, along one line across.
     fn cut_wide(&mut self, f: usize) -> R<()> {
-        let mut wires = self.b.faces[f].wires.clone();
+        let mut wires = self.b.faces[f].wires.to_vec();
         let mut strip = None;
         for _ in 0..2 {
             let Some((dir, p)) = self.wider(f, &wires) else { break };
@@ -237,7 +237,7 @@ impl Imp<'_> {
                 let curve = iso(&surf, 0, cuts[j]).ok_or(TOO_LONG)?;
                 let (v0, v1) = (start(self, p[0].at), start(self, p[1].at));
                 let gap = dist(curve.at(p[0].v), self.b.verts[v0].p).max(dist(curve.at(p[1].v), self.b.verts[v1].p));
-                self.b.edges.push(GEdge { curve: Some(curve), t0: p[0].v, t1: p[1].v, v0, v1, tol: gap.max(1e-7), pcs: Vec::new() });
+                self.b.edges.push(GEdge { curve: Some(curve), t0: p[0].v, t1: p[1].v, v0, v1, tol: gap.max(1e-7), pcs: Vec::new().into() });
                 let r = self.b.edges.len() - 1;
                 rulings.push((r, cuts[j]));
                 next[(p[0].at + n - 1) % n] = (Some((r, true)), p[1].at);
@@ -267,7 +267,7 @@ impl Imp<'_> {
         let shell = self.b.shells.iter().position(|s| s.contains(&f)).ok_or("STEP: face without shell")?;
         for (k, w) in loops.into_iter().enumerate() {
             let g = if k == 0 { f } else {
-                let copy = GFace { wires: Vec::new(), ..self.b.faces[f].clone() };
+                let copy = GFace { wires: Vec::new().into(), ..self.b.faces[f].clone() };
                 self.b.faces.push(copy);
                 let g = self.b.faces.len() - 1;
                 self.b.shells[shell].push(g);
@@ -280,7 +280,7 @@ impl Imp<'_> {
                 };
                 self.pcs.insert((e, g), pc);
             }
-            self.b.faces[g].wires = vec![w];
+            self.b.faces[g].wires = vec![w].into();
             // Turns apart on the strip, two places of its boundary may be one on the surface.
             let wires = self.b.faces[g].wires.clone();
             if let Some(regions) = if wide_on() { self.apart(g, &wires) } else { None } {

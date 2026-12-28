@@ -3,6 +3,7 @@
 //! against volumes in closed form.
 
 use bzk::{
+    geom::Shared,
     gbool::{BoolOp, boolean},
     gbrep::GBrep,
     geom::{Ax, Knots, NurbsS, P3, Surface, add, cross, dot, madd, mul, pcurve, sub, unit},
@@ -91,7 +92,7 @@ fn quarter(a: &Ax, r: f64, p: P3, q: P3, h: [f64; 2]) -> Surface {
         }
     }
     let (ku, kv) = (Knots { deg: 1, k: vec![0., 0., 1., 1.] }, Knots { deg: 2, k: vec![0., 0., 0., 1., 1., 1.] });
-    Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, true, 1e-9)))
+    Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, pw, true, 1e-9)))
 }
 
 

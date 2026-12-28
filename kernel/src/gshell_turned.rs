@@ -238,7 +238,7 @@ fn tailed(p: &Piece, l: f64) -> Option<Piece> {
     let mut mults = ms.clone();
     *mults.last_mut()? = 2;
     mults.push(4);
-    Some(Piece { c: Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &knots, &mults))), t0: p.t0, t1: p.t1 + h })
+    Some(Piece { c: Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &knots, &mults))), t0: p.t0, t1: p.t1 + h })
 }
 
 fn chords(p: &Piece) -> usize {

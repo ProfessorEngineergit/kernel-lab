@@ -30,7 +30,7 @@ pub(crate) struct Piece {
 
 /// A cubic given by its four poles, over [0, 1].
 pub(crate) fn cubic(p: [P3; 4]) -> Curve {
-    Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &[0.0, 1.0], &[4, 4])))
+    Curve::Nurbs(Shared::new(Nurbs::new(3, &p, None, &[0.0, 1.0], &[4, 4])))
 }
 
 /// c + a cos t + b sin t as a circle or ellipse in its own axes, and the shift s with own
@@ -102,7 +102,7 @@ impl Piece {
                 m.spans = SpanCache::default();
                 m.pw.reverse();
                 m.kn.k = n.kn.k.iter().rev().map(|k| lo + hi - k).collect();
-                Piece { c: Curve::Nurbs(Box::new(m)), t0: lo + hi - self.t1, t1: lo + hi - self.t0 }
+                Piece { c: Curve::Nurbs(Shared::new(m)), t0: lo + hi - self.t1, t1: lo + hi - self.t0 }
             }
         }
     }

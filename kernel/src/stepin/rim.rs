@@ -31,7 +31,7 @@ pub(super) fn densely(c: &Curve, t0: f64, t1: f64, s: &Surface, pc: &PCurve) -> 
         ks.extend(n.kn.distinct().0);
     }
     if let PCurve::Spline { knots, .. } = pc {
-        ks.extend(knots);
+        ks.extend(knots.iter());
     }
     ks.retain(|t| (t0..=t1).contains(t));
     ks.sort_by(f64::total_cmp);
@@ -65,7 +65,7 @@ pub(super) fn arc_spline(c: &Curve, t0: f64, t1: f64) -> Curve {
     let poles: Vec<P3> = poles.iter().enumerate().filter(|(i, _)| i % 3 != 0 || *i == 0 || *i == 3 * n).map(|x| *x.1).collect();
     let mut m = vec![2; n + 1];
     (m[0], m[n]) = (4, 4);
-    Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &ks, &m)))
+    Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &ks, &m)))
 }
 
 pub(super) fn loose_on() -> bool {
@@ -187,7 +187,7 @@ fn along_end(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64) -> Option<PCurv
         let h = (w[1].0 - w[0].0) / 3.0;
         poles.extend([point(w[0].1 + w[0].2 * h), point(w[1].1 - w[1].2 * h), point(w[1].1)]);
     }
-    Some(PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles })
+    Some(PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: poles.into() })
 }
 
 /// The projection of an edge that no smooth curve follows closely, as near as it comes: measured on
@@ -197,7 +197,7 @@ pub(super) fn loosely(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: 
     let length: f64 = (0..32).map(|i| dist(at(i, 32), at(i + 1, 32))).sum();
     let off = |pc: &PCurve| {
         let ks = match pc {
-            PCurve::Spline { knots, .. } => knots.clone(),
+            PCurve::Spline { knots, .. } => knots.to_vec(),
             _ => vec![t0, t1],
         };
         let n = (128 / ks.len()).max(4);
@@ -349,7 +349,7 @@ fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
         dev = dev.max(d);
         h = Some(pc.at(w[1]));
         let (k, p) = match pc {
-            PCurve::Spline { knots, poles } => (knots, poles),
+            PCurve::Spline { knots, poles } => (knots.to_vec(), poles.to_vec()),
             line => (vec![w[0], w[1]], (0..4).map(|i| line.at(w[0] + (w[1] - w[0]) * i as f64 / 3.0)).collect()),
         };
         // Both parts found the shared point; they must agree on the turn as well.
@@ -366,7 +366,7 @@ fn in_parts(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, hint: Option<P2>
             return whole;
         }
     }
-    (PCurve::Spline { knots, poles }, dev)
+    (PCurve::Spline { knots: knots.into(), poles: poles.into() }, dev)
 }
 
 /// A separately fitted STEP rim may have more spans than its supporting
@@ -515,7 +515,7 @@ mod tests {
             .iter()
             .flat_map(|&[x, y]| [[x, y, 0., 1.], [x, y, 10., 1.]])
             .collect();
-        let s = Surface::Nurbs(Box::new(NurbsS::new(
+        let s = Surface::Nurbs(Shared::new(NurbsS::new(
             Knots::from_mults(2, &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3]),
             Knots::from_mults(1, &[0., 1.], &[2, 2]),
             poles,
@@ -534,7 +534,7 @@ mod tests {
         if miss_knot {
             points[4][1] += offset;
         }
-        let c = Curve::Nurbs(Box::new(Nurbs::new(
+        let c = Curve::Nurbs(Shared::new(Nurbs::new(
             2,
             &points,
             None,
@@ -581,7 +581,7 @@ mod tests {
         let k = [0.0, 10.0 / 3.0, 20.0 / 3.0, 10.0];
         let pw = k.iter().flat_map(|&x| k.map(|y| grid(x, y))).collect();
         let ks = || Knots::from_mults(3, &[0., 1.], &[4, 4]);
-        let s = Surface::Nurbs(Box::new(NurbsS::new(ks(), ks(), pw, false, 1e-7)));
+        let s = Surface::Nurbs(Shared::new(NurbsS::new(ks(), ks(), pw, false, 1e-7)));
         let points: Vec<P3> = (0..=120).map(|i| {
             let u = i as f64 / 120.0;
             let (p, _, sv) = s.d1(u, 1.0);
@@ -591,7 +591,7 @@ mod tests {
         let mut m = vec![1; n - 2];
         (m[0], m[n - 3]) = (4, 4);
         let knots: Vec<f64> = (0..n - 2).map(|i| i as f64).collect();
-        let c = Curve::Nurbs(Box::new(Nurbs::new(3, &points, None, &knots, &m)));
+        let c = Curve::Nurbs(Shared::new(Nurbs::new(3, &points, None, &knots, &m)));
         let end = (n - 3) as f64;
         let (pc, dev) = loosely(&c, 0.0, end, &s, 1e-7, None).unwrap();
         assert!(dev < 1.1e-4, "{dev}");

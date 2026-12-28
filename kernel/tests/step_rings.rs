@@ -1,5 +1,6 @@
 //! Edges on closed B-spline curves whose vertices lie elsewhere than where the parameter starts.
 use bzk::{
+    geom::Shared,
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{Ax, Curve, Nurbs, Surface},
     gmass::volume,
@@ -13,7 +14,7 @@ fn ring(z: f64) -> Curve {
     let at = [[1., 0.], [1., 1.], [0., 1.], [-1., 1.], [-1., 0.], [-1., -1.], [0., -1.], [1., -1.], [1., 0.]];
     let poles: Vec<[f64; 3]> = at.iter().map(|p| [2. * p[0], 2. * p[1], z]).collect();
     let w: Vec<f64> = (0..9).map(|i| if i % 2 == 1 { s } else { 1. }).collect();
-    Curve::Nurbs(Box::new(Nurbs::new(2, &poles, Some(&w), &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3])))
+    Curve::Nurbs(Shared::new(Nurbs::new(2, &poles, Some(&w), &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3])))
 }
 
 #[test]
@@ -23,7 +24,7 @@ fn edges_run_over_the_start_of_a_closed_spline_curve() {
     for p in [[0., 2., 0.], [0., 2., 5.], [0., -2., 5.]] {
         g.verts.push(GVert { p, tol: 1e-7 });
     }
-    let mut edge = |curve, t0, t1, v0, v1| g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![] });
+    let mut edge = |curve, t0, t1, v0, v1| g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![].into() });
     edge(ring(0.), 1., 5., 0, 0);
     edge(ring(5.), 1., 3., 1, 2);
     edge(ring(5.), 3., 5., 2, 1);
@@ -33,7 +34,7 @@ fn edges_run_over_the_start_of_a_closed_spline_curve() {
         (Surface::Plane(ax(0., -1.)), vec![vec![(0, false)]]),
         (Surface::Plane(ax(5., 1.)), vec![vec![(1, true), (2, true)]]),
     ] {
-        g.faces.push(GFace { tag: 0, surf, rev: false, wires, tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires: wires.into(), tol: 1e-7 });
     }
     g.shells.push(vec![0, 1, 2]);
     g.solids.push(vec![0]);

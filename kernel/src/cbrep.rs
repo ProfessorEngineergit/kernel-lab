@@ -512,7 +512,7 @@ impl CBrep {
                 Curve::Circle { c, n, r, .. } => Some(C3::Circle { ax: Ax { o: c, z: n, x: dir, y: cross(n, dir) }, r }),
                 Curve::Degenerate => None,
             };
-            g.edges.push(GEdge { curve, t0: 0.0, t1: plen, v0: gr.s as usize, v1: gr.e as usize, tol: TOL, pcs: Vec::new() });
+            g.edges.push(GEdge { curve, t0: 0.0, t1: plen, v0: gr.s as usize, v1: gr.e as usize, tol: TOL, pcs: Vec::new().into() });
         }
         for (fi, (surf, loops)) in self.faces.iter().enumerate() {
             // The frame as given can be left-handed (its normal then points as the solid's does):

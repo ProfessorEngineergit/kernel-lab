@@ -128,7 +128,7 @@ impl To {
                 }
                 let k = Knots::from_mults(1, &[0.0, 1.0], &[2, 2]);
                 let w = [a, c, b, d].map(|p| [p[0], p[1], p[2], 1.0]).to_vec();
-                Surface::Nurbs(Box::new(NurbsS::new(k.clone(), k, w, false, 1e-8)))
+                Surface::Nurbs(Shared::new(NurbsS::new(k.clone(), k, w, false, 1e-8)))
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Faces that go round their surface more than once, and closed spline caps without a pole edge.
 use bzk::{
+    geom::Shared,
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{add, cross, dist, dot, mul, Ax, Curve, Knots, Nurbs, NurbsS, Surface, P3},
     stepin, stepout,
@@ -53,7 +54,7 @@ fn coil(turns: f64) -> GBrep {
         let (p, q) = (g.verts[a].p, g.verts[b].p);
         let l = dist(p, q);
         let d = mul(add(q, mul(p, -1.0)), 1.0 / l);
-        g.edges.push(GEdge { curve: Some(Curve::Line { p, d }), t0: 0.0, t1: l, v0: a, v1: b, tol: 1e-7, pcs: vec![] });
+        g.edges.push(GEdge { curve: Some(Curve::Line { p, d }), t0: 0.0, t1: l, v0: a, v1: b, tol: 1e-7, pcs: vec![].into() });
         g.edges.len() - 1
     };
     // Helices, from the start to the end, by ring and top.
@@ -62,7 +63,7 @@ fn coil(turns: f64) -> GBrep {
     for i in 0..2 {
         for t in 0..2 {
             let (p, k, m) = helix(r[i], H * t as f64, turns);
-            g.edges.push(GEdge { curve: Some(Curve::Nurbs(Box::new(Nurbs::new(3, &p, None, &k, &m)))), t0: 0.0, t1: end, v0: id(0, i, t), v1: id(1, i, t), tol: 1e-7, pcs: vec![] });
+            g.edges.push(GEdge { curve: Some(Curve::Nurbs(Shared::new(Nurbs::new(3, &p, None, &k, &m)))), t0: 0.0, t1: end, v0: id(0, i, t), v1: id(1, i, t), tol: 1e-7, pcs: vec![].into() });
             hx[i][t] = g.edges.len() - 1;
             poles[i][t] = p;
         }
@@ -83,7 +84,7 @@ fn coil(turns: f64) -> GBrep {
         let pw = poles[0][t].iter().chain(&poles[1][t]).map(|p| [p[0], p[1], p[2], 1.0]).collect();
         let s = NurbsS::new(Knots::from_mults(1, &[0., 1.], &[2, 2]), Knots::from_mults(3, &k, &m), pw, false, 1e-7);
         let w = vec![(out[0][t], true), (hx[1][t], true), (out[1][t], false), (hx[0][t], false)];
-        faces.push((Surface::Nurbs(Box::new(s)), t == 0, w));
+        faces.push((Surface::Nurbs(Shared::new(s)), t == 0, w));
     }
     // The flat ends.
     for e in 0..2 {
@@ -94,7 +95,7 @@ fn coil(turns: f64) -> GBrep {
         faces.push((Surface::Plane(Ax::new(g.verts[id(e, 0, 0)].p, [n * a.sin(), -n * a.cos(), 0.0], None)), false, w));
     }
     for (surf, rev, w) in faces {
-        g.faces.push(GFace { tag: 0, surf, rev, wires: vec![w], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev, wires: vec![w].into(), tol: 1e-7 });
     }
     g.shells.push((0..6).collect());
     g.solids.push(vec![0]);
@@ -146,7 +147,7 @@ fn ring(r: f64, z: f64) -> Vec<[f64; 4]> {
 fn round(low: Vec<[f64; 4]>, high: Vec<[f64; 4]>) -> Surface {
     let ku = Knots::from_mults(2, &[0., 1., 2., 3., 4.], &[3, 2, 2, 2, 3]);
     let pw = low.into_iter().zip(high).flat_map(|(a, b)| [a, b]).collect();
-    Surface::Nurbs(Box::new(NurbsS::new(ku, Knots::from_mults(1, &[0., 1.], &[2, 2]), pw, true, 1e-7)))
+    Surface::Nurbs(Shared::new(NurbsS::new(ku, Knots::from_mults(1, &[0., 1.], &[2, 2]), pw, true, 1e-7)))
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn a_face_over_the_seam_of_a_closed_spline_surface() {
             g.verts.push(GVert { p: [0., y, z], tol: 1e-7 });
         }
     }
-    let mut edge = |curve, t0, t1, v0, v1| g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![] });
+    let mut edge = |curve, t0, t1, v0, v1| g.edges.push(GEdge { curve: Some(curve), t0, t1, v0, v1, tol: 1e-7, pcs: vec![].into() });
     for (i, z) in [0., 5.].into_iter().enumerate() {
         let ax = Ax::new([0., 0., z], [0., 0., 1.], Some([1., 0., 0.]));
         edge(Curve::Circle { ax, r: 2. }, -PI / 2., PI / 2., 2 * i, 2 * i + 1);
@@ -174,7 +175,7 @@ fn a_face_over_the_seam_of_a_closed_spline_surface() {
         (plane([0.; 3], [0., 0., -1.]), vec![(0, false), (1, true)]),
         (plane([0., 0., 5.], [0., 0., 1.]), vec![(2, true), (3, false)]),
     ] {
-        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w], tol: 1e-7 });
+        g.faces.push(GFace { tag: 0, surf, rev: false, wires: vec![w].into(), tol: 1e-7 });
     }
     g.shells.push((0..4).collect());
     g.solids.push(vec![0]);
@@ -191,9 +192,9 @@ fn a_closed_spline_cap_with_one_loop_closes_over_its_pole() {
     let mut g = GBrep::default();
     g.verts.push(GVert { p: [2., 0., 0.], tol: 1e-7 });
     let ax = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
-    g.edges.push(GEdge { curve: Some(Curve::Circle { ax, r: 2.0 }), t0: 0.0, t1: TAU, v0: 0, v1: 0, tol: 1e-7, pcs: vec![] });
-    g.faces.push(GFace { tag: 0, surf: cap, rev: false, wires: vec![vec![(0, true)]], tol: 1e-7 });
-    g.faces.push(GFace { tag: 0, surf: Surface::Plane(Ax::new([0.; 3], [0., 0., -1.], None)), rev: false, wires: vec![vec![(0, false)]], tol: 1e-7 });
+    g.edges.push(GEdge { curve: Some(Curve::Circle { ax, r: 2.0 }), t0: 0.0, t1: TAU, v0: 0, v1: 0, tol: 1e-7, pcs: vec![].into() });
+    g.faces.push(GFace { tag: 0, surf: cap, rev: false, wires: vec![vec![(0, true)]].into(), tol: 1e-7 });
+    g.faces.push(GFace { tag: 0, surf: Surface::Plane(Ax::new([0.; 3], [0., 0., -1.], None)), rev: false, wires: vec![vec![(0, false)]].into(), tol: 1e-7 });
     g.shells.push(vec![0, 1]);
     g.solids.push(vec![0]);
     let r = stepin::import(stepout::export(&g).as_bytes()).unwrap();

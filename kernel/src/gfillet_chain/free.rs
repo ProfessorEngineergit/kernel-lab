@@ -959,14 +959,14 @@ impl Free {
         let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 6 } else { 3 }).collect();
         let deg = p.len() - 1;
         let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| p.iter().map(move |q| q[r])).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(5, &k, &mu), shape::knots(count), pw, self.fillet && self.style != Style::Smooth, tol)));
+        let surf = Surface::Nurbs(Shared::new(NurbsS::new(Knots::from_mults(5, &k, &mu), shape::knots(count), pw, self.fillet && self.style != Style::Smooth, tol)));
         let tm = 0.5 * (t[0] + t[1]);
         let b = self.at(tm).ok_or(none)?;
         let inside = if self.fillet { sub(surf.at(tm, 0.5), b.m) } else { sub(self.edge(tm).0, surf.at(tm, 0.5)) };
         let rev = dot(surf.normal(tm, 0.5), inside) < 0.0;
         let line = |q: &[[f64; 4]]| {
             let q: Vec<P3> = q.iter().map(|x| [x[0], x[1], x[2]]).collect();
-            Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &k, &mu)))
+            Curve::Nurbs(Shared::new(Nurbs::new(5, &q, None, &k, &mu)))
         };
         let lines = [line(&p[0]), line(&p[deg])];
         let ends = [0, 1].map(|k| [lines[0].at(lt[0][k]), lines[1].at(lt[1][k])]);
@@ -1113,7 +1113,7 @@ impl Free {
                 let u = unit(sub(rows[j][1], rows[j][0]));
                 Curve::Line { p: madd(rows[j][0], u, -t[0] * g), d: u }
             } else {
-                Curve::Nurbs(Box::new(Nurbs::new(deg, &rows[j], None, &[t[0], t[1]], &[deg + 1; 2])))
+                Curve::Nurbs(Shared::new(Nurbs::new(deg, &rows[j], None, &[t[0], t[1]], &[deg + 1; 2])))
             }
         });
         let tm = 0.5 * (t[0] + t[1]);
@@ -1125,7 +1125,7 @@ impl Free {
         } else {
             let pw: Vec<[f64; 4]> = (0..=deg).flat_map(|i| rows.iter().zip(&w).map(move |(r, w)| sw::hom(r[i], w.1))).collect();
             let conic = self.fillet && self.style != Style::Smooth;
-            (Surface::Nurbs(Box::new(NurbsS::new(k, shape::knots(n), pw, conic, 0.0))), [tm * g, 0.5])
+            (Surface::Nurbs(Shared::new(NurbsS::new(k, shape::knots(n), pw, conic, 0.0))), [tm * g, 0.5])
         };
         let inside = if self.fillet { sub(surf.at(p[0], p[1]), mid.m) } else { sub(self.edge(tm).0, self.across(&mid, 0.5)) };
         let rev = dot(surf.normal(p[0], p[1]), inside) < 0.0;
@@ -1406,7 +1406,7 @@ fn smooth(c: &Curve, tol: f64) -> Option<(Curve, Vec<f64>)> {
         q.push(v[m - 1].0);
         if open.iter().all(|x| !x) {
             let mu: Vec<usize> = (0..m).map(|j| if j == 0 || j + 1 == m { 6 } else { 3 }).collect();
-            return Some((Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &x, &mu))), x));
+            return Some((Curve::Nurbs(Shared::new(Nurbs::new(5, &q, None, &x, &mu))), x));
         }
         x = (0..m - 1).flat_map(|k| if open[k] { vec![x[k], 0.5 * (x[k] + x[k + 1])] } else { vec![x[k]] }).chain([b]).collect();
     }
@@ -1838,5 +1838,5 @@ pub(crate) fn traced(s: [&Surface; 2], c: &Curve, t: [f64; 2], near: &dyn Fn(f64
     let (p, k) = fit(&[&on], [0.0, 1.0], &[], tol)?;
     let q: Vec<P3> = p[0].iter().map(|x| [x[0], x[1], x[2]]).collect();
     let mu: Vec<usize> = (0..k.len()).map(|j| if j == 0 || j + 1 == k.len() { 6 } else { 3 }).collect();
-    Ok((Curve::Nurbs(Box::new(Nurbs::new(5, &q, None, &k, &mu))), 0.0, 1.0))
+    Ok((Curve::Nurbs(Shared::new(Nurbs::new(5, &q, None, &k, &mu))), 0.0, 1.0))
 }

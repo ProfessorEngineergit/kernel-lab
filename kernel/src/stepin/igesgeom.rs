@@ -153,7 +153,7 @@ impl<'a> Geo<'a> {
             if !(t1 > t0) || own.0 < a - eps || own.1 > b + eps {
                 return Err("IGES: spline beyond its knots".into());
             }
-            Ok(Piece { c: Curve::Nurbs(Box::new(Nurbs { kn, pw, rational, periodic: false, spans: SpanCache::default() })), t0, t1, own: (t0, t1) })
+            Ok(Piece { c: Curve::Nurbs(Shared::new(Nurbs { kn, pw, rational, periodic: false, spans: SpanCache::default() })), t0, t1, own: (t0, t1) })
         };
         let line = |a: P3, b: P3| (dist(a, b) > 0.0).then(|| Piece { c: Curve::Line { p: a, d: unit(sub(b, a)) }, t0: 0.0, t1: dist(a, b), own: (0.0, 1.0) });
         let out = match e.kind {
@@ -339,7 +339,7 @@ impl<'a> Geo<'a> {
                 }
                 let kn = |t: &[f64]| Knots::from_mults(3, t, &(0..t.len()).map(|i| if i == 0 || i + 1 == t.len() { 4 } else { 3 }).collect::<Vec<_>>());
                 let dom = [[tu[0], tu[m]], [tv[0], tv[n]]];
-                (Surface::Nurbs(Box::new(NurbsS::new(kn(&tu), kn(&tv), pw, false, 1e-7))), unit_map, Some(dom))
+                (Surface::Nurbs(Shared::new(NurbsS::new(kn(&tu), kn(&tv), pw, false, 1e-7))), unit_map, Some(dom))
             }
             118 => {
                 let (a, mut b) = (self.profile(e.at(0)?)?, self.profile(e.at(1)?)?);
@@ -409,7 +409,7 @@ impl<'a> Geo<'a> {
                 let (ku, rows) = crate::convert::clamp(&ku, rows);
                 let turn = |r: &[Vec<[f64; 4]>]| -> Vec<Vec<[f64; 4]>> { (0..r[0].len()).map(|j| r.iter().map(|x| x[j]).collect()).collect() };
                 let (kv, cols) = crate::convert::clamp(&kv, turn(&rows));
-                (Surface::Nurbs(Box::new(NurbsS::new(ku, kv, turn(&cols).concat(), rational, 1e-7))), unit_map, Some(dom))
+                (Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, turn(&cols).concat(), rational, 1e-7))), unit_map, Some(dom))
             }
             140 => {
                 let base = self.sheet(e.at(4)?, depth + 1)?;
@@ -495,7 +495,7 @@ impl<'a> Geo<'a> {
             }
             ks.push(p.t1);
             let n = offset::fit(&f, &df, &ks, 1e-9 * size.max(1e-3)).map_err(|_| "IGES: boundary curve does not converge")?;
-            out.push(plain(Piece::new(Curve::Nurbs(Box::new(n)), p.t0, p.t1)));
+            out.push(plain(Piece::new(Curve::Nurbs(Shared::new(n)), p.t0, p.t1)));
         }
         Ok(out)
     }
@@ -517,7 +517,7 @@ fn bezier(c: [f64; 4]) -> [f64; 4] {
 /// A line as a spline over its stretch: what is swept or turned from it is then seen at its size.
 fn trimmed(p: &Piece) -> Curve {
     match &p.c {
-        Curve::Line { .. } => Curve::Nurbs(Box::new(Nurbs::new(1, &[p.start(), p.end()], None, &[p.t0, p.t1], &[2, 2]))),
+        Curve::Line { .. } => Curve::Nurbs(Shared::new(Nurbs::new(1, &[p.start(), p.end()], None, &[p.t0, p.t1], &[2, 2]))),
         c => c.clone(),
     }
 }
@@ -703,5 +703,5 @@ fn ruled(a: &Piece, b: &Piece, form: i32) -> R<Surface> {
     }
     let rational = pa.iter().chain(&pb).any(|q| (q[3] - 1.0).abs() > 1e-14);
     let pw = pa.iter().zip(&pb).flat_map(|(x, y)| [*x, *y]).collect();
-    Ok(Surface::Nurbs(Box::new(NurbsS::new(ka, Knots { deg: 1, k: vec![0.0, 0.0, 1.0, 1.0] }, pw, rational, 1e-7))))
+    Ok(Surface::Nurbs(Shared::new(NurbsS::new(ka, Knots { deg: 1, k: vec![0.0, 0.0, 1.0, 1.0] }, pw, rational, 1e-7))))
 }

@@ -2,6 +2,7 @@
 //! closed form.
 
 use bzk::{
+    geom::Shared,
     gbrep::GBrep,
     geom::{Ax, Curve, Knots, Nurbs, NurbsS, P3, Surface, add, dist, dot, madd, mul, pcurve, sub, unit},
     gfillet::blend,
@@ -50,7 +51,7 @@ fn quarter(a: &Ax, r: f64, p: P3, q: P3, h: [f64; 2]) -> Surface {
         }
     }
     let (ku, kv) = (Knots { deg: 1, k: vec![0., 0., 1., 1.] }, Knots { deg: 2, k: vec![0., 0., 0., 1., 1., 1.] });
-    Surface::Nurbs(Box::new(NurbsS::new(ku, kv, pw, true, 1e-9)))
+    Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, pw, true, 1e-9)))
 }
 
 /// A block 20 x 20 x 10, its upper edges along x rounded with radius 3, the rounds as splines.
@@ -139,7 +140,7 @@ fn a_turned_line_is_a_cylinder() {
     for (from, to) in [(0., 10.), (10., 0.)] {
         let mut h = g.clone();
         let n = Nurbs::new(1, &[[10., 0., from], [10., 0., to]], None, &[0., 1.], &[2, 2]);
-        h.faces[f].surf = Surface::Revolution(Box::new(Curve::Nurbs(Box::new(n))), [0.; 3], Z);
+        h.faces[f].surf = Surface::Revolution(Box::new(Curve::Nurbs(Shared::new(n))), [0.; 3], Z);
         let down = to < from;
         let v = |p: [f64; 2]| [p[0], (p[1] - from) / (to - from)];
         for e in h.edges.iter_mut() {

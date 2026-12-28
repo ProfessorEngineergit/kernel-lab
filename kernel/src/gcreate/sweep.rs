@@ -120,7 +120,7 @@ pub(crate) fn push_wall(p: &Piece, sec: (&Piece, f64), end: (&Piece, f64), d: P3
         if h.iter().all(|x| (x - h[0]).abs() <= 1e-12 * (1.0 + h[0].abs())) {
             return Ok(iso_v(0.0, 1.0, h[0]));
         }
-        Ok(PCurve::Spline { knots: vec![0.0, 1.0], poles: (0..4).map(|i| [i as f64 / 3.0, h[i]]).collect() })
+        Ok(PCurve::Spline { knots: vec![0.0, 1.0].into(), poles: (0..4).map(|i| [i as f64 / 3.0, h[i]]).collect() })
     };
     // Between the corners too, the way from one station to the next goes forward.
     let (c0, c1) = (along(sec.0, sec.1)?, along(end.0, end.1)?);

@@ -2,6 +2,7 @@
 //! solid less everything nearer than t to its kept faces.
 
 use bzk::{
+    geom::Shared,
     gbool::{BoolOp, boolean},
     gbrep::{GBrep, GEdge, GFace, GVert},
     geom::{Ax, Curve, Nurbs, P3, PCurve, Surface, len, sub, unit},
@@ -205,13 +206,13 @@ fn cone() -> GBrep {
     GBrep {
         verts: vec![GVert { p: [6., 0., 0.], tol: 1e-7 }, GVert { p: [0., 0., 8.], tol: 1e-7 }],
         edges: vec![
-            edge(Some(Curve::Circle { ax, r: 6. }), tau, 0, 0, vec![(0, line([0., 0.], [1., 0.]), None)]),
-            edge(Some(Curve::Line { p: [6., 0., 0.], d: [-0.6, 0., 0.8] }), 10., 0, 1, vec![(0, line([tau, 0.], [0., 1.]), Some(line([0., 0.], [0., 1.])))]),
-            edge(None, tau, 1, 1, vec![(0, line([0., 10.], [1., 0.]), None)]),
+            edge(Some(Curve::Circle { ax, r: 6. }), tau, 0, 0, vec![(0, line([0., 0.], [1., 0.]), None)].into()),
+            edge(Some(Curve::Line { p: [6., 0., 0.], d: [-0.6, 0., 0.8] }), 10., 0, 1, vec![(0, line([tau, 0.], [0., 1.]), Some(line([0., 0.], [0., 1.])))].into()),
+            edge(None, tau, 1, 1, vec![(0, line([0., 10.], [1., 0.]), None)].into()),
         ],
         faces: vec![
-            GFace { tag: 0, surf: Surface::Cone(ax, 6., ang), rev: false, wires: vec![vec![(0, true), (1, true), (2, false), (1, false)]], tol: 1e-7 },
-            GFace { tag: 0, surf: Surface::Plane(ax), rev: true, wires: vec![vec![(0, true)]], tol: 1e-7 },
+            GFace { tag: 0, surf: Surface::Cone(ax, 6., ang), rev: false, wires: vec![vec![(0, true), (1, true), (2, false), (1, false)]].into(), tol: 1e-7 },
+            GFace { tag: 0, surf: Surface::Plane(ax), rev: true, wires: vec![vec![(0, true)]].into(), tol: 1e-7 },
         ],
         shells: vec![vec![0, 1]],
         solids: vec![vec![0]],
@@ -237,7 +238,7 @@ fn wavy(a: f64) -> GBrep {
     // The cubic as one Bezier piece over x.
     let spline = |z: f64| {
         let poles = [[-5., y(-5.), z], [-5. / 3., y(-5.) + dy(-5.) * 10. / 3., z], [5. / 3., y(5.) - dy(5.) * 10. / 3., z], [5., y(5.), z]];
-        Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &[0., 1.], &[4, 4])))
+        Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &[0., 1.], &[4, 4])))
     };
     let p: Vec<P3> = [0., 6.].iter().flat_map(|&z| [[-5., 0., z], [5., 0., z], [5., y(5.), z], [-5., y(-5.), z]]).collect();
     let line = |i: usize, j: usize, pcs| {
@@ -246,22 +247,22 @@ fn wavy(a: f64) -> GBrep {
     };
     let wave = |i: usize, z: f64| {
         let pc = PCurve::Line { o: [0., z], d: [1., 0.] };
-        GEdge { curve: Some(spline(z)), t0: 0., t1: 1., v0: i + 3, v1: i + 2, tol: 1e-7, pcs: vec![(5, pc, None)] }
+        GEdge { curve: Some(spline(z)), t0: 0., t1: 1., v0: i + 3, v1: i + 2, tol: 1e-7, pcs: vec![(5, pc, None)].into() }
     };
     let up = |u: f64| vec![(5, PCurve::Line { o: [u, 0.], d: [0., 1.] }, None)];
     let mut edges = Vec::new();
     for (i, z) in [(0, 0.), (4, 6.)] {
-        edges.extend([line(i, i + 1, vec![]), line(i + 1, i + 2, vec![]), wave(i, z), line(i, i + 3, vec![])]);
+        edges.extend([line(i, i + 1, vec![].into()), line(i + 1, i + 2, vec![].into()), wave(i, z), line(i, i + 3, vec![].into())]);
     }
-    edges.extend([line(0, 4, vec![]), line(1, 5, vec![]), line(2, 6, up(1.)), line(3, 7, up(0.))]);
-    let flat = |i: usize, n: P3, w: [(usize, bool); 4]| GFace { tag: 0, surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w.to_vec()], tol: 1e-7 };
+    edges.extend([line(0, 4, vec![].into()), line(1, 5, vec![].into()), line(2, 6, up(1.).into()), line(3, 7, up(0.).into())]);
+    let flat = |i: usize, n: P3, w: [(usize, bool); 4]| GFace { tag: 0, surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w.to_vec()].into(), tol: 1e-7 };
     let faces = vec![
         flat(0, [0., 0., -1.], [(3, true), (2, true), (1, false), (0, false)]),
         flat(4, Z, [(4, true), (5, true), (6, false), (7, false)]),
         flat(0, [0., -1., 0.], [(0, true), (9, true), (4, false), (8, false)]),
         flat(1, X, [(1, true), (10, true), (5, false), (9, false)]),
         flat(0, [-1., 0., 0.], [(3, false), (8, true), (7, true), (11, false)]),
-        GFace { tag: 0, surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(10, true), (6, false), (11, false), (2, true)]], tol: 1e-7 },
+        GFace { tag: 0, surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(10, true), (6, false), (11, false), (2, true)]].into(), tol: 1e-7 },
     ];
     let verts = p.iter().map(|&p| GVert { p, tol: 1e-7 }).collect();
     GBrep { verts, edges, faces, shells: vec![(0..6).collect()], solids: vec![vec![0]] }
@@ -300,7 +301,7 @@ fn a_spline_wall_moves_along_its_normals() {
 fn bulb() -> GBrep {
     let spline = |z: f64| {
         let poles = [[-20., 0.], [-20., 15.], [5., 30.], [-20., 50.], [0., 75.], [20., 50.], [-5., 30.], [20., 15.], [20., 0.]].map(|[x, y]| [x, y, z]);
-        Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &[0., 1., 2., 3., 4., 5., 6.], &[4, 1, 1, 1, 1, 1, 4])))
+        Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &[0., 1., 2., 3., 4., 5., 6.], &[4, 1, 1, 1, 1, 1, 4])))
     };
     let p: [P3; 4] = [[-20., 0., 0.], [20., 0., 0.], [-20., 0., 30.], [20., 0., 30.]];
     let line = |i: usize, j: usize, pcs| {
@@ -309,16 +310,16 @@ fn bulb() -> GBrep {
     };
     let wave = |i: usize, z: f64| {
         let pc = PCurve::Line { o: [0., z], d: [1., 0.] };
-        GEdge { curve: Some(spline(z)), t0: 0., t1: 6., v0: i, v1: i + 1, tol: 1e-7, pcs: vec![(3, pc, None)] }
+        GEdge { curve: Some(spline(z)), t0: 0., t1: 6., v0: i, v1: i + 1, tol: 1e-7, pcs: vec![(3, pc, None)].into() }
     };
     let up = |u: f64| vec![(3, PCurve::Line { o: [u, 0.], d: [0., 1.] }, None)];
-    let edges = vec![line(0, 1, vec![]), wave(0, 0.), line(2, 3, vec![]), wave(2, 30.), line(0, 2, up(0.)), line(1, 3, up(6.))];
-    let flat = |i: usize, n: P3, w: Vec<(usize, bool)>| GFace { tag: 0, surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w], tol: 1e-7 };
+    let edges = vec![line(0, 1, vec![].into()), wave(0, 0.), line(2, 3, vec![].into()), wave(2, 30.), line(0, 2, up(0.).into()), line(1, 3, up(6.).into())];
+    let flat = |i: usize, n: P3, w: Vec<(usize, bool)>| GFace { tag: 0, surf: Surface::Plane(Ax::new(p[i], n, None)), rev: false, wires: vec![w].into(), tol: 1e-7 };
     let faces = vec![
         flat(0, [0., 0., -1.], vec![(1, true), (0, false)]),
         flat(2, Z, vec![(2, true), (3, false)]),
         flat(0, [0., -1., 0.], vec![(0, true), (5, true), (2, false), (4, false)]),
-        GFace { tag: 0, surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(1, true), (5, true), (3, false), (4, false)]], tol: 1e-7 },
+        GFace { tag: 0, surf: Surface::Extrusion(Box::new(spline(0.)), Z), rev: true, wires: vec![vec![(1, true), (5, true), (3, false), (4, false)]].into(), tol: 1e-7 },
     ];
     let verts = p.iter().map(|&p| GVert { p, tol: 1e-7 }).collect();
     GBrep { verts, edges, faces, shells: vec![(0..4).collect()], solids: vec![vec![0]] }

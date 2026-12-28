@@ -151,7 +151,7 @@ impl Imp<'_> {
                 w.iter_mut().for_each(|u| u.1 = !u.1);
             }
         }
-        self.b.faces.push(GFace { surf: s.surf.clone(), rev: false, wires, tol: 1e-7, tag: 0 });
+        self.b.faces.push(GFace { surf: s.surf.clone(), rev: false, wires: wires.into(), tol: 1e-7, tag: 0 });
         self.b.faces.len() - 1
     }
 
@@ -186,7 +186,7 @@ impl Imp<'_> {
             let (a, b) = (vs[i], vs[(i + 1) % n]);
             let (v0, v1) = if fw[i] { (a, b) } else { (b, a) };
             let tol = dist(p.start(), self.b.verts[v0].p).max(dist(p.end(), self.b.verts[v1].p)).max(1e-7);
-            self.b.edges.push(GEdge { curve: Some(p.c), t0: p.t0, t1: p.t1, v0, v1, tol, pcs: Vec::new() });
+            self.b.edges.push(GEdge { curve: Some(p.c), t0: p.t0, t1: p.t1, v0, v1, tol, pcs: Vec::new().into() });
             out.push((self.b.edges.len() - 1, fw[i]));
         }
         Ok(out)
@@ -293,7 +293,7 @@ impl Imp<'_> {
         let p = ps.remove(0);
         let miss = dist(p.start(), self.b.verts[v0].p).max(dist(p.end(), self.b.verts[v1].p));
         let x = if miss <= 1e-3 {
-            self.b.edges.push(GEdge { curve: Some(p.c), t0: p.t0, t1: p.t1, v0, v1, tol: miss.max(1e-7), pcs: Vec::new() });
+            self.b.edges.push(GEdge { curve: Some(p.c), t0: p.t0, t1: p.t1, v0, v1, tol: miss.max(1e-7), pcs: Vec::new().into() });
             self.b.edges.len() - 1
         } else {
             self.edge_between(p.c, v0, v1, list)?
@@ -306,7 +306,7 @@ impl Imp<'_> {
     /// that can be told: IGES does not say how the loops of a trimmed surface run. Where a face
     /// can lie on either side (a cap of a sphere) the loop stays as the file has it.
     fn settle(&mut self, f: usize) {
-        let given = self.b.faces[f].wires.clone();
+        let given = self.b.faces[f].wires.to_vec();
         let surf = self.b.faces[f].surf.clone();
         let mut wires = given.clone();
         if surf.uperiod().is_some() || surf.vperiod().is_some() {
@@ -381,7 +381,7 @@ impl Imp<'_> {
             for (w, _) in wires.iter_mut().zip(&turn).filter(|x| *x.1) {
                 back(w);
             }
-            self.b.faces[f].wires = wires;
+            self.b.faces[f].wires = wires.into();
         } else if same {
             for (w, _) in self.b.faces[f].wires.iter_mut().zip(&turn).filter(|x| *x.1) {
                 back(w);
@@ -406,7 +406,7 @@ fn border(s: &Sheet) -> R<Vec<Piece>> {
                 return Err("IGES: untrimmed part of a spline surface unsupported".into());
             }
             let (nu, nv) = (n.ku.n(), n.kv.n());
-            let along = |row: Vec<[f64; 4]>, k: &Knots, t: P2| piece(Curve::Nurbs(Box::new(Nurbs { kn: k.clone(), pw: row, rational: n.rational, periodic: false, spans: SpanCache::default() })), t);
+            let along = |row: Vec<[f64; 4]>, k: &Knots, t: P2| piece(Curve::Nurbs(Shared::new(Nurbs { kn: k.clone(), pw: row, rational: n.rational, periodic: false, spans: SpanCache::default() })), t);
             let at_u = |i: usize| (0..nv).map(|j| n.pw[i * nv + j]).collect::<Vec<_>>();
             let at_v = |j: usize| (0..nu).map(|i| n.pw[i * nv + j]).collect::<Vec<_>>();
             [along(at_v(0), &n.ku, u), along(at_u(nu - 1), &n.kv, v), along(at_v(nv - 1), &n.ku, u), along(at_u(0), &n.kv, v)]

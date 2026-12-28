@@ -180,7 +180,7 @@ pub(crate) fn build(cx: &Ctx, ig: &mut GBrep, ribbons: &[Ribbon]) -> R<Vec<usize
                 Some(_) => return Err("shell: two ribbons end at one wall".into()),
                 None => {
                     let (p, q) = (ig.verts[s.w].p, ig.verts[vs[i]].p);
-                    ig.edges.push(GEdge { curve: Some(line(p, q)), t0: 0.0, t1: dist(p, q), v0: s.w, v1: vs[i], tol: cx.tol, pcs: Vec::new() });
+                    ig.edges.push(GEdge { curve: Some(line(p, q)), t0: 0.0, t1: dist(p, q), v0: s.w, v1: vs[i], tol: cx.tol, pcs: Vec::new().into() });
                     posts.push((vs[i], ig.edges.len() - 1));
                     ig.edges.len() - 1
                 }
@@ -211,7 +211,7 @@ pub(crate) fn build(cx: &Ctx, ig: &mut GBrep, ribbons: &[Ribbon]) -> R<Vec<usize
         // The edge itself, as far as the opening goes: the opened face's side of the ribbon.
         let pcs: Vec<_> = ed.pcs.iter().filter(|x| x.0 == rb.o).cloned().collect();
         let (t0, t1) = (rb.ends[0].t, rb.ends[1].t);
-        ig.edges.push(GEdge { curve: Some(c.clone()), t0, t1, v0: rb.ends[0].w, v1: rb.ends[1].w, tol: ed.tol.max(cx.tol), pcs });
+        ig.edges.push(GEdge { curve: Some(c.clone()), t0, t1, v0: rb.ends[0].w, v1: rb.ends[1].w, tol: ed.tol.max(cx.tol), pcs: pcs.into() });
         let top = ig.edges.len() - 1;
         let u = ig.faces[rb.o].wires.iter_mut().flatten().find(|u| u.0 == rb.e).ok_or("shell: a tangent edge lost")?;
         u.0 = top;
@@ -236,7 +236,7 @@ pub(crate) fn build(cx: &Ctx, ig: &mut GBrep, ribbons: &[Ribbon]) -> R<Vec<usize
             w.iter_mut().for_each(|u| u.1 = !u.1);
         }
         let fi = ig.faces.len();
-        ig.faces.push(GFace { surf: surf.clone(), rev, wires: vec![w.clone()], tol: cx.tol, tag: 0 });
+        ig.faces.push(GFace { surf: surf.clone(), rev, wires: vec![w.clone()].into(), tol: cx.tol, tag: 0 });
         out.push(top);
         if matches!(surf, Surface::Plane(_)) {
             if side[0] == side[1] {

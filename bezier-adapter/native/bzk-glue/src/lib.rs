@@ -228,7 +228,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             });
         }
         19 => out.push(new_body((*body(i.num()?)?).clone())),
-        20 => beside(out, &*body(i.num()?)?, &*body(i.num()?)?),
+        20 => beside(out, own(i.num()?)?, &*body(i.num()?)?),
         21 => {
             let g = body(i.num()?)?;
             let groups = solid_faces(&g);
@@ -250,7 +250,8 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             if rest.is_empty() {
                 out.extend([put(Item::Body(g)), 0.0]);
             } else {
-                out.extend([chosen, rest].map(|p| put(Item::Body(Rc::new(solids(&g, &p))))));
+                out.push(put(Item::Body(Rc::new(solids(&g, &chosen)))));
+                out.push(put_rest(g, rest));
             }
         }
         23 => {
@@ -440,6 +441,12 @@ pub extern "C" fn bz_call(op: u32, ptr: *mut f64, n: usize) -> *const f64 {
     let mut out = vec![0.0, 0.0];
     let result = run(op, &mut In { v: &input, i: 0 }, &mut out);
     finish(result, out)
+}
+
+/// Makes the shapes readable again after an operation that stopped in the middle.
+#[unsafe(no_mangle)]
+pub extern "C" fn bz_let_go() {
+    store::let_go();
 }
 
 #[unsafe(no_mangle)]

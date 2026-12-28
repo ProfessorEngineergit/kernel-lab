@@ -77,7 +77,7 @@ pub fn extrude_face(g: &GBrep, f: usize, d: f64) -> R<GBrep> {
 pub(crate) fn over_loop(g: &GBrep, f: usize, w: usize, d: f64, margin: f64) -> R<GBrep> {
     let mut one = g.faces[f].clone();
     let whole = outline(g, f)?;
-    one.wires = vec![one.wires.swap_remove(w)];
+    one.wires = vec![one.wires.swap_remove(w)].into();
     let mut h = g.clone();
     h.faces[f] = one;
     // Alone it comes round as a border does.

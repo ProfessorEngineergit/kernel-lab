@@ -327,7 +327,7 @@ fn lean(c: &Side, r: P2, w: P2, ends: [&Corner; 2], s: f64, h: f64) -> R<(Piece,
                     q.push([u(k + 1) - du(k + 1), dv * step * (x + 2.0 / 3.0)]);
                     q.push([u(k + 1), dv * step * (x + 1.0)]);
                 }
-                PCurve::Spline { knots: (0..=m).map(|k| step * k as f64).collect(), poles: q }
+                PCurve::Spline { knots: (0..=m).map(|k| step * k as f64).collect(), poles: q.into() }
             }
         }
     };

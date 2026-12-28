@@ -185,7 +185,7 @@ fn sew(points: Vec<P3>, triangles: Vec<Tri>) -> Result<GBrep, String> {
                 let id = *edges.entry((v.min(end), v.max(end))).or_insert_with(|| {
                     let p = points[v];
                     let d = sub(points[end], p);
-                    g.edges.push(GEdge { v0: v, v1: end, t0: 0., t1: len(d), curve: Some(Curve::Line { p, d: unit(d) }), tol: TOL, pcs: Vec::new() });
+                    g.edges.push(GEdge { v0: v, v1: end, t0: 0., t1: len(d), curve: Some(Curve::Line { p, d: unit(d) }), tol: TOL, pcs: Vec::new().into() });
                     g.edges.len() - 1
                 });
                 wire.push((id, (g.edges[id].v0 == v) != turned));
@@ -207,7 +207,7 @@ fn sew(points: Vec<P3>, triangles: Vec<Tri>) -> Result<GBrep, String> {
             wires.push(wire);
         }
         g.shells[shell[root]].push(f);
-        g.faces.push(GFace { tag: 0, surf: Surface::Plane(ax), rev: turned, wires, tol: TOL });
+        g.faces.push(GFace { tag: 0, surf: Surface::Plane(ax), rev: turned, wires: wires.into(), tol: TOL });
     }
     if group.contains(&usize::MAX) {
         return Err(BAD.into());

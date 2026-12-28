@@ -1,6 +1,7 @@
 //! Imports where the file's edges do not lie on the faces they bound: the edges are recomputed
 //! from the faces, or the file is refused.
 use bzk::{
+    geom::Shared,
     gbrep::GBrep,
     geom::{cross, dot, Curve, Knots, Nurbs, NurbsS, Surface, P3},
     gmass::volume,
@@ -33,7 +34,7 @@ fn bulge(g: &mut GBrep, e: usize, by: P3) {
         [0, 1, 2].map(|i| p[i] + s * by[i] * 4.0 / 3.0)
     };
     let poles = [at(0.0, 0.0), at(1.0 / 3.0, 1.0), at(2.0 / 3.0, 1.0), at(1.0, 0.0)];
-    ed.curve = Some(Curve::Nurbs(Box::new(Nurbs::new(3, &poles, None, &[0.0, 1.0], &[4, 4]))));
+    ed.curve = Some(Curve::Nurbs(Shared::new(Nurbs::new(3, &poles, None, &[0.0, 1.0], &[4, 4]))));
     (ed.t0, ed.t1) = (0.0, 1.0);
 }
 
@@ -68,7 +69,7 @@ fn a_surface_ending_short_of_its_edge_goes_on_to_it() {
     let (lo, hi) = (1e-4, 10.0 - 1e-4);
     let pw = [[lo, lo], [lo, hi], [hi, lo], [hi, hi]].iter().map(|p| [p[0], p[1], 10.0, 1.0]).collect();
     let k = || Knots::from_mults(1, &[0.0, 1.0], &[2, 2]);
-    g.faces[top].surf = Surface::Nurbs(Box::new(NurbsS::new(k(), k(), pw, false, 1e-7)));
+    g.faces[top].surf = Surface::Nurbs(Shared::new(NurbsS::new(k(), k(), pw, false, 1e-7)));
     let r = read(&g).unwrap();
     let v = mesh_volume(&r, 1e-3);
     assert!((v - 1000.0).abs() < 1e-6, "volume {v}");

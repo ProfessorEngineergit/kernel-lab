@@ -14,13 +14,13 @@ pub(crate) fn reversed(c: &Curve) -> Curve {
         Curve::Nurbs(n) => {
             let s = n.kn.k[0] + n.kn.k[n.kn.k.len() - 1];
             let k = n.kn.k.iter().rev().map(|x| s - x).collect();
-            Curve::Nurbs(Box::new(Nurbs { kn: Knots { deg: n.kn.deg, k }, pw: n.pw.iter().rev().copied().collect(), rational: n.rational, periodic: n.periodic, spans: SpanCache::default() }))
+            Curve::Nurbs(Shared::new(Nurbs { kn: Knots { deg: n.kn.deg, k }, pw: n.pw.iter().rev().copied().collect(), rational: n.rational, periodic: n.periodic, spans: SpanCache::default() }))
         }
     }
 }
 
 fn spline(deg: usize, knots: &[f64], mults: &[usize], poles: &[P3], w: Option<&[f64]>) -> Curve {
-    Curve::Nurbs(Box::new(Nurbs::new(deg, poles, w, knots, mults)))
+    Curve::Nurbs(Shared::new(Nurbs::new(deg, poles, w, knots, mults)))
 }
 
 /// Straight pieces through the points, by length; None for fewer than two different points.

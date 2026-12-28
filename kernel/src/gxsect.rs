@@ -7179,7 +7179,7 @@ pub(crate) fn extruded(s: &Surface) -> Option<(Curve, P3)> {
             let poles: Vec<P3> = (0..k).map(|i| at(q(i, 0))).collect();
             let ws: Vec<f64> = (0..k).map(|i| q(i, 0)[3]).collect();
             let (ks, ms) = kn.distinct();
-            return Some((Curve::Nurbs(Box::new(Nurbs::new(kn.deg, &poles, n.rational.then_some(&ws[..]), &ks, &ms))), mul(far, 1.0 / l)));
+            return Some((Curve::Nurbs(Shared::new(Nurbs::new(kn.deg, &poles, n.rational.then_some(&ws[..]), &ks, &ms))), mul(far, 1.0 / l)));
         }
     }
     None

@@ -805,6 +805,101 @@ impl NurbsS {
     }
 }
 
+/// A curve or surface many bodies may hold at once: a copy costs nothing until it is changed, and
+/// what was worked out for its evaluation serves them all. Changing one takes a copy of its own and
+/// forgets that.
+#[derive(Debug, Default)]
+pub struct Shared<T>(std::sync::Arc<T>);
+
+/// What is worked out from the numbers and no longer true once they change.
+pub trait Derived {
+    fn forget(&mut self);
+}
+
+impl<T> Shared<T> {
+    pub fn new(x: T) -> Self {
+        Shared(std::sync::Arc::new(x))
+    }
+    /// Whether both are copies of one, unchanged since.
+    fn copies(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(x: T) -> Self {
+        Shared::new(x)
+    }
+}
+
+impl<T> FromIterator<T> for Shared<Vec<T>> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        Shared::new(items.into_iter().collect())
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Shared<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a, T: Clone> IntoIterator for &'a mut Shared<Vec<T>> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl<T: Clone> IntoIterator for Shared<Vec<T>> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+/// A list has nothing worked out from it.
+impl<T> Derived for Vec<T> {
+    fn forget(&mut self) {}
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone + Derived> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        let own = std::sync::Arc::make_mut(&mut self.0);
+        own.forget();
+        own
+    }
+}
+
+impl Derived for Nurbs {
+    fn forget(&mut self) {
+        self.spans = SpanCache::default();
+    }
+}
+
+impl Derived for NurbsS {
+    fn forget(&mut self) {
+        self.patches = PatchCache::default();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Curve {
     /// Unit direction; parameter is arc length from p.
@@ -812,7 +907,7 @@ pub enum Curve {
     Circle { ax: Ax, r: f64 },
     /// a ≥ b, a along ax.x.
     Ellipse { ax: Ax, a: f64, b: f64 },
-    Nurbs(Box<Nurbs>),
+    Nurbs(Shared<Nurbs>),
 }
 
 impl Curve {
@@ -822,7 +917,7 @@ impl Curve {
             Curve::Line { p, d } => Curve::Line { p: (m.pt)(*p), d: (m.dir)(*d) },
             Curve::Circle { ax, r } => Curve::Circle { ax: ax.moved(m), r: *r },
             Curve::Ellipse { ax, a, b } => Curve::Ellipse { ax: ax.moved(m), a: *a, b: *b },
-            Curve::Nurbs(n) => Curve::Nurbs(Box::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, periodic: n.periodic, spans: SpanCache::default() })),
+            Curve::Nurbs(n) => Curve::Nurbs(Shared::new(Nurbs { kn: n.kn.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, periodic: n.periodic, spans: SpanCache::default() })),
         }
     }
     pub fn d1(&self, t: f64) -> (P3, P3) {
@@ -945,7 +1040,7 @@ impl Curve {
                     let p = fp([q[0] / w, q[1] / w, q[2] / w]);
                     *q = [p[0] * w, p[1] * w, p[2] * w, w];
                 }
-                Curve::Nurbs(Box::new(m))
+                Curve::Nurbs(Shared::new(m))
             }
         }
     }
@@ -964,7 +1059,7 @@ pub enum Surface {
     Cone(Ax, f64, f64),
     Sphere(Ax, f64),
     Torus(Ax, f64, f64),
-    Nurbs(Box<NurbsS>),
+    Nurbs(Shared<NurbsS>),
     /// Basis curve (u) swept along unit direction (v).
     Extrusion(Box<Curve>, P3),
     /// Basis curve (v) turned about the axis through o along unit a (u).
@@ -995,7 +1090,7 @@ impl Curve {
             (Curve::Line { p, d }, Curve::Line { p: q, d: e }) => same_numbers(&[*p, *d], &[*q, *e]),
             (Curve::Circle { ax, r }, Curve::Circle { ax: x, r: q }) => ax.is(x) && same_numbers(&[[*r]], &[[*q]]),
             (Curve::Ellipse { ax, a, b }, Curve::Ellipse { ax: x, a: c, b: d }) => ax.is(x) && same_numbers(&[[*a, *b]], &[[*c, *d]]),
-            (Curve::Nurbs(m), Curve::Nurbs(n)) => m.rational == n.rational && m.periodic == n.periodic && m.kn.is(&n.kn) && same_numbers(&m.pw, &n.pw),
+            (Curve::Nurbs(m), Curve::Nurbs(n)) => m.copies(n) || m.rational == n.rational && m.periodic == n.periodic && m.kn.is(&n.kn) && same_numbers(&m.pw, &n.pw),
             _ => false,
         }
     }
@@ -1010,7 +1105,7 @@ impl Surface {
             (Cyl(x, p), Cyl(y, q)) | (Sphere(x, p), Sphere(y, q)) => x.is(y) && same_numbers(&[[*p]], &[[*q]]),
             (Cone(x, p, u), Cone(y, q, v)) | (Torus(x, p, u), Torus(y, q, v)) => x.is(y) && same_numbers(&[[*p, *u]], &[[*q, *v]]),
             (Nurbs(m), Nurbs(n)) => {
-                (m.rational, m.uclosed, m.vclosed) == (n.rational, n.uclosed, n.vclosed) && m.ku.is(&n.ku) && m.kv.is(&n.kv) && same_numbers(&m.pw, &n.pw)
+                m.copies(n) || (m.rational, m.uclosed, m.vclosed) == (n.rational, n.uclosed, n.vclosed) && m.ku.is(&n.ku) && m.kv.is(&n.kv) && same_numbers(&m.pw, &n.pw)
             }
             (Extrusion(c, d), Extrusion(e, f)) => c.is(e) && same_numbers(&[*d], &[*f]),
             (Revolution(c, o, z), Revolution(e, p, y)) => c.is(e) && same_numbers(&[*o, *z], &[*p, *y]),
@@ -1025,7 +1120,7 @@ impl Surface {
             Surface::Cone(a, r, g) => Surface::Cone(a.moved(m), *r, *g),
             Surface::Sphere(a, r) => Surface::Sphere(a.moved(m), *r),
             Surface::Torus(a, r1, r2) => Surface::Torus(a.moved(m), *r1, *r2),
-            Surface::Nurbs(n) => Surface::Nurbs(Box::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed, patches: PatchCache::default() })),
+            Surface::Nurbs(n) => Surface::Nurbs(Shared::new(NurbsS { ku: n.ku.clone(), kv: n.kv.clone(), pw: moved_pw(&n.pw, m), rational: n.rational, uclosed: n.uclosed, vclosed: n.vclosed, patches: PatchCache::default() })),
             Surface::Extrusion(c, d) => Surface::Extrusion(Box::new(c.moved(m)), (m.dir)(*d)),
             Surface::Revolution(c, o, a) => Surface::Revolution(Box::new(c.moved(m)), (m.pt)(*o), (m.dir)(*a)),
         }
@@ -1501,7 +1596,7 @@ pub enum PCurve {
     Line { o: P2, d: P2 },
     /// Cubic C1 Hermite pieces in Bezier form: piece k spans [knots[k], knots[k+1]] with poles
     /// 3k..=3k+3.
-    Spline { knots: Vec<f64>, poles: Vec<P2> },
+    Spline { knots: Shared<Vec<f64>>, poles: Shared<Vec<P2>> },
     /// o + d t + x cos t + y sin t: exact images of circles and ellipses on planes and of plane
     /// sections of cylinders (u affine, v a sinusoid).
     Trig { o: P2, d: P2, x: P2, y: P2 },
@@ -1855,7 +1950,7 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
             bez.push([b[0] - m[i + 1][0] * hh, b[1] - m[i + 1][1] * hh]);
             bez.push(b);
         }
-        PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: bez }
+        PCurve::Spline { knots: pts.iter().map(|p| p.0).collect(), poles: bez.into() }
     };
     let mut pc = build(&pts, &ders);
     let mut fit: f64 = 0.0;
@@ -1986,7 +2081,7 @@ impl PCurve {
             poles.push([b[0] - mb[0] * hh, b[1] - mb[1] * hh]);
             poles.push(b);
         }
-        PCurve::Spline { knots, poles }
+        PCurve::Spline { knots: knots.into(), poles: poles.into() }
     }
     /// Over [t0, t1] as cubic Bezier pieces: the breaks, and three poles a piece and one.
     pub(crate) fn cubics(&self, t0: f64, t1: f64) -> (Vec<f64>, Vec<P2>) {
@@ -1996,7 +2091,7 @@ impl PCurve {
                 (vec![t0, t1], [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].iter().map(|k| [a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1])]).collect())
             }
             PCurve::Trig { .. } => match self.trig_spline(t0, t1) {
-                PCurve::Spline { knots, poles } => (knots, poles),
+                PCurve::Spline { knots, poles } => (knots.to_vec(), poles.to_vec()),
                 _ => unreachable!(),
             },
             PCurve::Spline { knots, poles } => {
@@ -2050,7 +2145,7 @@ impl PCurve {
                 }
                 ps.push(poles[3 * n]);
                 let mults = (0..=n).map(|i| if i == 0 || i == n { 4 } else if kinks[i] { 3 } else { 2 }).collect();
-                Some((knots.clone(), mults, ps))
+                Some((knots.to_vec(), mults, ps))
             }
         }
     }

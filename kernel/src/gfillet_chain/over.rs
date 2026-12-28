@@ -230,8 +230,8 @@ impl Ctx {
             let p = ed.curve.as_ref().ok_or("blend: an edge without a curve")?.at(0.5 * (ed.t0 + ed.t1));
             if inside(local2(&ax, p)) { a.push(w) } else { b.push(w) }
         }
-        let fc = GFace { wires: b, ..self.g.faces[f].clone() };
-        self.g.faces[f].wires = a;
+        let fc = GFace { wires: b.into(), ..self.g.faces[f].clone() };
+        self.g.faces[f].wires = a.into();
         self.g.faces.push(fc);
         let n = self.g.faces.len() - 1;
         let sh = self.g.shells.iter().position(|x| x.contains(&f)).ok_or("blend: a face without a shell")?;
@@ -326,7 +326,7 @@ impl Ctx {
             let mut w: Vec<(usize, bool)> = near.iter().rev().map(|&(e, fw)| (e, !fw)).collect();
             w.push((mid, !fw));
             let fc = &self.g.faces[f];
-            let nf = GFace { surf: fc.surf.clone(), rev: !fc.rev, wires: vec![w], tol: fc.tol, tag: fc.tag };
+            let nf = GFace { surf: fc.surf.clone(), rev: !fc.rev, wires: vec![w].into(), tol: fc.tol, tag: fc.tag };
             self.g.faces.push(nf);
             let n = self.g.faces.len() - 1;
             let sh = self.g.shells.iter().position(|x| x.contains(&f)).ok_or("blend: a face without a shell")?;

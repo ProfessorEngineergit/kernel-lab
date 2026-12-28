@@ -163,7 +163,7 @@ impl Closing {
                 g.edges.push(edge(c.clone(), va, vb, Some(iso_v(0.0, 1.0, 0.0))));
                 g.edges.push(edge(Piece::line(pa, tip), va, v, Some(iso_u(c.t0, 0.0, dv * up / l))));
                 g.edges.push(edge(Piece::line(pb, tip), vb, v, Some(iso_u(c.t1, 0.0, dv * up / l))));
-                g.edges.push(GEdge { curve: None, t0: c.t0, t1: c.t1, v0: v, v1: v, tol: TOL, pcs: vec![(f, iso_v(0.0, 1.0, dv * up), None)] });
+                g.edges.push(GEdge { curve: None, t0: c.t0, t1: c.t1, v0: v, v1: v, tol: TOL, pcs: vec![(f, iso_v(0.0, 1.0, dv * up), None)].into() });
                 // Away from the material, which lies to the left.
                 out = mul(cross(z, c.c.d1(0.5 * (c.t0 + c.t1)).1), -1.0);
                 surf
@@ -216,7 +216,7 @@ impl Closing {
         let wire: Vec<(usize, bool)> = [Some((foot, true)), Some((right, true)), peak, Some((left, false))].into_iter().flatten().collect();
         let wire = if on(a) { wire } else { wire.into_iter().rev().map(|(e, w)| (e, !w)).collect() };
         let shell = g.shells.iter().position(|s| s.iter().any(|&q| g.faces[q].wires.iter().flatten().any(|u| u.0 == ea))).ok_or(NOT)?;
-        g.faces.push(GFace { surf, rev, wires: vec![wire], tol: TOL, tag: 0 });
+        g.faces.push(GFace { surf, rev, wires: vec![wire].into(), tol: TOL, tag: 0 });
         g.shells[shell].push(f);
         Ok(())
     }

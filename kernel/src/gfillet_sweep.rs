@@ -127,7 +127,7 @@ pub(crate) fn sections(f: [&dyn Fn(f64) -> [f64; 4]; 3], t: [f64; 2], tol: f64) 
     let (p, spans) = fit(&f, t, tol)?;
     let (k, mu) = knots(t, spans);
     let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r], p[2][r]]).collect();
-    Ok(Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol))))
+    Ok(Surface::Nurbs(Shared::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol))))
 }
 
 pub(crate) fn hom(p: P3, w: f64) -> [f64; 4] {
@@ -384,11 +384,11 @@ impl Host {
         let (k, mu) = knots(t, spans);
         let line = |p: &[[f64; 4]]| {
             let q: Vec<P3> = p.iter().map(|x| [x[0], x[1], x[2]]).collect();
-            Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)))
+            Curve::Nurbs(Shared::new(Nurbs::new(3, &q, None, &k, &mu)))
         };
         let lines = [line(&p[0]), line(&p[1])];
         let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r]]).collect();
-        let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(1, &[0.0, 1.0], &[2, 2]), pw, false, tol)));
+        let surf = Surface::Nurbs(Shared::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(1, &[0.0, 1.0], &[2, 2]), pw, false, tol)));
         let tm = 0.5 * (t[0] + t[1]);
         let rev = dot(surf.normal(tm, 0.5), sub(guide(tm).0, surf.at(tm, 0.5))) < 0.0;
         let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
@@ -476,11 +476,11 @@ pub(crate) fn roll(at: &dyn Fn(f64) -> [P3; 3], rim: Curve, side: usize, t: [f64
     }
     let (k, mu) = knots(t, spans);
     let pw: Vec<[f64; 4]> = (0..p[0].len()).flat_map(|r| [p[0][r], p[1][r], p[2][r]]).collect();
-    let surf = Surface::Nurbs(Box::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol)));
+    let surf = Surface::Nurbs(Shared::new(NurbsS::new(Knots::from_mults(3, &k, &mu), Knots::from_mults(2, &[0.0, 1.0], &[3, 3]), pw, true, tol)));
     let tm = 0.5 * (t[0] + t[1]);
     let rev = dot(surf.normal(tm, 0.5), sub(surf.at(tm, 0.5), at(tm)[1])) < 0.0;
     let q: Vec<P3> = p[2 * (1 - side)].iter().map(|x| [x[0], x[1], x[2]]).collect();
-    let other = Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu)));
+    let other = Curve::Nurbs(Shared::new(Nurbs::new(3, &q, None, &k, &mu)));
     let lines = if side == 0 { [rim, other] } else { [other, rim] };
     let ends = t.map(|t| [lines[0].at(t), lines[1].at(t)]);
     Ok(Sweep { ends, lines, t, lt: [t; 2], cut: [None, None], also: Default::default(), surf, rev, mid: t.map(|t| Some(at(t)[1])), off: 0.0 })
@@ -492,5 +492,5 @@ pub(crate) fn through(f: &dyn Fn(f64) -> P3, tol: f64) -> R<(Curve, f64, f64)> {
     let (p, spans) = fit(&[&g], [0.0, 1.0], tol)?;
     let (k, mu) = knots([0.0, 1.0], spans);
     let q: Vec<P3> = p[0].iter().map(|x| [x[0], x[1], x[2]]).collect();
-    Ok((Curve::Nurbs(Box::new(Nurbs::new(3, &q, None, &k, &mu))), 0.0, 1.0))
+    Ok((Curve::Nurbs(Shared::new(Nurbs::new(3, &q, None, &k, &mu))), 0.0, 1.0))
 }

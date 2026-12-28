@@ -340,6 +340,6 @@ fn drawn(r: &mut GBrep, e: usize, old: &GBrep) -> bool {
     if !(tol < 1e-5) {
         return false;
     }
-    (r.edges[e].pcs, r.edges[e].tol) = (pcs, tol);
+    (r.edges[e].pcs, r.edges[e].tol) = (pcs.into(), tol);
     true
 }

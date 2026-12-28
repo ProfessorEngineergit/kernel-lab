@@ -357,5 +357,5 @@ pub(crate) fn tube(c: &Curve, lo: f64, hi: f64, r: f64, sides: &dyn Fn(f64) -> [
         _ => Vec::new(),
     };
     let s = fit(&point, [breaks, Vec::new()], [[lo, hi], [from, to]], tol, &|_, _, _| Ok(()))?;
-    Ok(Sheet { surf: Surface::Nurbs(Box::new(s)), core: Core::Tube { c: c.clone(), pts: feet(c, lo, hi), lo, hi, r, w, mid: 0.5 * (from + to), stop } })
+    Ok(Sheet { surf: Surface::Nurbs(Shared::new(s)), core: Core::Tube { c: c.clone(), pts: feet(c, lo, hi), lo, hi, r, w, mid: 0.5 * (from + to), stop } })
 }

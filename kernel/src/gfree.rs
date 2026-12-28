@@ -1647,7 +1647,7 @@ mod line_tests {
             }
         }
         let k = Knots { deg: 3, k: kn };
-        let s = Surface::Nurbs(Box::new(NurbsS::new(k.clone(), k, pw, false, 1e-9)));
+        let s = Surface::Nurbs(Shared::new(NurbsS::new(k.clone(), k, pw, false, 1e-9)));
         let c = FaceCover::new(&s, [0.0, 0.0, 6.0, 6.0], [0.0, 0.0, 6.0, 6.0]);
         let mut seen = [0usize; 12];
         for _ in 0..400 {
@@ -1677,7 +1677,7 @@ mod line_tests {
             z.push([gr[i / 9] * w, gr[i % 9] * w, 0.8 * rnd(&mut x) * w, w]);
         }
         let k = Knots { deg: 3, k: kn };
-        let s = Surface::Nurbs(Box::new(NurbsS { ku: k.clone(), kv: k.clone(), pw: z, rational: true, uclosed: false, vclosed: false, patches: Default::default() }));
+        let s = Surface::Nurbs(Shared::new(NurbsS { ku: k.clone(), kv: k.clone(), pw: z, rational: true, uclosed: false, vclosed: false, patches: Default::default() }));
         let c = FaceCover::new(&s, [0.0, 0.0, 6.0, 6.0], [0.0, 0.0, 6.0, 6.0]);
         let mut seen = 0;
         for n in 0..200 {
@@ -1689,7 +1689,7 @@ mod line_tests {
             } else {
                 let kc = Knots { deg: 3, k: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0] };
                 let pw = (0..6).map(|i| [1.0 + 0.8 * i as f64, 3.0 + 1.5 * rnd(&mut x), 1.2 * rnd(&mut x), 1.0]).collect();
-                (Curve::Nurbs(Box::new(crate::geom::Nurbs { kn: kc, pw, rational: false, periodic: false, spans: Default::default() })), 0.0, 3.0)
+                (Curve::Nurbs(Shared::new(crate::geom::Nurbs { kn: kc, pw, rational: false, periodic: false, spans: Default::default() })), 0.0, 3.0)
             };
             // Height over the sheet, whose x and y are not the parameters: by its foot point.
             let foot = std::cell::Cell::new(None);

@@ -83,7 +83,7 @@ pub(super) fn curve(c: &Curve, by: [f64; 2]) -> Option<Curve> {
     let poles: Vec<P3> = l.iter().map(|q| [q[0][0] / q[0][3], q[0][1] / q[0][3], q[0][2] / q[0][3]]).collect();
     let w: Vec<f64> = l.iter().map(|q| q[0][3]).collect();
     let (ks, ms) = k.distinct();
-    Some(Curve::Nurbs(Box::new(Nurbs::new(k.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
+    Some(Curve::Nurbs(Shared::new(Nurbs::new(k.deg, &poles, if n.rational { Some(&w) } else { None }, &ks, &ms))))
 }
 
 /// The surface continued past the ends of its domain: by[d][0] before the start of direction d,
@@ -103,7 +103,7 @@ pub(super) fn surface(s: &Surface, by: [[f64; 2]; 2]) -> Option<Surface> {
                 kv = k;
                 lines = (0..nu).map(|i| (0..nv).map(|j| t[j][i]).collect()).collect();
             }
-            Surface::Nurbs(Box::new(NurbsS::new(ku, kv, lines.concat(), ns.rational, 1e-7)))
+            Surface::Nurbs(Shared::new(NurbsS::new(ku, kv, lines.concat(), ns.rational, 1e-7)))
         }
         Surface::Revolution(c, o, d) if by[0] == [0.0; 2] => Surface::Revolution(Box::new(curve(c, by[1])?), *o, *d),
         Surface::Extrusion(c, d) if by[1] == [0.0; 2] => Surface::Extrusion(Box::new(curve(c, by[0])?), *d),
@@ -136,7 +136,7 @@ mod tests {
             [[p[0] * w, p[1] * w, 0.0, w], [p[0] * w, p[1] * w, 3.0 * w, w]]
         }).collect();
         let ns = NurbsS::new(Knots::from_mults(2, &[0., 1., 2.], &[3, 2, 3]), Knots::from_mults(1, &[0., 1.], &[2, 2]), pw, true, 1e-7);
-        let old = Surface::Nurbs(Box::new(ns));
+        let old = Surface::Nurbs(Shared::new(ns));
         let new = surface(&old, [[0.1, 0.2], [0.0, 0.5]]).unwrap();
         assert_eq!(new.domain(), ([-0.1, 2.2], [0.0, 1.5]));
         for i in 0..=23 {
