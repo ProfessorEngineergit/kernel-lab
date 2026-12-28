@@ -59,6 +59,12 @@ fn subdivide(
         // The derivative is a positive combination of control polygon legs.
         // Limiting all pairs also catches an inflection with parallel end tangents.
         let aligned = |u, v| dot(u, v) >= cosine * len(u) * len(v);
+        // Too short to see is short enough, whichever way it turns.
+        let size: f64 = legs.iter().map(|&leg| len(leg)).sum();
+        if size <= 1e-3 * lin {
+            points.push(d);
+            continue;
+        }
         if error <= lin
             && aligned(legs[0], legs[1])
             && aligned(legs[1], legs[2])
@@ -108,6 +114,18 @@ mod tests {
             assert!(dist(line[0], n.d1(start).0) < 1e-10);
             assert!(dist(line[2], n.d1(end).0) < 1e-10);
         }
+    }
+
+    #[test]
+    fn a_piece_as_short_as_the_last_digit_ends_there() {
+        // Halved, it rounds to itself, and its legs point where the rounding left them.
+        let a = [135.5, 103.5, 69.5];
+        let last = 1.4210854715202004e-14;
+        let c = [a[0], a[1], a[2] - last];
+        let piece = [a, a, c, [c[0], c[1] + last, c[2]]];
+        let mut points = vec![a];
+        subdivide(&mut points, &mut vec![(piece, 0)], 0.1, 0.2).unwrap();
+        assert_eq!(points.len(), 2);
     }
 
     #[test]

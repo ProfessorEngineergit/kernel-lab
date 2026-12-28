@@ -127,7 +127,11 @@ fn curve_points(edge: &GEdge, c: &Curve, lin: f64, ang: f64) -> Result<Vec<P3>, 
             n
         }
         Curve::Nurbs(n) if (1..=3).contains(&n.kn.deg) && !n.rational && !n.periodic => {
-            return super::cubic_outline::sample(n, edge.t0, edge.t1, lin, ang);
+            // One curve it cannot follow must not take the outline of the whole body with it.
+            if let Ok(points) = super::cubic_outline::sample(n, edge.t0, edge.t1, lin, ang) {
+                return Ok(points);
+            }
+            512
         }
         Curve::Nurbs(_) => (64.0 * (span.abs() / TAU).max(1.0)).min(512.0) as usize,
     };
