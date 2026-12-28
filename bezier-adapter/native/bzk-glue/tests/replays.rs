@@ -28,3 +28,44 @@ fn rib_on_a_spring() {
     let body = last.expect("the rib is joined to the spring");
     assert!(body.len() > 1);
 }
+
+/// Vertices and normals as drawn: the body is what the call `op` makes.
+fn drawn(op: u32, v: &[f64]) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let body = call(op, v).unwrap()[0];
+    let out = call(4, &[body, 0.05, 0.3]).unwrap();
+    let n = out[0] as usize;
+    let list = |from: usize| out[from..from + 3 * n].chunks(3).map(|p| [p[0], p[1], p[2]]).collect();
+    (list(1), list(1 + 3 * n))
+}
+
+/// Each turn of a long spring is as fine as one of a short one. The steps were measured over more
+/// than a whole turn, and what came of it took ten seconds to mend.
+#[test]
+fn a_long_spring() {
+    let spring = |turns: f64| {
+        let turn = turns * std::f64::consts::TAU;
+        let v = [0., 0., 0., 0., -1., 0., 1., 0., 0., turn, 1., 1., 2., 10., 0., 1., 0., 0., 0., 0., 0., 1., 5.];
+        drawn(29, &v).0.len() as f64 / turns
+    };
+    let (short, long) = (spring(4.0), spring(60.0));
+    assert!(long < 1.3 * short && long > 0.7 * short, "{short} {long}");
+}
+
+/// A sphere and a cone, turned about their axis: at the pole there is a normal too, or the light
+/// leaves a black speck there.
+#[test]
+fn the_light_at_a_pole() {
+    let turned = |loop_: &[f64]| {
+        let mut v = vec![0., 0., 0., 0., -1., 0., 1., 0., 0., std::f64::consts::TAU];
+        v.extend(loop_);
+        v.extend([0., 0., 0., 0., 0., 1., 0.]);
+        drawn(29, &v)
+    };
+    let sphere = turned(&[1., 2., 1., 0., -15., 15., 0., 0., 15., 0., 0., 15., 0., -15.]);
+    let cone = turned(&[1., 3., 0., 0., 0., 15., 0., 0., 15., 0., 0., 20., 0., 0., 20., 0., 0.]);
+    for (p, n) in sphere.0.iter().zip(&sphere.1) {
+        let along: f64 = (0..3).map(|k| p[k] * n[k]).sum();
+        assert!(along > 0.99 * 15.0 * n.iter().map(|x| x * x).sum::<f64>().sqrt() && along > 1e-3, "{p:?} {n:?}");
+    }
+    assert!(cone.1.iter().all(|n| n.iter().map(|x| x * x).sum::<f64>() > 1e-9));
+}

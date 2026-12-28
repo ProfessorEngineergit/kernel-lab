@@ -58,6 +58,8 @@ fn display_buffers(g: &GBrep, m: bzk::tess::Mesh) -> Result<Display, String> {
     // Triangles arrive in face order. Only the most recent face for a
     // mesh point can reuse its normal.
     let mut seen = vec![(u32::MAX, 0); m.pos.len()];
+    // How long the face's normals are: what is nothing to them is no normal.
+    let mut long = (u32::MAX, 0.0);
     for (t, &fi) in d.face.iter().enumerate() {
         let face = &g.faces[fi as usize];
         let sign = if face.rev { -1.0 } else { 1.0 };
@@ -67,8 +69,21 @@ fn display_buffers(g: &GBrep, m: bzk::tess::Mesh) -> Result<Display, String> {
             let slot = &mut seen[v as usize];
             if slot.0 != fi {
                 let uv = m.tri_uv[t][k];
+                let n = face.surf.normal(uv[0], uv[1]);
+                // At a pole the surface has none: there each triangle brings that of its middle.
+                if long.0 != fi || len(n) < 1e-6 * long.1 {
+                    let q = [0, 1].map(|i| m.tri_uv[t].iter().map(|p| p[i]).sum::<f64>() / 3.0);
+                    let middle = face.surf.normal(q[0], q[1]);
+                    long = (fi, len(middle));
+                    if len(n) < 1e-6 * long.1 {
+                        d.pos.push(m.pos[v as usize]);
+                        d.nrm.push(mul(middle, sign));
+                        corner[k] = (d.pos.len() - 1) as u32;
+                        continue;
+                    }
+                }
                 d.pos.push(m.pos[v as usize]);
-                d.nrm.push(mul(face.surf.normal(uv[0], uv[1]), sign));
+                d.nrm.push(mul(n, sign));
                 *slot = (fi, (d.pos.len() - 1) as u32);
             }
             corner[k] = slot.1;

@@ -165,8 +165,12 @@ fn edge_refine_on() -> bool {
 fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
     let Surface::Nurbs(n) = s else { return steps(s, bb, defl, ang) };
     let w = [bb[2] - bb[0], bb[3] - bb[1]];
-    let count = |k: &Knots, lo: f64, hi: f64| (2 * k.k.windows(2).filter(|x| x[0] < x[1] && x[1] > lo && x[0] < hi).count()).clamp(3, 12);
-    let (nu, nv) = (count(&n.ku, bb[0], bb[2]), count(&n.kv, bb[1], bb[3]));
+    let count = |k: &Knots, lo: f64, hi: f64| 2 * k.k.windows(2).filter(|x| x[0] < x[1] && x[1] > lo && x[0] < hi).count();
+    let all = [count(&n.ku, bb[0], bb[2]), count(&n.kv, bb[1], bb[3])];
+    let [nu, nv] = all.map(|n| n.clamp(3, 12));
+    // Differences are taken within a span: over more of a long winding face than one turn of it
+    // they said nothing of how it bends.
+    let near = [0, 1].map(|d| 0.25 * w[d] / all[d].max(3) as f64);
     let mut best = [f64::INFINITY; 2];
     let mut twist: f64 = 0.0;
     for i in 0..nu {
@@ -182,11 +186,11 @@ fn curved_steps(s: &Surface, bb: [f64; 4], defl: f64, ang: f64) -> (f64, f64) {
             // The twist: over a cell a by b the surface leaves its chords by a b |s_uv . n| / 4 and
             // the normal turns by b |s_uv . n| / |s_u| along u's lines. Straight in both parameters
             // (a wall of lines between skew edges) a face has no other sag.
-            let h = 0.25 * w[1] / nv as f64;
+            let h = near[1];
             let (da, db) = (s.d1(q[0], q[1] - h), s.d1(q[0], q[1] + h));
             twist = twist.max(dot(sub(db.1, da.1), nn).abs() / (2.0 * h));
             for d in 0..2 {
-                let h = 0.25 * w[d] / if d == 0 { nu } else { nv } as f64;
+                let h = near[d];
                 let mut a = q;
                 let mut b = q;
                 a[d] -= h;
@@ -1315,7 +1319,10 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         };
         let mut cdt;
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
-        if bulk_cdt() || spikes[fi] == SPLIT {
+        // Point after point a long boundary takes with the square of its length: 1.4 s of 16,000
+        // points along a spring, 0.03 s all at once.
+        let long = output == Output::Display && polys.iter().map(Vec::len).sum::<usize>() > 2000;
+        if long || bulk_cdt() || spikes[fi] == SPLIT {
             // All boundary points and segments at once (spade's bulk load: sorted insertion, no
             // walks along the hull); a point repeated in the parameter plane (a pole) is one
             // vertex, the last one's mesh point, as incremental insertion would keep.
@@ -1485,8 +1492,13 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
                 du = du.min(cap / su);
                 dv = dv.min(cap / sv);
             }
-            let mut nu = if du.is_finite() { ((bb[2] - bb[0]) / du).ceil().clamp(1.0, 400.0) as usize } else { 1 };
-            let mut nv = if dv.is_finite() { ((bb[3] - bb[1]) / dv).ceil().clamp(1.0, 400.0) as usize } else { 1 };
+            // For display as many rows as it takes, up to a million points: the coil of a long
+            // spring needs thousands, and what the grid leaves out is mended point by point below.
+            let most = if labels { 400.0 } else { 20_000.0 };
+            let rows = |w: f64, d: f64| if d.is_finite() { (w / d).ceil().clamp(1.0, most) } else { 1.0 };
+            let (nu, nv) = (rows(bb[2] - bb[0], du), rows(bb[3] - bb[1], dv));
+            let over = if labels { 1.0 } else { (nu * nv / 1e6).sqrt().max(1.0) };
+            let (mut nu, mut nv) = ((nu / over).ceil() as usize, (nv / over).ceil() as usize);
             // Rows across a pole line at its samples (a multiple of them), so that every row
             // ends at the pole on its own: one row alone into the line gets the same triangle to
             // the pole on both of its sides (a fold).
