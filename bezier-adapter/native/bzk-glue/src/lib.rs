@@ -2,7 +2,6 @@
 //! Shapes stay here between calls and are named by id.
 
 mod combine;
-mod cubic_outline;
 mod evolve;
 mod facts;
 mod general;

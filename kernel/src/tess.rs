@@ -100,6 +100,14 @@ fn sample(c: &Curve, t0: f64, t1: f64, defl: f64, ang: f64) -> Vec<f64> {
     out
 }
 
+/// The points a mesh for display has along an edge, for its outline: a line through other points of
+/// the curve dips under the triangles beside it and comes out broken where the edge is hollow, as at
+/// the foot of a thread.
+pub fn edge_points(e: &GEdge, defl: f64, ang: f64) -> Vec<P3> {
+    let Some(c) = &e.curve else { return Vec::new() };
+    sample(c, e.t0, e.t1, DISPLAY_FINER * defl, DISPLAY_FINER * ang).into_iter().map(|t| c.at(t)).collect()
+}
+
 /// Approximate scale of the parameters (lengths per unit u and v) over a face.
 fn scales(s: &Surface, bb: [f64; 4]) -> (f64, f64) {
     let mut su: f64 = 0.0;

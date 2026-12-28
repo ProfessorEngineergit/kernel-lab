@@ -100,67 +100,20 @@ pub fn sharp(g: &GBrep, around: &[Vec<usize>], e: usize) -> bool {
 }
 
 pub fn polyline(g: &GBrep, e: usize, lin: f64, ang: f64) -> Result<Vec<P3>, String> {
+    // The mesh goes no finer than this.
+    if ang < 1e-4 {
+        return Err("outline exceeds sampling budget".into());
+    }
     let edge = &g.edges[e];
-    let Some(c) = edge.curve.as_ref() else { return Ok(Vec::new()) };
-    let mut points = curve_points(edge, c, lin * bzk::tess::DISPLAY_FINER, ang * bzk::tess::DISPLAY_FINER)?;
+    let mut points = bzk::tess::edge_points(edge, lin, ang);
+    if points.len() > 65_536 {
+        return Err("outline exceeds sampling budget".into());
+    }
     // It ends where the mesh does, in the corners.
     let n = points.len();
     if n > 1 {
         points[0] = g.verts[edge.v0].p;
         points[n - 1] = g.verts[edge.v1].p;
-    }
-    Ok(points)
-}
-
-fn curve_points(edge: &GEdge, c: &Curve, lin: f64, ang: f64) -> Result<Vec<P3>, String> {
-    let span = edge.t1 - edge.t0;
-    let steps = match c {
-        Curve::Line { .. } => 1,
-        Curve::Circle { r, .. } | Curve::Ellipse { a: r, .. } => {
-            // The larger radius bounds sag over any interval. The half-angle
-            // identity avoids subtracting nearly equal numbers on large rims.
-            let radius = if let Curve::Ellipse { b, .. } = c { r.max(*b) } else { *r };
-            let by_sag = 4.0 * (0.5 * lin / radius).min(1.0).sqrt().asin();
-            let step = by_sag.min(ang).min(TAU / 4.0);
-            let n = (span.abs() / step).ceil().max(2.) as usize;
-            if n > 65_536 { return Err("outline exceeds sampling budget".into()); }
-            n
-        }
-        Curve::Nurbs(n) if (1..=3).contains(&n.kn.deg) && !n.rational && !n.periodic => {
-            // One curve it cannot follow must not take the outline of the whole body with it.
-            if let Ok(points) = super::cubic_outline::sample(n, edge.t0, edge.t1, lin, ang) {
-                return Ok(points);
-            }
-            512
-        }
-        Curve::Nurbs(_) => (64.0 * (span.abs() / TAU).max(1.0)).min(512.0) as usize,
-    };
-    let parameter = |i| edge.t0 + span * i as f64 / steps as f64;
-    let Curve::Ellipse { a, b, .. } = c else {
-        return Ok((0..=steps).map(|i| c.d1(parameter(i)).0).collect());
-    };
-    // Ellipse tangents can turn much faster than their parameter near the tips.
-    let mut points = vec![c.at(edge.t0)];
-    let mut pending = Vec::new();
-    let mut left = edge.t0;
-    for i in 1..=steps {
-        pending.push(parameter(i));
-        while let Some(right) = pending.pop() {
-            let dot = a * a * left.sin() * right.sin() + b * b * left.cos() * right.cos();
-            let turn = (a * b * (right - left).sin().abs()).atan2(dot);
-            if points.len() + pending.len() > 65_536 {
-                return Err("outline exceeds sampling budget".into());
-            }
-            if turn > ang {
-                let mid = 0.5 * (left + right);
-                if mid == left || mid == right { return Err("outline precision exhausted".into()); }
-                pending.push(right);
-                pending.push(mid);
-            } else {
-                points.push(c.at(right));
-                left = right;
-            }
-        }
     }
     Ok(points)
 }
