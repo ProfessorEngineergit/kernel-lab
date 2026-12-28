@@ -163,7 +163,8 @@ pub(crate) fn append(g: &mut GBrep, b: &GBrep, motion: Option<&Motion>) {
 }
 
 /// Corners of a B-rep's vertex box. Round faces reach out of it (a cylinder's two vertices lie on a line):
-/// good for the size of things, not for telling solids apart. That is `gextent::bounds`.
+/// good for the size of things, not for telling solids apart. That is `gextent::bounds`. A torus has one
+/// vertex, which has no size: there places along the edges count too.
 pub fn bbox(g: &GBrep) -> (P3, P3) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -171,6 +172,17 @@ pub fn bbox(g: &GBrep) -> (P3, P3) {
         for k in 0..3 {
             lo[k] = lo[k].min(v.p[k]);
             hi[k] = hi[k].max(v.p[k]);
+        }
+    }
+    if lo == hi {
+        for (c, e) in g.edges.iter().filter_map(|e| e.curve.as_ref().map(|c| (c, e))) {
+            for i in 1..4 {
+                let p = c.at(e.t0 + (e.t1 - e.t0) * i as f64 / 4.0);
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
         }
     }
     (lo, hi)

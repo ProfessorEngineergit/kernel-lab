@@ -30,6 +30,9 @@ Browser tests run on the card the same way. Work, tools and browsers are on the 
 | 12-27 | After a split, moving, copying, scaling or removing the small half took the large one, or both | A body was named by its first face. Both halves of a cut face keep one name, which stands for the larger piece | "After a split, a step acts on the half that was picked" | `body-owners.test.ts` against bzk; app: Delete on the small half took the large one before, and takes the small one now |
 | 12-27 | Exploded view hangs on large models | The panel took the view apart and built it again at every step of the slider; each build went through all edges once per body | "Exploded view: large assemblies…" | `exploded.test.ts`, `wall-thickness.spec.ts` in Chromium; **not yet in the app with the large assembly** |
 | 12-27 | `bzk.wasm` held the building machine's home folder (121 places) | Built without `--remap-path-prefix` | "The same kernel, built without…" | Searched the file: none left. Unit tests pass with it |
+| 12-28 | The view of a torus from any side never ended, and its outline changed between seen and hidden all along | The size of a body came from its corners; a torus has one, so the steps were of length nothing. Outlines were judged on their chords, a little inside the body, and what turns away by 1e-9 rad counted as turned away | kernel-lab, "A ring can be drawn…" | `a_ring_seen` |
+| 12-28 | A closed curve wrapped round a cylinder made one wall for every piece of it | The wrap did not say that the pieces are one curve | same | `a_ring_and_a_kite_round_a_cylinder` |
+| 12-28 | Now and then a union was refused for "degenerate mesh contact" | Two meshes lay exactly on each other; it is tried once more with the points moved a little | same | 4723 programs, the same answers |
 
 ## Open, with what is known
 - `sketch-reopen.test.ts`, "stays on its side…": fails here every time, alone too, with Node 24 and 26. Solver, test and lockfile are the same

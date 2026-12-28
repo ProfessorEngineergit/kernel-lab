@@ -171,17 +171,25 @@ impl<'a> Scene<'a> {
         let out = |f: usize, p: P3| crate::gshell::n_out(&self.g.faces[f], p, None);
         let n = unit(out(f, p));
         let up = dot(n, self.eye);
-        if on.len() == 1 {
-            // On an outline the surface bends towards the viewer or away.
+        // On an outline the surface bends towards the viewer or away.
+        let bends = || {
             let h = 1e-3 * self.scale;
-            let q = madd(p, self.eye, h);
             let s = &self.g.faces[f].surf;
-            let uv = s.invert(q, None);
-            return dot(sub(q, s.at(uv[0], uv[1])), n) < -1e-3 * h;
+            // The line is made of chords: from the place on the surface, not from inside it.
+            let on = |q: P3| { let uv = s.invert(q, None); s.at(uv[0], uv[1]) };
+            let q = madd(on(p), self.eye, h);
+            dot(sub(q, on(q)), n) < -1e-3 * h
+        };
+        if on.len() == 1 {
+            return bends();
         }
         let other = if on[0] == f { on[1] } else { on[0] };
         let m = unit(out(other, p));
         let across = dot(m, self.eye);
+        // An edge along which one surface runs on into the next, seen from beside: an outline too.
+        if up.abs().max(across.abs()) < 1e-6 && dot(n, m) > 1.0 - 1e-9 {
+            return bends();
+        }
         // Seen between two faces: outside both where they make a ridge, outside either in a valley.
         let ridge = self.ridge(p, f, n, other, m);
         const FLAT: f64 = 1e-9;
@@ -273,7 +281,7 @@ impl<'a> Scene<'a> {
         let mut ends: std::collections::HashMap<(u32, u32), P3> = Default::default();
         let mut segs: Vec<[(u32, u32); 2]> = Vec::new();
         // On the outline itself counts as facing away: an edge along it is a line already.
-        let side = |x: f64| x > 1e-9;
+        let side = |x: f64| x > 1e-6;
         for t in tris {
             let id = [0, 1, 2].map(|k| self.m.idx[3 * t + k]);
             let uv = self.m.tri_uv[t];
@@ -321,7 +329,7 @@ impl<'a> Scene<'a> {
                 b = if segs[j][0] == b { segs[j][1] } else { segs[j][0] };
                 line.push(ends[&b]);
             }
-            let line = thinned(&line, 0.1 * sag);
+            let line = thinned(&bent(s, &line, 0.1 * sag), 0.1 * sag);
             // Along an edge of the face the outline is drawn already.
             let edge = |p: P3| self.g.faces[f].wires.iter().flatten().any(|&(e, _)| {
                 let ed = &self.g.edges[e];
@@ -335,6 +343,30 @@ impl<'a> Scene<'a> {
             }
         }
     }
+}
+
+/// The line with places on the surface between its points until its chords keep within d of it.
+fn bent(s: &Surface, l: &[P3], d: f64) -> Vec<P3> {
+    let mut out = vec![l[0]];
+    for w in l.windows(2) {
+        let mut todo = vec![(w[1], 0)];
+        while let Some(&(b, deep)) = todo.last() {
+            let a = out[out.len() - 1];
+            let m = mul(add(a, b), 0.5);
+            let uv = s.invert(m, None);
+            let p = s.at(uv[0], uv[1]);
+            let off = dist(p, m);
+            if deep < 6 && off > d && off < 0.25 * dist(a, b) {
+                todo.push((p, deep + 1));
+                let n = todo.len();
+                todo[n - 2].1 = deep + 1;
+            } else {
+                out.push(b);
+                todo.pop();
+            }
+        }
+    }
+    out
 }
 
 /// The line without points that the ones around them stand for within d.
@@ -379,5 +411,22 @@ mod tests {
         let s = section(&c, [0.0, 0.0, 4.0], z, 0.001, 0.1).unwrap();
         assert!((total(&s) - 10.0 * pi).abs() < 0.02);
         assert!((total(&section(&b, [0.0; 3], z, 0.01, 0.1).unwrap()) - 60.0).abs() < 1e-9);
+    }
+
+    /// Its one vertex has no size, and the steps along a line were a part of that size: no end to them.
+    #[test]
+    fn a_ring_seen() {
+        let t = torus_brep(Ax::new([0.0; 3], [0.0, 0.0, 1.0], None), 15.0, 4.0);
+        let pi = std::f64::consts::PI;
+        let [seen, hidden] = view(&t, [0.0, 0.0, 1.0], 0.001).unwrap();
+        assert_eq!((seen.len(), hidden.len()), (2, 0));
+        assert!((total(&seen) - 2.0 * pi * (19.0 + 11.0)).abs() < 0.01, "{}", total(&seen));
+        // From the side: the rings on top and below, the outer halves of the tube, and behind them the inner halves.
+        let [seen, hidden] = view(&t, [0.0, -1.0, 0.0], 0.001).unwrap();
+        assert!((total(&seen) - 68.0 * pi).abs() < 1.0, "{}", total(&seen));
+        assert!((total(&hidden) - 8.0 * pi).abs() < 1.0, "{}", total(&hidden));
+        // A ball is one circle from everywhere.
+        let [seen, hidden] = view(&sphere_brep([1.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 9.0), unit([1.0, 2.0, 3.0]), 0.001).unwrap();
+        assert!((total(&seen) - 18.0 * pi).abs() < 0.05 && hidden.is_empty(), "{} {}", total(&seen), total(&hidden));
     }
 }

@@ -2,7 +2,7 @@
 //! and a sketch wrapped round a cylinder.
 
 use super::seg::{cubic, moments, Piece, R, TOL};
-use super::{back, sweep, Outline, Profile};
+use super::{back, sweep, whole, Outline, Profile};
 use crate::gbool::{boolean, BoolOp};
 use crate::gbrep::GBrep;
 use crate::geom::*;
@@ -195,16 +195,21 @@ pub fn round_tool(o: P3, z: P3, h: f64, r: f64, p: &Profile, depth: f64) -> R<GB
         return Err("draw what is wrapped on a plane outside the round face".into());
     }
     let mut shapes = Vec::new();
+    // Where one curve was cut in cubics, or in arcs: it stays one wall.
+    let mut inner = Vec::new();
+    let one = |a: &Piece, b: &Piece| matches!((&a.c, &b.c), (Curve::Circle { ax, r }, Curve::Circle { ax: bx, r: q }) if dist(ax.o, bx.o) <= TOL && (r - q).abs() <= TOL);
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for sh in &s.shapes {
         let mut out = Vec::new();
         for l in sh {
             let (mut ps, mut far) = (Vec::new(), 0.0f64);
-            for p in l {
+            for (k, p) in l.iter().enumerate() {
+                let from = ps.len() + (k == 0 || !one(&l[k - 1], p)) as usize;
                 bent(p, &|q, d| {
                     let (x, dx) = (dot(sub(q, o), side), dot(d, side));
                     (madd(q, side, r * (x / r).sin() - x), madd(d, side, dx * (x / r).cos() - dx))
                 }, &mut ps);
+                inner.extend(ps.iter().skip(from).map(|p: &Piece| p.a()));
                 let ([(x0, _), (x1, _)], [(a0, _), (a1, _)]) = (p.extent(side), p.extent(z));
                 far = far.max(dot(o, side) - x0).max(x1 - dot(o, side));
                 (lo, hi) = (lo.min(a0 - dot(o, z)), hi.max(a1 - dot(o, z)));
@@ -219,7 +224,7 @@ pub fn round_tool(o: P3, z: P3, h: f64, r: f64, p: &Profile, depth: f64) -> R<GB
     if hi <= 0.0 || lo >= h {
         return Err("this lies past the end of the round face; move it onto the face".into());
     }
-    let prism = sweep::straight(&Outline { ax: s.ax, shapes }, mul(s.ax.z, -above))?;
+    let prism = sweep::straight(&whole::joined(Outline { ax: s.ax, shapes }, &inner), mul(s.ax.z, -above))?;
     let margin = r + (hi - lo);
     let rod = |r: f64, by: f64| cylinder_brep(madd(o, z, lo - margin * by), z, side, r, hi - lo + 2.0 * margin * by);
     let (outer, inner) = if depth > 0.0 { (r + depth, r) } else { (r, (r + depth).max(1e-3)) };
@@ -287,10 +292,11 @@ mod tests {
             (0..m).map(|k| -top + (k as f64 + 0.5) * 2.0 * top / m as f64).map(|z| 12.0 * (half(z) / 12.0).sin()).map(|e| (under(13.0, e) - under(12.0, e)) * 2.0 * top / m as f64).sum::<f64>()
         };
         let disc = |r: f64| layer(&move |z: f64| (r * r - z * z).sqrt(), r);
-        for (loops, want) in [(vec![ring(4.0), ring(2.0)], disc(4.0) - disc(2.0)), (vec![kite], layer(&|z: f64| 5.0 - z.abs(), 5.0))] {
+        for (loops, want, walls) in [(vec![ring(4.0), ring(2.0)], disc(4.0) - disc(2.0), 2), (vec![kite], layer(&|z: f64| 5.0 - z.abs(), 5.0), 4)] {
             let g = round_tool([0.0; 3], [0.0, 0.0, 1.0], 16.0, 12.0, &Profile { o, n, x, loops }, 1.0).unwrap();
             assert!((volume(&g) - want).abs() < 2e-3, "{} {want}", volume(&g));
-            assert!(g.faces.len() < 40, "{}", g.faces.len());
+            // One wall for each curve drawn, between the two round ends.
+            assert_eq!(g.faces.len(), walls + 2);
         }
     }
 }

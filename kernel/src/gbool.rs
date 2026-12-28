@@ -1912,6 +1912,9 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     let _budget = crate::budget::guard();
     let mut tried = false;
     let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) });
+    // Parts lined up with each other meet in lines of both meshes where nothing touches: before
+    // that is a refusal, another resolution is asked.
+    let r = r.or_else(|e| if !jitter && e.contains("degenerate mesh contact") { boolean_attempts(a, b, op, true, &mut true) } else { Err(e) });
     let r = r.or_else(|e| match op {
         [BoolOp::Fuse] if !crate::budget::env_on!("BZK_NO_SEWN") => crate::gcreate::sewn(a, b).map(|x| vec![x]).ok_or(e),
         _ => Err(e),
