@@ -129,15 +129,51 @@ pub fn along_rim(g: &GBrep, f: usize, width: f64, d: f64) -> R<GBrep> {
     boolean(&grown, &plug, BoolOp::Cut)
 }
 
-/// Points of a sketch loop, curves as short chords.
-fn points(l: &[Piece]) -> Vec<P3> {
-    const N: usize = 32;
-    l.iter()
-        .flat_map(|p| {
-            let n = if p.is_line() { 1 } else { N };
-            (0..n).map(move |k| p.c.at(p.t0 + (p.t1 - p.t0) * k as f64 / n as f64))
-        })
-        .collect()
+/// How far a wrapped outline's curves may lie from the true ones.
+const WRAPPED: f64 = 1e-4;
+
+/// A piece as seen after `at` moved its points (each with the speed there): a line where it stays
+/// one, else as few cubics as will do.
+fn bent(p: &Piece, at: &dyn Fn(P3, P3) -> (P3, P3), out: &mut Vec<Piece>) {
+    let f = |t: f64| {
+        let (q, d) = p.c.d1(t);
+        at(q, d)
+    };
+    let (a, b) = (f(p.t0).0, f(p.t1).0);
+    // The way along a line need not be even.
+    let d = sub(b, a);
+    let off = |q: P3| len(cross(sub(q, a), d)) / len(d);
+    if p.is_line() && (1..8).all(|k| off(f(p.t0 + (p.t1 - p.t0) * k as f64 / 8.0).0) < 0.05 * TOL) {
+        out.push(Piece::line(a, b));
+        return;
+    }
+    let mut todo = vec![(p.t0, p.t1, 0)];
+    while let Some((t0, t1, deep)) = todo.pop() {
+        let h = t1 - t0;
+        let ((a, u), (b, v)) = (f(t0), f(t1));
+        // The handles that lead the cubic through the middle, whatever its speed there.
+        let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
+        let (by, det) = (mul(sub(f(t0 + 0.5 * h).0, mul(add(a, b), 0.5)), 8.0 / 3.0), uu * vv - uv * uv);
+        let (i, k) = ((dot(by, u) * vv - dot(by, v) * uv) / det, (dot(by, u) * uv - dot(by, v) * uu) / det);
+        let fair = |x: f64| x > 0.1 * h && x < h;
+        let (i, k) = if det > 1e-9 * uu * vv && fair(i) && fair(k) { (i, k) } else { (h / 3.0, h / 3.0) };
+        let one = cubic([a, madd(a, u, i), madd(b, v, -k), b]);
+        let far = (1..8).map(|k| k as f64 / 8.0).any(|s| {
+            let (q, mut t) = (one.at(s), t0 + h * s);
+            for _ in 0..4 {
+                let (x, d) = f(t);
+                t = (t + dot(sub(q, x), d) / dot(d, d)).clamp(t0, t1);
+            }
+            dist(q, f(t).0) > WRAPPED
+        });
+        if far && deep < 10 {
+            let m = t0 + 0.5 * h;
+            todo.push((m, t1, deep + 1));
+            todo.push((t0, m, deep + 1));
+        } else {
+            out.push(Piece { c: one, t0: 0.0, t1: 1.0 });
+        }
+    }
 }
 
 /// A sketch on a plane beside a cylinder (axis from o along the unit z for h, radius r), wrapped
@@ -163,17 +199,20 @@ pub fn round_tool(o: P3, z: P3, h: f64, r: f64, p: &Profile, depth: f64) -> R<GB
     for sh in &s.shapes {
         let mut out = Vec::new();
         for l in sh {
-            let mut ps = Vec::new();
-            for q in points(l) {
-                let x = dot(sub(q, o), side);
-                if x.abs() >= r * 0.5 * PI * 0.98 {
-                    return Err("this is wider than a quarter turn of the round face; make it smaller".into());
-                }
-                let a = dot(sub(q, o), z);
-                (lo, hi) = (lo.min(a), hi.max(a));
-                ps.push(madd(q, side, r * (x / r).sin() - x));
+            let (mut ps, mut far) = (Vec::new(), 0.0f64);
+            for p in l {
+                bent(p, &|q, d| {
+                    let (x, dx) = (dot(sub(q, o), side), dot(d, side));
+                    (madd(q, side, r * (x / r).sin() - x), madd(d, side, dx * (x / r).cos() - dx))
+                }, &mut ps);
+                let ([(x0, _), (x1, _)], [(a0, _), (a1, _)]) = (p.extent(side), p.extent(z));
+                far = far.max(dot(o, side) - x0).max(x1 - dot(o, side));
+                (lo, hi) = (lo.min(a0 - dot(o, z)), hi.max(a1 - dot(o, z)));
             }
-            out.push((0..ps.len()).filter(|&k| dist(ps[k], ps[(k + 1) % ps.len()]) > TOL).map(|k| Piece::line(ps[k], ps[(k + 1) % ps.len()])).collect::<Vec<_>>());
+            if far >= r * 0.5 * PI * 0.98 {
+                return Err("this is wider than a quarter turn of the round face; make it smaller".into());
+            }
+            out.push(ps);
         }
         shapes.push(out);
     }
@@ -232,6 +271,26 @@ mod tests {
         for d in [1.0, -1.0] {
             let v = volume(&round_tool([0.0; 3], [0.0, 0.0, 1.0], 40.0, 20.0, &p, d).unwrap());
             assert!(v > 170.0 && v < 200.0, "{v}");
+        }
+    }
+
+    /// Curves and slanted lines stay smooth: a few walls, not a strip for every chord.
+    #[test]
+    fn a_ring_and_a_kite_round_a_cylinder() {
+        let (o, n, x) = ([0.0, -40.0, 8.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let ring = |r: f64| vec![Seg2::Arc { a: [r, 0.0], m: [0.0, r], b: [-r, 0.0] }, Seg2::Arc { a: [-r, 0.0], m: [0.0, -r], b: [r, 0.0] }];
+        let kite: Vec<Seg2> = [[5.0, 0.0], [0.0, 5.0], [-5.0, 0.0], [0.0, -5.0], [5.0, 0.0]].windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+        // As wide as drawn at every height, between the two cylinders.
+        let layer = |half: &dyn Fn(f64) -> f64, top: f64| {
+            let m = 2000;
+            let under = |rr: f64, e: f64| e * (rr * rr - e * e).sqrt() + rr * rr * (e / rr).asin();
+            (0..m).map(|k| -top + (k as f64 + 0.5) * 2.0 * top / m as f64).map(|z| 12.0 * (half(z) / 12.0).sin()).map(|e| (under(13.0, e) - under(12.0, e)) * 2.0 * top / m as f64).sum::<f64>()
+        };
+        let disc = |r: f64| layer(&move |z: f64| (r * r - z * z).sqrt(), r);
+        for (loops, want) in [(vec![ring(4.0), ring(2.0)], disc(4.0) - disc(2.0)), (vec![kite], layer(&|z: f64| 5.0 - z.abs(), 5.0))] {
+            let g = round_tool([0.0; 3], [0.0, 0.0, 1.0], 16.0, 12.0, &Profile { o, n, x, loops }, 1.0).unwrap();
+            assert!((volume(&g) - want).abs() < 2e-3, "{} {want}", volume(&g));
+            assert!(g.faces.len() < 40, "{}", g.faces.len());
         }
     }
 }
