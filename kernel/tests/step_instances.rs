@@ -302,9 +302,9 @@ fn placement_distances_use_their_own_context() {
     }
 }
 
-#[test]
-fn distinct_parts_can_share_topology_in_different_units() {
-    let src = with_centimetres(&mapped())
+/// Two solids of the same faces, one in millimetres and one in centimetres.
+fn two_parts() -> String {
+    with_centimetres(&mapped())
         .replace(
             "#807=MAPPED_ITEM('',#800,#805);",
             "
@@ -313,7 +313,12 @@ fn distinct_parts_can_share_topology_in_different_units() {
 #832=REPRESENTATION_MAP(#167,#831);
 #807=MAPPED_ITEM('',#832,#805);",
         )
-        .replace("(20.,0.,0.)", "(200.,0.,0.)");
+        .replace("(20.,0.,0.)", "(200.,0.,0.)")
+}
+
+#[test]
+fn distinct_parts_can_share_topology_in_different_units() {
+    let src = two_parts();
     let g = stepin::import(src.as_bytes()).unwrap();
     assert_eq!(g.solids.len(), 2);
     assert_eq!(bbox(&g), ([7., 0., 0.], [200., 20., 40.]));
@@ -648,4 +653,24 @@ fn a_part_written_twice_is_the_same_part_unless_a_number_differs() {
     assert_ne!(taller, again);
     let g = stepin::import(with(&taller).as_bytes()).unwrap();
     assert!((volume(&g).unwrap() - 54.).abs() < 1e-9);
+}
+
+/// Read in packets by several workers, an assembly is what it is read in one go; what a packet does
+/// not bring back is read as before.
+#[test]
+fn an_assembly_read_in_packets_is_the_same() {
+    let one = located(stepout::export(&bzk::gprim::cylinder_brep([0.; 3], [0., 0., 1.], [1., 0., 0.], 2., 4.)));
+    for src in [two_parts(), one] {
+        let packets: Vec<Vec<u8>> = stepin::split(src.as_bytes(), 16).unwrap().iter().map(|p| p.of(src.as_bytes())).collect();
+        let whole = stepin::import_with_sources(src.as_bytes()).unwrap();
+        for lost in 0..=packets.len() {
+            let read = packets.iter().enumerate().filter(|x| x.0 != lost).flat_map(|x| stepin::read_share(x.1).unwrap()).collect();
+            let shared = stepin::import_shared(src.as_bytes(), read).unwrap();
+            assert_eq!((shared.1, format!("{:?}", shared.0)), (whole.1.clone(), format!("{:?}", whole.0)));
+        }
+    }
+    assert_eq!(stepin::split(two_parts().as_bytes(), 16).unwrap().len(), 2);
+    let plain = stepout::export(&box_brep([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [2., 3., 4.]));
+    assert!(stepin::split(plain.as_bytes(), 16).unwrap().is_empty());
+    assert!(stepin::read_share(b"PARTS 1\n9 0 0\nDATA;\nENDSEC;\n").is_err());
 }

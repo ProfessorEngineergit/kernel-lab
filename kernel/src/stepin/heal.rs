@@ -37,6 +37,12 @@ const CLOSE: f64 = 1e-5;
 /// Faces that pass each other at a vertex by more than this are not one corner.
 const LOOSE: f64 = 2e-4;
 
+/// Steps towards the point nearest to several faces: at a corner; and along the common curve of two. Where
+/// those hardly cross, as a round and the wall it runs out into, a point moves on and on along them, in
+/// each step by nearly as much as in the last: a few steps give more curves that lie on both, and sooner.
+pub(crate) const CORNER: usize = 40;
+const ALONG: usize = 6;
+
 /// Solves the symmetric positive definite 3x3 system m x = b.
 fn solve(m: &[P3; 3], b: P3) -> P3 {
     let c = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
@@ -49,12 +55,12 @@ fn solve(m: &[P3; 3], b: P3) -> P3 {
 
 /// The point nearest to all the surfaces (least squares), from p. With `slide`, a direction and a
 /// point: only in the plane through the point across the direction. Directions the surfaces hardly
-/// determine are left almost as they are.
-pub(crate) fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>) -> P3 {
+/// determine are left almost as they are, the more so the fewer steps it takes.
+pub(crate) fn settle(faces: &mut [(&Surface, P2)], p: P3, slide: Option<(P3, P3)>, steps: usize) -> P3 {
     let mut p = p;
     let hold = 1e-3;
     let mut last = f64::INFINITY;
-    for _ in 0..40 {
+    for _ in 0..steps {
         let mut m = [[hold, 0.0, 0.0], [0.0, hold, 0.0], [0.0, 0.0, hold]];
         let mut b = [0.0; 3];
         let mut pull = |n: P3, d: f64| {
@@ -298,7 +304,7 @@ impl Imp<'_> {
                 }
             }
             let mut sites: Vec<(&Surface, P2)> = around.iter().map(|&(f, h)| (&self.b.faces[f].surf, h)).collect();
-            let p = settle(&mut sites, p0, None);
+            let p = settle(&mut sites, p0, None, CORNER);
             let left = sites.iter().map(|(s, h)| dist(p, s.at(h[0], h[1]))).fold(0.0, f64::max);
             if debug() {
                 eprintln!("heal: vertex {v} moves {:e} of {:e}, still off {left:e}, faces {:?}", dist(p, p0), allow[v], around.iter().map(|x| x.0).collect::<Vec<_>>());
@@ -458,10 +464,11 @@ pub(crate) fn common_curve(c: &Curve, t0: f64, t1: f64, s: [&Surface; 2], h: [&P
     let smooth = without_kinks(c, t0, t1);
     let c = smooth.as_ref().unwrap_or(c);
     let dir = |t: f64| unit(c.d1(t).1);
+    let steps = if crate::budget::env_on!("BZK_NO_SHORT_SETTLE") { CORNER } else { ALONG };
     let raw = |t: f64, by: f64| -> P3 {
         let (p, d) = (c.at(t), dir(t));
         let q = madd(p, d, by);
-        settle(&mut [(s[0], h[0].at(t)), (s[1], h[1].at(t))], q, Some((d, q)))
+        settle(&mut [(s[0], h[0].at(t)), (s[1], h[1].at(t))], q, Some((d, q)), steps)
     };
     // Along the curve the points are spread between the new ends; what then still separates the
     // ends from the common curve is spread as well.

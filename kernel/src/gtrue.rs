@@ -5,7 +5,7 @@
 
 use crate::gbrep::*;
 use crate::geom::*;
-use crate::stepin::{common_curve, settle};
+use crate::stepin::{common_curve, settle, CORNER};
 use std::f64::consts::TAU;
 
 /// Edges this close to their faces are left as they are.
@@ -152,7 +152,7 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
             let q = pc.at(d.t0);
             Some(g.faces[*f].surf.at(q[0], q[1]))
         });
-        let p = settle(&mut sites, pole.unwrap_or(g.verts[v].p), if pole.is_some() { None } else { slide });
+        let p = settle(&mut sites, pole.unwrap_or(g.verts[v].p), if pole.is_some() { None } else { slide }, CORNER);
         let left = sites.iter().map(|(s, h)| dist(p, s.at(h[0], h[1]))).fold(0.0, f64::max);
         let far = dist(p, g.verts[v].p);
         say(|| format!("corner {v} moves {far:e} of {:e}, faces left {left:e}", by[v]));

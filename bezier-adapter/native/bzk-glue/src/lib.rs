@@ -386,6 +386,12 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             file(packet::write(&Body::of(g.parts[from..to].to_vec()).joined()), out);
         }
         62 => file(packet::write(&*whole(i.num()?)?), out),
+        // One packet of the assembly split last.
+        78 => {
+            let k = i.num()? as usize;
+            let bytes = with(|s| s.split.as_ref().and_then(|(text, p)| p.get(k).map(|p| p.of(text)))).ok_or("no such packet")?;
+            file(bytes, out);
+        }
         71 => {
             let (head, bodies) = with(|s| (s.hand_over(), s.moving()));
             file(head.iter().flat_map(|x| x.to_le_bytes()).collect(), out);
@@ -504,6 +510,9 @@ pub extern "C" fn bz_release_file() {
     with(|s| s.file = Vec::new());
 }
 
+/// How many packets an assembly is split into: more than there are workers, for one takes longer than another.
+const PACKETS: usize = 16;
+
 /// File input uses one byte per element. The caller fills the entire
 /// allocation before handing ownership back to bz_read.
 #[unsafe(no_mangle)]
@@ -527,8 +536,27 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
         };
         return finish(result, out);
     }
+    // An assembly in packets, a packet read, and what was read for the import that follows.
+    if matches!(op, 75..=77) {
+        let result = match op {
+            75 => bzk::stepin::split(&bytes, PACKETS).map(|p| {
+                out.push(p.len() as f64);
+                with(|s| {
+                    s.read.clear();
+                    s.split = (!p.is_empty()).then(|| (bytes, p));
+                });
+            }),
+            76 => bzk::stepin::read_share(&bytes).map(|p| file(packet::write_share(&p), &mut out)),
+            _ => packet::read_share(&bytes).map(|p| with(|s| s.read.extend(p))),
+        };
+        return finish(result, out);
+    }
     if matches!(op, 53 | 56 | 63) {
-        let result = bzk::stepin::import_with_sources(&bytes).or_else(|e| loose(&bytes, e).map(|g| (g, vec![]))).map(|(mut g, sources)| {
+        // Without a text it is the assembly that was read in packets.
+        let (read, split) = with(|s| (std::mem::take(&mut s.read), s.split.take()));
+        let (bytes, read) = split.filter(|_| bytes.is_empty()).map_or((bytes, vec![]), |s| (s.0, read));
+        let import = || if read.is_empty() { bzk::stepin::import_with_sources(&bytes) } else { bzk::stepin::import_shared(&bytes, read) };
+        let result = import().or_else(|e| loose(&bytes, e).map(|g| (g, vec![]))).map(|(mut g, sources)| {
             if op != 56 {
                 name_all(&mut g);
             }

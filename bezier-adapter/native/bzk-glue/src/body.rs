@@ -94,15 +94,26 @@ impl Body {
     /// Every face with its part and its number there.
     pub fn each(&self) -> impl Iterator<Item = (&Rc<Solid>, usize)> { self.parts.iter().flat_map(|p| (0..p.faces.len()).map(move |f| (p, f))) }
     pub fn tags(&self) -> impl Iterator<Item = u32> + '_ { self.each().map(|(p, f)| p.faces[f].tag) }
+    /// Exact, but worked out only for the parts that may reach its sides: of an assembly a few.
     pub fn bounds(&self) -> Extent {
-        self.parts.iter().fold(Extent::empty(), |mut b, p| {
-            let c = p.bounds();
-            if c.lo[0] <= c.hi[0] {
-                b.put(c.lo);
-                b.put(c.hi);
+        let mut b = Extent::empty();
+        // How far a box reaches to one of the six sides.
+        let reach = |b: &Extent, side: usize| if side < 3 { -b.lo[side] } else { b.hi[side - 3] };
+        for side in 0..6 {
+            let mut far: Vec<(f64, &Rc<Solid>)> = self.parts.iter().map(|p| (reach(&p.about(), side), p)).collect();
+            far.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (most, p) in far {
+                if most <= reach(&b, side) {
+                    break;
+                }
+                let c = p.bounds();
+                if c.lo[0] <= c.hi[0] {
+                    b.put(c.lo);
+                    b.put(c.hi);
+                }
             }
-            b
-        })
+        }
+        b
     }
 }
 
@@ -174,5 +185,17 @@ mod tests {
         assert!(b.tags().eq(1..=18));
         assert_eq!(b.whole().to_occt(), all);
         assert_eq!(b.bounds().hi, [5.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_box_of_many_parts_is_exact() {
+        let ring = |o: [f64; 3], z: [f64; 3], m: f64| bzk::gprim::torus_brep(bzk::geom::Ax::new(o, z, None), m, 0.5);
+        let mut g: Vec<GBrep> = (0..24).map(|k| ring([f64::from(k % 5), f64::from(k / 5), 0.0], [f64::from(k % 3), 1.0, f64::from(k % 2)], 1.0)).collect();
+        g.extend([[1.0, 0.0, 0.2], [0.0, 1.0, 0.3], [0.1, 0.0, 1.0]].map(|z| ring([2.0; 3], z, 20.0)));
+        let whole = bounds(&bzk::gprim::merge_all(&g));
+        let b = Body::new(bzk::gprim::merge_all(&g));
+        let got = b.bounds();
+        assert!((0..3).all(|k| (got.lo[k] - whole.lo[k]).abs() < 1e-12 && (got.hi[k] - whole.hi[k]).abs() < 1e-12), "{got:?} {whole:?}");
+        assert!(b.parts.iter().filter(|p| p.tight.get().is_some()).count() <= 3);
     }
 }

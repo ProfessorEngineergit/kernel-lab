@@ -1479,6 +1479,8 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
                 }
             }) {
                 (c, 0.0, l, tol)
+            } else if let Some((a, b)) = goes_on(&old, &ed, c, [(fa, ef[e][0].1), (fb, ef[e][1].1)], [&surfs[fa], &surfs[fb]], ends, sz) {
+                (c.clone(), a, b, ed.tol)
             } else if let Some(c) = section(&surfs[fa], &surfs[fb], c, &ed, ends, reach, sz)? {
                 let (a, b) = between(&c, ends, ed.v0 == ed.v1)?;
                 // An arc that shrank past nothing would come out as the rest of its circle.
@@ -1641,6 +1643,17 @@ fn backward(c: Curve) -> Curve {
 /// Direction in which the old edge runs, at parameter t.
 fn heading(c: &Curve, ed: &GEdge, t: f64) -> P3 {
     mul(unit(c.d1(t).1), (ed.t1 - ed.t0).signum())
+}
+
+/// Where the new ends lie on a spline along which two faces go over into each other, past its old ends
+/// perhaps: they have no other curve in common than the one they came with.
+fn goes_on(g: &GBrep, ed: &GEdge, c: &Curve, of: [(usize, bool); 2], on: [&Surface; 2], ends: [P3; 2], sz: &Size) -> Option<(f64, f64)> {
+    if !matches!(c, Curve::Nurbs(_)) || crate::budget::env_on!("BZK_NO_GOES_ON") || kind_of(g, ed, c, &of) != Kind::Tangent {
+        return None;
+    }
+    let (a, b) = along(c, [ed.t0, ed.t1], c.domain(), ends, sz).ok()??;
+    let near = (10.0 * sz.tol).max(1.5 * ed.tol);
+    (0..=16).all(|k| { let p = c.at(a + (b - a) * k as f64 / 16.0); on.iter().all(|s| sdist(s, p).is_some_and(|d| d.abs() <= near)) }).then_some((a, b))
 }
 
 /// The whole curve in which the two surfaces meet that carries the edge from one end to the
@@ -2336,6 +2349,19 @@ fn flat_over(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], rs: &[Run], 
 /// the edge in which the two faces beside it meet, and what lies between two of them, or at the
 /// end of one, a corner.
 fn collapse(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) -> R<(GBrep, Vec<usize>)> {
+    // An edge between two faces that stay is to go on past its end, which a spline does not by itself.
+    let lines = (!crate::budget::env_on!("BZK_NO_COLLAPSE_LINES")).then(|| {
+        let mut h = g.clone();
+        straighten(&mut h, patch, sz);
+        let ends: Vec<usize> = patch.iter().flat_map(|&f| g.faces[f].wires.iter().flatten()).flat_map(|u| [g.edges[u.0].v0, g.edges[u.0].v1]).collect();
+        for (e, ed) in h.edges.iter_mut().enumerate().filter(|x| x.1.v0 != x.1.v1 && ends.contains(&x.1.v0) != ends.contains(&x.1.v1)) {
+            if let (Some(c @ Curve::Nurbs(_)), true) = (&ed.curve, ef[e].iter().all(|u| !patch.contains(&u.0))) {
+                ed.curve = Some(longer_curve(c, 0.2 * sz.scale, Past::Tangent));
+            }
+        }
+        h
+    });
+    let g = lines.as_ref().unwrap_or(g);
     let kept = |e: usize| ef[e].iter().map(|u| u.0).find(|f| !patch.contains(f));
     let smooth = |e: usize| g.edges[e].curve.as_ref().is_some_and(|c| ef[e].len() == 2 && kind_of(g, &g.edges[e], c, &ef[e]) == Kind::Tangent);
     // The two sides of each round: where it goes over into kept faces, or else what it has with them.
@@ -2374,6 +2400,7 @@ fn collapse(g: &GBrep, ef: &[Vec<(usize, bool)>], patch: &[usize], sz: &Size) ->
         // An edge that ends here within one face, or between two that go over into each other, goes on
         // to the others; else all of them meet.
         let line = (0..g.edges.len()).find(|&e| here(&g.edges[e]) && ef[e].iter().all(|u| !patch.contains(&u.0)) && ef[e].len() == 2 && (ef[e][0].0 == ef[e][1].0 || smooth(e)));
+        debug(|| format!("corner at {mid:.3?} of {of:?}: faces {faces:?}, edge {line:?}"));
         let q = match line {
             // A round that runs out to nothing ends where the others meet as they are.
             _ if of.len() == 1 && !crate::budget::env_on!("BZK_NO_RUN_OUT_END") => mid,

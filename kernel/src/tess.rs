@@ -1329,7 +1329,7 @@ fn mesh_once(b: &GBrep, defl: f64, ang: f64, output: Output, maxlen: f64, region
         let mut handles: Vec<Vec<FixedVertexHandle>> = Vec::with_capacity(polys.len());
         // Point after point a long boundary takes with the square of its length: 1.4 s of 16,000
         // points along a spring, 0.03 s all at once.
-        let long = output == Output::Display && polys.iter().map(Vec::len).sum::<usize>() > 2000;
+        let long = (output == Output::Display || !crate::budget::env_on!("BZK_NO_LONG_BULK")) && polys.iter().map(Vec::len).sum::<usize>() > 2000;
         if long || bulk_cdt() || spikes[fi] == SPLIT {
             // All boundary points and segments at once (spade's bulk load: sorted insertion, no
             // walks along the hull); a point repeated in the parameter plane (a pole) is one

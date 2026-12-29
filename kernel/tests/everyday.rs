@@ -84,7 +84,7 @@ fn a_wall_thicker_than_the_rounds() {
 }
 
 /// A face of ellipses and splines pushed. The round along its border goes with it: the body grows by the area the
-/// top had without the round times the way. (Where rounds meet in a hollow edge they stay, and the face leaves a step.)
+/// top had without the round times the way, also where the rounds of a notch meet those beside it in hollow edges.
 #[test]
 fn a_face_with_a_round_along_a_free_border() {
     let notched = vec![
@@ -95,13 +95,12 @@ fn a_face_with_a_round_along_a_free_border() {
         Seg2::Line { a: [20., 10.], b: [-20., 10.] },
         Seg2::Line { a: [-20., 10.], b: [-20., -10.] },
     ];
-    for (l, along) in [(ellipse(), true), (notched, false)] {
+    for l in [ellipse(), notched] {
         let g = below(&prism(l, 0., 40.), 20., 0.05);
         let flat = |g: &GBrep| bzk::gmass::face_props(g, top(g, 0.05)).unwrap().area;
-        let whole = flat(&g);
+        let area = flat(&g);
         let g = blend(&g, &around(&g, top(&g, 0.05)), 1.5, true).unwrap();
         let f = top(&g, 0.05);
-        let area = if along { whole } else { flat(&g) };
         assert!(extrude_face(&g, f, 3.).unwrap().faces.len() < 24);
         for d in [3., 0.4, -0.4] {
             let h = bzk::gedit::pull(&g, &[f], d).unwrap();

@@ -4,58 +4,28 @@ use crate::fxhash::FxSet;
 use std::{hash::Hasher, rc::Rc};
 
 /// Time for each part; an assembly may take as long as its parts need together.
-const PART_MS: u64 = 10_000;
+pub(super) const PART_MS: u64 = 10_000;
 
 /// A solid as the file writes it, whatever ids and names it uses there: two solids with the same text
 /// here are the same solid. Many systems write a screw anew for each place it is used in.
-fn written(file: &File, root: u32, units: [f64; 2]) -> Vec<u64> {
-    fn word(out: &mut Vec<u64>, s: &str) {
-        out.push(s.len() as u64);
-        out.extend(s.as_bytes().chunks(8).map(|c| c.iter().fold(0, |n, &b| n << 8 | u64::from(b))));
-    }
-    fn value(out: &mut Vec<u64>, v: &Val, order: &mut FxMap<u32, u64>, next: &mut Vec<u32>) {
-        let mut list = |out: &mut Vec<u64>, tag, v: &[Val]| {
-            out.extend([tag, v.len() as u64]);
-            v.iter().for_each(|x| value(out, x, order, next));
-        };
-        match v {
-            Val::Ref(r) => {
-                let new = order.len() as u64;
-                let n = *order.entry(*r).or_insert_with(|| {
-                    next.push(*r);
-                    new
-                });
-                out.extend([1, n]);
-            }
-            Val::Num(x) => out.extend([2, x.to_bits()]),
-            Val::Str(_) => out.push(3),
-            Val::Enum(e) => {
-                out.push(4);
-                word(out, e);
-            }
-            Val::List(v) => list(out, 5, v),
-            Val::Typed(name, v) => {
-                list(out, 6, v);
-                word(out, name);
-            }
-            Val::Null => out.push(7),
-            Val::Derived => out.push(8),
-        }
-    }
-    let mut out = units.map(f64::to_bits).to_vec();
-    let mut order = FxMap::from_iter([(root, 0)]);
+/// With it all the entities it is made of, itself first.
+fn written(file: &File, root: u32, units: [f64; 2]) -> (Vec<u8>, Vec<u32>) {
+    let mut out: Vec<u8> = units.iter().flat_map(|u| u.to_bits().to_le_bytes()).collect();
+    let mut order = FxMap::from_iter([(root, 0u32)]);
     let mut next = vec![root];
     let mut at = 0;
     while let Some(&id) = next.get(at) {
         at += 1;
-        let Some(e) = file.get(id) else { continue };
-        for (name, args) in e.parts() {
-            word(&mut out, name);
-            out.push(args.len() as u64);
-            args.iter().for_each(|v| value(&mut out, v, &mut order, &mut next));
-        }
+        file.pieces(id, |p| match p {
+            step::Piece::Text(t) => out.extend_from_slice(t),
+            step::Piece::Ref(r) => {
+                let new = order.len() as u32;
+                out.push(b'#');
+                out.extend(order.entry(r).or_insert_with(|| { next.push(r); new }).to_le_bytes());
+            }
+        });
     }
-    out
+    (out, next)
 }
 
 fn rotate(frame: Ax, v: P3) -> P3 {
@@ -176,6 +146,7 @@ pub(super) fn place(
     shells: &[Vec<(u32, bool)>],
     groups: &[std::ops::Range<usize>],
     mut sources: Option<&mut Vec<u32>>,
+    hand: &mut shares::Hand,
 ) -> R<GBrep> {
     let mut parts = FxMap::default();
     let mut usages = FxMap::default();
@@ -187,8 +158,7 @@ pub(super) fn place(
     let mut parents = Vec::new();
     let mut definitions = Vec::new();
     // Numeric order is the order used to gather shells in the reader.
-    for id in im.f.ids() {
-        let e = im.f.get(id).unwrap();
+    for (id, e) in im.f.numbered() {
         if e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
             relations.insert(id, ());
         }
@@ -436,13 +406,22 @@ pub(super) fn place(
                 let local = 0..part.len();
                 crate::budget::extend(PART_MS);
                 let units = [length, angle];
-                let text = written(im.f, id, units);
-                let mut hash = crate::fxhash::Fx::default();
-                text.iter().for_each(|&w| hash.write_u64(w));
-                let known = alike.entry(hash.finish()).or_default();
-                let same = known.iter().find(|(other, units)| written(im.f, *other, *units) == text).map(|k| k.0);
-                known.push((id, units));
-                drop(text);
+                let mut told = hand.part(id);
+                let same = match told {
+                    Some(shares::Part::As(other)) if prototypes.contains_key(&other) => Some(other),
+                    Some(shares::Part::Read(_)) => None,
+                    _ => {
+                        told = None;
+                        let (text, made_of) = written(im.f, id, units);
+                        let mut hash = crate::fxhash::Fx::default();
+                        hash.write(&text);
+                        let known = alike.entry(hash.finish()).or_default();
+                        let same = known.iter().find(|(other, units)| written(im.f, *other, *units).0 == text).map(|k| k.0);
+                        known.push((id, units));
+                        hand.asked(id, units, same, made_of);
+                        same
+                    }
+                };
                 let read = if let Some(same) = same {
                     let read = prototypes[&same].clone();
                     if read.is_none() {
@@ -451,7 +430,11 @@ pub(super) fn place(
                     read
                 } else {
                     let from = std::time::Instant::now();
-                    let read = read_groups(Imp::new(im.f, length, angle, im.tol), part, std::slice::from_ref(&local));
+                    let read = match told {
+                        Some(shares::Part::Read(read)) => read,
+                        _ if hand.asks() => Ok(GBrep::default()),
+                        _ => read_groups(Imp::new(im.f, length, angle, im.tol), part, std::slice::from_ref(&local)),
+                    };
                     if std::env::var_os("BZK_DEBUG_PARTS").is_some() {
                         let faces: usize = part.iter().map(Vec::len).sum();
                         eprintln!("part #{id}: {:.0} ms, {faces} faces, read {}", 1e3 * from.elapsed().as_secs_f64(), read.is_ok());
@@ -486,7 +469,7 @@ pub(super) fn place(
     if prototypes.len() != parts.len() || expanded.len() != children.len() {
         return Err("STEP: unplaced assembly component".into());
     }
-    if out.solids.is_empty() {
+    if out.solids.is_empty() && !hand.asks() {
         return Err(last);
     }
     Ok(out)

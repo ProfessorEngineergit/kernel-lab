@@ -10,6 +10,9 @@ Measured on one build, kernel and app commit written down.
 - [ ] `pnpm check` green. Whole browser suite in Chromium and WebKit: nothing fails that passes on `dev`.
 - [ ] Kernel: all tests, nothing lost against c53cea0, unseen models at least 99 % of OCCT's cases in every category, every remaining kind of wrong result explained on
       development models. If 99 % is not reached: the number, and what is missing.
+      29 December, 25b91c2, the 885 unseen cases whose models can be had (the archive is down): 855 as they should be, 21 refused, 9 wrong; c53cea0
+      there: 856, 20, 9. OCCT 7.6 solves 806 of the 885 (`bench/MACHINE.md`). Case by case its kept log covers 612: of the 426 it solves 421 come out, 98.8 %. Below 99 %: mesh 47 of 50, step 49 of 50, split 92 of 93. One push
+      that c53cea0 made is refused; no development push shows it, at 1024 other distances neither.
 - [ ] `vendor/bzk/bzk.wasm` and the installer contain no user name and no home folder.
 - [ ] No path in the app that reaches OCCT while bzk is chosen.
 - [ ] `finish/OTHERS.md` complete: what has to be checked on macOS and Linux before a release.

@@ -3,12 +3,22 @@
 use crate::store::R;
 use bzk::gbrep::*;
 use bzk::geom::*;
+use bzk::stepin::Part;
 
-struct Out(Vec<u8>);
+/// Bytes on their way out, or only how many there will be: a body of an assembly takes hundreds of
+/// megabytes, and a buffer that grows twice that.
+#[derive(Default)]
+struct Out(Vec<u8>, Option<usize>);
 
 impl Out {
-    fn n(&mut self, n: usize) { self.0.extend((n as u32).to_le_bytes()); }
-    fn f(&mut self, v: &[f64]) { v.iter().for_each(|x| self.0.extend(x.to_le_bytes())); }
+    fn b(&mut self, b: &[u8]) {
+        match &mut self.1 {
+            Some(n) => *n += b.len(),
+            None => self.0.extend_from_slice(b),
+        }
+    }
+    fn n(&mut self, n: usize) { self.b(&(n as u32).to_le_bytes()); }
+    fn f(&mut self, v: &[f64]) { v.iter().for_each(|x| self.b(&x.to_le_bytes())); }
     fn fs(&mut self, v: &[f64]) {
         self.n(v.len());
         self.f(v);
@@ -52,7 +62,14 @@ impl Out {
 }
 
 pub fn write(g: &GBrep) -> Vec<u8> {
-    let mut o = Out(Vec::new());
+    let mut size = Out(Vec::new(), Some(0));
+    write_to(&mut size, g);
+    let mut o = Out(Vec::with_capacity(size.1.unwrap()), None);
+    write_to(&mut o, g);
+    o.0
+}
+
+fn write_to(o: &mut Out, g: &GBrep) {
     o.n(g.verts.len());
     g.verts.iter().for_each(|v| { o.f(&v.p); o.f(&[v.tol]) });
     o.n(g.edges.len());
@@ -86,7 +103,6 @@ pub fn write(g: &GBrep) -> Vec<u8> {
             l.iter().for_each(|&x| o.n(x));
         }
     }
-    o.0
 }
 
 struct Src<'a>(&'a [u8]);
@@ -156,6 +172,38 @@ impl Src<'_> {
             _ => return Err("a broken packet".into()),
         }))
     }
+}
+
+/// Parts of an assembly by their numbers in its file, each as a body or with why it cannot be read.
+pub fn write_share(parts: &[(u32, Part)]) -> Vec<u8> {
+    let mut o = Out::default();
+    o.n(parts.len());
+    for (id, part) in parts {
+        let (kind, bytes) = match part {
+            Part::Read(Ok(g)) => (0, write(g)),
+            Part::Read(Err(e)) => (1, e.clone().into_bytes()),
+            Part::As(other) => (2, other.to_le_bytes().to_vec()),
+        };
+        o.n(*id as usize);
+        o.n(kind);
+        o.n(bytes.len());
+        o.b(&bytes);
+    }
+    o.0
+}
+
+pub fn read_share(bytes: &[u8]) -> R<Vec<(u32, Part)>> {
+    let s = &mut Src(bytes);
+    s.list(|s| {
+        let (id, kind, n) = (s.n()? as u32, s.n()?, s.many()?);
+        let (one, rest) = s.0.split_at(n);
+        s.0 = rest;
+        Ok((id, match kind {
+            0 => Part::Read(Ok(read(one)?)),
+            1 => Part::Read(Err(String::from_utf8_lossy(one).into_owned())),
+            _ => Part::As(u32::from_le_bytes(one.try_into().map_err(|_| "a broken packet")?)),
+        }))
+    })
 }
 
 /// A body with the hashes of its faces behind it.

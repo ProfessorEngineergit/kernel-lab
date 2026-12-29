@@ -70,6 +70,18 @@ fn what_hangs_together_goes_along() {
     }
 }
 
+/// The ball at a corner stands for the rounds that meet in it: pulled, it goes as far from the corner as they
+/// give it.
+#[test]
+fn the_ball_at_a_corner() {
+    let (m, k) = (2.0 - 2.0 / 3f64.sqrt(), 3f64.sqrt() - 1.0);
+    let all = |r: f64| format!("fillet 0 {r} 3 10 0 0 0 10 0 0 0 10");
+    for (name, d, r) in [("ball in", -k, 3.0), ("ball out", 0.5 * k, 1.5)] {
+        let want = run("ball", &["box 0 0 0 20 20 20", &all(r)]).unwrap();
+        is(name, &["box 0 0 0 20 20 20", &all(2.0), &pull(d, m, m, m)], want);
+    }
+}
+
 #[test]
 fn pulled_beyond_its_edge() {
     let m = 2.0 - 2f64.sqrt();

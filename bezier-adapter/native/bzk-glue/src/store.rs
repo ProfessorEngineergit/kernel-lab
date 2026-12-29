@@ -26,6 +26,10 @@ pub struct Store {
     /// The last import, kept for the next time it is asked for.
     pub kept: Option<Rc<Body>>,
     pub file: Vec<u8>,
+    /// The assembly that is read in packets, with its text.
+    pub split: Option<(Box<[u8]>, Vec<bzk::stepin::Packet>)>,
+    /// Parts of the next import that another instance has read.
+    pub read: Vec<(u32, bzk::stepin::Part)>,
     pub out: Vec<f64>,
     tags: u32,
     /// The places of described faces by hash. They stay for as long as a body with them is held: a

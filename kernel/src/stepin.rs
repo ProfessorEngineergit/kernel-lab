@@ -6,6 +6,8 @@
 //! its parameter, fitted cubic splines otherwise; edge tolerances cover the measured deviation.
 
 mod instances;
+mod shares;
+pub use shares::{import_shared, read_share, split, Packet, Part};
 mod rim;
 mod spline;
 mod units;
@@ -13,7 +15,7 @@ mod closed;
 mod extend;
 mod heal;
 mod known;
-pub(crate) use heal::{common_curve, settle};
+pub(crate) use heal::{common_curve, settle, CORNER};
 mod igesgeom;
 mod igesin;
 mod open;
@@ -36,7 +38,7 @@ use std::rc::Rc;
 type R<T> = Result<T, String>;
 
 struct Imp<'a> {
-    f: &'a File,
+    f: &'a File<'a>,
     len: f64,
     ang: f64,
     b: GBrep,
@@ -94,7 +96,7 @@ fn args<'a>(e: &'a Ent, n: &str) -> R<&'a [Val]> {
 }
 
 impl<'a> Imp<'a> {
-    fn new(f: &'a File, len: f64, ang: f64, tol: f64) -> Self {
+    fn new(f: &'a File<'a>, len: f64, ang: f64, tol: f64) -> Self {
         Self {
             f, len, ang, tol, healed: false, own: false, gaps: false, joined: false, wide: false, seam: None, b: GBrep::default(),
             verts: FxMap::default(), edges: FxMap::default(),
@@ -2101,7 +2103,7 @@ fn faces_of(im: &Imp<'_>, shell: &[Val], reverse: bool) -> R<Vec<(u32, bool)>> {
 fn read(src: &[u8], sources: Option<&mut Vec<u32>>) -> R<GBrep> {
     let _budget = crate::budget::guard();
     let file = step::parse(src)?;
-    read_file(&file, sources)
+    read_file(&file, sources, &mut shares::Hand::Here)
 }
 
 /// The closed shells of a file's surface models, for a file without solids.
@@ -2143,17 +2145,47 @@ fn closed_solids(mut g: GBrep) -> R<GBrep> {
     Ok(g)
 }
 
-fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
+fn tolerance() -> f64 {
+    std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7)
+}
+
+/// The shells of a solid, the outer one first; none where the entity is no solid.
+fn solid_shells(im: &Imp<'_>, e: &Ent) -> R<Option<Vec<Vec<(u32, bool)>>>> {
+    let shell = match e.name() {
+        "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
+        _ => return Ok(None),
+    };
+    let mut shells = vec![shell_faces(im, shell, false)?];
+    if e.name() == "BREP_WITH_VOIDS" {
+        let holes = e.args().get(2).and_then(Val::list)
+            .filter(|v| !v.is_empty()).ok_or("STEP: missing void shells")?;
+        for hole in holes {
+            let a = args(im.ent(hole)?, "ORIENTED_CLOSED_SHELL")?;
+            let given = a.get(3).and_then(Val::flag).ok_or("STEP: void shell without a sense")?;
+            shells.push(shell_faces(im, &a[2], !given)?);
+        }
+    }
+    Ok(Some(shells))
+}
+
+fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>, hand: &mut shares::Hand) -> R<GBrep> {
     let mut contexts = units::Contexts::default();
-    let tol = std::env::var("BZK_PCTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-7);
-    let mut im = Imp::new(file, 1., 1., tol);
+    let mut im = Imp::new(file, 1., 1., tolerance());
     let mut assembly = false;
     let mut groups = Vec::new();
     let mut shells_in: Vec<Vec<(u32, bool)>> = Vec::new();
     for (id, e) in file.numbered() {
         contexts.observe(file, e)?;
-        let shell = match e.name() {
-            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" => e.args().get(1).ok_or("STEP: missing shell")?,
+        let first = shells_in.len();
+        if let Some(shells) = solid_shells(&im, e)? {
+            shells_in.extend(shells);
+            groups.push(first..shells_in.len());
+            if let Some(ids) = &mut sources {
+                ids.push(id);
+            }
+            continue;
+        }
+        match e.name() {
             "MAPPED_ITEM" | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" | "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                 assembly = true;
                 continue;
@@ -2168,23 +2200,11 @@ fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
             _ if e.has("SOLID_MODEL") || e.has("FACETED_BREP") || e.has("BREP_WITH_VOIDS") => {
                 return Err("STEP: unsupported complex solid".into());
             }
-            _ => continue,
-        };
-        let first = shells_in.len();
-        shells_in.push(shell_faces(&im, shell, false)?);
-        if e.name() == "BREP_WITH_VOIDS" {
-            let holes = e.args().get(2).and_then(Val::list)
-                .filter(|v| !v.is_empty()).ok_or("STEP: missing void shells")?;
-            for hole in holes {
-                let a = args(im.ent(hole)?, "ORIENTED_CLOSED_SHELL")?;
-                let given = a.get(3).and_then(Val::flag).ok_or("STEP: void shell without a sense")?;
-                shells_in.push(shell_faces(&im, &a[2], !given)?);
-            }
+            _ => {}
         }
-        groups.push(first..shells_in.len());
-        if let Some(ids) = &mut sources {
-            ids.push(id);
-        }
+    }
+    if hand.asks() && !(assembly && !shells_in.is_empty()) {
+        return Ok(GBrep::default());
     }
     if shells_in.is_empty() {
         let shells = if assembly { Vec::new() } else { closed_shells(&im, file)? };
@@ -2203,7 +2223,7 @@ fn read_file(file: &File, mut sources: Option<&mut Vec<u32>>) -> R<GBrep> {
         if let Some(ids) = &mut sources {
             ids.clear();
         }
-        return instances::place(&im, &shells_in, &groups, sources);
+        return instances::place(&im, &shells_in, &groups, sources, hand);
     }
     (im.len, im.ang) = contexts.resolve(file, groups.len())?;
     read_groups(im, &shells_in, &groups)
