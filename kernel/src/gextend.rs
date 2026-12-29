@@ -138,6 +138,15 @@ pub(crate) fn was_long() {
     LONG.with(|x| x.set(true));
 }
 
+/// What f gives, and whether it asked for a long continuation: only then does it depend on `straight`.
+pub(crate) fn asking<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let was = LONG.with(|x| x.replace(false));
+    let r = f();
+    let asked = long();
+    LONG.with(|x| x.set(was || asked));
+    (r, asked)
+}
+
 /// f, and where it fails with long continuations that go on as the piece does at first, once more with
 /// such that go straight on: a polynomial may bend back within the length of its range.
 pub(crate) fn either_way<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {

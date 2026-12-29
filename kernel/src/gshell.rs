@@ -359,13 +359,7 @@ pub fn pick_faces(g: &GBrep, picks: &[P3]) -> R<Vec<usize>> {
 }
 
 fn bbox_diag(g: &GBrep) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &g.verts {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v.p[k]);
-            hi[k] = hi[k].max(v.p[k]);
-        }
-    }
+    let (lo, hi) = crate::gprim::bbox(g);
     dist(lo, hi).max(1e-9)
 }
 
@@ -470,6 +464,18 @@ fn segs_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
 
 /// No two sampled wire polygons of a face cross, and none crosses itself.
 pub(crate) fn wires_clear(polys: &[Vec<P2>]) -> bool {
+    // (Where an edge ends a rounding error past the next one's start, the chord between them would count as one
+    // that the next but one runs into.)
+    let one = |p: &P2, q: &P2| (0..2).all(|k| (p[k] - q[k]).abs() <= 1e-13 * (1.0 + p[k].abs()));
+    if polys.iter().any(|p| p.len() > 3 && (0..p.len()).any(|k| one(&p[k], &p[(k + 1) % p.len()]))) {
+        let thin: Vec<Vec<P2>> = polys.iter().map(|p| {
+            let q: Vec<P2> = (0..p.len()).filter(|&k| !one(&p[k], &p[(k + 1) % p.len()])).map(|k| p[k]).collect();
+            if q.len() < 3 { p.clone() } else { q }
+        }).collect();
+        if thin.iter().zip(polys).any(|(a, b)| a.len() < b.len()) {
+            return wires_clear(&thin);
+        }
+    }
     // (lowest u, highest u, wire, chord, ends), swept in u.
     let mut segs: Vec<(f64, f64, usize, usize, P2, P2)> = polys
         .iter()
@@ -780,7 +786,11 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
     if std::env::var_os("BZK_SHELL_HOLLOW").is_some() {
         return anew("shell: not by its walls".into());
     }
-    let again = |e: String| match crate::gshell_again::shell(g, open, t) {
+    let again = |e: String| match crate::gshell_again::shell(g, open, t, false) {
+        Some(Ok(s)) => Ok(s),
+        _ => Err(e),
+    };
+    let mitred = |e: String| match crate::gshell_again::shell(g, open, t, true) {
         Some(Ok(s)) => Ok(s),
         _ => Err(e),
     };
@@ -802,7 +812,22 @@ pub fn shell(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             e
         })
     };
-    moved(g, open, t, scale, None).or_else(wide).or_else(|e| turned().ok_or(e)).or_else(again).or_else(anew).or_else(|e| {
+    let mouth = |e: String| {
+        if e.contains("nothing is left") || e.contains("separate solids") {
+            return Err(e);
+        }
+        match crate::gshell_mouth::shell(g, open, t, scale) {
+            Some(Ok(s)) => Ok(s),
+            _ => Err(e),
+        }
+    };
+    // Rounds of free form at the opened face that the wall swallows have no wall of their own behind them.
+    if !crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") && !crate::budget::env_on!("BZK_NO_SHELL_ROUNDS_FREE") && swallowed(g, open, t).iter().any(|&f| free(&g.faces[f].surf)) {
+        if let Ok(s) = without_rounds(g, open, t) {
+            return Ok(s);
+        }
+    }
+    moved(g, open, t, scale, None).or_else(wide).or_else(|e| turned().ok_or(e)).or_else(again).or_else(anew).or_else(mitred).or_else(mouth).or_else(|e| {
         if crate::budget::env_on!("BZK_NO_SHELL_ROUNDS") || e.contains("nothing is left") || e.contains("separate solids") {
             return Err(e);
         }
@@ -897,16 +922,24 @@ fn one_by_one(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
 /// The shell of a solid whose opened face ends in rounds that the wall swallows: the hollow goes on
 /// straight, as it is without the rounds.
 fn without_rounds(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
+    let rounds = swallowed(g, open, t);
+    if rounds.is_empty() {
+        return Err("no such rounds".into());
+    }
+    let ef = edge_faces(g);
+    // All of them, or those at the opened faces alone where the others hang on something else.
+    let near: Vec<usize> = rounds.iter().copied().filter(|&f| g.faces[f].wires.iter().flatten().any(|u| ef[u.0].iter().any(|x| open.contains(&x.0)))).collect();
+    let r = without(g, open, t, &rounds);
+    if r.is_ok() || near.len() == rounds.len() { r } else { without(g, open, t, &near) }
+}
+
+/// The rounds at the opened faces, and those these go over into, that are no larger than the wall is thick.
+fn swallowed(g: &GBrep, open: &[usize], t: f64) -> Vec<usize> {
     let ef = edge_faces(g);
     let beside = |f: usize| g.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|x| x.0)).filter(move |&x| x != f);
     let swallowed = |f: usize| {
-        let fc = &g.faces[f];
-        let r = match &fc.surf {
-            Surface::Cyl(_, r) | Surface::Sphere(_, r) => *r,
-            Surface::Torus(_, _, r) => *r,
-            _ => return false,
-        };
-        r <= t && !fc.rev
+        let elementary = matches!(g.faces[f].surf, Surface::Cyl(..) | Surface::Sphere(..) | Surface::Torus(..));
+        (elementary || !crate::budget::env_on!("BZK_NO_SHELL_ROUNDS_FREE")) && crate::gunround::outward(g, f).is_some_and(|r| r <= t)
     };
     let mut rounds: Vec<usize> = Vec::new();
     let mut todo: Vec<usize> = open.iter().flat_map(|&f| beside(f)).collect();
@@ -916,19 +949,15 @@ fn without_rounds(g: &GBrep, open: &[usize], t: f64) -> R<GBrep> {
             todo.extend(beside(f));
         }
     }
-    if rounds.is_empty() {
-        return Err("no such rounds".into());
-    }
     rounds.sort_unstable();
-    // All of them, or those at the opened faces alone where the others hang on something else.
-    let near: Vec<usize> = rounds.iter().copied().filter(|&f| beside(f).any(|x| open.contains(&x))).collect();
-    let r = without(g, open, t, &rounds);
-    if r.is_ok() || near.len() == rounds.len() { r } else { without(g, open, t, &near) }
+    rounds
 }
 
 fn without(g: &GBrep, open: &[usize], t: f64, rounds: &[usize]) -> R<GBrep> {
     let places = open.iter().map(|&f| (g.faces[f].surf.clone(), g.faces[f].rev)).collect::<Vec<_>>();
-    let h = crate::gedit::remove(g, rounds)?;
+    let mut marked = g.clone();
+    marked.faces.iter_mut().enumerate().for_each(|(k, f)| f.tag = k as u32 + 1);
+    let h = crate::gedit::remove(&marked, rounds)?;
     // The opened faces keep their surfaces.
     let mut there = Vec::new();
     for (s, rev) in &places {
@@ -941,10 +970,22 @@ fn without(g: &GBrep, open: &[usize], t: f64, rounds: &[usize]) -> R<GBrep> {
         return Err("the opened faces are not found again".into());
     }
     let s = shell(&h, &there, t)?;
-    let r = crate::gbool::boolean(&s, g, crate::gbool::BoolOp::Common)?;
+    // What it was hollowed by touches the solid in the opened face alone, and is taken out of it as it is.
+    let hollowed = || -> R<GBrep> {
+        let [way] = there[..] else { return Err("several openings".into()) };
+        let room = crate::gshell_mouth::room(&s, &h, way, h.faces[way].tag, bbox_diag(g))?;
+        crate::gbool::boolean(&marked, &room, crate::gbool::BoolOp::Cut)
+    };
+    let mut r = hollowed().or_else(|e| {
+        if std::env::var_os("BZK_DEBUG_SHELL").is_some() {
+            eprintln!("without its rounds, by the hollow: {e}");
+        }
+        crate::gbool::boolean(&s, &marked, crate::gbool::BoolOp::Common)
+    })?;
     if r.solids.len() != 1 {
         return Err("shell: the result falls into separate solids".into());
     }
+    r.faces.iter_mut().for_each(|f| f.tag = (f.tag as usize).checked_sub(1).map_or(0, |k| g.faces[k].tag));
     Ok(r)
 }
 

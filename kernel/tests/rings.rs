@@ -40,3 +40,18 @@ fn rings_through_a_ball_and_through_each_other() {
         assert!(vol(&both) > 0.1 * vol(&ring) && exact(&all));
     }
 }
+
+/// The size of a body came from its corners, and a ring has a single one: measured as nothing, it was cut into ever
+/// smaller triangles until the memory was gone.
+#[test]
+fn two_rings_with_nothing_in_common_but_their_size() {
+    let ring = torus_brep(at(0.), 15., 4.);
+    for o in [[5., 1., -1.], [5., 0., 0.], [3., 2., 1.], [20., 5., 3.]] {
+        let other = torus_brep(Ax { o, ..at(0.) }, 15., 4.);
+        let [cut, both, all] = [BoolOp::Cut, BoolOp::Common, BoolOp::Fuse].map(|op| vol(&boolean(&ring, &other, op).unwrap()));
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-5 * want, "{got} for {want} at {o:?}");
+        close(cut + both, vol(&ring));
+        close(cut + vol(&other), all);
+        assert!(both > 0.05 * vol(&ring));
+    }
+}

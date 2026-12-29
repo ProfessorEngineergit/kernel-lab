@@ -389,6 +389,26 @@ fn crosses(g: &GBrep, defl: f64, ang: f64) -> R<bool> {
     let eps = 1e-9 * dist(a, b);
     let tree = Bvh::new(&boxes, |_| true);
     let mut cand: Vec<u32> = Vec::new();
+    // Walls that part slowly from a common edge cross as triangles though they do not. All of one on one side of
+    // the other's whole surface settles it, by points that are on the faces themselves.
+    let mut beside: std::collections::HashMap<(u32, u32), bool> = Default::default();
+    let mut one_sided = |x: u32, y: u32| {
+        *beside.entry((x, y)).or_insert_with(|| {
+            let (p, s) = (&g.faces[x as usize].surf, &g.faces[y as usize].surf);
+            let mut seen = [false; 2];
+            for t in (0..nt).filter(|&t| m.tri_face[t] == x) {
+                let q = m.tri_uv[t];
+                let c = p.at((q[0][0] + q[1][0] + q[2][0]) / 3.0, (q[0][1] + q[1][1] + q[2][1]) / 3.0);
+                for v in tri(t).into_iter().chain([c]) {
+                    let Some(d) = crate::gxsect::implicit(s, v) else { return false };
+                    if d.abs() > eps {
+                        seen[(d > 0.0) as usize] = true;
+                    }
+                }
+            }
+            seen[0] != seen[1]
+        })
+    };
     for t in 0..nt {
         cand.clear();
         tree.query(boxes[t].0, boxes[t].1, &mut cand);
@@ -399,6 +419,14 @@ fn crosses(g: &GBrep, defl: f64, ang: f64) -> R<bool> {
                 continue;
             }
             if cross_properly(&q, &r, eps) {
+                let (x, y) = (m.tri_face[t], m.tri_face[s as usize]);
+                if x != y && (one_sided(x, y) || one_sided(y, x)) {
+                    continue;
+                }
+                if crate::budget::debug_on() {
+                    let far = |x: u32, y: u32| (0..nt).filter(|&t| m.tri_face[t] == x).flat_map(tri).filter_map(|v| crate::gxsect::implicit(&g.faces[y as usize].surf, v)).fold((f64::INFINITY, f64::NEG_INFINITY), |b, d| (b.0.min(d), b.1.max(d)));
+                    eprintln!("faces {x} and {y} cross: {:e} apart, {:?} and {:?} from each other", eps, far(x, y), far(y, x));
+                }
                 return Ok(true);
             }
         }

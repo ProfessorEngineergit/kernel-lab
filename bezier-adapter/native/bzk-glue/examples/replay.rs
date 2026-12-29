@@ -34,7 +34,7 @@ fn main() {
         println!("{k} op {op} {ms:.1} ms -> {:?}", &out[1..out.len().min(9)]);
         if let (Some(dir), Some(&id)) = (a.get(2), out.get(1)) {
             if let (Ok(Item::Body(g)), true) = (get(id), matches!(op, 1 | 2 | 14 | 15 | 17 | 25..=29 | 33..=36 | 40..=42 | 45 | 48 | 50..=53)) {
-                std::fs::write(format!("{dir}/{k}.brep"), g.to_occt()).unwrap();
+                std::fs::write(format!("{dir}/{k}.brep"), g.whole().to_occt()).unwrap();
             }
         }
     }

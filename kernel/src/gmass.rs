@@ -435,6 +435,46 @@ fn gauss8(ts: &[f64], f: &dyn Fn(f64) -> Eight) -> Eight {
     sum
 }
 
+/// The same with four places a piece: exact up to the seventh power.
+fn gauss4(ts: &[f64], f: &dyn Fn(f64) -> Eight) -> Eight {
+    let mut sum = [0.0; 8];
+    for w in ts.windows(2) {
+        let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+        for i in 0..4 {
+            let x = f(m + h * GL4_X[i]);
+            for k in 0..8 {
+                sum[k] += GL4_W[i] * h * x[k];
+            }
+        }
+    }
+    sum
+}
+
+/// Places in a span at which its sums are kept, those of Chebyshev with the ends.
+const NODES: usize = 13;
+
+/// A trim with more knots than this is one fitted to a course.
+const FITTED: usize = 24;
+
+fn node(i: usize) -> f64 { -(PI * i as f64 / (NODES - 1) as f64).cos() }
+
+/// The polynomial through the values at the nodes, at y in [-1, 1].
+fn between(rows: &[Eight; NODES], y: f64) -> Eight {
+    let (mut top, mut below) = ([0.0; 8], 0.0);
+    for (i, row) in rows.iter().enumerate() {
+        let d = y - node(i);
+        if d.abs() < 1e-15 {
+            return *row;
+        }
+        let w = if i % 2 == 0 { 1.0 } else { -1.0 } * if i == 0 || i == NODES - 1 { 0.5 } else { 1.0 } / d;
+        below += w;
+        for c in 0..8 {
+            top[c] += w * row[c];
+        }
+    }
+    top.map(|x| x / below)
+}
+
 /// Properties of a face of any kind, about the origin of coordinates, by quadrature on the exact
 /// surface over the exact trims (Green's theorem, the inner integral by quadrature as well). None for a face
 /// without parameter curves.
@@ -521,14 +561,86 @@ pub fn face_props(g: &GBrep, fi: usize) -> Option<Props> {
     };
     let cuts = [cut(0), cut(1)];
     let k = if cuts[0].len() <= cuts[1].len() { 0 } else { 1 };
+    // Along the rulings everything summed is a polynomial of the fourth power at most.
+    let sum_in: fn(&[f64], &dyn Fn(f64) -> Eight) -> Eight = match s {
+        Surface::Plane(_) => gauss4,
+        Surface::Cyl(..) | Surface::Cone(..) if k == 1 => gauss4,
+        _ => gauss8,
+    };
+    // Many places along the trims, as fitted ones have: the whole spans below a place are not summed anew for
+    // each. Between two cuts they change smoothly with the outer parameter and are read off a table.
+    let places: usize = uses.iter().map(|u| 8 * (u.4.len().max(1) + if u.5.is_finite() { ((u.2 - u.1) / u.5) as usize } else { 0 })).sum();
+    let outer = &cuts[1 - k];
+    let table = (cuts[k].len() > 2 && places > 2 * NODES * (outer.len() - 1) && !crate::budget::env_on!("BZK_NO_MASS_TABLE"))
+        .then(|| (0..outer.len() - 1).map(|_| std::cell::OnceCell::<Vec<Vec<[Eight; NODES]>>>::new()).collect::<Vec<_>>());
+    let read = |q: P2, table: &[std::cell::OnceCell<Vec<Vec<[Eight; NODES]>>>]| -> Option<Eight> {
+        let x = q[1 - k];
+        let j = outer.partition_point(|&c| c <= x).clamp(1, outer.len() - 1) - 1;
+        let (a, b) = (outer[j], outer[j + 1]);
+        let y = (2.0 * x - a - b) / (b - a);
+        if !(y.abs() <= 1.0 + 1e-6) {
+            return None;
+        }
+        // The last cut before q; what is left from there on is summed as it is.
+        let m = cuts[k].partition_point(|&c| c < q[k]).max(1) - 1;
+        let rest = sum_in(&[cuts[k][m], q[k]], &|x| if k == 0 { at(x, q[1]) } else { at(q[0], x) });
+        let below = |o: f64| -> Vec<Eight> {
+            let mut sums = vec![[0.0; 8]];
+            for w in cuts[k].windows(2) {
+                let part = sum_in(w, &|x| if k == 0 { at(x, o) } else { at(o, x) });
+                let last = sums[sums.len() - 1];
+                sums.push(std::array::from_fn(|c| last[c] + part[c]));
+            }
+            sums
+        };
+        // One table between two cuts, or several where one does not follow the sums closely enough; none where
+        // several do not either.
+        let tables = table[j].get_or_init(|| {
+            [1usize, 2, 4].into_iter().find_map(|n| {
+                (0..n).map(|p| {
+                    let h = (b - a) / n as f64;
+                    let mid = a + (p as f64 + 0.5) * h;
+                    let mut rows = vec![[[0.0; 8]; NODES]; cuts[k].len()];
+                    for i in 0..NODES {
+                        for (row, x) in rows.iter_mut().zip(below(mid + 0.5 * h * node(i))) {
+                            row[i] = x;
+                        }
+                    }
+                    let close = [-0.93, 0.36].iter().all(|&y| {
+                        below(mid + 0.5 * h * y).iter().zip(&rows).all(|(x, row)| {
+                            let z = between(row, y);
+                            (0..8).all(|c| (x[c] - z[c]).abs() <= 1e-11 * row.iter().fold(0.0f64, |m, r| m.max(r[c].abs())))
+                        })
+                    });
+                    close.then_some(rows)
+                }).collect::<Option<Vec<_>>>()
+            }).unwrap_or_default()
+        });
+        if tables.is_empty() {
+            return None;
+        }
+        let mut sum = rest;
+        if m > 0 {
+            let (n, at) = (tables.len() as f64, 0.5 * (y + 1.0));
+            let p = ((at * n).floor().max(0.0) as usize).min(tables.len() - 1);
+            let whole = between(&tables[p][m], 2.0 * (at * n - p as f64) - 1.0);
+            for c in 0..8 {
+                sum[c] += whole[c];
+            }
+        }
+        Some(sum)
+    };
     // Up to q along the inner parameter, from the last cut before it.
     let inner = |q: P2| -> Eight {
+        if let Some(sum) = table.as_ref().and_then(|t| read(q, t)) {
+            return sum;
+        }
         let mut ts: Vec<f64> = cuts[k].iter().copied().filter(|&x| x < q[k]).collect();
         if ts.is_empty() {
             ts.push(lo[k]);
         }
         ts.push(q[k]);
-        gauss8(&ts, &|x| if k == 0 { at(x, q[1]) } else { at(q[0], x) })
+        sum_in(&ts, &|x| if k == 0 { at(x, q[1]) } else { at(q[0], x) })
     };
     let mut sum = [0.0; 8];
     for (pc, a, b, fw, knots, step) in &uses {
@@ -551,7 +663,9 @@ pub fn face_props(g: &GBrep, fi: usize) -> Option<Props> {
         }
         br.sort_by(|x, y| x.total_cmp(y));
         br.dedup_by(|x, y| (*x - *y).abs() < 1e-13 * (b - a));
-        let x = gauss8(&pieces(*a, *b, &br, *step), &|t| {
+        // The pieces of a fitted curve are short.
+        let along = if knots.len() > FITTED { gauss4 } else { gauss8 };
+        let x = along(&pieces(*a, *b, &br, *step), &|t| {
             let (q, d) = pc(t);
             inner(q).map(|y| y * d[1 - k])
         });

@@ -1816,9 +1816,17 @@ fn edge_poly(ed: &crate::gbrep::GEdge, defl: f64) -> Option<Vec<P3>> {
             let h = 2.0 * (1.0 - (defl / r).min(1.0)).acos();
             (((ed.t1 - ed.t0).abs() / h.max(1e-6)).ceil() as usize).clamp(8, 1 << 14)
         }
-        Curve::Nurbs(nb) => (16 * nb.pw.len()).clamp(256, 1 << 14),
+        Curve::Nurbs(nb) => (16 * nb.pw.len()).clamp(256, 1 << 14).next_multiple_of(16),
     };
-    Some((0..=n).map(|k| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64)).collect())
+    let mut l: Vec<P3> = (0..=n).map(|k| c.at(ed.t0 + (ed.t1 - ed.t0) * k as f64 / n as f64)).collect();
+    // A spline of many short pieces needs no more points than its bends ask for.
+    while matches!(c, Curve::Nurbs(_)) && l.len() > 65 && l.len() % 2 == 1 && !crate::budget::env_on!("BZK_NO_POLY_THIN") {
+        if !l.windows(3).step_by(2).all(|w| seg_seg(w[0], w[2], w[1], w[1]) < 0.1 * defl) {
+            break;
+        }
+        l = l.into_iter().step_by(2).collect();
+    }
+    Some(l)
 }
 
 /// The coplanar contact of a and b, if any: faces of both on one plane (within 1e3 tau). Each

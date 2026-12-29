@@ -15,6 +15,87 @@ pub fn joined(g: &GBrep, on: &[usize], made: &GBrep) -> Result<GBrep, String> {
 /// Two solids that touch in flat faces of the same outline as one, and for every face the solid (0 or 1) and
 /// the face it comes from: where a boolean cannot tell walls apart that go on in each other.
 pub(crate) fn sewn(a: &GBrep, b: &GBrep) -> Option<(GBrep, Vec<(usize, usize)>)> {
+    let on = shared(a, b, -1.0)?;
+    said("sewn", joined_from(a, &on, b))
+}
+
+/// A solid less one that lies in it from a flat face of the same outline on: that face goes, and the other faces
+/// of the second are walls of the first, seen from their other side. Or the second takes all there is down to its
+/// flat end, and that end is all it leaves.
+pub(crate) fn carved(a: &GBrep, b: &GBrep) -> Option<(GBrep, Vec<(usize, usize)>)> {
+    let on = shared(a, b, 1.0)?;
+    hollowed(a, b, &on).or_else(|| said("sliced", sliced(a, b, on[0])))
+}
+
+fn sliced(a: &GBrep, b: &GBrep, f: usize) -> Result<(GBrep, Vec<(usize, usize)>), String> {
+    let e = |s: &str| Err(s.to_string());
+    let Surface::Plane(p) = &a.faces[f].surf else { return e("not flat") };
+    let n = if a.faces[f].rev { mul(p.z, -1.0) } else { p.z };
+    let deep = |g: &GBrep| {
+        let m = crate::tess::tessellate_labeled(g, 1e-3 * size(g), 0.2, f64::INFINITY, None)?;
+        Ok::<_, String>((m.pos.iter().map(|q| dot(sub(p.o, *q), n)).collect::<Vec<f64>>(), m))
+    };
+    let (of_b, _) = deep(b)?;
+    let (d, up) = of_b.iter().fold((0.0f64, 0.0f64), |x, h| (x.0.max(*h), x.1.min(*h)));
+    let end = b.faces.iter().position(|w| matches!(&w.surf, Surface::Plane(q) if len(cross(q.z, n)) < 1e-9 && (dot(sub(p.o, q.o), n) - d).abs() < TOL));
+    let Some(end) = end.filter(|_| up > -TOL && d > 1e3 * TOL) else { return e("no flat end") };
+    let (kept, gone, from) = crate::gsplit::split_with_origins(a, madd(p.o, n, -d), n)?;
+    if kept.faces.is_empty() || gone.faces.is_empty() || kept.solids.len() != 1 {
+        return e("nothing left, or more than one piece");
+    }
+    // What goes is in the second, wherever it is not on its two ends.
+    let Some(rays) = crate::gxsect::RayClass::new(b, size(b)) else { return e("no telling what is inside") };
+    let (depth, m) = deep(&gone)?;
+    for (t, c) in m.idx.chunks(3).enumerate() {
+        let s = &gone.faces[m.tri_face[t] as usize].surf;
+        if matches!(s, Surface::Plane(q) if len(cross(q.z, n)) < 1e-9) {
+            continue;
+        }
+        let q = m.tri_uv[t];
+        let mid = s.at((q[0][0] + q[1][0] + q[2][0]) / 3.0, (q[0][1] + q[1][1] + q[2][1]) / 3.0);
+        let own = c.iter().filter(|&&v| depth[v as usize] > 1e-3 * d && depth[v as usize] < 0.999 * d).map(|&v| m.pos[v as usize]);
+        if own.chain([mid]).any(|x| rays.inside_near(x, 1e-9 * size(b)) != Some(true)) {
+            return e("some of what goes is not in the second");
+        }
+    }
+    let of = from[..kept.faces.len()].iter().map(|f| f.map_or((1, end), |f| (0, f))).collect();
+    Ok((kept, of))
+}
+
+fn size(g: &GBrep) -> f64 {
+    let (lo, hi) = crate::gprim::bbox(g);
+    dist(lo, hi)
+}
+
+fn hollowed(a: &GBrep, b: &GBrep, on: &[usize]) -> Option<(GBrep, Vec<(usize, usize)>)> {
+    let mut hollow = b.clone();
+    hollow.faces.iter_mut().for_each(|f| f.rev = !f.rev);
+    let r = said("carved", joined_from(a, on, &hollow))?;
+    // Nothing crosses, so what is taken away is inside or outside as a whole; along the rim, wall by wall.
+    let size = size(a);
+    let rays = crate::gxsect::RayClass::new(a, size)?;
+    let at = |f: usize| -> Option<P3> {
+        let m = b.faces[f].wires[0].iter().filter(|u| b.edges[u.0].curve.is_some()).map(|u| &b.edges[u.0]);
+        let q: Vec<P3> = m.map(|e| e.curve.as_ref().unwrap().at(0.5 * (e.t0 + e.t1))).collect();
+        let c = mul(q.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / q.len().max(1) as f64);
+        let x = b.faces[f].surf.invert(c, None);
+        Some(b.faces[f].surf.at(x[0], x[1]))
+    };
+    let gone = |f: usize| matches!(&b.faces[f].surf, Surface::Plane(p) if on.iter().any(|&k| matches!(&a.faces[k].surf, Surface::Plane(q) if len(cross(p.z, q.z)) < 1e-9 && dot(sub(p.o, q.o), q.z).abs() < TOL)));
+    let inside = (0..b.faces.len()).filter(|&f| !gone(f)).all(|f| at(f).and_then(|p| rays.inside_near(p, 1e-9 * size)) == Some(true));
+    inside.then_some(r)
+}
+
+fn said<T>(what: &str, r: Result<T, String>) -> Option<T> {
+    if let (Err(e), true) = (&r, crate::budget::debug_on()) {
+        eprintln!("{what}: {e}");
+    }
+    r.ok()
+}
+
+/// The flat faces of the one solid that may have the outline of one of the other, which looks the same way
+/// (1) or against it (-1).
+fn shared(a: &GBrep, b: &GBrep, way: f64) -> Option<Vec<usize>> {
     if a.solids.len() != 1 || b.solids.len() != 1 {
         return None;
     }
@@ -33,7 +114,7 @@ pub(crate) fn sewn(a: &GBrep, b: &GBrep) -> Option<(GBrep, Vec<(usize, usize)>)>
             let rim = |g: &GBrep, f: usize| -> Vec<P3> { g.faces[f].wires.iter().flatten().map(|u| g.verts[g.edges[u.0].v0].p).collect() };
             pb.iter().any(|(k, p, w, m)| {
                 // One corner in common is enough to look closer: `joined` compares the outlines.
-                n == m && dot(*w, *z) < -1.0 + 1e-12 && dot(sub(*p, *o), *z).abs() < TOL && {
+                n == m && way * dot(*w, *z) > 1.0 - 1e-12 && dot(sub(*p, *o), *z).abs() < TOL && {
                     let theirs = rim(b, *k);
                     rim(a, *f).iter().any(|x| theirs.iter().any(|y| dist(*x, *y) < TOL))
                 }
@@ -41,18 +122,7 @@ pub(crate) fn sewn(a: &GBrep, b: &GBrep) -> Option<(GBrep, Vec<(usize, usize)>)>
         })
         .map(|x| x.0)
         .collect();
-    if on.is_empty() {
-        return None;
-    }
-    match joined_from(a, &on, b) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            if crate::budget::debug_on() {
-                eprintln!("sewn: {e}");
-            }
-            None
-        }
-    }
+    (!on.is_empty()).then_some(on)
 }
 
 fn joined_from(g: &GBrep, on: &[usize], made: &GBrep) -> Result<(GBrep, Vec<(usize, usize)>), String> {

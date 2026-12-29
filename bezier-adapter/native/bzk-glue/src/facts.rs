@@ -1,6 +1,7 @@
 //! What a shape measures, from its exact geometry.
 
 use crate::store::*;
+use bzk::fxhash::FxSet;
 use bzk::gbrep::*;
 use bzk::geom::*;
 use bzk::gextent::{edge_length, Extent};
@@ -42,13 +43,15 @@ pub fn of_face(g: &GBrep, f: usize) -> R<Props> {
     Ok(s)
 }
 
-pub fn of_all(g: &GBrep) -> R<Props> {
-    if let Some(p) = bzk::gmass::props(g) {
-        return Ok(p);
+pub fn of_all(b: &Body) -> R<Props> {
+    let mut it = b.parts.iter().map(|g| -> R<Props> { match bzk::gmass::props(g) {
+        Some(p) => Ok(p),
+        None => (0..g.faces.len()).try_fold(Props::default(), |s, f| Ok(s.plus(&of_face(g, f)?))),
+    } });
+    if b.faces() == 0 {
+        return Err("an empty shape".into());
     }
-    let mut it = (0..g.faces.len()).map(|f| of_face(g, f));
-    let first = it.next().ok_or("an empty shape")??;
-    it.try_fold(first, |s, p| Ok(s.plus(&p?)))
+    it.try_fold(Props::default(), |s, p| Ok(s.plus(&p?)))
 }
 
 /// The outward normal of a flat face.
@@ -113,7 +116,7 @@ pub fn measure(item: Item, out: &mut Vec<f64>) -> R<()> {
     let (g, f) = match item {
         Item::Edge(g, e) => return edge(&g, e, out),
         Item::Face(g, f) => (g, f),
-        Item::Body(g) if g.faces.len() == 1 => (g, 0),
+        Item::Body(g) if g.faces() == 1 => (g.whole(), 0),
         _ => return Err("only a face or an edge can be measured".into()),
     };
     let p = of_face(&g, f)?;
@@ -146,7 +149,7 @@ fn edge(g: &GBrep, e: usize, out: &mut Vec<f64>) -> R<()> {
 pub fn extent(item: &Item) -> Extent {
     let mut b = Extent::empty();
     match item {
-        Item::Body(g) => return bzk::gextent::bounds(g),
+        Item::Body(g) => return g.bounds(),
         Item::Face(g, f) => b.face(g, *f),
         Item::Edge(g, e) => b.edge(g, *e),
         Item::Vertex(g, v) => b.put(g.verts[*v].p),
@@ -156,23 +159,18 @@ pub fn extent(item: &Item) -> Extent {
 
 /// The solids of a body that meet another: the hash of each one's first face, and how they meet.
 /// Only the number -1 when more than `limit` are near.
-pub fn nearby(g: &Rc<GBrep>, near: &Rc<GBrep>, limit: usize, tol: f64, out: &mut Vec<f64>) -> R<()> {
-    let b = bzk::gextent::bounds(near);
-    let own: std::collections::HashSet<u32> = near.faces.iter().map(|f| f.tag).collect();
-    let mut close = Vec::new();
-    for s in 0..g.solids.len() {
-        let one = solids(g, &[s]);
-        let itself = one.faces.len() == near.faces.len() && one.faces.iter().all(|f| own.contains(&f.tag));
-        if !itself && bzk::gextent::bounds(&one).gap(&b) <= tol {
-            close.push(one);
-        }
-    }
+pub fn nearby(g: &Body, near: &Body, limit: usize, tol: f64, out: &mut Vec<f64>) -> R<()> {
+    let b = near.bounds();
+    let own: FxSet<u32> = near.tags().collect();
+    let itself = |one: &Solid| one.faces.len() == near.faces() && one.faces.iter().all(|f| own.contains(&f.tag));
+    let close: Vec<_> = g.parts.iter().filter(|one| one.about().gap(&b) <= tol && one.bounds().gap(&b) <= tol && !itself(one)).collect();
     if close.len() > limit {
         out.push(-1.0);
         return Ok(());
     }
+    let near = near.whole();
     for one in close {
-        let how = bzk::gcontact::contact(&one, near, tol)?;
+        let how = bzk::gcontact::contact(one, &near, tol)?;
         if how != bzk::gcontact::Contact::Apart {
             out.extend([f64::from(one.faces[0].tag), how as u8 as f64]);
         }
@@ -181,12 +179,10 @@ pub fn nearby(g: &Rc<GBrep>, near: &Rc<GBrep>, limit: usize, tol: f64, out: &mut
 }
 
 /// How two bodies stand to each other: 0 apart, 1 touching, 2 overlapping.
-pub fn contact(a: &GBrep, b: &GBrep, tol: f64) -> R<f64> {
-    let each = |g: &GBrep| -> Vec<GBrep> { (0..g.solids.len()).map(|s| solids(g, &[s])).collect() };
-    let (xs, ys) = (each(a), each(b));
+pub fn contact(a: &Body, b: &Body, tol: f64) -> R<f64> {
     let mut most: f64 = 0.0;
-    for x in &xs {
-        for y in &ys {
+    for x in &a.parts {
+        for y in &b.parts {
             most = most.max(bzk::gcontact::contact(x, y, tol)? as u8 as f64);
             if most == 2.0 {
                 return Ok(most);
@@ -199,53 +195,112 @@ pub fn contact(a: &GBrep, b: &GBrep, tol: f64) -> R<f64> {
 /// Two corners or middles of edges closer than this are the same one.
 const SAME: f64 = 1e-6;
 
-/// The one edge two faces held by different bodies have in common, by where it runs. It comes
-/// on a copy of the first face alone, so that it is found again in any body with that face.
-pub fn common_edge(a: &(Rc<GBrep>, usize), b: &(Rc<GBrep>, usize)) -> Option<Item> {
+/// The edges two faces held by different bodies have in common, by where they run. They come
+/// on a copy of the first face alone, so that they are found again in any body with that face.
+pub fn common_edges(a: &(Rc<Solid>, usize), b: &(Rc<Solid>, usize)) -> (Rc<Solid>, Vec<usize>) {
     let (a, b) = (part(&a.0, &[a.1]), part(&b.0, &[b.1]));
     let near = |p: P3, q: P3| dist(p, q) < SAME;
     let same = |x: &GEdge, y: &GEdge| {
         let ([p, q], [r, s]) = ([x.v0, x.v1].map(|v| a.verts[v].p), [y.v0, y.v1].map(|v| b.verts[v].p));
         x.curve.is_some() && y.curve.is_some() && near(middle(x, &a), middle(y, &b)) && (near(p, r) && near(q, s) || near(p, s) && near(q, r))
     };
-    let shared: Vec<usize> = (0..a.edges.len()).filter(|&e| b.edges.iter().any(|y| same(&a.edges[e], y))).collect();
-    if let [e] = shared[..] { Some(Item::Edge(Rc::new(a), e)) } else { None }
+    let shared = (0..a.edges.len()).filter(|&e| b.edges.iter().any(|y| same(&a.edges[e], y))).collect();
+    (Rc::new(a.into()), shared)
+}
+
+/// The same where there is exactly one.
+pub fn common_edge(a: &(Rc<Solid>, usize), b: &(Rc<Solid>, usize)) -> Option<Item> {
+    let (a, shared) = common_edges(a, b);
+    if let [e] = shared[..] { Some(Item::Edge(a, e)) } else { None }
+}
+
+/// Across every direction a part is likely to be drawn in, so that hardly any two places lie alike on it.
+/// The app orders the drawn pieces the same way (`edge-pieces.ts`): saved documents count them so.
+const ORDER: P3 = [1.0, 0.541_196_1, 0.306_146_7];
+
+/// These edges in runs that hang together, in an order that depends only on where they lie.
+pub fn pieces(g: &GBrep, edges: &[usize]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for &e in edges {
+        let ends = |e: usize| [g.edges[e].v0, g.edges[e].v1];
+        let (touched, apart): (Vec<_>, Vec<_>) = out.into_iter().partition(|p| p.iter().any(|&x| ends(x).iter().any(|v| ends(e).contains(v))));
+        out = apart;
+        out.push(touched.into_iter().flatten().chain([e]).collect());
+    }
+    // The middle of a run, by its length.
+    let place = |p: &Vec<usize>| {
+        let (mut at, mut long) = (0.0, 0.0);
+        for ed in p.iter().map(|&e| &g.edges[e]) {
+            let Some(c) = &ed.curve else { continue };
+            let q: Vec<P3> = (0..=64).map(|k| c.at(ed.t0 + (ed.t1 - ed.t0) * f64::from(k) / 64.0)).collect();
+            for w in q.windows(2) {
+                let l = dist(w[0], w[1]);
+                at += l * 0.5 * (dot(w[0], ORDER) + dot(w[1], ORDER));
+                long += l;
+            }
+        }
+        at / long.max(f64::MIN_POSITIVE)
+    };
+    out.sort_by(|a, b| place(a).total_cmp(&place(b)));
+    out
 }
 
 /// The same for the one corner faces have in common.
-pub fn common_corner(faces: &[(Rc<GBrep>, usize)]) -> Option<Item> {
+pub fn common_corner(faces: &[(Rc<Solid>, usize)]) -> Option<Item> {
     let parts: Vec<GBrep> = faces.iter().map(|(g, f)| part(g, &[*f])).collect();
     let on = |p: P3, g: &GBrep| g.verts.iter().any(|v| dist(v.p, p) < SAME);
     let first = parts.first()?;
     let shared: Vec<usize> = (0..first.verts.len()).filter(|&v| parts.iter().all(|g| on(first.verts[v].p, g))).collect();
-    if let [v] = shared[..] { Some(Item::Vertex(Rc::new(first.clone()), v)) } else { None }
+    if let [v] = shared[..] { Some(Item::Vertex(Rc::new(first.clone().into()), v)) } else { None }
 }
 
 /// How far from flat two faces may meet in a smooth edge (radians).
 const SMOOTH: f64 = 1e-3;
 
-/// Refuses edges none of which has a corner to round or bevel: the seam where a round runs into
-/// a flat face looks like an edge, and no size would help.
-pub fn cornered(ids: &[f64]) -> R<()> {
-    let mut edges = 0;
+/// Does it with the edges as they were picked, or else with those of them that have a corner to round or bevel: the
+/// seam where a round runs into a flat face looks like an edge and is easily picked with the others. Refuses where
+/// none has one, as no size would help.
+pub fn cornered(ids: &[f64], mut work: impl FnMut(&[f64]) -> R<()>) -> R<()> {
+    let mut none = !ids.is_empty();
     for &id in ids {
-        let Item::Edge(g, e) = get(id)? else { return Ok(()) };
-        let on: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
-        let [a, b] = on[..] else { return Ok(()) };
-        let ed = &g.edges[e];
-        let Some(c) = &ed.curve else { return Ok(()) };
-        for t in [0.2, 0.5, 0.8] {
-            let p = c.at(ed.t0 + t * (ed.t1 - ed.t0));
-            let [n, m] = [a, b].map(|f| {
-                let face = &g.faces[f];
-                let uv = face.surf.invert(p, None);
-                mul(face.surf.normal(uv[0], uv[1]), if face.rev { -1.0 } else { 1.0 })
-            });
-            if !(len(cross(n, m)) < SMOOTH && dot(n, m) > 0.0) {
-                return Ok(());
-            }
-        }
-        edges += 1;
+        none = none && smooth(id)?;
     }
-    if edges > 0 { Err("smooth edge".into()) } else { Ok(()) }
+    if none {
+        return Err("smooth edge".into());
+    }
+    work(ids).or_else(|e| {
+        let sharp = with_corner(ids)?;
+        if sharp.len() < ids.len() { work(&sharp) } else { Err(e) }
+    })
+}
+
+/// Those that have a corner, and what is no edge between two faces.
+pub fn with_corner(ids: &[f64]) -> R<Vec<f64>> {
+    let mut left = Vec::new();
+    for &id in ids {
+        if !smooth(id)? {
+            left.push(id);
+        }
+    }
+    Ok(left)
+}
+
+fn smooth(id: f64) -> R<bool> {
+    let Item::Edge(g, e) = get(id)? else { return Ok(false) };
+    let on: Vec<usize> = (0..g.faces.len()).filter(|&f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e)).collect();
+    let [a, b] = on[..] else { return Ok(false) };
+    let ed = &g.edges[e];
+    let Some(c) = &ed.curve else { return Ok(false) };
+    for t in [0.2, 0.5, 0.8] {
+        let p = c.at(ed.t0 + t * (ed.t1 - ed.t0));
+        let [n, m] = [a, b].map(|f| {
+            let face = &g.faces[f];
+            let uv = face.surf.invert(p, None);
+            mul(face.surf.normal(uv[0], uv[1]), if face.rev { -1.0 } else { 1.0 })
+        });
+        if !(len(cross(n, m)) < SMOOTH && dot(n, m) > 0.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

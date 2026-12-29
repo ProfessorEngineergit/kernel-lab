@@ -41,8 +41,22 @@ pub(crate) fn pieces(c: &Curve, t0: f64, t1: f64, out: &mut Vec<Piece>) -> R<()>
     Ok(())
 }
 
+/// Whether a spline of many spans runs on smoothly from each to the next.
+fn runs_on(c: &Curve, t0: f64, t1: f64) -> bool {
+    let Curve::Nurbs(n) = c else { return false };
+    let ks: Vec<f64> = n.kn.distinct().0.into_iter().filter(|&k| k > t0 && k < t1).collect();
+    let h = 1e-9 * (t1 - t0);
+    !n.rational && n.kn.deg <= 7 && ks.len() >= 8 && ks.iter().all(|&k| {
+        let (a, b) = (c.d1(k - h).1, c.d1(k + h).1);
+        dist(c.at(k - h), c.at(k + h)) <= 4.0 * h * (len(a) + len(b)) && len(cross(a, b)) <= 1e-6 * len(a) * len(b) && dot(a, b) > 0.0
+    })
+}
+
 /// A flat face as an outline about its outward normal.
-pub(crate) fn outline(g: &GBrep, f: usize) -> R<Outline> {
+pub(crate) fn outline(g: &GBrep, f: usize) -> R<Outline> { outline_of(g, f, false) }
+
+/// The same; `whole`: a smooth spline of many spans stays one piece.
+fn outline_of(g: &GBrep, f: usize, whole: bool) -> R<Outline> {
     let face = g.faces.get(f).ok_or("no such face")?;
     let Surface::Plane(a) = &face.surf else { return Err("that face is not flat".into()) };
     let ax = Ax::new(a.o, if face.rev { mul(a.z, -1.0) } else { a.z }, Some(a.x));
@@ -53,7 +67,11 @@ pub(crate) fn outline(g: &GBrep, f: usize) -> R<Outline> {
             let ed = &g.edges[e];
             let c = ed.curve.as_ref().ok_or("an edge without a curve")?;
             let mut p = Vec::new();
-            pieces(c, ed.t0, ed.t1, &mut p)?;
+            if whole && runs_on(c, ed.t0, ed.t1) {
+                p.push(Piece { c: c.clone(), t0: ed.t0, t1: ed.t1 });
+            } else {
+                pieces(c, ed.t0, ed.t1, &mut p)?;
+            }
             l.extend(if fw { p } else { back(&p) });
         }
         loops.push(l);
@@ -68,6 +86,17 @@ pub(crate) fn outline(g: &GBrep, f: usize) -> R<Outline> {
 
 /// The flat face pushed along its outward normal by a signed distance.
 pub fn extrude_face(g: &GBrep, f: usize, d: f64) -> R<GBrep> {
+    if !crate::budget::env_on!("BZK_NO_WHOLE_SPLINE") && g.faces.get(f).is_some_and(|x| x.wires.iter().flatten().any(|u| {
+        let ed = &g.edges[u.0];
+        ed.curve.as_ref().is_some_and(|c| runs_on(c, ed.t0, ed.t1))
+    })) {
+        let s = outline_of(g, f, true)?;
+        match sweep::straight(&s, mul(s.ax.z, d)) {
+            Err(e) if crate::budget::debug_on() => eprintln!("pushed out with its splines whole: {e}"),
+            Err(_) => {}
+            ok => return ok,
+        }
+    }
     let s = outline(g, f)?;
     sweep::straight(&s, mul(s.ax.z, d))
 }

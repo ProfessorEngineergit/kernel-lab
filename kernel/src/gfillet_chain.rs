@@ -497,6 +497,7 @@ impl Seg {
     }
 }
 
+#[derive(Clone)]
 struct Ctx {
     g: GBrep,
     fillet: bool,
@@ -587,6 +588,23 @@ fn is_wide() -> bool {
 thread_local! {
     /// Runs go on over turns of up to 0.1 rad, as OCCT's do.
     static WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether bevels are not parted where their contact runs over a face's seam.
+fn unparted() -> bool {
+    UNPARTED.with(|x| x.get()) || crate::budget::env_on!("BZK_NO_CHAMFER_SEAM")
+}
+
+thread_local! {
+    static UNPARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs f with bevels in one piece over the seams of faces.
+pub(crate) fn in_one<T>(f: impl FnOnce() -> T) -> T {
+    let was = UNPARTED.with(|x| x.replace(true));
+    let r = f();
+    UNPARTED.with(|x| x.set(was));
+    r
 }
 
 /// Runs f with runs that go on over turns of up to 0.1 rad.
@@ -908,6 +926,17 @@ impl Ctx {
                 }
             }
         }
+        // Nor does a section in closed form go on in that of an arc.
+        for k in (0..n).filter(|k| (k + 1 < n || closed) && free::on() && !crate::budget::env_on!("BZK_NO_OBLIQUE_FREE")) {
+            let j = (k + 1) % n;
+            let arc = |s: &Seg| s.sweep.is_none() && !s.bent && !matches!(s.path, Path::Line { .. });
+            for (a, b) in [(k, j), (j, k)] {
+                if arc(&run[a]) && closed_form(&run[b]) {
+                    run[b].sweep = None;
+                    run[b].bent = true;
+                }
+            }
+        }
         for s in run.iter_mut().filter(|s| s.bent && s.law.is_none() && !s.styled() && !(crease::on() && s.mitre != [false; 2])) {
             if let Some(w) = still::sweep(&self.g, s, 10.0 * self.tol) {
                 s.sweep = Some(Box::new(w));
@@ -927,6 +956,19 @@ impl Ctx {
         if !closed {
             for (k, end) in [(0, 0), (n - 1, 1)] {
                 run[k].open[end] = !self.corners.iter().any(|c| c.v == run[k].v[end]);
+            }
+        }
+        // A straight edge's or an arc's chamfer is one section all along, unless its contact goes over to the next face before the
+        // corner: a round notch through the rounded border of a plate (off: BZK_NO_CHAMFER_ARC_OVER).
+        for k in 0..n {
+            let j = (k + 1) % n;
+            if self.fillet || (k + 1 == n && !closed) || run[k].bent == run[j].bent || crate::budget::env_on!("BZK_NO_CHAMFER_ARC_OVER") {
+                continue;
+            }
+            let (c, o, end) = if run[j].bent { (k, j, 1) } else { (j, k, 0) };
+            let s = &run[c];
+            if s.sweep.is_none() && !s.styled() && s.law.is_none() && !s.mitre[end] && self.goes_over(s, &run[o], end) {
+                run[c].bent = true;
             }
         }
         for s in run.iter_mut().filter(|s| s.bent) {
@@ -1068,6 +1110,16 @@ impl Ctx {
                 f.contains(&f0) && f.contains(&f1)
             })
             .ok_or("blend: no edge between the faces of a run".into())
+    }
+
+    /// Whether the contact at an end of s is beside the edge between its face and the next segment's.
+    fn goes_over(&self, s: &Seg, next: &Seg, end: usize) -> bool {
+        let live = live_edges(&self.g);
+        (0..2).filter(|&i| s.f[i] != next.f[i]).any(|i| {
+            let Ok(x) = Self::side_edge(&self.g, &live, s.v[end], s.f[i], next.f[i]) else { return false };
+            let p = s.end_point(end, i);
+            self.g.edges[x].curve.as_ref().is_some_and(|c| dist(c.at(c.project(p, None)), p) > 100.0 * self.tol)
+        })
     }
 
     /// Sets the legs of a chamfer along a run: the first leg stays on the side of the run where the
@@ -1761,18 +1813,21 @@ impl Ctx {
             let c = ed.curve.clone().unwrap();
             let mut pcs = Vec::new();
             for (f, pc, p2) in &ed.pcs {
-                if p2.is_some() {
+                if p2.is_some() && crate::budget::env_on!("BZK_NO_BLEND_SEAM_ON") {
                     return Err("blend: a seam to extend at an end".into());
                 }
                 let keep = if ed.v0 == u { ed.t1 } else { ed.t0 };
                 let sf = &self.g.faces[*f].surf;
                 let at = |pc: &PCurve| pc.at(keep);
-                let (np, dev) = pcurve(&c, n0, n1, sf, 1e-9 * self.scale, Some(at(pc)));
-                let d = [at(&np)[0] - at(pc)[0], at(&np)[1] - at(pc)[1]];
-                if d[0].abs().max(d[1].abs()) > 1e-6 * (1.0 + self.scale) || dev > 10.0 * tol {
-                    return Err("blend: an edge does not extend on its face".into());
-                }
-                pcs.push((*f, np, None));
+                let on = |pc: &PCurve| {
+                    let (np, dev) = pcurve(&c, n0, n1, sf, 1e-9 * self.scale, Some(at(pc)));
+                    let d = [at(&np)[0] - at(pc)[0], at(&np)[1] - at(pc)[1]];
+                    if d[0].abs().max(d[1].abs()) > 1e-6 * (1.0 + self.scale) || dev > 10.0 * tol {
+                        return Err("blend: an edge does not extend on its face".to_string());
+                    }
+                    Ok(np)
+                };
+                pcs.push((*f, on(pc)?, p2.as_ref().map(on).transpose()?));
             }
             self.g.edges[a].pcs = pcs.into();
         }
@@ -1968,10 +2023,11 @@ impl Ctx {
                 };
                 // The smooth edge between the two faces is cut back to the contact; so is a face's seam.
                 let x = if s.f[i] == q.f[i] {
-                    let seam = |&x: &usize| uses_of(&old, x).iter().filter(|u| u.0 == s.f[i]).count() == 2;
-                    match at_vertex(&old, &live, v).into_iter().find(seam) {
-                        Some(x) => x,
-                        None => continue,
+                    // At a piece's other end the contact is still beside it.
+                    let beside = |x: usize| (s.part || q.part) && old.edges[x].curve.as_ref().is_some_and(|c| dist(c.at(c.project(p[i], None)), p[i]) > far);
+                    match free::seam_at(&old, &live, v, s.f[i]) {
+                        Some(x) if !beside(x) => x,
+                        _ => continue,
                     }
                 } else {
                     Self::side_edge(&old, &live, v, s.f[i], q.f[i])?
@@ -1979,9 +2035,9 @@ impl Ctx {
                 let ed = &old.edges[x];
                 let c = ed.curve.as_ref().ok_or("blend: a side edge has no curve")?;
                 let t = c.project(p[i], Some(if ed.v0 == v { ed.t0 } else { ed.t1 }));
-                if dist(c.at(t), p[i]) > far {
+                if dist(c.at(t), p[i]) > far.max(ed.tol) {
                     if dbg_on() {
-                        eprintln!("joint at v{v} of edges {} and {}, side {i}: {:?} is {:e} off side edge {x} {} ({:?} at {t})", s.e, q.e, p[i], dist(c.at(t), p[i]), kind_c(c), c.at(t));
+                        eprintln!("joint at v{v} of edges {} and {}, side {i}: {:?} is {:e} off side edge {x} {} of tolerance {:e} ({:?} at {t})", s.e, q.e, p[i], dist(c.at(t), p[i]), kind_c(c), ed.tol, c.at(t));
                     }
                     return Err("blend: a joint does not lie on the edge between its faces".into());
                 }
@@ -2121,7 +2177,14 @@ impl Ctx {
                 let mut dev = 0.0;
                 if !matches!(sf, Surface::Plane(_)) {
                     let t = if s.fwd { old.edges[s.e].t0 } else { old.edges[s.e].t1 };
-                    let h = { let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self }; c.uv_on(s.e, s.f[i], t) };
+                    // A piece beside a seam lies on the other side of it than its edge's own faces.
+                    let h = match s.free.as_ref().filter(|_| s.part).and_then(|b| b.contact_uv(b.t[0], i)) {
+                        Some(uv) => uv,
+                        None => {
+                            let c = Ctx { g: old.clone(), touched: vec![], fresh: vec![], made: self.made.clone(), corners: vec![], legs: None, opened: vec![], ..*self };
+                            c.uv_on(s.e, s.f[i], t)
+                        }
+                    };
                     let (pc, d) = pcurve(&c, t0, t1, sf, 1e-9 * self.scale, Some(h));
                     dev = d;
                     pcs.push((s.f[i], pc, None));
@@ -2534,7 +2597,7 @@ impl Ctx {
     /// Of the edges the ends cut, only what is left.
     fn clear_corner(&self, run: &[Seg], g: &GBrep, live: &[bool], under: &[usize]) -> R<()> {
         let left = live_edges(&self.g);
-        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).chain(under.iter().copied()).chain(self.corners.iter().filter(|c| run.iter().any(|s| s.v.contains(&c.v))).flat_map(|c| c.at.map(|x| x.1))).collect();
+        let verts: Vec<usize> = run.iter().flat_map(|s| s.v.into_iter().chain(s.rim.iter().flat_map(|r| r.v))).chain(under.iter().copied()).chain(self.corners.iter().filter(|c| run.iter().any(|s| s.v.contains(&c.v))).flat_map(|c| c.at.iter().map(|x| x.1))).collect();
         let faces: Vec<usize> = run.iter().flat_map(|s| s.f).collect();
         let boxes: Vec<Vec<(P3, P3)>> = run
             .iter()
@@ -3440,6 +3503,7 @@ impl Ctx {
 }
 
 pub(crate) fn blend(g: &GBrep, edges: &[usize], shape: &Shape, scale: f64, tol: f64, continued: bool) -> R<GBrep> {
+    crate::budget::check("blend")?;
     let (size, fillet) = (shape.size, shape.fillet);
     let mut c = Ctx { g: g.clone(), fillet, size, scale, tol, made: Vec::new(), touched: Vec::new(), fresh: Vec::new(), corners: Vec::new(), legs: shape.legs.clone(), opened: Vec::new() };
     let mut runs: Vec<(Vec<Seg>, bool)> = Vec::new();
@@ -3498,11 +3562,31 @@ pub(crate) fn blend(g: &GBrep, edges: &[usize], shape: &Shape, scale: f64, tol: 
     if let Some(e) = key.and_then(failed::known) {
         return Err(e);
     }
-    let r = blend_runs(c, edges, &blended, &runs, joined);
+    // Beside a section that is found place by place, one in closed form may stand otherwise at their joint
+    // (off: BZK_NO_OBLIQUE_FREE).
+    let again = match &runs[..] {
+        [(r, _)] if free::on() && r.iter().any(closed_form) && r.iter().any(|s| s.bent && s.sweep.is_none()) && !crate::budget::env_on!("BZK_NO_OBLIQUE_FREE") => Some(c.clone()),
+        _ => None,
+    };
+    let mut r = blend_runs(c, edges, &blended, &runs, joined);
+    if let (Err(e), Some(c)) = (&r, again) {
+        if !e.contains("time budget") {
+            for s in runs[0].0.iter_mut().filter(|s| closed_form(s)) {
+                s.sweep = None;
+                s.bent = true;
+            }
+            r = blend_runs(c, edges, &blended, &runs, joined).or(r);
+        }
+    }
     if let (Err(e), Some(k)) = (&r, key) {
         failed::keep(k, e);
     }
     r
+}
+
+/// The section between a flat face and a cylinder, as one formula.
+fn closed_form(s: &Seg) -> bool {
+    s.sweep.is_some() && !s.still && s.over.is_none()
 }
 
 /// The runs one after another, and what comes at their corners.

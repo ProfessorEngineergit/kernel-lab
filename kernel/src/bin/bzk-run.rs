@@ -807,6 +807,12 @@ fn known_step(line: &str, shapes: &[Shape]) -> Result<Shape, Fail> {
             let g = as_g(&solid)?.ok_or_else(|| Fail::Unsupported("taper".into()))?;
             bzk::gplane::taper(&g, mul(n, d.signum()), angle).map(Shape::G).map_err(Fail::Unsupported)
         }
+        // What a face sweeps when pushed or pulled straight by a distance: a shape, a point on the face, the distance.
+        "faceTool" => {
+            let g = as_g(s(t.int()?)?)?.ok_or_else(|| Fail::Unsupported("face of this shape kind".into()))?;
+            let f = bzk::gshell::pick_faces(&g, &[t.p3()?]).map_err(Fail::Error)?;
+            bzk::gcreate::extrude_face(&g, f[0], t.num()?).map(Shape::G).map_err(Fail::Unsupported)
+        }
         "fuse" | "cut" | "intersect" => {
             let (a, b) = (t.int()?, t.int()?);
             let o = match op { "fuse" => Op::Fuse, "cut" => Op::Cut, _ => Op::Common };

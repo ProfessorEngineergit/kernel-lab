@@ -17,8 +17,9 @@ struct Taken {
     between: [usize; 2],
 }
 
-/// The rounds of one radius, by their faces, that such corners belong to; None where the solid has none.
-fn rounds(g: &GBrep, open: &[usize], ef: &[Vec<(usize, bool)>]) -> Option<(f64, Vec<usize>, Vec<Taken>)> {
+/// The rounds of one radius, by their faces, that such corners belong to; None where the solid has none. `mitred`: those
+/// that meet in a concave edge instead, with what meets them in an edge of its own.
+fn rounds(g: &GBrep, open: &[usize], ef: &[Vec<(usize, bool)>], mitred: bool) -> Option<(f64, Vec<usize>, Vec<Taken>)> {
     let spline = |f: usize| matches!(g.faces[f].surf, Surface::Nurbs(_)) && g.faces[f].wires.len() == 1;
     // With a corner in its boundary where parameters meet in a point.
     let corner = |f: usize| spline(f) && g.faces[f].wires[0].iter().any(|u| g.edges[u.0].curve.is_none());
@@ -35,8 +36,16 @@ fn rounds(g: &GBrep, open: &[usize], ef: &[Vec<(usize, bool)>]) -> Option<(f64, 
     let next = |f: usize| -> Vec<(usize, usize)> {
         g.faces[f].wires.iter().flatten().flat_map(|u| ef[u.0].iter().map(|x| (u.0, x.0))).filter(|x| x.1 != f && smooth(x.0, f, x.1)).collect()
     };
-    let first = (0..g.faces.len()).find(|&f| corner(f) && !open.contains(&f))?;
-    let mut sizes: Vec<f64> = next(first).iter().filter_map(|x| radius(x.1)).collect();
+    let alike = |a: usize, b: usize| matches!((radius(a), radius(b)), (Some(x), Some(y)) if (x - y).abs() < 1e-7 * x);
+    let first = if mitred {
+        (0..g.edges.len()).find_map(|e| match ef[e][..] {
+            [(a, _), (b, _)] if a != b && alike(a, b) => bent(g, e, &ef[e]).then_some(a),
+            _ => None,
+        })?
+    } else {
+        (0..g.faces.len()).find(|&f| corner(f) && !open.contains(&f))?
+    };
+    let mut sizes: Vec<f64> = if mitred { radius(first).into_iter().collect() } else { next(first).iter().filter_map(|x| radius(x.1)).collect() };
     sizes.sort_by(|a, b| b.total_cmp(a));
     let r = *sizes.first()?;
     let same = |f: usize| corner(f) || radius(f).is_some_and(|q| (q - r).abs() < 1e-7 * r);
@@ -55,6 +64,13 @@ fn rounds(g: &GBrep, open: &[usize], ef: &[Vec<(usize, bool)>]) -> Option<(f64, 
                 all.push(*q);
             }
         }
+        if mitred {
+            for x in g.faces[f].wires.iter().flatten().flat_map(|u| &ef[u.0]) {
+                if !all.contains(&x.0) && alike(f, x.0) {
+                    all.push(x.0);
+                }
+            }
+        }
         if corner(f) {
             continue;
         }
@@ -65,15 +81,23 @@ fn rounds(g: &GBrep, open: &[usize], ef: &[Vec<(usize, bool)>]) -> Option<(f64, 
     (!taken.is_empty() && all.iter().all(|f| !open.contains(f)) && taken.iter().all(|t| t.between.iter().all(|f| !all.contains(f)))).then_some((r, all, taken))
 }
 
-/// The shell of such a solid, or None where it is no such.
-pub(crate) fn shell(g: &GBrep, open: &[usize], t: f64) -> Option<R<GBrep>> {
+/// Whether the edge is a concave one that is no line.
+fn bent(g: &GBrep, e: usize, uses: &[(usize, bool)]) -> bool {
+    let ed = &g.edges[e];
+    ed.curve.as_ref().is_some_and(|c| !matches!(c, Curve::Line { .. }) && crate::gshell::kind_of(g, ed, c, uses) == crate::gshell::Kind::Concave)
+}
+
+/// The shell of such a solid, or None where it is no such. `mitred`: of one whose rounds meet in a concave edge
+/// that turns tighter than the wall is thick. What keeps the thickness from that edge has no smooth side, so
+/// the walls go on there until they meet, and the wall is thicker in the corner.
+pub(crate) fn shell(g: &GBrep, open: &[usize], t: f64, mitred: bool) -> Option<R<GBrep>> {
     if INSIDE.with(Cell::get) || crate::budget::env_on!("BZK_NO_SHELL_AGAIN") {
         return None;
     }
     let ef = crate::gshell::edge_faces(g);
-    let (r, all, taken) = rounds(g, open, &ef)?;
+    let (r, all, taken) = rounds(g, open, &ef, mitred)?;
     INSIDE.with(|x| x.set(true));
-    let x = build(g, open, t, &ef, r, &all, &taken);
+    let x = build(g, open, t, &ef, r, &all, &taken, mitred);
     INSIDE.with(|x| x.set(false));
     if let (Err(e), true) = (&x, crate::budget::env_on!("BZK_DEBUG_SHELL")) {
         eprintln!("rounds again: {e}");
@@ -81,7 +105,25 @@ pub(crate) fn shell(g: &GBrep, open: &[usize], t: f64) -> Option<R<GBrep>> {
     Some(x)
 }
 
-fn build(g: &GBrep, open: &[usize], t: f64, ef: &[Vec<(usize, bool)>], r: f64, all: &[usize], taken: &[Taken]) -> R<GBrep> {
+/// The shell s of h without the round walls behind the concave straight edges that end between two others.
+fn unpiped(s: &GBrep, h: &GBrep, hf: &[Vec<(usize, bool)>], t: f64, size: f64) -> R<GBrep> {
+    let mut pipes = Vec::new();
+    for (e, ed) in h.edges.iter().enumerate() {
+        let Some(c @ Curve::Line { d, .. }) = &ed.curve else { continue };
+        if hf[e].len() != 2 || crate::gshell::kind_of(h, ed, c, &hf[e]) != crate::gshell::Kind::Concave {
+            continue;
+        }
+        let p = c.at(0.5 * (ed.t0 + ed.t1));
+        pipes.extend((0..s.faces.len()).filter(|&f| matches!(&s.faces[f].surf, Surface::Cyl(a, r)
+            if s.faces[f].tag == 0 && (r - t).abs() < 1e-7 * size && len(cross(a.z, unit(*d))) < 1e-9 && len(cross(sub(p, a.o), a.z)) < 1e-7 * size)));
+    }
+    if pipes.is_empty() {
+        return Err("shell: no wall round a concave edge".into());
+    }
+    crate::gedit::remove(s, &pipes)
+}
+
+fn build(g: &GBrep, open: &[usize], t: f64, ef: &[Vec<(usize, bool)>], r: f64, all: &[usize], taken: &[Taken], mitred: bool) -> R<GBrep> {
     const LOST: &str = "shell: a round without its edge";
     let size = { let (lo, hi) = crate::gprim::bbox(g); dist(lo, hi) };
     let mut h = g.clone();
@@ -117,6 +159,9 @@ fn build(g: &GBrep, open: &[usize], t: f64, ef: &[Vec<(usize, bool)>], r: f64, a
     }
     let within = if hollow == Some(true) { r + t } else { r - t };
     let mut s = crate::gshell::shell(&h, &on, t)?;
+    if mitred {
+        s = unpiped(&s, &h, &hf, t, size)?;
+    }
     // First the side that gains, so that the wall is never thinner than it will be.
     let mut both = [(&inn, within), (&out, r)];
     if hollow == Some(true) {

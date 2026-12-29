@@ -262,6 +262,8 @@ impl Hollow<'_> {
         // cut off that much farther out.
         let mut far = 4.0 * self.near;
         let mut from = foot;
+        // (Where the opened face leans, the border next to p is not the one straight below the foot.)
+        let mut off = f64::INFINITY;
         for &(e, t) in &at {
             from = self.edge(e).1.at(t);
             let other = self.ef[e].iter().map(|u| u.0).find(|&x| x != f).unwrap_or(f);
@@ -273,7 +275,13 @@ impl Hollow<'_> {
                 found |= self.is_open(other);
                 // (Two kept walls that hardly turn there end where they meet.)
                 if self.is_open(other) || crate::budget::env_on!("BZK_NO_SHELL_BLUNT_OPEN") {
-                    let c = dot(self.n_out(f, from), self.n_out(other, from));
+                    let mut c = dot(self.n_out(f, from), self.n_out(other, from));
+                    if self.is_open(other) && !crate::budget::env_on!("BZK_NO_SHELL_BELOW_FOOT") {
+                        let (ed, curve) = self.edge(e);
+                        let (d, x) = nearest(ed, curve, foot);
+                        off = off.min(d);
+                        c = c.max(dot(self.n_out(f, foot), self.n_out(other, curve.at(x))));
+                    }
                     far += 1.5 * self.t * c.max(0.0) / (1.0 - c * c).max(1e-6).sqrt();
                 }
             } else {
@@ -284,7 +292,7 @@ impl Hollow<'_> {
                 }
             }
         }
-        found && dist(foot, from) <= far
+        found && dist(foot, from).min(off) <= far
     }
     /// The point of the concave edge e whose distance counts for p (its curve goes on beyond an
     /// opened face), and whether it lies on the edge itself or on such a part.

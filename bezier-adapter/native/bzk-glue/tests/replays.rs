@@ -69,3 +69,19 @@ fn the_light_at_a_pole() {
     }
     assert!(cone.1.iter().all(|n| n.iter().map(|x| x * x).sum::<f64>() > 1e-9));
 }
+
+/// The end of a cylinder tipped about a line through the seam: the ends and the middle of its rim
+/// stay where they were. It was taken for the same face, and a hole drilled next, with the draft
+/// taken back, went into the tipped one.
+#[test]
+fn an_end_tipped_about_its_seam_is_another_face() {
+    let mut v = vec![0., 0., 0., 0., -1., 0., 1., 0., 0., std::f64::consts::TAU, 1., 4.];
+    v.extend([0., 0., 0., 15., 0., 0., 15., 0., 15., 20., 0., 15., 20., 0., 20., 0., 0., 20., 0., 0.]);
+    v.extend([0., 0., 0., 0., 0., 1., 0.]);
+    let body = call(29, &v).unwrap()[0];
+    let faces = call(6, &[body]).unwrap();
+    let flat = (0..3).map(|k| faces[1 + 3 * k]).find(|&f| call(11, &[f]).is_ok()).unwrap();
+    let out = call(35, &[body, 1., flat, 2f64.to_radians(), 0., 1., 0.]).unwrap();
+    // The end and the wall whose rim it is.
+    assert_eq!(out[1], 2.0, "{out:?}");
+}

@@ -34,6 +34,24 @@ fn radius(g: &GBrep, f: usize) -> Option<f64> {
     }
 }
 
+/// The radius of a round that rounds an outer edge.
+pub(crate) fn outward(g: &GBrep, f: usize) -> Option<f64> {
+    let face = &g.faces[f];
+    match &face.surf {
+        Surface::Cyl(_, r) | Surface::Sphere(_, r) | Surface::Torus(_, _, r) => (!face.rev).then_some(*r),
+        Surface::Nurbs(_) => {
+            let r = radius(g, f)?;
+            face.wires.iter().flatten().filter(|u| across(g, f, u.0).is_some()).all(|u| {
+                let ed = &g.edges[u.0];
+                let Some(c @ Curve::Circle { ax, .. }) = &ed.curve else { return false };
+                let p = c.at(0.5 * (ed.t0 + ed.t1));
+                dot(crate::gshell::n_out(face, p, None), sub(p, ax.o)) > 0.0
+            }).then_some(r)
+        }
+        _ => None,
+    }
+}
+
 /// The solid without the one round face f.
 pub(crate) fn remove(g: &GBrep, f: usize) -> R<GBrep> {
     const NOT: &str = "face edit: no piece of a round";

@@ -15,12 +15,18 @@
 //! ordinary case of `gbool/overlay.rs`.
 
 mod block;
+mod floor;
 mod narrow;
 mod walls;
+mod widen;
+
+pub(crate) use floor::on_floor;
+pub(crate) use widen::widened;
 
 use crate::gbool::BoolOp;
 use crate::gbrep::{GBrep, GFace};
 use crate::gcreate::{Profile, Seg2};
+use crate::gfillet_chain::failed::once;
 use crate::geom::*;
 
 type R<T> = Result<T, String>;
@@ -144,6 +150,11 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
     if !on() {
         return None;
     }
+    once(0, g, edges, size, [fillet, inner, false], || by_body(g, edges, size, fillet, inner, blend)).map_err(|e| note(|| format!("from a block: {e}"))).ok()
+}
+
+fn by_body(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: bool, blend: &dyn Fn(&GBrep, &[usize]) -> R<GBrep>) -> R<GBrep> {
+    note(|| format!("try: {} faces, edges {edges:?}, way {:?}", g.faces.len(), ways()));
     // One body after the other is tried: a refusal must not take long.
     let _part = crate::budget::part(3000);
     let way = IN_WAY.with(|x| x.take());
@@ -204,7 +215,7 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
         }
         Ok(h)
     });
-    let r = r.or_else(|e| {
+    r.or_else(|e| {
         note(|| format!("cutting: {e}"));
         let run = crate::gfillet_chain::onward(g, edges);
         let bodies = run.iter().try_fold(Vec::<Body>::new(), |mut all, &e| {
@@ -214,8 +225,7 @@ pub(crate) fn over(g: &GBrep, edges: &[usize], size: f64, fillet: bool, inner: b
             Ok::<_, String>(all)
         })?;
         bodies.iter().try_fold(g.clone(), |h, b| b.apply(&h, g, inner))
-    });
-    r.map_err(|e| note(|| format!("from a block: {e}"))).ok()
+    })
 }
 
 /// The blend of the run through each of the edges, as a body cut off (or put on) that goes on beyond the
@@ -553,7 +563,8 @@ impl Stop {
                 (crate::gcreate::extrude(&p, 2.0 * l)?, if *full { BoolOp::Cut } else { BoolOp::Common })
             }
         };
-        crate::gbool::boolean(b, &tool, op)
+        let r = crate::gbool::boolean(b, &tool, op)?;
+        if r.faces.is_empty() { Err("nothing of the blend is left at its end".into()) } else { Ok(r) }
     }
 }
 
@@ -658,6 +669,10 @@ impl Body {
     }
 
     fn made(g: &GBrep, e: usize, size: f64, fillet: bool, fit: bool) -> R<Body> {
+        once(1, g, &[e], size, [fillet, fit, false], || Body::make(g, e, size, fillet, fit))
+    }
+
+    fn make(g: &GBrep, e: usize, size: f64, fillet: bool, fit: bool) -> R<Body> {
         let inner = crate::gfillet::inner_edge(g, e).ok_or("an edge of no kind")?;
         let ed = &g.edges[e];
         match ed.curve.as_ref().ok_or("a pole")? {

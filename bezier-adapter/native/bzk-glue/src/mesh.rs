@@ -1,9 +1,10 @@
 //! Display data from a general B-rep: triangles with a face index and normals each, and the edges
 //! as polylines.
 
+use crate::body::Body;
 use bzk::gbrep::*;
 use bzk::geom::*;
-use std::collections::HashMap;
+use bzk::gextent::Extent;
 use std::f64::consts::TAU;
 
 pub struct Display {
@@ -120,11 +121,11 @@ pub fn polyline(g: &GBrep, e: usize, lin: f64, ang: f64) -> Result<Vec<P3>, Stri
 
 // A complete assembly can be meshed in face order. Each display
 // vertex belongs to one face, so the last index reached marks a solid's end.
-fn solid_runs(d: &Display, groups: &[Vec<usize>]) -> Result<Vec<f64>, String> {
+fn solid_runs(d: &Display, b: &Body) -> Result<Vec<f64>, String> {
     let (mut end, mut tri, mut vertices) = (0, 0, 0);
-    let mut runs = Vec::with_capacity(groups.len() * 2);
-    for faces in groups {
-        end += faces.len();
+    let mut runs = Vec::with_capacity(b.parts.len() * 2);
+    for p in &b.parts {
+        end += p.faces.len();
         while tri < d.face.len() && (d.face[tri] as usize) < end {
             for &v in &d.idx[3 * tri..3 * tri + 3] {
                 vertices = vertices.max(v + 1);
@@ -139,49 +140,37 @@ fn solid_runs(d: &Display, groups: &[Vec<usize>]) -> Result<Vec<f64>, String> {
     Ok(runs)
 }
 
-struct EdgeUse {
-    edge: usize,
-    first: usize,
-    last: usize,
-    count: usize,
-}
-
-// Match subset's first-use order without copying the surfaces or curves.
-fn outline_edges(
-    g: &GBrep,
-    faces: &[usize],
-    seen: &mut HashMap<usize, usize>,
-    order: &mut Vec<EdgeUse>,
-) {
-    seen.clear();
-    order.clear();
-    for &fi in faces {
-        for &(e, _) in g.faces[fi].wires.iter().flatten() {
-            let at = *seen.entry(e).or_insert_with(|| {
-                order.push(EdgeUse { edge: e, first: fi, last: fi, count: 0 });
-                order.len() - 1
-            });
-            order[at].last = fi;
-            order[at].count += 1;
+/// The edges to draw, in the order the faces use them.
+fn drawn_edges(g: &GBrep) -> Vec<usize> {
+    // The first and the last face with each edge, and how many uses it has.
+    let mut uses = vec![(0, 0, 0); g.edges.len()];
+    let mut order = Vec::new();
+    for (fi, f) in g.faces.iter().enumerate() {
+        for &(e, _) in f.wires.iter().flatten() {
+            if uses[e].2 == 0 {
+                order.push(e);
+                uses[e].0 = fi;
+            }
+            uses[e].1 = fi;
+            uses[e].2 += 1;
         }
     }
+    order.retain(|&e| g.edges[e].curve.is_some() && !(uses[e].2 == 2 && uses[e].0 == uses[e].1));
+    order
 }
 
 // Bound temporary storage by the number of sampled edge segments. Curved
 // batches are limited to complete cylinders with no extra trimming loops.
-fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
+fn batchable(b: &Body, lin: f64, ang: f64) -> bool {
     const LIMIT: usize = 65_536;
-    if groups.len() < 2 || g.edges.len() > LIMIT
-        || !groups.iter().flatten().copied().eq(0..g.faces.len())
-    {
+    if b.parts.len() < 2 || b.parts.iter().map(|p| p.edges.len()).sum::<usize>() > LIMIT {
         return false;
     }
-    if g.edges.iter().all(|e| matches!(e.curve, Some(Curve::Line { .. }))) {
-        return g.faces.iter().all(|f| matches!(f.surf, Surface::Plane(_)));
+    if b.parts.iter().all(|g| g.edges.iter().all(|e| matches!(e.curve, Some(Curve::Line { .. })))) {
+        return b.parts.iter().all(|g| g.faces.iter().all(|f| matches!(f.surf, Surface::Plane(_))));
     }
-    if !(lin > 0. && ang > 0.) || !groups.iter().all(|faces| {
-        faces.len() == 3 && faces.iter().all(|&fi| {
-            let f = &g.faces[fi];
+    if !(lin > 0. && ang > 0.) || !b.parts.iter().all(|g| {
+        g.faces.len() == 3 && g.faces.iter().all(|f| {
             let [wire] = f.wires.as_slice() else { return false };
             match f.surf {
                 Surface::Plane(_) => wire.len() == 1,
@@ -193,7 +182,7 @@ fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
         return false;
     }
     let mut remaining = LIMIT;
-    for e in &g.edges {
+    for e in b.parts.iter().flat_map(|g| &g.edges) {
         let segments = match e.curve {
             Some(Curve::Line { .. }) => 1,
             Some(Curve::Circle { r, .. }) if r > 0. && e.v0 == e.v1
@@ -213,18 +202,14 @@ fn batchable(g: &GBrep, groups: &[Vec<usize>], lin: f64, ang: f64) -> bool {
 /// runs out before there is a picture. From twenty metres on, where it is 0.2 mm, the sag grows with
 /// the body; small holes in it stay round, as their angle decides there. Taken from the whole
 /// body, so that the faces, the outlines and a close-up of one part agree.
-fn coarse_enough(g: &GBrep) -> f64 {
-    let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    // Corners and the middle of each edge (a ring has one corner) are near enough, and this runs
-    // for every close-up of one part.
-    let middles = g.edges.iter().filter_map(|e| e.curve.as_ref().map(|c| c.at((e.t0 + e.t1) / 2.)));
-    for p in g.verts.iter().map(|v| v.p).chain(middles) {
-        for k in 0..3 {
-            b[0][k] = b[0][k].min(p[k]);
-            b[1][k] = b[1][k].max(p[k]);
-        }
-    }
-    let size = (0..3).map(|k| (b[1][k] - b[0][k]).max(0.)).fold(0., f64::hypot);
+fn coarse_enough(b: &Body) -> f64 {
+    let all = b.parts.iter().fold(Extent::empty(), |mut all, p| {
+        let one = p.corners();
+        all.put(one.lo);
+        all.put(one.hi);
+        all
+    });
+    let size = (0..3).map(|k| (all.hi[k] - all.lo[k]).max(0.)).fold(0., f64::hypot);
     if size > 2e4 { 1e-5 * size } else { 0. }
 }
 
@@ -236,22 +221,14 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
         return Err("invalid display deflection".into());
     }
     let lin = lin.max(coarse_enough(&g));
-    let groups = if g.solids.len() <= 1 {
-        vec![(0..g.faces.len()).collect()]
-    } else {
-        super::solid_faces(&g)
-    };
-    if groups.iter().map(Vec::len).sum::<usize>() != g.faces.len() {
-        return Err("unassigned faces in assembly".into());
-    }
     let mut pieces: Vec<usize> = if op < 37 {
-        (0..groups.len()).collect()
+        (0..g.parts.len()).collect()
     } else {
         let mut ids = Vec::new();
         for _ in 0..i.count()? {
             let raw = i.num()?;
             let n = raw as usize;
-            if n as f64 != raw || n >= groups.len() || ids.contains(&n) {
+            if n as f64 != raw || n >= g.parts.len() || ids.contains(&n) {
                 return Err("invalid solid selection".into());
             }
             ids.push(n);
@@ -267,53 +244,35 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
         face: vec![],
     };
     let mut lines = Vec::new();
-    let batch = op == 4 && batchable(&g, &groups, lin, ang);
-    let mut seen = HashMap::new();
-    let mut order = Vec::new();
-    if batch {
-        all = render(&g, lin, ang)?;
-        runs = solid_runs(&all, &groups)?;
+    let alone = g.parts.len() == 1;
+    if op == 4 && batchable(&g, lin, ang) {
+        all = render(&g.whole(), lin, ang)?;
+        runs = solid_runs(&all, &g)?;
         pieces.clear();
     }
     for index in pieces {
-        let faces = &groups[index];
-        let part;
-        let whole = groups.len() == 1;
-        if !triangles_only && !whole {
-            outline_edges(&g, faces, &mut seen, &mut order);
-            for &EdgeUse { edge: e, first, last, count } in &order {
-                if g.edges[e].curve.is_some() && !(count == 2 && first == last) {
-                    lines.push(polyline(&g, e, lin, ang)?);
-                }
-            }
-            runs.push(lines.len() as f64);
-            continue;
-        }
-        let body = if whole {
-            g.as_ref()
-        } else {
-            part = bzk::gbrep::part(&g, faces);
-            &part
-        };
+        let part = &g.parts[index];
         if triangles_only {
-            let d = if whole { render(body, lin, ang)? } else { render_part(body, lin, ang) };
-            if whole {
-                all = d;
+            if alone {
+                all = render(part, lin, ang)?;
                 continue;
             }
+            let d = render_part(part, lin, ang);
             let start = all.pos.len() as u32;
             all.idx.extend(d.idx.into_iter().map(|v| v + start));
             all.pos.extend(d.pos);
             all.nrm.extend(d.nrm);
-            all.face
-                .extend(d.face.into_iter().map(|f| faces[f as usize] as u32));
+            all.face.extend(d.face.into_iter().map(|f| f + g.at(index) as u32));
             runs.extend([all.face.len() as f64, all.pos.len() as f64]);
         } else {
-            let around = super::sides(body);
-            for e in 0..body.edges.len() {
-                if sharp(body, &around, e) {
-                    lines.push(polyline(body, e, lin, ang)?);
-                }
+            let edges = if alone {
+                let around = super::sides(part);
+                (0..part.edges.len()).filter(|&e| sharp(part, &around, e)).collect()
+            } else {
+                drawn_edges(part)
+            };
+            for e in edges {
+                lines.push(polyline(part, e, lin, ang)?);
             }
             runs.push(lines.len() as f64);
         }
@@ -334,7 +293,7 @@ pub(super) fn display(op: u32, i: &mut super::In, out: &mut Vec<f64>) -> Result<
             }
         }
     }
-    if groups.len() > 1 {
+    if !alone {
         out.extend(runs)
     }
     Ok(())

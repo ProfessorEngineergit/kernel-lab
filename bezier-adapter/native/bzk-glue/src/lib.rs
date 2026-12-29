@@ -1,6 +1,7 @@
 //! The calls Bezier makes, with numeric arguments or file bytes and a numeric result.
 //! Shapes stay here between calls and are named by id.
 
+mod body;
 mod combine;
 mod evolve;
 mod facts;
@@ -98,18 +99,18 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         3 => {
             let g = body(i.num()?)?;
             let by = i.place()?;
-            moved(out, &g, rigid(&g, Motion { pt: &|q| add(q, by), dir: &|d| d })?);
+            moved(out, &g, |g| rigid(g, Motion { pt: &|q| add(q, by), dir: &|d| d }))?;
         }
         4 | 5 | 37 | 38 => mesh::display(op, i, out)?,
         6 => {
             let g = body(i.num()?)?;
-            out.push(g.faces.len() as f64);
-            let ids = put_faces(&g);
-            for (f, id) in ids.into_iter().enumerate() {
-                out.extend([id, f64::from(g.faces[f].tag), facts::surface_kind(&g.faces[f].surf)]);
+            out.push(g.faces() as f64);
+            let ids = describe(&g);
+            for ((p, f), id) in g.each().zip(ids) {
+                out.extend([id, f64::from(p.faces[f].tag), facts::surface_kind(&p.faces[f].surf)]);
             }
         }
-        7 => out.extend(body(i.num()?)?.faces.iter().map(|f| f64::from(f.tag))),
+        7 => out.extend(body(i.num()?)?.tags().map(f64::from)),
         8 => {
             let b = facts::extent(&get(i.num()?)?);
             if !b.full() {
@@ -121,7 +122,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         9 => {
             let g = body(i.num()?)?;
             let p = facts::of_all(&g)?;
-            let solid = !g.solids.is_empty() && p.volume.abs() > 1e-12;
+            let solid = g.parts.iter().any(|p| !p.solids.is_empty()) && p.volume.abs() > 1e-12;
             out.extend([if solid { p.volume } else { 0.0 }, p.area]);
             push3(out, if solid { p.centre() } else { p.face_centre() });
         }
@@ -150,17 +151,18 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             let target = i.num()?;
             let (fillet, size) = (i.count()? == 1, i.num()?);
             let edges = i.list()?;
-            facts::cornered(&edges)?;
-            if fillet {
-                rounds::round(target, &edges, size, out)?;
-            } else {
-                general::edit(target, &edges, out, |g, e| bzk::gfillet::blend(g, e, size, false))?;
-            }
+            facts::cornered(&edges, |edges| {
+                if fillet {
+                    return rounds::round(target, edges, size, out);
+                }
+                general::edit(target, edges, out, |g, e| bzk::gfillet::blend(g, e, size, false))
+            })?;
         }
         64 => {
             // What would have fitted: 0 if nothing was found.
             let (what, target, size) = (i.count()?, body(i.num()?)?, i.num()?);
             let ids = i.list()?;
+            let ids = if what == 2 { ids } else { facts::with_corner(&ids)? };
             let works = |x: f64| {
                 general::edited(&target, &ids, |g, on| match what {
                     2 => bzk::gshell::shell(g, on, x.copysign(size)),
@@ -176,11 +178,12 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             let target = i.num()?;
             let (first, second) = (i.num()?, i.num()?);
             let edges = i.list()?;
-            facts::cornered(&edges)?;
-            general::edit(target, &edges, out, |g, e| {
-                let around = sides(g);
-                let on: Vec<(usize, usize)> = e.iter().map(|&e| (e, around[e][0])).collect();
-                bzk::gfillet::chamfer(g, &on, first, bzk::gfillet::Other::Leg(second))
+            facts::cornered(&edges, |edges| {
+                general::edit(target, edges, out, |g, e| {
+                    let around = sides(g);
+                    let on: Vec<(usize, usize)> = e.iter().map(|&e| (e, around[e][0])).collect();
+                    bzk::gfillet::chamfer(g, &on, first, bzk::gfillet::Other::Leg(second))
+                })
             })?;
         }
         // Blends with a section, a rho and either a size (0), or sizes at places, even (1) or smooth (2) between.
@@ -196,8 +199,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
                 }
             };
             let edges = i.list()?;
-            facts::cornered(&edges)?;
-            general::edit(target, &edges, out, |g, e| bzk::gfillet::blend_with(g, &[RunBlend { edges: e.to_vec(), size: size.clone(), section }]))?;
+            facts::cornered(&edges, |edges| general::edit(target, edges, out, |g, e| bzk::gfillet::blend_with(g, &[RunBlend { edges: e.to_vec(), size: size.clone(), section }])))?;
         }
         68 => {
             let target = i.num()?;
@@ -210,13 +212,17 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         15 => {
             let target = i.num()?;
             let t = i.num()?;
-            if body(target)?.solids.len() > 1 {
+            if body(target)?.parts.len() > 1 {
                 return Err("one solid at a time can be hollowed".into());
             }
             general::edit(target, &i.list()?, out, |g, f| bzk::gshell::shell(g, f, t))?;
         }
         16 => {
             let (a, b) = (face(i.num()?)?, face(i.num()?)?);
+            if side_by_side(&a.0, &b.0) {
+                out.push(0.0);
+                return Ok(());
+            }
             let fb = if Rc::ptr_eq(&a.0, &b.0) { Some(b.1) } else { by_hash(&a.0).get(&b.0.faces[b.1].tag).copied() };
             let around = sides(&a.0);
             let shared: Vec<usize> = (0..around.len()).filter(|&e| fb.is_some_and(|f| f != a.1 && around[e].contains(&a.1) && around[e].contains(&f))).collect();
@@ -226,36 +232,49 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
                 _ => 0.0,
             });
         }
-        19 => out.push(new_body((*body(i.num()?)?).clone())),
-        20 => beside(out, own(i.num()?)?, &*body(i.num()?)?),
+        19 => {
+            let g = body(i.num()?)?;
+            let copy = |p: &Rc<Solid>| { let mut g = GBrep::clone(p); name_all(&mut g); Rc::new(g.into()) };
+            out.push(put(Item::Body(Rc::new(Body::of(g.parts.iter().map(copy).collect())))));
+        }
+        20 => beside(out, &*body(i.num()?)?, &*body(i.num()?)?),
         21 => {
             let g = body(i.num()?)?;
-            let groups = solid_faces(&g);
-            out.push(groups.len() as f64);
-            for faces in groups {
-                out.push(faces.len() as f64);
-                out.extend(faces.into_iter().map(|f| f64::from(g.faces[f].tag)));
+            let solids: Vec<_> = g.parts.iter().filter(|p| !p.solids.is_empty()).collect();
+            out.push(solids.len() as f64);
+            for p in solids {
+                out.push(p.faces.len() as f64);
+                out.extend(p.solids.iter().flatten().flat_map(|&s| &p.shells[s]).map(|&f| f64::from(p.faces[f].tag)));
             }
         }
         22 => {
             let g = body(i.num()?)?;
-            let known = by_hash(&g);
-            let wanted: Vec<usize> = i.list()?.into_iter().map(|h| known.get(&(h as u32)).copied().ok_or("a face of another shape")).collect::<Result<_, _>>()?;
-            let has = |s: &usize| g.solids[*s].iter().any(|&sh| g.shells[sh].iter().any(|f| wanted.contains(f)));
-            let (chosen, rest): (Vec<usize>, Vec<usize>) = (0..g.solids.len()).partition(has);
+            let wanted: bzk::fxhash::FxSet<u32> = i.list()?.into_iter().map(|h| h as u32).collect();
+            let mut found = 0;
+            let (chosen, rest): (Vec<_>, Vec<_>) = g.parts.iter().cloned().partition(|p| {
+                let n = p.faces.iter().filter(|f| wanted.contains(&f.tag)).count();
+                found += n;
+                n > 0 && !p.solids.is_empty()
+            });
+            if found < wanted.len() {
+                return Err("a face of another shape".into());
+            }
             if chosen.is_empty() {
                 return Err("no solid selected".into());
             }
             if rest.is_empty() {
                 out.extend([put(Item::Body(g)), 0.0]);
             } else {
-                out.push(put(Item::Body(Rc::new(solids(&g, &chosen)))));
-                out.push(put_rest(g, rest));
+                out.extend([chosen, rest].map(|p| put(Item::Body(Rc::new(Body::of(p))))));
             }
         }
         23 => {
             let faces = i.list()?.into_iter().map(face).collect::<R<Vec<_>>>()?;
             let Some((g, _)) = faces.first().cloned() else { return Err("no faces".into()) };
+            if faces.iter().any(|x| side_by_side(&g, &x.0)) {
+                out.push(0.0);
+                return Ok(());
+            }
             let known = by_hash(&g);
             let on = |f: usize, v: usize| g.faces[f].wires.iter().flatten().any(|u| [g.edges[u.0].v0, g.edges[u.0].v1].contains(&v));
             let here: Option<Vec<usize>> = faces.iter().map(|(h, f)| if Rc::ptr_eq(h, &g) { Some(*f) } else { known.get(&h.faces[*f].tag).copied() }).collect();
@@ -274,7 +293,7 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
             }
             let (s, c) = angle.sin_cos();
             let turn = move |v: P3| add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c)));
-            moved(out, &g, rigid(&g, Motion { pt: &|q| add(o, turn(sub(q, o))), dir: &turn })?);
+            moved(out, &g, |g| rigid(g, Motion { pt: &|q| add(o, turn(sub(q, o))), dir: &turn }))?;
         }
         70 => moves::move_solids(i, out)?,
         25 => {
@@ -288,11 +307,13 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         }
         27 => {
             let g = body(i.num()?)?;
-            moved(out, &g, bzk::gmirror::mirror(&g, i.place()?, i.dir()?)?);
+            let (o, n) = (i.place()?, i.dir()?);
+            moved(out, &g, |g| bzk::gmirror::mirror(g, o, n))?;
         }
         28 => {
             let g = body(i.num()?)?;
-            moved(out, &g, bzk::gmirror::scale(&g, i.place()?, i.place()?)?);
+            let (o, by) = (i.place()?, i.place()?);
+            moved(out, &g, |g| bzk::gmirror::scale(g, o, by))?;
         }
         30 => facts::measure(get(i.num()?)?, out)?,
         31 => {
@@ -310,23 +331,23 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         35 => {
             let target = i.num()?;
             let (faces, angle, z) = (i.list()?, i.num()?, i.dir()?);
-            let low = body(target)?.verts.iter().map(|v| dot(v.p, z)).fold(f64::INFINITY, f64::min);
+            let low = body(target)?.parts.iter().flat_map(|p| &p.verts).map(|v| dot(v.p, z)).fold(f64::INFINITY, f64::min);
             general::edit(target, &faces, out, |g, f| bzk::gedit::edit(g, f, bzk::gedit::Edit::Draft(z, low, angle)))?;
         }
         36 => {
             let target = i.num()?;
             general::edit(target, &i.list()?, out, bzk::gedit::remove)?;
         }
-        39 => facts::nearby(&body(i.num()?)?, &body(i.num()?)?, i.count()?, i.num()?, out)?,
+        39 => facts::nearby(&*body(i.num()?)?, &*body(i.num()?)?, i.count()?, i.num()?, out)?,
         40 => moves::resize(i, out)?,
-        43 => lines::outlines(&*body(i.num()?)?, out)?,
-        44 => lines::cut(&*body(i.num()?)?, i.place()?, i.dir()?, out)?,
+        43 => lines::outlines(&*whole(i.num()?)?, out)?,
+        44 => lines::cut(&*whole(i.num()?)?, i.place()?, i.dir()?, out)?,
         45 => {
             let (g, f) = face(i.num()?)?;
             out.push(new_body(bzk::gcreate::along_rim(&g, f, i.num()?, i.num()?)?));
         }
-        46 => lines::project(&*body(i.num()?)?, i.dir()?, out)?,
-        47 => lines::level(&*body(i.num()?)?, i.num()?, out)?,
+        46 => lines::project(&*whole(i.num()?)?, i.dir()?, out)?,
+        47 => lines::level(&*whole(i.num()?)?, i.num()?, out)?,
         48 => {
             let (g, f) = face(i.num()?)?;
             let Surface::Cyl(ax, r) = &g.faces[f].surf else { return Err("wrap goes onto a round face: pick a cylindrical one".into()) };
@@ -336,14 +357,15 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         }
         49 => {
             let g = body(i.num()?)?;
-            let p = picks(&g, &i.list()?)?;
-            moves::picked(&g, &p, out);
+            for (s, p) in picks(&g, &i.list()?)? {
+                moves::picked(&g.parts[s], g.at(s), &p, out);
+            }
         }
         50 => moves::move_faces(i, out)?,
         54 => out.push(put(Item::Body(with(|s| s.kept.clone()).ok_or("no kept import")?))),
         55 => with(|s| s.kept = None),
         57 | 58 => {
-            let g = body(i.num()?)?;
+            let g = whole(i.num()?)?;
             let text = if op == 57 {
                 bzk::stepout::export(&g)
             } else {
@@ -358,12 +380,12 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         60 => {
             let g = body(i.num()?)?;
             let (from, to) = (i.count()?, i.count()?);
-            if from >= to || to > g.solids.len() {
+            if from >= to || to > g.parts.len() {
                 return Err("no such solids".into());
             }
-            file(packet::write(&solids(&g, &(from..to).collect::<Vec<_>>())), out);
+            file(packet::write(&Body::of(g.parts[from..to].to_vec()).joined()), out);
         }
-        62 => file(packet::write(&*body(i.num()?)?), out),
+        62 => file(packet::write(&*whole(i.num()?)?), out),
         71 => {
             let (head, bodies) = with(|s| (s.hand_over(), s.moving()));
             file(head.iter().flat_map(|x| x.to_le_bytes()).collect(), out);
@@ -371,10 +393,32 @@ fn run(op: u32, i: &mut In, out: &mut Vec<f64>) -> R<()> {
         }
         72 => {
             let k = i.count()?;
-            let g = with(|s| s.body_on_the_move(k))?;
+            let g = with(|s| s.on_the_move(k))?;
             let mut bytes = packet::write(&g);
             g.faces.iter().for_each(|f| bytes.extend(f.tag.to_le_bytes()));
             file(bytes, out);
+        }
+        73 => {
+            let (a, b) = (face(i.num()?)?, face(i.num()?)?);
+            if side_by_side(&a.0, &b.0) {
+                out.push(0.0);
+                return Ok(());
+            }
+            let fb = if Rc::ptr_eq(&a.0, &b.0) { Some(b.1) } else { by_hash(&a.0).get(&b.0.faces[b.1].tag).copied() };
+            let (on, shared) = match fb {
+                None => facts::common_edges(&a, &b),
+                Some(fb) => {
+                    let around = sides(&a.0);
+                    let shared = (0..around.len()).filter(|&e| fb != a.1 && a.0.edges[e].curve.is_some() && around[e].contains(&a.1) && around[e].contains(&fb));
+                    (a.0.clone(), shared.collect())
+                }
+            };
+            let pieces = facts::pieces(&on, &shared);
+            out.push(pieces.len() as f64);
+            for p in pieces {
+                out.push(p.len() as f64);
+                out.extend(p.into_iter().map(|e| put(Item::Edge(on.clone(), e))));
+            }
         }
         _ => return Err("unknown call".into()),
     }
@@ -387,14 +431,19 @@ fn file(bytes: Vec<u8>, out: &mut Vec<f64>) {
     with(|s| s.file = bytes);
 }
 
-fn solid_faces(g: &GBrep) -> Vec<Vec<usize>> {
-    g.solids.iter().map(|shells| shells.iter().flat_map(|&s| g.shells[s].iter().copied()).collect()).collect()
-}
-
 /// The faces (0), edges (1), corners (2) or solids (3) of a shape.
 fn sub_shapes(item: Item, kind: usize, out: &mut Vec<f64>) {
     let (g, of) = match item {
-        Item::Body(g) => (g, None),
+        Item::Body(b) => {
+            for p in &b.parts {
+                if kind == 3 {
+                    out.push(put(Item::Body(Rc::new(Body::of(vec![p.clone()])))));
+                } else {
+                    on_solid(p.clone(), None, kind, out);
+                }
+            }
+            return;
+        }
         Item::Face(g, f) => (g, Some(f)),
         Item::Edge(g, e) => {
             if kind == 2 {
@@ -406,6 +455,10 @@ fn sub_shapes(item: Item, kind: usize, out: &mut Vec<f64>) {
         }
         Item::Vertex(..) => return,
     };
+    on_solid(g, of, kind, out);
+}
+
+fn on_solid(g: Rc<Solid>, of: Option<usize>, kind: usize, out: &mut Vec<f64>) {
     let on = |e: usize| of.is_none_or(|f| g.faces[f].wires.iter().flatten().any(|u| u.0 == e));
     match kind {
         0 => (0..g.faces.len()).filter(|&f| of.is_none_or(|x| x == f)).for_each(|f| out.push(put(Item::Face(g.clone(), f)))),
@@ -417,9 +470,7 @@ fn sub_shapes(item: Item, kind: usize, out: &mut Vec<f64>) {
             let of_it = |v: usize| of.is_none() || (0..g.edges.len()).any(|e| on(e) && [g.edges[e].v0, g.edges[e].v1].contains(&v));
             (0..g.verts.len()).filter(|&v| of_it(v)).for_each(|v| out.push(put(Item::Vertex(g.clone(), v))));
         }
-        _ if of.is_some() => {}
-        _ if g.solids.len() == 1 => out.push(put(Item::Body(g))),
-        _ => (0..g.solids.len()).for_each(|s| out.push(put(Item::Body(Rc::new(solids(&g, &[s])))))),
+        _ => {}
     }
 }
 
@@ -481,17 +532,15 @@ pub unsafe extern "C" fn bz_read(op: u32, ptr: *mut u8, n: usize) -> *const f64 
             if op != 56 {
                 name_all(&mut g);
             }
-            let g = Rc::new(g);
+            let faces: Vec<usize> = g.solids.iter().map(|shells| shells.iter().map(|&s| g.shells[s].len()).sum()).collect();
             if op != 56 {
+                let g = Rc::new(Body::new(g));
                 if op == 53 {
                     with(|s| s.kept = Some(g.clone()));
                 }
-                out.push(put(Item::Body(g.clone())));
+                out.push(put(Item::Body(g)));
             }
-            for (id, shells) in sources.iter().zip(&g.solids) {
-                let faces: usize = shells.iter().map(|&s| g.shells[s].len()).sum();
-                out.extend([*id as f64, faces as f64]);
-            }
+            sources.iter().zip(faces).for_each(|(id, n)| out.extend([*id as f64, n as f64]));
         });
         return finish(result, out);
     }

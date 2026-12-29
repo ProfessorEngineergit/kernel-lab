@@ -55,8 +55,11 @@ impl Drop for Part {
 }
 
 pub fn part(ms: u64) -> Part {
+    until(Instant::now() + Duration::from_millis(ms))
+}
+
+pub fn until(new: Instant) -> Part {
     let old = DEADLINE.with(|d| d.get());
-    let new = Instant::now() + Duration::from_millis(ms);
     DEADLINE.with(|d| d.set(Some(old.map_or(new, |t| t.min(new)))));
     Part(old)
 }

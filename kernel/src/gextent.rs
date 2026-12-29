@@ -6,6 +6,7 @@ use crate::geom::*;
 use crate::gxsect::FaceDomain;
 use std::f64::consts::{PI, TAU};
 
+#[derive(Clone, Copy, Debug)]
 pub struct Extent {
     pub lo: P3,
     pub hi: P3,

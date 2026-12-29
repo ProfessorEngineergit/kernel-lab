@@ -1962,6 +1962,9 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
     const ROUNDS: usize = 12;
     const MORE_ROUNDS: usize = 40;
     let mut prev_adds = usize::MAX;
+    // Where the curve lies off the surface that distance is the edge's tolerance: a fit finer than this
+    // part of it says nothing more, and the foot of such a curve is not smooth enough to reach it.
+    const OFF: f64 = 1e-3;
     // At its knots a curve may change speed without changing direction. The parameter curve is C1:
     // it takes such a corner in a piece short enough not to matter, one for every knot.
     let mut corners = false;
@@ -1992,10 +1995,11 @@ fn pcurve_fit(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64, start: Option<
                 pdev = pdev.max(dist(sq, ct));
                 // A failed piece is replaced and both children checked anew.
                 // At either limit the current maxima still decide acceptance.
-                if e > tol && can_recheck {
+                if e > tol.max(OFF * pdev) && can_recheck {
                     break;
                 }
             }
+            let tol = tol.max(OFF * pdev);
             dev = dev.max(pdev);
             // A piece that fits stays as it is (its Hermite data do not change).
             if worst <= tol {

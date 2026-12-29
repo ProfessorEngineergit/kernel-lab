@@ -27,6 +27,11 @@ pub(super) fn body(g: &GBrep, e: usize, run: &[usize], size: f64, fillet: bool, 
         }
     }
     let (f, w, edges, walls) = best.ok_or("no upright walls round a flat face")?;
+    let beside = around(g, f, walls, &edges, size, inner)?;
+    once(2, g, &edges, size, [fillet, inner, false], || of_block(g, (f, w), edges.clone(), beside, size, fillet, inner))
+}
+
+fn of_block(g: &GBrep, (f, w): (usize, usize), edges: Vec<usize>, beside: walls::Walls, size: f64, fillet: bool, inner: bool) -> R<Body> {
     let depth = 1.5 * size;
     let block = crate::gcreate::over_loop(g, f, w, if inner { depth } else { -depth }, 4.0 * size)?;
     let Surface::Plane(pl) = &g.faces[f].surf else { unreachable!() };
@@ -63,7 +68,11 @@ pub(super) fn body(g: &GBrep, e: usize, run: &[usize], size: f64, fillet: bool, 
     }
     let some = |i: usize, k: usize| lines[i].get(k).or(lines[i].last()).or(lines[1 - i].last()).cloned();
     let pairs = (0..lines[0].len().max(lines[1].len())).filter_map(|k| Some([some(0, k)?, some(1, k)?])).collect();
-    // What else comes near.
+    Ok(Body::Block(tool, edges, Touch(Vec::new(), pairs, wide), beside))
+}
+
+/// What else comes near.
+fn around(g: &GBrep, f: usize, walls: Vec<usize>, edges: &[usize], size: f64, inner: bool) -> R<walls::Walls> {
     let far = 1.001 * size * 2f64.sqrt();
     let near = |p: P3| edges.iter().any(|&x| {
         let ed = &g.edges[x];
@@ -77,8 +86,7 @@ pub(super) fn body(g: &GBrep, e: usize, run: &[usize], size: f64, fillet: bool, 
     faces.push(f);
     faces.sort_unstable();
     faces.dedup();
-    let beside = clear(g, &faces, &edges, inner, &near)?;
-    Ok(Body::Block(tool, edges, Touch(Vec::new(), pairs, wide), beside))
+    clear(g, &faces, edges, inner, &near)
 }
 
 /// The face at the edge besides the flat f, if it stands upright on it all along.

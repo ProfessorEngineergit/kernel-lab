@@ -97,7 +97,7 @@ fn middle(p: &[[f64; 4]], k: usize) -> [f64; 4] {
 
 /// Fits several homogeneous curves on common knots, to `tol` at the middles of the spans.
 fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64; 4]>>, usize)> {
-    let mut m = 4;
+    let (mut m, mut was) = (4, [f64::INFINITY; 2]);
     while m <= 256 {
         let p: Vec<Vec<[f64; 4]>> = f.iter().map(|g| hermite(g, t, m)).collect();
         let worst = p.iter().zip(f).flat_map(|(p, g)| (0..m).map(move |k| {
@@ -116,6 +116,11 @@ fn fit(f: &[&dyn Fn(f64) -> [f64; 4]], t: [f64; 2], tol: f64) -> R<(Vec<Vec<[f64
         if m >= 32 && worst * f64::powi(1.0 / 64.0, (256 / m).ilog2() as i32) > tol {
             break;
         }
+        // Nor what has a corner: twice in a row, halved spans left it half as large at best.
+        if worst > 0.4 * was[0] && was[0] > 0.4 * was[1] && worst * f64::powi(0.25, (256 / m).ilog2() as i32) > tol && !crate::budget::env_on!("BZK_NO_FIT_SOONER") {
+            break;
+        }
+        was = [worst, was[0]];
         crate::budget::check("blend")?;
         m *= 2;
     }

@@ -1,5 +1,5 @@
 //! Solids from sketches and edits of whole solids, by the kernel's general constructions.
-use crate::evolve::{settle, Traced};
+use crate::evolve::{settle, Piece, Traced};
 use crate::store::*;
 use crate::In;
 use bzk::gbrep::*;
@@ -89,10 +89,10 @@ pub(super) fn numbered(g: &GBrep) -> GBrep {
     g
 }
 
-/// Keeps the result of an edit of the numbered solid `was`.
-pub(super) fn finish(out: &mut Vec<f64>, was: &GBrep, r: GBrep) {
-    let from = r.faces.iter().map(|f| (f.tag as usize).checked_sub(1).map(|f| (0, f)).into_iter().collect()).collect();
-    settle(out, &[(was, true)], Traced { g: r, from });
+/// The result of an edit of a numbered solid whose first face has the number `at` in its body.
+pub(super) fn traced(r: GBrep, at: usize) -> Piece {
+    let from = r.faces.iter().map(|f| (f.tag as usize).checked_sub(1).map(|f| (0, at + f)).into_iter().collect()).collect();
+    Piece::Made(Traced { g: r, from })
 }
 
 /// Runs an edit on each solid it has picks on, leaving the others as they are, and writes the
@@ -100,56 +100,50 @@ pub(super) fn finish(out: &mut Vec<f64>, was: &GBrep, r: GBrep) {
 pub(super) fn edit(target: f64, ids: &[f64], out: &mut Vec<f64>, run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<(), String> {
     let g = body(target)?;
     let r = edited(&g, ids, run)?;
-    finish(out, &g, r);
+    settle(out, &[(&g, true)], r);
     Ok(())
 }
 
 /// The solids of `edit`, not kept.
-pub(super) fn edited(g: &std::rc::Rc<GBrep>, ids: &[f64], run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<GBrep, String> {
+pub(super) fn edited(g: &Body, ids: &[f64], run: impl Fn(&GBrep, &[usize]) -> Result<GBrep, String>) -> Result<Vec<Piece>, String> {
     let p = picks(g, ids)?;
-    if p.faces.is_empty() == p.edges.is_empty() || !p.verts.is_empty() {
+    let on_edges = p.values().all(|p| p.faces.is_empty());
+    if p.is_empty() || p.values().any(|p| p.faces.is_empty() != on_edges || p.edges.is_empty() == on_edges || !p.verts.is_empty()) {
         return Err("expected faces or edges".into());
     }
-    let marked = numbered(g);
-    let on_edges = p.faces.is_empty();
-    let wanted = if on_edges { &p.edges } else { &p.faces };
-    Ok(if g.solids.len() == 1 {
-        run(&marked, wanted)?
-    } else {
-        let mut parts = Vec::new();
-        for s in 0..g.solids.len() {
-            let (part, faces, edges) = solids_from(&marked, &[s]);
-            let was = if on_edges { edges } else { faces };
-            let here: Vec<usize> = (0..was.len()).filter(|&k| wanted.contains(&was[k])).collect();
-            parts.push(if here.is_empty() { part } else { run(&part, &here)? });
-        }
-        bzk::gprim::merge_all(&parts)
-    })
+    (0..g.parts.len())
+        .map(|s| {
+            let Some(p) = p.get(&s) else { return Ok(Piece::Kept(s)) };
+            Ok(traced(run(&numbered(&g.parts[s]), if on_edges { &p.edges } else { &p.faces })?, g.at(s)))
+        })
+        .collect()
 }
 
 /// Every solid the plane goes through as the pieces on its two sides.
-pub(super) fn split(g: &GBrep, o: P3, n: P3) -> Result<Traced, String> {
+pub(super) fn split(g: &Body, o: P3, n: P3) -> Result<Vec<Piece>, String> {
     let mut parts = Vec::new();
     let mut hit = false;
-    for s in 0..g.solids.len() {
-        let one = Traced::some(g, &[s], 0);
-        let b = bzk::gextent::bounds(&one.g);
-        let far = |up: bool| dot(sub(std::array::from_fn(|k| if (n[k] > 0.0) == up { b.hi[k] } else { b.lo[k] }), o), n);
-        if far(true) < 1e-7 || far(false) > -1e-7 {
-            parts.push(one);
+    for (s, p) in g.parts.iter().enumerate() {
+        let clear = |b: bzk::gextent::Extent| {
+            let far = |up: bool| dot(sub(std::array::from_fn(|k| if (n[k] > 0.0) == up { b.hi[k] } else { b.lo[k] }), o), n);
+            far(true) < 1e-7 || far(false) > -1e-7
+        };
+        if clear(p.about()) || clear(p.bounds()) {
+            parts.push(Piece::Kept(s));
             continue;
         }
+        let one = Traced::part(g, s, 0);
         let (x, y, origins) = bzk::gsplit::split_with_origins(&one.g, o, n)?;
         if x.solids.is_empty() || y.solids.is_empty() {
-            parts.push(one);
+            parts.push(Piece::Kept(s));
             continue;
         }
         hit = true;
         let from = origins.into_iter().map(|f| f.map_or(Vec::new(), |f| one.from[f].clone())).collect();
-        parts.push(Traced { g: bzk::gprim::merge(&x, &y), from });
+        parts.push(Piece::Made(Traced { g: bzk::gprim::merge(&x, &y), from }));
     }
     if !hit {
         return Err("the plane misses the body".into());
     }
-    Ok(Traced::join(parts))
+    Ok(parts)
 }

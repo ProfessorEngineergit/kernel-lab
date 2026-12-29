@@ -172,6 +172,15 @@ pub(crate) fn meet(sa: &Surface, sb: &Surface, tau: f64) -> Meets {
             let m = unit(cross(a.z, n));
             Meets::Curves([m, mul(m, -1.0)].map(|m| Curve::Circle { ax: Ax::new(madd(a.o, m, *rr), n, Some(m)), r: *r }).to_vec())
         }
+        // Its profile, every point as far along the wall as the plane is.
+        (Plane(p), Extrusion(c, d)) | (Extrusion(c, d), Plane(p)) if !crate::budget::env_on!("BZK_NO_PROFILE_SECTION") => {
+            let n = normal(p);
+            let s = dot(n, *d);
+            if s.abs() < 1e-3 * len(*d) {
+                return Meets::Open;
+            }
+            Meets::Curves(slid(c, n, dot(n, p.o), *d).into_iter().collect())
+        }
         (Cyl(a, r), Cyl(b, q)) => {
             let w = cross(a.z, b.z);
             let v = sub(b.o, a.o);
@@ -201,6 +210,34 @@ pub(crate) fn meet(sa: &Surface, sb: &Surface, tau: f64) -> Meets {
         }
         _ => Meets::Open,
     }
+}
+
+/// A curve with each point moved along d into the plane of normal n at the height h: of the same kind, and
+/// over the same parameters but for a circle's or an ellipse's.
+fn slid(c: &Curve, n: P3, h: f64, d: P3) -> Option<Curve> {
+    let s = dot(n, d);
+    let point = |p: P3| madd(p, d, (h - dot(n, p)) / s);
+    let way = |v: P3| madd(v, d, -dot(n, v) / s);
+    let (ax, a, b) = match c {
+        Curve::Line { p, d } => {
+            let v = way(*d);
+            return Some(Curve::Line { p: point(*p), d: mul(v, 1.0 / len(v)) });
+        }
+        Curve::Nurbs(_) => return Some(c.mapped(&point, &way)),
+        Curve::Circle { ax, r } => (ax, *r, *r),
+        Curve::Ellipse { ax, a, b } => (ax, *a, *b),
+    };
+    // Two conjugate half diameters, and the main ones of that ellipse.
+    let (u, v) = (way(mul(ax.x, a)), way(mul(ax.y, b)));
+    let t = 0.5 * (2.0 * dot(u, v)).atan2(dot(u, u) - dot(v, v));
+    let (x, y) = (add(mul(u, t.cos()), mul(v, t.sin())), sub(mul(v, t.cos()), mul(u, t.sin())));
+    let (a, b) = (len(x), len(y));
+    if !(b > 1e-9 * a) {
+        return None;
+    }
+    let (x, y) = (mul(x, 1.0 / a), mul(y, 1.0 / b));
+    let ax = Ax { o: point(ax.o), z: cross(x, y), x, y };
+    Some(if a - b < 1e-12 * a { Curve::Circle { ax, r: a } } else { Curve::Ellipse { ax, a, b } })
 }
 
 /// Parameters in [a, b] where f vanishes, its touches of zero (within tau) included; none where

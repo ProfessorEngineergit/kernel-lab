@@ -1434,13 +1434,7 @@ fn apex_pieces(g: &GBrep, e: usize, pl: &Pl, tau: f64, scale: f64) -> Option<Vec
 
 fn split_at(g: &GBrep, o: P3, n: P3, ktol: f64, traced: bool) -> R<(GBrep, GBrep, Vec<Option<usize>>)> {
     let pl = Pl { o, n: unit(n) };
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &g.verts {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v.p[k]);
-            hi[k] = hi[k].max(v.p[k]);
-        }
-    }
+    let (lo, hi) = crate::gprim::bbox(g);
     let scale = dist(lo, hi).max(1e-9);
     // One tolerance for "on the plane", for vertices, edges and faces alike (a vertex just off
     // the plane with an edge crossing it right there is on it).

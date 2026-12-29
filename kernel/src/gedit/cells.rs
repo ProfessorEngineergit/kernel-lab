@@ -78,7 +78,7 @@ struct Job<'a> {
     /// The old plane, its normal out of the solid.
     base: Ax,
     /// The face's edges with the neighbours there.
-    sides: Vec<(usize, usize)>,
+    sides: Vec<(usize, Option<usize>, usize)>,
     /// The neighbours' surfaces, each once.
     walls: Vec<Surface>,
     shape: Vec<Vec<P2>>,
@@ -224,7 +224,6 @@ impl Job<'_> {
             if q <= 2 {
                 continue;
             }
-            let wall = &self.walls[q as usize - 3];
             // Its edges in the old plane, each along one of the face's.
             let mut from = None;
             for &(e, _) in b.faces[k].wires.iter().flatten() {
@@ -238,14 +237,14 @@ impl Job<'_> {
                     let ed = &self.g.edges[e];
                     crate::gbool::near_curve(ed.curve.as_ref().unwrap(), ed.t0, ed.t1, p[1]).0
                 };
-                let near = self.sides.iter().filter(|s| same(&self.g.faces[s.1].surf, wall)).map(|s| (off(s.0), s.1)).min_by(|a, b| a.0.total_cmp(&b.0));
+                let near = self.sides.iter().filter(|s| s.2 == q as usize - 3).map(|s| (off(s.0), s.1)).min_by(|a, b| a.0.total_cmp(&b.0));
                 match near {
                     Some((d, q)) if d < 1e-4 * self.sz.scale => from = from.or(Some(q)),
                     _ => return no("a wall over a face comes in from elsewhere"),
                 }
             }
             let Some(q) = from else { return no("a wall over a face does not start at it") };
-            b.faces[k].tag = q as u32 + 1;
+            b.faces[k].tag = q.map_or(0, |q| q as u32 + 1);
         }
         Ok(b)
     }
@@ -273,8 +272,9 @@ fn solids(g: &GBrep) -> Vec<GBrep> {
     }).collect()
 }
 
-/// The solid with its flat face f on the plane `to` (its normal out of the solid).
-pub(super) fn put(g: &GBrep, f: usize, to: &Ax) -> Option<R<GBrep>> {
+/// The solid with its flat face f on the plane `to` (its normal out of the solid). With `steps`, a neighbour
+/// into which the face goes over smoothly stays, and an upright wall stands between.
+pub(super) fn put(g: &GBrep, f: usize, to: &Ax, steps: bool) -> Option<R<GBrep>> {
     let face = &g.faces[f];
     let Surface::Plane(ax) = &face.surf else { return None };
     if crate::budget::env_on!("BZK_NO_CELLS") {
@@ -285,10 +285,39 @@ pub(super) fn put(g: &GBrep, f: usize, to: &Ax) -> Option<R<GBrep>> {
     if dot(to.z, z) < 0.3 {
         return None;
     }
-    Some(run(g, f, base, to))
+    Some(run(g, f, base, to, steps))
 }
 
-fn run(g: &GBrep, f: usize, base: Ax, to: &Ax) -> R<GBrep> {
+/// The wall upright on a face along an edge of it from which a neighbour goes on smoothly.
+fn upright(g: &GBrep, e: usize, q: usize, base: &Ax, to: &Ax, sz: &Size) -> R<Surface> {
+    let ed = &g.edges[e];
+    let c = ed.curve.as_ref().ok_or("face edit: a corner without an edge")?;
+    // Pushed in beside a neighbour that falls away, the wall would be one of a thin ridge.
+    let (p, t) = c.d1(0.5 * (ed.t0 + ed.t1));
+    let by = dot(sub(to.o, p), base.z);
+    if by < 0.0 {
+        let s = &g.faces[q].surf;
+        let across = unit(cross(t, base.z));
+        let side = |k: f64| {
+            let uv = s.invert(madd(p, across, k * by), None);
+            dot(sub(s.at(uv[0], uv[1]), p), base.z)
+        };
+        if side(0.5).min(side(-0.5)) < 1e-3 * by {
+            return no("cut down there it would leave a ridge");
+        }
+    }
+    match c {
+        Curve::Line { p, d } => {
+            let z = unit(cross(*d, base.z));
+            let x = unit(*d);
+            Ok(Surface::Plane(Ax { o: *p, z, x, y: cross(z, x) }))
+        }
+        Curve::Circle { ax, r } if len(cross(ax.z, base.z)) < 1e-9 && dot(sub(ax.o, base.o), base.z).abs() < 1e-6 * sz.scale => Ok(Surface::Cyl(Ax { z: base.z, y: cross(base.z, ax.x), ..*ax }, *r)),
+        _ => no("a step along an edge of this kind"),
+    }
+}
+
+fn run(g: &GBrep, f: usize, base: Ax, to: &Ax, steps: bool) -> R<GBrep> {
     let sz = size(g);
     let ef = edge_faces(g);
     let mut sides = Vec::new();
@@ -300,16 +329,19 @@ fn run(g: &GBrep, f: usize, base: Ax, to: &Ax) -> R<GBrep> {
         let q = if a == f { b } else { a };
         let s = &g.faces[q].surf;
         // Beside a wall that lies along the face there is no saying where the space ends.
-        for x in [0.2, 0.5, 0.8] {
+        let along = [0.2, 0.5, 0.8].iter().any(|x| {
             let uv = s.invert(c.at(ed.t0 + (ed.t1 - ed.t0) * x), None);
-            if q == f || len(cross(s.normal(uv[0], uv[1]), base.z)) < 1e-3 {
-                return no("a face tangent to one that stays");
-            }
+            len(cross(s.normal(uv[0], uv[1]), base.z)) < 1e-3
+        });
+        if q == f || along && !steps {
+            return no("a face tangent to one that stays");
         }
-        if !walls.iter().any(|w| same(w, s)) {
-            walls.push(s.clone());
+        let (s, q) = if along { (upright(g, e, q, &base, to, &sz)?, None) } else { (s.clone(), Some(q)) };
+        let k = walls.iter().position(|w| same(w, &s)).unwrap_or(walls.len());
+        if k == walls.len() {
+            walls.push(s);
         }
-        sides.push((e, q));
+        sides.push((e, q, k));
     }
     if walls.len() > 40 {
         return no("too many walls round a face");

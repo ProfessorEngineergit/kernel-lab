@@ -10,12 +10,12 @@
 use super::*;
 use crate::gfillet_chain::over::root;
 
-/// A vertex where three blends end.
+/// A vertex where three blends or more end.
 #[derive(Clone)]
 pub(super) struct Corner {
     pub(super) v: usize,
     /// The contact point in each face: a new vertex.
-    pub(super) at: [(usize, usize); 3],
+    pub(super) at: Vec<(usize, usize)>,
     /// The ball's centre.
     c: Option<P3>,
     /// Sides made so far.
@@ -253,7 +253,7 @@ impl Ctx {
         let live = live_edges(&self.g);
         let refuse = || "blend: blended edges share a vertex".to_string();
         let at = at_vertex(&self.g, &live, v).into_iter().filter(|&e| self.g.edges[e].curve.is_some()).count();
-        if !on() || ends.len() != 3 || at != 3 {
+        if !on() || ends.len() < 3 || at != ends.len() || at > 3 && crate::budget::env_on!("BZK_NO_BLEND_WIDE_CORNER") {
             return Err(refuse());
         }
         let flat = ends.iter().all(|(s, _)| s.sweep.is_none() && !s.bent && matches!(s.path, Path::Line { .. }));
@@ -264,10 +264,10 @@ impl Ctx {
         let mut faces: Vec<usize> = ends.iter().flat_map(|(s, _)| s.f).collect();
         faces.sort_unstable();
         faces.dedup();
-        if faces.len() != 3 {
+        if faces.len() != ends.len() {
             return Err(refuse());
         }
-        let mut at = [(0, 0); 3];
+        let mut at = vec![(0, 0); faces.len()];
         if !flat && !self.fillet {
             // A flat face through the three points where contact lines meet.
             let lines = ends.iter().map(|(s, end)| self.lines_to(s, *end)).collect::<R<Vec<_>>>()?;
@@ -277,12 +277,22 @@ impl Ctx {
                 let p = lines[a].meets(i, &lines[b], j, self.tol).ok_or(APART)?;
                 at[k] = (f, self.vert(p, 0.0));
             }
+            self.level(&at)?;
             self.corners.push(Corner { v, at, c: None, sides: Vec::new() });
             return Ok(());
         }
         if !flat {
-            let (c, p) = self.ball_on([faces[0], faces[1], faces[2]], v).ok_or("blend: no ball touches the three faces at a corner")?;
-            let at = [0, 1, 2].map(|k| (faces[k], self.vert(p[k], 0.0)));
+            let none = "blend: no ball touches the faces at a corner";
+            let (c, _) = self.ball_on([faces[0], faces[1], faces[2]], v).ok_or(none)?;
+            // One that touches three of them touches the others too, or there is no round corner.
+            let mut at = Vec::new();
+            for k in 0..faces.len() {
+                let (o, p) = self.ball_on([faces[k], faces[(k + 1) % faces.len()], faces[(k + 2) % faces.len()]], v).ok_or(none)?;
+                if dist(o, c) > 10.0 * self.tol {
+                    return Err(none.into());
+                }
+                at.push((faces[k], self.vert(p[0], 0.0)));
+            }
             self.corners.push(Corner { v, at, c: Some(c), sides: Vec::new() });
             return Ok(());
         }
@@ -295,13 +305,26 @@ impl Ctx {
             if self.fillet {
                 let o = s.point(a, s.c);
                 if c.is_some_and(|c| dist(c, o) > 10.0 * self.tol) {
-                    return Err("blend: the corner's ball does not touch all three faces".into());
+                    return Err("blend: the corner's ball does not touch all its faces".into());
                 }
                 c = Some(o);
             }
             at[k] = (f, self.vert(p, 0.0));
         }
+        if !self.fillet {
+            self.level(&at)?;
+        }
         self.corners.push(Corner { v, at, c, sides: Vec::new() });
+        Ok(())
+    }
+
+    /// A bevelled corner is closed by a flat face: whether its corners lie in one.
+    fn level(&self, at: &[(usize, usize)]) -> R<()> {
+        let p: Vec<P3> = at.iter().map(|x| self.g.verts[x.1].p).collect();
+        let n = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        if p[3..].iter().any(|&q| !(dot(sub(q, p[0]), n).abs() < self.tol)) {
+            return Err("blend: bevels do not meet in a flat corner".into());
+        }
         Ok(())
     }
 
@@ -319,7 +342,7 @@ impl Ctx {
     /// The plane of a chamfer's corner at that end.
     pub(super) fn corner_plane(&self, s: &Seg, end: usize) -> Option<Surface> {
         let co = self.corners.iter().find(|c| c.v == s.v[end] && c.c.is_none())?;
-        let p = co.at.map(|x| self.g.verts[x.1].p);
+        let p: Vec<P3> = co.at.iter().map(|x| self.g.verts[x.1].p).collect();
         Some(Surface::Plane(Ax::new(p[0], unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))), None)))
     }
 
@@ -416,11 +439,11 @@ impl Ctx {
     /// The corners' own faces, once all runs are made.
     pub(super) fn corner_faces(&mut self) -> R<()> {
         for co in self.corners.clone() {
-            if co.sides.len() != 3 {
-                return Err("blend: a corner without three sides".into());
+            if co.sides.len() != co.at.len() {
+                return Err("blend: a corner without all its sides".into());
             }
             let pv = self.g.verts[co.v].p;
-            let p = co.at.map(|x| self.g.verts[x.1].p);
+            let p: Vec<P3> = co.at.iter().map(|x| self.g.verts[x.1].p).collect();
             let (surf, rev) = match co.c {
                 Some(c) => {
                     // Around the direction to the old vertex: away from the seam and the poles.

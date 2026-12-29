@@ -159,6 +159,9 @@ pub(super) struct Free {
     /// The planes that hold the sections do not stand across the edge at each of its points, but turn
     /// from the one at its start to that at its end: point and direction there.
     fan: Option<[(P3, P3); 2]>,
+    /// What is missing from the guide's directions at its ends to those in which the faces meet there. A
+    /// section curve's own are off by some 1e-5, and the piece on the other side of the vertex by others.
+    lean: Option<[P3; 2]>,
     /// Balls beyond a short edge's ends, outwards, where the blend goes on far past them (`go_on`).
     past: [Vec<(f64, Ball)>; 2],
     /// Ends at a mitre (crease.rs).
@@ -256,12 +259,16 @@ impl Free {
             seen: RefCell::new(HashMap::new()),
             fade: None,
             fan: None,
+            lean: None,
             past: [Vec::new(), Vec::new()],
             joint: [None, None],
         };
         if let Some(l) = s.law {
             let c = shape::Length::new(&b.guide, b.fwd, own, &|x| b.speed(x));
             b.law = Some((l, c));
+        }
+        if !s.fillet && matches!(b.guide, Curve::Nurbs(_)) && !crate::budget::env_on!("BZK_NO_BLEND_LEAN") {
+            b.lean = Some(own.map(|x| b.missing(x)));
         }
         if fan {
             let f = own.map(|x| b.edge(x));
@@ -439,7 +446,26 @@ impl Free {
 
     fn edge(&self, x: f64) -> (P3, P3) {
         let (p, d) = self.guide.d1(self.turned(if self.fwd { x } else { -x }));
-        (p, mul(d, (if self.fwd { 1.0 } else { -1.0 }) / len(d)))
+        let d = mul(d, (if self.fwd { 1.0 } else { -1.0 }) / len(d));
+        let Some([a, b]) = self.lean else { return (p, d) };
+        let s = ((x - self.own[0]) / (self.own[1] - self.own[0])).clamp(0.0, 1.0);
+        (p, unit(add(d, add(mul(a, 1.0 - s), mul(b, s)))))
+    }
+
+    /// From the guide's direction at x to that in which the two surfaces meet there; nothing where they hardly
+    /// cross, or where that is another direction.
+    fn missing(&self, x: f64) -> P3 {
+        let (p, d) = self.edge(x);
+        let n = [0, 1].map(|i| {
+            let uv = self.s[i].invert(p, None);
+            unit(self.s[i].normal(uv[0], uv[1]))
+        });
+        let t = cross(n[0], n[1]);
+        if len(t) < 0.05 {
+            return [0.0; 3];
+        }
+        let by = sub(unit(mul(t, dot(t, d).signum())), d);
+        if len(by) < 1e-3 { by } else { [0.0; 3] }
     }
 
     /// The plane of the section at x: a point in it and its normal, forwards.
@@ -1531,6 +1557,11 @@ fn root(f: &dyn Fn(f64) -> Option<f64>, x: f64, step: f64, reach: f64) -> Option
     None
 }
 
+/// The seam of a face that ends at v.
+pub(super) fn seam_at(g: &GBrep, live: &[bool], v: usize, f: usize) -> Option<usize> {
+    at_vertex(g, live, v).into_iter().find(|&x| uses_of(g, x).iter().filter(|u| u.0 == f).count() == 2)
+}
+
 impl Ctx {
     /// Joints beside segments of this kind: the parameter where both blends hand over.
     pub(super) fn hand_over(&self, run: &mut [Seg], k: usize, j: usize) -> R<()> {
@@ -1562,9 +1593,10 @@ impl Ctx {
             sides.clear();
         }
         // Within one face its seam may end there: the contact goes over it on the seam itself.
-        for i in (0..2).filter(|&i| run[k].f[i] == run[j].f[i] && !crate::budget::env_on!("BZK_NO_BLEND_SEAM")) {
-            let seam = at_vertex(g, &live, v).into_iter().find(|&x| uses_of(g, x).iter().filter(|u| u.0 == run[k].f[i]).count() == 2);
-            if let Some((ed, Some(c))) = seam.map(|x| (&g.edges[x], &g.edges[x].curve)) {
+        // A chamfer's sections stand across the edge there, and go over it beside the vertex (`between`).
+        let seams = if self.fillet || unparted() { 0..2 } else { 0..0 };
+        for i in seams.filter(|&i| run[k].f[i] == run[j].f[i] && !crate::budget::env_on!("BZK_NO_BLEND_SEAM")) {
+            if let Some((ed, Some(c))) = seam_at(g, &live, v, run[k].f[i]).map(|x| (&g.edges[x], &g.edges[x].curve)) {
                 sides.push((i, crate::gextend::curve(c, self.size), if ed.v0 == v { ed.t0 } else { ed.t1 }));
             }
         }
@@ -1625,16 +1657,25 @@ impl Ctx {
         Ok(())
     }
 
-    /// Between two chamfers at a smooth edge between their faces on one side that does not stand
-    /// across the blended edge: from where the contact goes over it to the common vertex the one edge
+    /// Between two chamfers at a smooth edge between their faces on one side, or a face's seam, that does not
+    /// stand across the blended edge: from where the contact goes over it to the common vertex the one edge
     /// goes with the other's face. That piece, and whether it comes from the first one's edge.
     pub(super) fn between(&self, run: &mut [Seg], k: usize, j: usize) -> R<Option<(Seg, bool)>> {
         let (Some(a), Some(b)) = (run[k].free.clone(), run[j].free.clone()) else { return Ok(None) };
         let other: Vec<usize> = (0..2).filter(|&i| run[k].f[i] != run[j].f[i]).collect();
-        let &[i] = &other[..] else { return Ok(None) };
         let g = &self.g;
         let v = run[k].v[1];
-        let ed = &g.edges[Self::side_edge(g, &live_edges(g), v, run[k].f[i], run[j].f[i])?];
+        let live = live_edges(g);
+        let (i, x) = match other[..] {
+            [i] => (i, Self::side_edge(g, &live, v, run[k].f[i], run[j].f[i])?),
+            [] if k != j && !unparted() => {
+                let seams: Vec<(usize, usize)> = (0..2).filter_map(|i| Some((i, seam_at(g, &live, v, run[k].f[i])?))).collect();
+                let &[x] = &seams[..] else { return Ok(None) };
+                x
+            }
+            _ => return Ok(None),
+        };
+        let ed = &g.edges[x];
         let c = crate::gextend::curve(ed.curve.as_ref().ok_or("blend: a side edge has no curve")?, self.size);
         let near = if ed.v0 == v { ed.t0 } else { ed.t1 };
         for (one, two, q, w, end) in [(&a, &b, k, j, 1), (&b, &a, j, k, 0)] {

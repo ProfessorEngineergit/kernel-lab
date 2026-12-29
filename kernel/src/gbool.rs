@@ -1830,18 +1830,8 @@ fn wedge_loc(g: &GBrep, inc: &[(usize, bool)], p: P3, t: P3, v: P3, nf: P3, plan
 }
 
 fn boolean_scale(a: &GBrep, b: &GBrep) -> f64 {
-    let bbox = |g: &GBrep| {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &g.verts {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v.p[k]);
-                hi[k] = hi[k].max(v.p[k]);
-            }
-        }
-        dist(lo, hi)
-    };
-    bbox(a).max(bbox(b)).max(1e-9)
+    let size = |g: &GBrep| { let (lo, hi) = crate::gprim::bbox(g); dist(lo, hi) };
+    size(a).max(size(b)).max(1e-9)
 }
 
 thread_local! {
@@ -1909,6 +1899,9 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     if [a, b].iter().any(|g| g.verts.iter().any(|v| !v.p.iter().all(|x| x.is_finite()))) {
         return Err("boolean: a vertex without finite coordinates".into());
     }
+    if a.faces.is_empty() || b.faces.is_empty() {
+        return Err("boolean: one of the bodies is empty".into());
+    }
     let _budget = crate::budget::guard();
     let mut tried = false;
     let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) });
@@ -1917,6 +1910,7 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
     let r = r.or_else(|e| if !jitter && e.contains("degenerate mesh contact") { boolean_attempts(a, b, op, true, &mut true) } else { Err(e) });
     let r = r.or_else(|e| match op {
         [BoolOp::Fuse] if !crate::budget::env_on!("BZK_NO_SEWN") => crate::gcreate::sewn(a, b).map(|x| vec![x]).ok_or(e),
+        [BoolOp::Cut] if !crate::budget::env_on!("BZK_NO_CARVED") => crate::gcreate::carved(a, b).map(|x| vec![x]).ok_or(e),
         _ => Err(e),
     })?;
     Ok(r.into_iter().map(|(g, from)| crate::gunify::over_seams(g, from)).collect())
@@ -3545,6 +3539,12 @@ const PINCH_TOL: f64 = 3e-7;
 /// the right, so regions that touch at a vertex stay separate faces), then makes one face per
 /// outer wire (counter-clockwise in uv) with the holes inside it. Returns the new faces.
 pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: f64, uses: &[Use], scale: f64) -> R<Vec<usize>> {
+    faces_from_uses_of(out, surf, rev, ftol, uses, scale, &|_| false)
+}
+
+/// The same where some boundaries are ones the face came with, told by their edges in the result: such
+/// a one may be thinner than its edges are known to or cross itself, and is no worse for this.
+pub(crate) fn faces_from_uses_of(out: &mut GBrep, surf: &Surface, rev: bool, ftol: f64, uses: &[Use], scale: f64, came: &dyn Fn(&[usize]) -> bool) -> R<Vec<usize>> {
     let plane = if let Surface::Plane(ax) = surf { Some(*ax) } else { None };
     let mut uses_own: Vec<Use> = uses.to_vec();
     let uses: &mut Vec<Use> = &mut uses_own;
@@ -3739,7 +3739,8 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
         }
         _ => false,
     };
-    let rounds: Vec<bool> = wires.iter().map(|w| plane.is_some() && round(out, w)).collect();
+    let came: Vec<bool> = wires.iter().map(|w| came(&w.iter().map(|&u| uses[u].e).collect::<Vec<_>>())).collect();
+    let rounds: Vec<bool> = wires.iter().zip(&came).map(|(w, came)| *came || plane.is_some() && round(out, w)).collect();
     // A boundary of two edges with the same ends no farther apart than a few times their
     // tolerance: a sliver within the input's accuracy, whose edges may cross each other.
     for (w, round) in wires.iter().zip(&rounds) {
@@ -3923,6 +3924,12 @@ pub(crate) fn faces_from_uses(out: &mut GBrep, surf: &Surface, rev: bool, ftol: 
                 let p = match plane { Some(ax) => add(add(ax.o, mul(ax.x, x[0])), mul(ax.y, x[1])), None => surf.at(x[0], x[1]) };
                 !grp.iter().flat_map(|&wi| wires[wi].iter()).any(|&u| dist(p, out.verts[uses[u].v1].p) <= out.verts[uses[u].v1].tol)
             })
+        });
+        // A boundary the face came with that crosses itself counts only where it crosses another.
+        let crosses = crosses && (!grp.iter().any(|&wi| came[wi]) || {
+            let fine: Vec<(bool, Vec<P2>)> = grp.iter().map(|&wi| (came[wi], wires[wi].iter().flat_map(|&u| even.iter().map(move |&x| (u, x))).map(|(u, x)| use_at(out, &uses[u], plane, x)).collect())).collect();
+            let alone: Vec<usize> = fine.iter().map(|(_, p)| poly_crossings(&[p], false).len()).collect();
+            (0..fine.len()).any(|i| !fine[i].0 && alone[i] > 0 || (0..i).any(|j| poly_crossings(&[&fine[i].1, &fine[j].1], false).len() > alone[i] + alone[j]))
         });
         if crosses {
             if crate::budget::debug_on() {
@@ -4680,17 +4687,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     // A sliver: two edges of one face with the same ends running closer than 1e-4 of the
     // size everywhere (a face thinner than any mesh of it resolves). Refused.
     if sliver_check() {
-        let size = {
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for v in &out.verts {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(v.p[k]);
-                    hi[k] = hi[k].max(v.p[k]);
-                }
-            }
-            dist(lo, hi)
-        };
+        let size = { let (lo, hi) = crate::gprim::bbox(&out); dist(lo, hi) };
         let pts = |e: usize, n: usize| -> Vec<P3> {
             let ed = &out.edges[e];
             match &ed.curve {
@@ -4846,17 +4843,7 @@ pub(crate) fn assemble(out: &mut GBrep, defl: f64) -> R<()> {
     // to four times the level's: a shell whose volume clearly exceeds that mesh's error is
     // settled (a mesh of only the shells not yet settled). Only when all are, with no void, is
     // this used; else the level's meshes below decide as before.
-    let size = {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &out.verts {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v.p[k]);
-                hi[k] = hi[k].max(v.p[k]);
-            }
-        }
-        dist(lo, hi)
-    };
+    let size = { let (lo, hi) = crate::gprim::bbox(&out); dist(lo, hi) };
     // Exact signs: the shells' volumes from boundary integrals (gmass), where every face is
     // analytic and every shell's volume is clear of the sum's rounding.
     let mut by_rays = false;

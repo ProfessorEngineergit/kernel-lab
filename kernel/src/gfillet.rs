@@ -12,6 +12,7 @@
 mod faces;
 pub use faces::blend_faces;
 
+use crate::gfillet_chain::failed::{self, left, others};
 use crate::gbool::{local2, Use};
 use crate::gbrep::*;
 use crate::geom::*;
@@ -80,14 +81,33 @@ struct End {
 /// edges of g.
 pub fn blend(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let _budget = crate::budget::guard();
+    failed::forget();
     let made = |es: &[usize]| blend_any(g, es, size, fillet).and_then(|r| settled(g, r));
     // Part of a rim that goes on without a turn: all of it (off: BZK_NO_BLEND_ROUND_RIM).
     let rim = if crate::budget::env_on!("BZK_NO_BLEND_ROUND_RIM") { Vec::new() } else { crate::gfillet_chain::round_rim(g, edges) };
     let (r, edges) = match if rim.len() > edges.len() { made(&rim).ok().filter(|r| changed_far(g, r, &rim, size).is_empty()) } else { None } {
         Some(r) => (Ok(r), &rim[..]),
-        None => (made(edges), edges),
+        None => {
+            failed::afresh();
+            let r = made(edges).map_err(failed::first);
+            // Parted at a seam that runs close by the end of an edge, a bevel may not join its neighbour.
+            (if fillet { r } else { r.or_else(|e| crate::gfillet_chain::in_one(|| made(edges)).map_err(|_| e)) }, edges)
+        }
     };
-    let r = r?;
+    let r = match r {
+        Err(e) if !fillet => {
+            let _part = others(&e);
+            let same: Vec<(usize, Option<usize>)> = edges.iter().map(|&e| (e, None)).collect();
+            let through = crate::gfillet_through::bevel(g, &same, size, None).or_else(|| crate::gfillet_through::divided(g, edges, size, &|g, es| blend_any(g, es, size, false)));
+            through.unwrap_or(Err(e.clone())).and_then(|r| settled(g, r)).map_err(|x| {
+                if debug() {
+                    eprintln!("straight on: {x}");
+                }
+                e
+            })?
+        }
+        r => r?,
+    };
     if let Some(&e) = changed_far(g, &r, edges, size).first() {
         if debug() {
             let ed = &g.edges[e];
@@ -148,7 +168,6 @@ fn settled(g: &GBrep, r: GBrep) -> R<GBrep> {
 }
 
 fn blend_any(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
-    crate::gfillet_chain::failed::forget();
     blend_ways(g, edges, size, fillet, true)
 }
 
@@ -194,15 +213,24 @@ fn blend_ways(g: &GBrep, edges: &[usize], size: f64, fillet: bool, end: bool) ->
         r.ok()
     };
     crate::gfillet_cut::over_rim(None);
-    let past = || if end { crate::gfillet_cut::past_end(g, &edges, size, &|g, es| blend_ways(g, es, size, fillet, false)) } else { None };
+    // A run that goes on smoothly is blended whole: on another solid its edges may not go on in each other.
+    let all = |h: &GBrep| !run.iter().filter_map(|&e| mark(g, e)).any(|m| find_mark(h, m).is_some());
+    let past = || {
+        let again = |g: &GBrep, es: &[usize]| blend_ways(g, es, size, fillet, false);
+        if end { crate::gfillet_cut::widened(g, &edges, size, &again).filter(all).or_else(|| crate::gfillet_cut::past_end(g, &edges, size, &again).filter(all)) } else { None }
+    };
     if narrow {
         if let Some(h) = smooth().or_else(past) {
             return Ok(h);
         }
     }
     let mut r = whole(g, &edges);
+    let _part = r.as_ref().err().and_then(|e| others(e));
     if r.is_err() {
         if let Some(h) = past().or_else(|| if narrow { None } else { smooth() }) {
+            return Ok(h);
+        }
+        if let Some(h) = if end { crate::gfillet_cut::on_floor(g, &edges, &|g, es| blend_ways(g, es, size, fillet, false)).filter(all) } else { None } {
             return Ok(h);
         }
     }
@@ -329,7 +357,11 @@ pub(crate) fn smooth_edge(g: &GBrep, e: usize) -> bool {
 /// Blends of concave edges: those of what lies outside of the solid, where they are convex.
 fn blend_inner(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     crate::gfillet_cut::in_way(None);
-    blend_turned(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, true, &|g, es| blend_turned(g, es, size, fillet)).ok_or(e))
+    let _left = left();
+    blend_turned(g, edges, size, fillet).or_else(|e| {
+        let _part = others(&e);
+        crate::gfillet_cut::over(g, edges, size, fillet, true, &|g, es| blend_turned(g, es, size, fillet)).ok_or(e)
+    })
 }
 
 fn blend_turned(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
@@ -337,7 +369,8 @@ fn blend_turned(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep>
         g.faces.iter_mut().for_each(|f| f.rev = !f.rev);
         g
     };
-    blend_plain(&turned(g.clone()), edges, size, fillet).map(turned)
+    // What would go under a boss there hangs over a hole or over the border of the solid here.
+    crate::gfillet_cut::keeping_bosses(|| blend_plain(&turned(g.clone()), edges, size, fillet)).map(turned)
 }
 
 /// The middle of an edge and its direction there, to find it again.
@@ -389,7 +422,11 @@ fn forward(g: &GBrep, mut h: GBrep) -> R<GBrep> {
 fn blend_outer(g: &GBrep, edges: &[usize], size: f64, fillet: bool) -> R<GBrep> {
     let outer = || {
         crate::gfillet_cut::in_way(None);
-        blend_plain(g, edges, size, fillet).or_else(|e| crate::gfillet_cut::over(g, edges, size, fillet, false, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e))
+        let _left = left();
+        blend_plain(g, edges, size, fillet).or_else(|e| {
+            let _part = others(&e);
+            crate::gfillet_cut::over(g, edges, size, fillet, false, &|g, es| blend_plain(g, es, size, fillet)).ok_or(e)
+        })
     };
     if fillet || crate::budget::env_on!("BZK_NO_BOSS_IN_WAY") {
         return outer();
@@ -452,13 +489,7 @@ fn whole_runs() -> bool {
 
 /// The model's size and the tolerance that goes with it.
 fn sizes(g: &GBrep) -> (f64, f64) {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &g.verts {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v.p[k]);
-            hi[k] = hi[k].max(v.p[k]);
-        }
-    }
+    let (lo, hi) = crate::gprim::bbox(g);
     let scale = dist(lo, hi).max(1e-9);
     (scale, (1e-9 * scale).max(1e-7))
 }
@@ -489,7 +520,10 @@ pub fn chamfer(g: &GBrep, edges: &[(usize, usize)], first: f64, other: Other) ->
     let picks: Vec<usize> = edges.iter().map(|x| x.0).collect();
     let legs = crate::gfillet_chain::Legs { first, second, on: edges.to_vec() };
     let shape = crate::gfillet_chain::Shape { size: first, fillet: false, legs: Some(legs), taper: None };
-    crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false).and_then(|r| settled(g, r))
+    crate::gfillet_chain::blend(g, &picks, &shape, scale, tol, false).and_then(|r| settled(g, r)).or_else(|e| {
+        let on: Vec<(usize, Option<usize>)> = edges.iter().map(|x| (x.0, Some(x.1))).collect();
+        crate::gfillet_through::bevel(g, &on, first, Some(second)).unwrap_or(Err(e.clone())).and_then(|r| settled(g, r)).map_err(|_| e)
+    })
 }
 
 /// Rounds edges with a radius that goes linearly from the first value at the edge's start vertex to the
@@ -640,6 +674,7 @@ fn one_blend(g: &GBrep, edges: &[usize], size: &Size, section: Section, scale: f
         Size::Smooth(l) => (l.clone(), true),
     };
     if style == Style::Ball && at.iter().all(|x| x.1 == at[0].1) {
+        failed::forget();
         return blend_any(g, edges, at[0].1, fillet).and_then(|r| settled(g, r));
     }
     let inner: Vec<bool> = edges.iter().map(|&e| inner_edge(g, e) == Some(true)).collect();

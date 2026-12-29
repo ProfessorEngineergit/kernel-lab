@@ -54,3 +54,35 @@ fn frame_draft() {
     assert!(taper_frame(&outer, &[slot(0.5)], z, angle).is_err());
     assert!(taper_frame(&outer, &[prism(3., 2., 6., 4., 4.)], z, angle).is_err());
 }
+
+/// A round wall leans, and leans further: a cone about the same circle, inside and outside.
+#[test]
+fn a_cone_leans_further() {
+    use bzk::{
+        gbool::{BoolOp, boolean},
+        gedit::{Edit, edit},
+        gprim::cylinder_brep,
+    };
+    let z = [0., 0., 1.];
+    let g = boolean(&cylinder_brep([0.; 3], z, [1., 0., 0.], 20., 20.), &cylinder_brep([0., 0., -1.], z, [1., 0., 0.], 5., 30.), BoolOp::Cut).unwrap();
+    let frustum = |r: f64, a: f64, h: f64| {
+        let (x, y) = (r - h * a.tan(), r + (20. - h) * a.tan());
+        std::f64::consts::PI / 3. * 20. * (x * x + x * y + y * y)
+    };
+    let round = |g: &bzk::gbrep::GBrep, r: f64| {
+        (0..g.faces.len())
+            .filter(|&f| match &g.faces[f].surf {
+                bzk::geom::Surface::Cyl(_, q) | bzk::geom::Surface::Cone(_, q, _) => (q - r).abs() < 4.,
+                _ => false,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (r, h, way) in [(20., 0., -1.), (20., 10., -1.), (5., 0., 1.), (5., 20., 1.)] {
+        for (a, b) in [(0.1, 0.05), (0.1, -0.1), (-0.05, 0.12)] {
+            let one = edit(&g, &round(&g, r), Edit::Draft(z, h, a)).unwrap();
+            let two = edit(&one, &round(&one, r), Edit::Draft(z, h, b)).unwrap();
+            let (outer, inner) = if r > 10. { (frustum(r, way * (a + b), h), frustum(5., 0., h)) } else { (frustum(20., 0., h), frustum(r, way * (a + b), h)) };
+            assert!((volume(&two).unwrap() - (outer - inner)).abs() < 1e-6, "{r} {h} {a} {b}: {} for {}", volume(&two).unwrap(), outer - inner);
+        }
+    }
+}

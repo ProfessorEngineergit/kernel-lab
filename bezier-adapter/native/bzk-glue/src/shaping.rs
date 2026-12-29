@@ -50,7 +50,7 @@ fn end(i: &mut In) -> R<End> {
 
 enum Section {
     Sketch(Profile),
-    Face(Rc<GBrep>, usize),
+    Face(Rc<Solid>, usize),
     Point(P3),
 }
 
