@@ -13,6 +13,8 @@ Browser tests run on the card the same way. Work, tools and browsers are on the 
 ## Faults
 | Date | Fault | Cause | Commit | Checked |
 |---|---|---|---|---|
+| 12-30 | A transition from a square to a circle that stands on a block flush with its wall could not be joined to it | Its freeform wall comes back to the plane of the block's wall further up, where the block has ended; the test whether they meet along the edge only took that for a second contact. Places beyond the other face do not count now | "A transition stands flush…" | `loft_flush.rs`, wall and corner |
+| 12-30 | A pocket whose freeform wall touches a wall of the block took 70 s to be refused, the limit is 20 s | The parts of a grid cell were neither counted nor timed. As many as whole cells are allowed now | the same | native: 0.9 s |
 | 12-30 | A solid whose profile starts at rest, as an involute does on its base circle, was written as STEP but not read back | Its first parameters lie further apart than allowed, at one place in space. A gap over which the surface does not move no longer counts | "A gear comes back…" | `step_closure.rs`, fails without it |
 | 12-30 | Rounds and shells on gears took 7 to 31 s to be refused | The same booleans up to 16 times: remembered for as long as a blend takes. Curves fitted before it was known that they reach the wall. Near-tangent pieces divided ten levels deep: a second-order test of the distance ends that | the same | native: 31 to 7.7 s, 18 to 3.2 s; development sets unchanged, 3446 of 3542 |
 | 12-30 | A cut with a slice of a helix took six minutes | One loop did not look at the time limit | the same | the recorded cut: 41 s, and it comes out |

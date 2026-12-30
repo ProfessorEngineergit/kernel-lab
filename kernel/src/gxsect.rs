@@ -5467,6 +5467,9 @@ fn cell_clear(f: &dyn Fn(f64, f64) -> f64, sure: &dyn Fn([f64; 4]) -> bool, b: [
         && cell_clear(f, sure, [uc, vc, b[2], b[3]], hi, tau, depth - 1)
 }
 
+/// Cells a contour grid may look at, whole ones and parts of them each.
+const MOST_CELLS: usize = 4_000_000;
+
 fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool, plen: [f64; 2], tau: f64, scale: f64, h: f64) -> Result<Vec<Comp>, bool> {
     let hi = if implicit(pa, [0.0; 3]).is_none() { param_speed_bounds_hi(pa, bx).ok_or(false)? } else { speed_bounds(pa, bx).ok_or(false)?.0 };
     implicit(ob, [0.0; 3]).ok_or(false)?;
@@ -5507,7 +5510,7 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
             leaves.push((i0, j0));
             continue;
         }
-        if evals > 4_000_000 || evals % 1024 == 0 && crate::budget::check("contour grid").is_err() {
+        if evals > MOST_CELLS || evals % 1024 == 0 && crate::budget::check("contour grid").is_err() {
             return Err(note("contour grid too large", false));
         }
         let (im, jm) = ((i0 + i1 + 1) / 2, (j0 + j1 + 1) / 2);
@@ -5539,7 +5542,16 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
     let mut nodes: Vec<(P3, P2)> = Vec::new();
     let mut links: Vec<Vec<usize>> = Vec::new();
     let mut border: Vec<bool> = Vec::new();
-    for &(i, j) in &leaves {
+    // Beside a wall that touches over a long way every cell may fall into very many.
+    let parts = std::cell::Cell::new(0usize);
+    let f = |u: f64, v: f64| {
+        parts.set(parts.get() + 1);
+        f(u, v)
+    };
+    for (n, &(i, j)) in leaves.iter().enumerate() {
+        if parts.get() > MOST_CELLS || n % 64 == 0 && crate::budget::check("contour grid").is_err() {
+            return Err(note("contour grid too large", false));
+        }
         let c = [fc(i, j), fc(i + 1, j), fc(i + 1, j + 1), fc(i, j + 1)];
         if c.iter().any(|x| x.abs() <= 4.0 * tau) {
             return Err(note("the intersection passes a contour grid corner", true));

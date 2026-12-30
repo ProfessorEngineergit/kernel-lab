@@ -781,6 +781,11 @@ fn meets_along_edge(g: &GBrep, f: usize, s: &Surface, other: &Bx, eps: f64) -> b
                     continue;
                 }
                 let d = off(at(i, j));
+                // It may come back to the other's surface where the other face has ended, as a wall between a
+                // square and a circle does that stands on a block flush with its side.
+                if d.abs() < grey() * eps && !meets(&(at(i, j), at(i, j)), other, 10.0 * grey() * eps) && !crate::budget::env_on!("BZK_NO_BEYOND_FACE") {
+                    continue;
+                }
                 if d.abs() < grey() * eps || d * way < 0.0 {
                     note(|| format!("not clear of it at {i}/{m} {j}/{mv}: {d:e} (eps {eps:e})"));
                     return false;
