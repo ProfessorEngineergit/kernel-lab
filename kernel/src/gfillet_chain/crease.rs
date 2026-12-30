@@ -261,11 +261,24 @@ impl Ctx {
             b.go_on(0, 16.0 * self.size);
             let [a, b] = joint(&a, &b, t, 0.1 * self.tol, self.scale)?;
             for (k, end, c) in [(k, 1, a), (j, 0, b)] {
+                // At its other end it goes on without a turn, or has its crease already.
+                let known = run[k].joint[1 - end].is_some() || !run[k].mitre[1 - end] && (closed || [n - 1, 0][end] != k);
                 if let Some(f) = run[k].free.as_mut() {
                     f.go_on(end, 16.0 * self.size);
                     f.joint[end] = Some(c.clone());
+                    // Before all the others of a long run are worked out.
+                    if known {
+                        f.apart([0, 1].map(|i| [0, 1].map(|e| f.joint[e].as_ref().map_or(f.t[e], |j| j.lt[i]))))?;
+                    }
                 }
                 run[k].joint[end] = Some(c);
+                // The same for one in closed form, by its contact with the common face.
+                if let (Seg { free: None, sweep: None, joint: [Some(x), Some(y)], len, .. }, true) = (&run[k], run[k].joint.iter().flatten().all(|j| j.t == t)) {
+                    let [x, y] = [x, y].map(|j| run[k].coords(j.curve.0.at(if t == 0 { j.curve.1 } else { j.curve.2 })).0);
+                    if !(y - x > 1e-6 * len) || y - x < 10.0 * self.tol {
+                        return Err("blend: the ends of a blend meet".into());
+                    }
+                }
             }
         }
         Ok(())

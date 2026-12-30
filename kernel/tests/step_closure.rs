@@ -69,3 +69,20 @@ fn a_detached_circular_boundary_is_no_closed_seam() {
     *radius += 0.1;
     assert!(read(&g).is_err());
 }
+
+/// A block whose one side starts all but at rest, as an involute does on its base circle.
+fn from_rest() -> bzk::gbrep::GBrep {
+    use bzk::gcreate::{Profile, Seg2, extrude};
+    let (a, b, c) = ([0.0, 0.0], [6.0, 2.0], [0.0, 8.0]);
+    let l = vec![Seg2::Spline { poles: vec![a, [1e-7, 0.0], [4.0, 0.4], b] }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: a }];
+    extrude(&Profile { o: [0.0; 3], n: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], loops: vec![l] }, 5.0).unwrap()
+}
+
+#[test]
+fn a_side_that_starts_at_rest_is_read_back() {
+    let g = from_rest();
+    let r = stepin::import(stepout::export(&g).as_bytes()).unwrap();
+    let v = |g| bzk::gmass::props(g).unwrap().volume;
+    assert_eq!(r.faces.len(), g.faces.len());
+    assert!((v(&r) / v(&g) - 1.0).abs() < 1e-9, "{} {}", v(&r), v(&g));
+}

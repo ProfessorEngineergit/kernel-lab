@@ -1556,6 +1556,8 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             h.verts[v].tol = h.verts[v].tol.max(d);
         }
     }
+    // (Edges that turned change the angle between them at a pole.)
+    crate::gtrue::poles_follow(&mut h, &|f| touched[f], 1.5);
     h.fix_tolerances();
     Ok((h, touched))
 }

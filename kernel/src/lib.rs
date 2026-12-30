@@ -8,6 +8,7 @@ pub mod bvh;
 pub mod cbrep;
 pub mod fxhash;
 pub mod gbool;
+mod gbool_memory;
 pub mod gfamily;
 pub mod gmass;
 pub mod gcontact;

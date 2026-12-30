@@ -1019,7 +1019,14 @@ impl<'a> Imp<'a> {
         let surf = &self.b.faces[f].surf;
         // Closing gap in space, and in parameters (an open parameter loop is not a valid wire).
         gap = gap.max(dist(surf.at(rest[0], rest[1]), surf.at(first[0], first[1])));
-        if (rest[0] - first[0]).abs() > 1e-6 * (1.0 + first[0].abs()) && surf.uperiod().is_none() {
+        // (A profile that starts almost at rest, as an involute does, tells its first parameters apart by less
+        // than a place can: there the way between them has no length.)
+        let still = |a: P2, b: P2| {
+            let ([lo, hi], _) = surf.domain();
+            let p = surf.at(a[0], a[1]);
+            (a[0] - b[0]).abs() < 1e-3 * (hi - lo) && (1..4).all(|k| dist(surf.at(a[0] + (b[0] - a[0]) * 0.25 * k as f64, a[1]), p) < 1e-9)
+        };
+        if (rest[0] - first[0]).abs() > 1e-6 * (1.0 + first[0].abs()) && surf.uperiod().is_none() && !still(first, rest) {
             gap = gap.max(1.0);
         }
         (shifts, [wu, wv], gap)

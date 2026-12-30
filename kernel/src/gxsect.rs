@@ -5360,18 +5360,92 @@ fn spline_clear(ns: &NurbsS, ob: &Surface, b: [f64; 4], tau: f64) -> bool {
                 }
             }
             let c = mul(mean, 1.0 / n as f64);
-            let r = pts[..n].iter().fold(0.0f64, |m, x| m.max(dist(*x, c)));
-            let Some((f0, g, k)) = implicit_near(ob, c, r) else { return false };
-            let (lo, hi) = pts[..n].iter().map(|x| dot(sub(*x, c), g)).fold((0.0f64, 0.0f64), |m, x| (m.0.min(x), m.1.max(x)));
-            let slack = 0.5 * k * r * r * (1.0 + 1e-9) + 4.0 * tau;
-            let sg = if f0 + lo > slack { 1.0 } else if f0 + hi < -slack { -1.0 } else { return false };
-            if sign != 0.0 && sg != sign {
+            let sg = hull_side(&pts[..n], c, ob, tau);
+            if sg == 0.0 || sign != 0.0 && sg != sign {
                 return false;
             }
             sign = sg;
         }
     }
     sign != 0.0
+}
+
+/// The same for a surface pulled out of a spline, whose poles over the box are the profile's at
+/// both ends of the way.
+fn pulled_clear(n: &crate::geom::Nurbs, dir: P3, ob: &Surface, b: [f64; 4], tau: f64) -> bool {
+    let k = &n.kn;
+    let p = k.deg;
+    let (lo, hi) = k.domain();
+    if p > 5 || k.n() != n.pw.len() || b[0] < lo || b[2] > hi || !(b[2] > b[0]) {
+        return false;
+    }
+    let mut sign = 0.0f64;
+    let spans = (p..k.n()).filter(|&s| k.k[s + 1] > b[0] && k.k[s] < b[2] && k.k[s + 1] > k.k[s]);
+    for (m, s) in spans.enumerate() {
+        if m == 3 {
+            return false;
+        }
+        let rows = bezier_rows(k, s, b[0].max(k.k[s]), b[2].min(k.k[s + 1]));
+        let mut pts = [[0.0f64; 3]; 12];
+        let mut c = [0.0; 3];
+        for (l, row) in rows.iter().enumerate().take(p + 1) {
+            let mut h = [0.0f64; 4];
+            for (i, w) in row.iter().enumerate().take(p + 1) {
+                for d in 0..4 {
+                    h[d] += w * n.pw[s - p + i][d];
+                }
+            }
+            if !(h[3] > 0.0) {
+                return false;
+            }
+            let q = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+            pts[2 * l] = madd(q, dir, b[1]);
+            pts[2 * l + 1] = madd(q, dir, b[3]);
+            c = add(c, add(pts[2 * l], pts[2 * l + 1]));
+        }
+        let pts = &pts[..2 * (p + 1)];
+        let c = mul(c, 1.0 / pts.len() as f64);
+        let sg = hull_side(pts, c, ob, tau);
+        if sg == 0.0 || sign != 0.0 && sg != sign {
+            return false;
+        }
+        sign = sg;
+    }
+    sign != 0.0
+}
+
+/// The side of ob's zero set the hull of `pts` (around c) lies on, 0 where that is not certain.
+fn hull_side(pts: &[P3], c: P3, ob: &Surface, tau: f64) -> f64 {
+    let r = pts.iter().fold(0.0f64, |m, x| m.max(dist(*x, c)));
+    let Some((f0, g, k)) = implicit_near(ob, c, r) else { return 0.0 };
+    let (lo, hi) = pts.iter().map(|x| dot(sub(*x, c), g)).fold((0.0f64, 0.0f64), |m, x| (m.0.min(x), m.1.max(x)));
+    let slack = 0.5 * k * r * r * (1.0 + 1e-9) + 4.0 * tau;
+    if f0 + lo > slack { 1.0 } else if f0 + hi < -slack { -1.0 } else { 0.0 }
+}
+
+/// The same for the round surfaces: at the centre of the box the distance and its change along
+/// both parameters, less the most it can bend over the box. `hi`: the surface's speeds.
+fn round_clear(pa: &Surface, ob: &Surface, b: [f64; 4], hi: [f64; 2], tau: f64) -> bool {
+    // The most of the surface's second derivatives (uu, uv, vv).
+    let bend = match pa {
+        Surface::Plane(_) => [0.0; 3],
+        Surface::Cyl(..) => [hi[0], 0.0, 0.0],
+        Surface::Cone(_, _, al) => [hi[0], al.sin().abs(), 0.0],
+        Surface::Sphere(_, r) | Surface::Torus(_, _, r) => [hi[0], r.abs(), r.abs()],
+        Surface::Extrusion(c, _) => match &**c {
+            Curve::Line { .. } => [0.0; 3],
+            Curve::Circle { r, .. } => [r.abs(), 0.0, 0.0],
+            Curve::Ellipse { a, b, .. } => [a.abs().max(b.abs()), 0.0, 0.0],
+            Curve::Nurbs(_) => return false,
+        },
+        _ => return false,
+    };
+    let (x, y) = (0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1]));
+    let r = hi[0] * x + hi[1] * y;
+    let (c, su, sv) = pa.d1(0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]));
+    let Some((f0, g, k)) = implicit_near(ob, c, r) else { return false };
+    let bent = 0.5 * (bend[0] * x * x + 2.0 * bend[1] * x * y + bend[2] * y * y);
+    f0.abs() > (dot(su, g).abs() * x + dot(sv, g).abs() * y + bent + 0.5 * k * r * r) * (1.0 + 1e-9) + 4.0 * tau
 }
 
 /// Whether f has no zero over the parameter cell b: |f| at the centre above the most it can
@@ -5411,7 +5485,9 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
     let vj = |j: usize| bx[1] + dv * j as f64;
     let sure = |b: [f64; 4]| match pa {
         Surface::Nurbs(ns) if !crate::budget::env_on!("BZK_NO_SPLINE_CLEAR") => spline_clear(ns, ob, b, tau),
-        _ => false,
+        _ if crate::budget::env_on!("BZK_NO_ROUND_CLEAR") => false,
+        Surface::Extrusion(c, d) if matches!(**c, Curve::Nurbs(_)) => matches!(&**c, Curve::Nurbs(n) if pulled_clear(n, *d, ob, b, tau)),
+        _ => round_clear(pa, ob, b, hi, tau),
     };
     // Quadtree over index ranges: the cells that may hold part of the curve.
     let mut leaves: Vec<(usize, usize)> = Vec::new();
@@ -5431,7 +5507,7 @@ fn contour_grid(pa: &Surface, ob: &Surface, bx: [f64; 4], uper: bool, vper: bool
             leaves.push((i0, j0));
             continue;
         }
-        if evals > 4_000_000 {
+        if evals > 4_000_000 || evals % 1024 == 0 && crate::budget::check("contour grid").is_err() {
             return Err(note("contour grid too large", false));
         }
         let (im, jm) = ((i0 + i1 + 1) / 2, (j0 + j1 + 1) / 2);

@@ -233,20 +233,21 @@ fn without(g: &GBrep, stay: &[bool]) -> Option<Result<GBrep, usize>> {
             }
         }
     }
-    poles_follow(&mut r);
+    poles_follow(&mut r, &|_| true, 1e-4);
     r.fix_tolerances();
     Some(Ok(r))
 }
 
-/// The edges in a pole go from where their neighbours on the face now end to where the next begin.
-fn poles_follow(r: &mut GBrep) {
+/// The edges in a pole go from where their neighbours on the face now end to where the next begin, on these faces
+/// and where that is by less than `most`.
+pub(crate) fn poles_follow(r: &mut GBrep, on: &dyn Fn(usize) -> bool, most: f64) {
     let end = |r: &GBrep, f: usize, (e, fw): (usize, bool), last: bool| {
         let ed = &r.edges[e];
         let (_, p, q) = ed.pcs.iter().find(|p| p.0 == f)?;
         let pc = if fw { p } else { q.as_ref().unwrap_or(p) };
         Some(pc.at(if fw == last { ed.t1 } else { ed.t0 }))
     };
-    for f in 0..r.faces.len() {
+    for f in (0..r.faces.len()).filter(|&f| on(f)) {
         for w in r.faces[f].wires.clone() {
             let n = w.len();
             for (i, &(e, fw)) in w.iter().enumerate() {
@@ -259,7 +260,7 @@ fn poles_follow(r: &mut GBrep) {
                 let off = [a[0] - p[0], a[1] - p[1], b[0] - q[0], b[1] - q[1]].iter().fold(0.0, |m: f64, x| m.max(x.abs()));
                 let ed = &mut r.edges[e];
                 let l = ed.t1 - ed.t0;
-                if off > 0.0 && off < 1e-4 && l > 0.0 && matches!(ed.pcs[0].1, PCurve::Line { .. }) {
+                if off > 0.0 && off < most && l > 0.0 && matches!(ed.pcs[0].1, PCurve::Line { .. }) {
                     let (a, b) = if fw { (a, b) } else { (b, a) };
                     let d = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
                     ed.pcs[0].1 = PCurve::Line { o: [a[0] - ed.t0 * d[0], a[1] - ed.t0 * d[1]], d };

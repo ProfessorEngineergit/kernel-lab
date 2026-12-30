@@ -29,6 +29,8 @@ pub fn round(target: f64, ids: &[f64], r: f64, out: &mut Vec<f64>) -> R<()> {
             }
         }
     }
+    // (Where only that is in the way it comes out about as quickly as any other.)
+    let _part = bzk::budget::part(2000);
     if r > 2.0 * TOUCHING && ball(r - TOUCHING, out).is_ok() {
         return Ok(());
     }

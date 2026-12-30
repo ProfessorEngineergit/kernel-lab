@@ -814,6 +814,12 @@ impl Free {
         (dist(self.centre(x)?, c) < tol).then_some(x)
     }
 
+    /// Whether something is left of the blend between its ends, on both sides.
+    pub(super) fn apart(&self, lt: [[f64; 2]; 2]) -> R<()> {
+        let range = self.own[1] - self.own[0];
+        if lt.iter().any(|l| l[1] - l[0] < 1e-3 * range) { Err("blend: the ends of a blend meet".into()) } else { Ok(()) }
+    }
+
     /// The blend as a surface, up to the walls at open ends.
     /// `walls`: at an open end the faces it runs up to, from the first host face to the second.
     pub(super) fn sweep(&self, tol: f64, walls: [&[Wall]; 2]) -> R<Sweep> {
@@ -875,6 +881,10 @@ impl Free {
             const M: usize = 32;
             let mut row = vec![meet(0.0, self.own[k])];
             for j in 1..=M {
+                // (Where one does not reach the wall there is nothing to start the next one from.)
+                if row[j - 1].is_nan() {
+                    break;
+                }
                 row.push(meet(j as f64 / M as f64, row[j - 1]));
             }
             if row.iter().any(|x| x.is_nan()) {
@@ -902,9 +912,7 @@ impl Free {
                 sw::through(&on, tol)?
             });
         }
-        if (0..2).any(|i| lt[i][1] - lt[i][0] < 1e-3 * range) {
-            return Err("blend: the ends of a blend meet".into());
-        }
+        self.apart(lt)?;
         // Outside the edge's own range nothing has been looked at yet.
         for (a, b) in [(t[0], self.own[0]), (self.own[1], t[1])] {
             if b - a > 1e-9 * range {
@@ -1086,21 +1094,25 @@ impl Free {
             at.push(lo);
         }
         at.push(1.0);
-        let (mut out, mut all) = (Vec::new(), Vec::new());
+        let near = |i: usize, f: f64| rows[i][((f * M as f64).round().max(0.0) as usize).min(M)];
+        let mut all = Vec::new();
         for i in 0..n {
             let (a, b) = (at[i], at[i + 1]);
-            let near = |f: f64| rows[i][((f * M as f64).round().max(0.0) as usize).min(M)];
-            let on = |x: f64| {
-                let f = a + (b - a) * x;
-                self.at(meet(i, f, near(f))).map_or([f64::NAN; 3], |c| self.seen(&c, f))
-            };
-            all.push(meet(i, a, near(a)));
+            all.push(meet(i, a, near(i, a)));
             all.extend((0..=M).filter(|&j| j as f64 > a * M as f64 && (j as f64) < b * M as f64).map(|j| rows[i][j]));
-            all.push(meet(i, b, near(b)));
-            out.push(sw::through(&on, tol)?);
+            all.push(meet(i, b, near(i, b)));
         }
         if all.iter().any(|x| x.is_nan()) {
             return Err(none.into());
+        }
+        let mut out = Vec::new();
+        for i in 0..n {
+            let (a, b) = (at[i], at[i + 1]);
+            let on = |x: f64| {
+                let f = a + (b - a) * x;
+                self.at(meet(i, f, near(i, f))).map_or([f64::NAN; 3], |c| self.seen(&c, f))
+            };
+            out.push(sw::through(&on, tol)?);
         }
         Ok((out, all))
     }

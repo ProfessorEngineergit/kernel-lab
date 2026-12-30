@@ -1869,7 +1869,8 @@ pub(crate) fn boolean_in_contact(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
 }
 
 pub fn boolean(a: &GBrep, b: &GBrep, op: BoolOp) -> R<GBrep> {
-    boolean_with(a, b, op, false)
+    let contact = ONLY_CONTACT.with(|x| x.get());
+    crate::gbool_memory::once(a, b, op, contact, || boolean_with(a, b, op, false))
 }
 
 /// As `boolean`; with `jitter`, a degenerate mesh contact is retried once at a resolution that
@@ -1903,6 +1904,8 @@ fn boolean_with_ops(a: &GBrep, b: &GBrep, op: &[BoolOp], jitter: bool) -> R<Vec<
         return Err("boolean: one of the bodies is empty".into());
     }
     let _budget = crate::budget::guard();
+    // (Where the time is up already, none of the ways below is begun.)
+    crate::budget::check("boolean")?;
     let mut tried = false;
     let r = boolean_attempts(a, b, op, jitter, &mut tried).or_else(|e| if tried { Err(e) } else { freeform_attempt(a, b, op).ok_or(e) });
     // Parts lined up with each other meet in lines of both meshes where nothing touches: before

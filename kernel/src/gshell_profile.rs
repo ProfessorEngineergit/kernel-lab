@@ -17,15 +17,20 @@ pub(crate) fn distance(c: &Curve, dir: P3, p: P3) -> f64 {
     let round = c.period();
     let (a, b) = round.map_or_else(|| c.domain(), |t| (0.0, t));
     let q = madd(p, dir, dot(sub(c.at(0.5 * (a + b)), p), dir));
-    let mut best = (f64::INFINITY, a);
-    for k in 0..=24 {
-        let t = a + (b - a) * k as f64 / 24.0;
-        let d = dist(c.at(t), q);
-        if d < best.0 {
-            best = (d, t);
+    let t = if matches!(c, Curve::Nurbs(_)) && round.is_none() {
+        // (From the points kept with the spline.)
+        c.project(q, None)
+    } else {
+        let mut best = (f64::INFINITY, a);
+        for k in 0..=24 {
+            let t = a + (b - a) * k as f64 / 24.0;
+            let d = dist(c.at(t), q);
+            if d < best.0 {
+                best = (d, t);
+            }
         }
-    }
-    let t = c.project(q, Some(best.1));
+        c.project(q, Some(best.1))
+    };
     let (o, tan) = c.d1(t);
     let w = sub(q, o);
     let n = dot(w, side(tan, dir));

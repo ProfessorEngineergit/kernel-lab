@@ -27,8 +27,10 @@ pub(super) fn body(g: &GBrep, e: usize, run: &[usize], size: f64, fillet: bool, 
         }
     }
     let (f, w, edges, walls) = best.ok_or("no upright walls round a flat face")?;
-    let beside = around(g, f, walls, &edges, size, inner)?;
-    once(2, g, &edges, size, [fillet, inner, false], || of_block(g, (f, w), edges.clone(), beside, size, fillet, inner))
+    once(2, g, &edges, size, [fillet, inner, false], || {
+        let beside = around(g, f, walls, &edges, size, inner)?;
+        of_block(g, (f, w), edges.clone(), beside, size, fillet, inner)
+    })
 }
 
 fn of_block(g: &GBrep, (f, w): (usize, usize), edges: Vec<usize>, beside: walls::Walls, size: f64, fillet: bool, inner: bool) -> R<Body> {
@@ -74,7 +76,13 @@ fn of_block(g: &GBrep, (f, w): (usize, usize), edges: Vec<usize>, beside: walls:
 /// What else comes near.
 fn around(g: &GBrep, f: usize, walls: Vec<usize>, edges: &[usize], size: f64, inner: bool) -> R<walls::Walls> {
     let far = 1.001 * size * 2f64.sqrt();
-    let near = |p: P3| edges.iter().any(|&x| {
+    // (Most of a long outline is far off: a box round each edge says so.)
+    let boxes: Vec<_> = edges.iter().map(|&x| crate::gxsect::box_of_edge(&g.edges[x])).collect();
+    let off = |b: &Option<(P3, P3)>, p: P3| b.is_some_and(|(lo, hi)| (0..3).map(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0).powi(2)).sum::<f64>() > far * far);
+    let near = |p: P3| edges.iter().zip(&boxes).any(|(&x, b)| {
+        if off(b, p) {
+            return false;
+        }
         let ed = &g.edges[x];
         ed.curve.as_ref().is_some_and(|c| {
             let t = c.project(p, None);
