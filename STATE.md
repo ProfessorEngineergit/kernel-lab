@@ -649,3 +649,7 @@ Order of work:
   parallel cylinders, a branch narrower in u than the 512 samples), closed branch with a
   missing crossing (1441 cut-shifted), coincident faces (3047 cut-shifted); (3) B-spline faces
   in the exact section (47 programs, the largest refusal by time).
+- STEP assemblies written by HOOPS Exchange are read (30 December): the two placements of a transformation may be swapped, a mapped
+  item in a drawing view places nothing, a plain representation may list solids, and a part without a body or with open sheets only
+  is left out alone. 67 of 67 files refused before open now; bodies stand where OCCT 7.8.1 puts them. 509 kernel tests pass.
+  Not run yet: the benches, the adapter's tests, the WebAssembly build. Sheets left out are only said on stderr; the app should say it.

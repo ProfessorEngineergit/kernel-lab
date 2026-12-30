@@ -55,13 +55,20 @@ fn relative(a: Ax, b: Ax) -> Ax {
     }
 }
 
-fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
+const BREP: &str = "ADVANCED_BREP_SHAPE_REPRESENTATION";
+const SHEETS: &str = "MANIFOLD_SURFACE_SHAPE_REPRESENTATION";
+
+fn lists(rep: &Ent, axis: &Val) -> R<bool> {
     let items = rep
         .args()
         .get(1)
         .and_then(Val::list)
         .ok_or("STEP: missing representation items")?;
-    if axis.r().is_none() || !items.iter().any(|v| v.r() == axis.r()) {
+    Ok(axis.r().is_some() && items.iter().any(|v| v.r() == axis.r()))
+}
+
+fn frame(im: &Imp, rep: &Ent, axis: &Val) -> R<Ax> {
+    if !lists(rep, axis)? {
         return Err("STEP: placement outside its representation".into());
     }
     placement(im, rep, axis)
@@ -162,6 +169,11 @@ pub(super) fn place(
         if e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
             relations.insert(id, ());
         }
+        // A drawing view shows a part again, for its colours and notes, and places nothing.
+        if e.has("DRAUGHTING_MODEL") {
+            let items = e.part("REPRESENTATION").unwrap_or(e.args()).get(1).and_then(Val::list);
+            styled.extend(items.unwrap_or(&[]).iter().filter_map(Val::r));
+        }
         match e.name() {
             "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                 parts.insert(id, parts.len());
@@ -214,6 +226,13 @@ pub(super) fn place(
         }
         let child = im.ent(source)?;
         let source_id = source.r().ok_or("STEP: missing part representation")?;
+        // HOOPS Exchange writes the two placements the other way round. Only the representations
+        // that list them tell: the file's order holds wherever it can.
+        let (from, to) = if !(lists(child, from)? && lists(parent, to)?) && lists(child, to)? && lists(parent, from)? {
+            (to, from)
+        } else {
+            (from, to)
+        };
         let local = relative(frame(im, child, from)?, frame(im, parent, to)?);
         children
             .entry(target_id)
@@ -235,8 +254,8 @@ pub(super) fn place(
             return Err("STEP: missing related representation".into());
         };
         let (holder, brep) = match (im.ent(a)?.name(), im.ent(b)?.name()) {
-            ("SHAPE_REPRESENTATION", "ADVANCED_BREP_SHAPE_REPRESENTATION") => (first, second),
-            ("ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION") => (second, first),
+            ("SHAPE_REPRESENTATION", BREP | SHEETS) => (first, second),
+            (BREP | SHEETS, "SHAPE_REPRESENTATION") => (second, first),
             _ => continue,
         };
         if !placed.contains(&brep) && related.insert((holder, brep)) {
@@ -347,7 +366,7 @@ pub(super) fn place(
     let mut prototypes: FxMap<u32, Option<Rc<GBrep>>> = FxMap::default();
     // The parts read so far by a hash of their text, each with its units.
     let mut alike: FxMap<u64, Vec<(u32, [f64; 2])>> = FxMap::default();
-    let mut last = String::new();
+    let mut last = String::from("STEP: the assembly has no solids");
     let mut expanded = FxSet::default();
     let mut path = FxSet::default();
     let identity = Ax::new([0.; 3], [0., 0., 1.], Some([1., 0., 0.]));
@@ -376,7 +395,11 @@ pub(super) fn place(
             continue;
         }
         let child = im.f.get(id).ok_or("STEP: missing part definition")?;
-        let items = args(child, "ADVANCED_BREP_SHAPE_REPRESENTATION")?
+        // Some systems list the solids of a part with several in a plain representation, and write
+        // a part without a body as one that holds nothing but its axes.
+        let brep = child.name() == BREP;
+        let items = if matches!(child.name(), "SHAPE_REPRESENTATION" | SHEETS) { child.args() } else { args(child, BREP)? };
+        let items = items
             .get(1)
             .and_then(Val::list)
             .ok_or("STEP: missing part items")?;
@@ -387,10 +410,15 @@ pub(super) fn place(
         for item in items {
             let id = item.r().ok_or("STEP: missing part reference")?;
             let Some(&index) = parts.get(&id) else {
-                if im.ent(item)?.name() == "AXIS2_PLACEMENT_3D" {
-                    continue;
+                match im.ent(item)?.name() {
+                    "AXIS2_PLACEMENT_3D" => continue,
+                    // An open sheet is no solid; it must not cost the assembly its parts.
+                    "SHELL_BASED_SURFACE_MODEL" => {
+                        eprintln!("STEP: surface #{id} left out: it is no solid");
+                        continue;
+                    }
+                    _ => return Err("STEP: unsupported assembly item".into()),
                 }
-                return Err("STEP: unsupported assembly item".into());
             };
             if free_parts.contains(&id) || (free && prototypes.contains_key(&id)) {
                 return Err("STEP: ambiguous standalone solid".into());
@@ -462,7 +490,7 @@ pub(super) fn place(
                 ids.push(id);
             }
         }
-        if count == 0 {
+        if count == 0 && brep {
             return Err("STEP: empty assembly part".into());
         }
     }

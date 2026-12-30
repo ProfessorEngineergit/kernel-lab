@@ -95,6 +95,30 @@ fn repeated_placements_replace_the_unlocated_prototype() {
     assert_eq!(back.solids.len(), 2);
 }
 
+/// The two placements of every transformation in the other order, as HOOPS Exchange writes them.
+fn swapped(src: &str) -> String {
+    let turn = |line: &str| {
+        let (head, rest) = line.split_once("ITEM_DEFINED_TRANSFORMATION('','',")?;
+        let (from, to) = rest.strip_suffix(");")?.split_once(',')?;
+        Some(format!("{head}ITEM_DEFINED_TRANSFORMATION('','',{to},{from});"))
+    };
+    src.lines().map(|l| turn(l).unwrap_or_else(|| l.into()) + "\n").collect()
+}
+
+#[test]
+fn swapped_placements_put_the_parts_in_the_same_place() {
+    // The part's own axis is off its origin and turned, so a motion the wrong way round shows.
+    let src = placed(stepout::export(&box_brep([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [2., 3., 4.])), true);
+    let other = swapped(&src);
+    assert_ne!(src, other);
+    let (g, h) = (stepin::import(src.as_bytes()).unwrap(), stepin::import(other.as_bytes()).unwrap());
+    assert_eq!(h.solids.len(), 2);
+    assert_eq!(bbox(&h), bbox(&g));
+    let nest = nested();
+    let (g, h) = (stepin::import(nest.as_bytes()).unwrap(), stepin::import(swapped(&nest).as_bytes()).unwrap());
+    assert_eq!((h.solids.len(), bbox(&h)), (g.solids.len(), bbox(&g)));
+}
+
 #[test]
 fn unresolved_targets_must_not_return_an_unplaced_part() {
     for bad in ["#9999", "#906"] {
@@ -603,6 +627,42 @@ fn a_related_brep_stands_where_its_representation_is_placed() {
     let g = stepin::import(related().as_bytes()).unwrap();
     assert_eq!(g.solids.len(), 2);
     assert_eq!(bbox(&g), ([7., 0., 0.], [20., 2., 4.]));
+}
+
+#[test]
+fn a_plain_representation_may_list_the_solids() {
+    let src = assembly().replace("=ADVANCED_BREP_SHAPE_REPRESENTATION", "=SHAPE_REPRESENTATION");
+    let g = stepin::import(src.as_bytes()).unwrap();
+    assert_eq!((g.solids.len(), bbox(&g)), (2, ([7., 0., 0.], [20., 2., 4.])));
+}
+
+#[test]
+fn a_part_without_a_body_or_with_a_sheet_leaves_the_others() {
+    let src = assembly();
+    let line = src.lines().find(|l| l.starts_with("#922=")).unwrap();
+    let rep = line.split_once("('','',").unwrap().1.split_once(',').unwrap().0;
+    let axis = src.lines().find(|l| l.starts_with("#921=")).unwrap().split(',').nth(2).unwrap();
+    let ctx = src.lines().find(|l| l.starts_with("#904=")).unwrap().rsplit_once(',').unwrap().1;
+    for (kind, items) in [("SHAPE", axis.to_string()), ("MANIFOLD_SURFACE_SHAPE", format!("{axis},#971"))] {
+        let other = src
+            .replace(line, &line.replace(&format!("{rep},"), "#970,"))
+            .replace("#904=SHAPE", &format!("#970={kind}_REPRESENTATION('',({items}),{ctx}\n#971=SHELL_BASED_SURFACE_MODEL('',());\n#904=SHAPE"));
+        let g = stepin::import(other.as_bytes()).unwrap();
+        assert_eq!((g.solids.len(), bbox(&g)), (1, ([7., 0., 0.], [10., 2., 4.])), "{kind}");
+    }
+}
+
+#[test]
+fn a_mapped_item_in_a_drawing_view_places_nothing() {
+    for view in [
+        "#962=DRAUGHTING_MODEL('',(#961),$);",
+        "#962=(CHARACTERIZED_OBJECT('','')CHARACTERIZED_REPRESENTATION()DRAUGHTING_MODEL()REPRESENTATION('',(#961),$));",
+    ] {
+        let map = "#960=REPRESENTATION_MAP(#910,#904);\n#961=MAPPED_ITEM('',#960,#910);";
+        let g = stepin::import(related().replace("#904=SHAPE", &format!("{map}\n{view}\n#904=SHAPE")).as_bytes()).unwrap();
+        assert_eq!((g.solids.len(), bbox(&g)), (2, ([7., 0., 0.], [20., 2., 4.])));
+        assert!(stepin::import(related().replace("#904=SHAPE", &format!("{map}\n#904=SHAPE")).as_bytes()).is_err());
+    }
 }
 
 #[test]
