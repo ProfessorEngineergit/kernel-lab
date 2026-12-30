@@ -165,6 +165,15 @@ pub(crate) fn gone(g: &GBrep, r: &GBrep, may: &dyn Fn(usize, P3) -> bool) -> Vec
 
 /// The finished solid: without faces that have no width, and with boundaries that touch sharing the point.
 fn settled(g: &GBrep, r: GBrep) -> R<GBrep> {
+    if !r.in_numbers() {
+        if debug() {
+            let bad = |t: String| t.contains("NaN") || t.contains("inf");
+            r.verts.iter().enumerate().filter(|(_, v)| bad(format!("{:?}", v.p))).for_each(|(i, _)| eprintln!("no number: vertex {i}"));
+            r.edges.iter().enumerate().filter(|(_, e)| bad(format!("{:?} {} {}", e.curve, e.t0, e.t1))).for_each(|(i, e)| eprintln!("no number: edge {i} {}..{} {:.300}", e.t0, e.t1, format!("{:?}", e.curve)));
+            r.faces.iter().enumerate().filter(|(_, f)| bad(format!("{:?}", f.surf))).for_each(|(i, f)| eprintln!("no number: face {i} {:.300}", format!("{:?}", f.surf)));
+        }
+        return Err("blend: a place that is no number".into());
+    }
     crate::gtouch::welded(g, crate::gnarrow::without(r)?).map_err(|e| format!("blend: {}", e.trim_start_matches("blend: ")))
 }
 

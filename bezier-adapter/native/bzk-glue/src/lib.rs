@@ -591,6 +591,8 @@ fn loose(bytes: &[u8], e: String) -> R<bzk::gbrep::GBrep> {
 }
 
 fn finish(result: R<()>, mut out: Vec<f64>) -> *const f64 {
+    let broken = with(|s| std::mem::take(&mut s.broken));
+    let result = if broken { result.and(Err("the result has a place that is no number".into())) } else { result };
     if let Err(message) = result {
         out = vec![0.0, 1.0];
         out.extend(message.chars().map(|c| c as u32 as f64));

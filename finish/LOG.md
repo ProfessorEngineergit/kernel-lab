@@ -13,6 +13,8 @@ Browser tests run on the card the same way. Work, tools and browsers are on the 
 ## Faults
 | Date | Fault | Cause | Commit | Checked |
 |---|---|---|---|---|
+| 12-30 | A round wall moved and turned with one of its ends had its seam run straight through the solid: the volume was right, the picture up to a tenth off | The corner of the seam at the end that stays was put in the old plane of the seam, not in the turned one | "The seam goes along…" | `turned_wall.rs`, cylinder and cone, seven turns |
+| 12-30 | A fillet said it had worked and left a solid of places that are no number, drawn as nothing | A comparison with a value that is no number is false, so the checks for too much let it by. Every blend, and in the adapter every operation, is refused then | the same | the recorded model |
 | 12-30 | A transition from a square to a circle that stands on a block flush with its wall could not be joined to it | Its freeform wall comes back to the plane of the block's wall further up, where the block has ended; the test whether they meet along the edge only took that for a second contact. Places beyond the other face do not count now | "A transition stands flush…" | `loft_flush.rs`, wall and corner |
 | 12-30 | A pocket whose freeform wall touches a wall of the block took 70 s to be refused, the limit is 20 s | The parts of a grid cell were neither counted nor timed. As many as whole cells are allowed now | the same | native: 0.9 s |
 | 12-30 | A solid whose profile starts at rest, as an involute does on its base circle, was written as STEP but not read back | Its first parameters lie further apart than allowed, at one place in space. A gap over which the surface does not move no longer counts | "A gear comes back…" | `step_closure.rs`, fails without it |

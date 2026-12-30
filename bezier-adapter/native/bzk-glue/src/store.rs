@@ -22,6 +22,8 @@ pub enum Item {
 
 #[derive(Default)]
 pub struct Store {
+    /// A body of this call has a place that is no number: the call is refused.
+    pub broken: bool,
     items: Vec<Option<Item>>,
     /// The last import, kept for the next time it is asked for.
     pub kept: Option<Rc<Body>>,
@@ -281,8 +283,16 @@ pub fn new_tag() -> u32 {
     })
 }
 
+/// Every body an operation makes is seen here before it is kept.
+pub fn look(g: &GBrep) {
+    if !g.in_numbers() {
+        with(|s| s.broken = true);
+    }
+}
+
 /// Gives every face a hash of its own.
 pub fn name_all(g: &mut GBrep) {
+    look(g);
     g.faces.iter_mut().for_each(|f| f.tag = new_tag());
 }
 

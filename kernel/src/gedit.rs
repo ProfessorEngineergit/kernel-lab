@@ -1336,10 +1336,14 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
         if cons.len() != faces.len() {
             return no("a corner on a face of this kind");
         }
-        // A corner a seam runs from stays in the seam's plane; one that only divides an edge, or
-        // lies on a closed one, goes straight across it.
+        // A corner a seam runs from stays in the seam's plane, which goes along with a face that is
+        // moved as it is; one that only divides an edge, or lies on a closed one, goes straight across it.
+        let mut from = p;
         let seam = vedges[v].iter().find_map(|&e| match ef[e].as_slice() {
-            &[a, b] if a.0 == b.0 => meridian(&surfs[a.0], p),
+            &[a, b] if a.0 == b.0 => {
+                from = rigid[a.0].map_or(p, |m| carried(&m, p));
+                meridian(&surfs[a.0], from)
+            }
             _ => None,
         });
         if let Some((o, n)) = seam {
@@ -1366,7 +1370,7 @@ fn refit(mut h: GBrep, surfs: &[Surface], changed: &[usize], shift: &[f64], rigi
             let out = |f: usize| madd(p, n_out(&h.faces[f], p, None), shift[f]);
             faces.iter().filter(|&&f| shift[f] != 0.0).map(|&f| out(f)).find(|&q| faces.iter().all(|&f| sdist(&surfs[f], q).is_some_and(|d| d.abs() <= tol))).map(|q| (q, 1.0))
         };
-        let hit = hit.or_else(|| [p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8)));
+        let hit = hit.or_else(|| [from, p, sum].into_iter().find_map(|q| solve_point(&cons, q, scale).filter(|r| r.1 > 1e-8)));
         // Two such runs of faces crossing: the corner stays in the plane across their edge.
         let hit = hit.or_else(|| {
             let ns: Vec<P3> = faces.iter().map(|&f| n_out(&h.faces[f], p, None)).collect();

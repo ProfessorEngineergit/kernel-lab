@@ -123,6 +123,7 @@ pub fn settle(out: &mut Vec<f64>, inputs: &[(&Body, bool)], pieces: Vec<Piece>) 
             }
             Piece::Made(t) => t,
         };
+        look(&g);
         for (k, ps) in from.iter().enumerate() {
             let followed: Vec<_> = ps.iter().filter(|p| inputs[p.0].1).collect();
             let tag = match followed.as_slice() {

@@ -31,7 +31,16 @@ fn main() {
             println!("{k} op {op} {ms:.1} ms REFUSED {}", out[1..].iter().map(|&c| c as u8 as char).collect::<String>());
             continue;
         }
-        println!("{k} op {op} {ms:.1} ms -> {:?}", &out[1..out.len().min(9)]);
+        println!("{k} op {op} {ms:.1} ms -> {:?}", &out[1..if std::env::var("REPLAY_ALL").is_ok() { out.len() } else { out.len().min(9) }]);
+        // Edges that do not lie on their faces: the picture of such a body is wrong where its volume is right.
+        if let (true, Some(&id)) = (std::env::var_os("REPLAY_CHECK").is_some() && matches!(op, 1 | 2 | 14 | 15 | 17 | 25..=29 | 33..=36 | 40..=42 | 45 | 48 | 50..=53 | 65 | 66), out.get(1)) {
+            if let Ok(Item::Body(g)) = get(id) {
+                let off = bzk::gcheck::pcurves_off(&g.whole(), 1e-4);
+                if let Some(worst) = off.iter().map(|x| x.2).reduce(f64::max) {
+                    println!("{k} op {op} OFF {} edges, worst {worst:e}: {:?}", off.len(), &off[..off.len().min(4)]);
+                }
+            }
+        }
         if let (Some(dir), Some(&id)) = (a.get(2), out.get(1)) {
             if let (Ok(Item::Body(g)), true) = (get(id), matches!(op, 1 | 2 | 14 | 15 | 17 | 25..=29 | 33..=36 | 40..=42 | 45 | 48 | 50..=53)) {
                 std::fs::write(format!("{dir}/{k}.brep"), g.whole().to_occt()).unwrap();

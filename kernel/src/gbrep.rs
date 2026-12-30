@@ -49,6 +49,32 @@ pub struct GBrep {
 }
 
 impl GBrep {
+    /// Whether every point, curve and surface is made of numbers. Comparisons with a value that is
+    /// none are false, so a check for too much can let such a solid by.
+    pub fn in_numbers(&self) -> bool {
+        let p = |p: &P3| p.iter().all(|x| x.is_finite());
+        let ax = |a: &Ax| p(&a.o) && p(&a.z) && p(&a.x) && p(&a.y);
+        let poles = |w: &[[f64; 4]]| w.iter().all(|c| c.iter().all(|x| x.is_finite()));
+        let knots = |k: &Knots| k.k.iter().all(|x| x.is_finite());
+        let curve = |c: &Curve| match c {
+            Curve::Line { p: o, d } => p(o) && p(d),
+            Curve::Circle { ax: a, r } => ax(a) && r.is_finite(),
+            Curve::Ellipse { ax: x, a, b } => ax(x) && a.is_finite() && b.is_finite(),
+            Curve::Nurbs(n) => knots(&n.kn) && poles(&n.pw),
+        };
+        let surface = |s: &Surface| match s {
+            Surface::Plane(a) => ax(a),
+            Surface::Cyl(a, r) | Surface::Sphere(a, r) => ax(a) && r.is_finite(),
+            Surface::Cone(a, r, s) | Surface::Torus(a, r, s) => ax(a) && r.is_finite() && s.is_finite(),
+            Surface::Nurbs(n) => knots(&n.ku) && knots(&n.kv) && poles(&n.pw),
+            Surface::Extrusion(c, d) => curve(c) && p(d),
+            Surface::Revolution(c, o, a) => curve(c) && p(o) && p(a),
+        };
+        self.verts.iter().all(|v| p(&v.p))
+            && self.edges.iter().all(|e| e.t0.is_finite() && e.t1.is_finite() && e.curve.as_ref().map_or(true, curve))
+            && self.faces.iter().all(|f| surface(&f.surf))
+    }
+
     /// Edge ends (edge, end, vertex, fan) that belong to a further fan of faces at their vertex,
     /// not to its first: parts of the solid that touch in that point. The corners of the faces'
     /// wires at a vertex link its edge ends into one cycle per fan. Vertices of degenerate edges
